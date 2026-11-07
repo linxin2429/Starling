@@ -31,7 +31,8 @@ node_modules/
 # ---- compose 运行数据 ----
 /deploy/compose/data/
 
-# ---- AI 代理工作区（子代理的 git worktree） ----
+# ---- git worktree（AGENTS.md §2.5；.claude/worktrees/ 为 Claude Code 子代理默认位置） ----
+/.worktree/
 /.claude/worktrees/
 
 # ---- IDE / 系统 ----
