@@ -29,3 +29,4 @@
 - 改动记录 `docs/0003-api-contracts-and-rpc-foundation.md`。
 - API 契约与生成链（0003）：`api` 模块 buf v2 配置（STANDARD + COMMENTS，按 AIP 排除冲突规则）、api-linter、`iot.common.v1`（AuthRule 鉴权注解、错误码注解、通用错误原因、GeoLocation）、`iot.event.v1`（上行信封、下行消息、投递回执、设备事件、领域事件）、框架测试用 `iot.testing.v1.EchoService`；自研插件 `protoc-gen-go-errors`。
 - RPC 基础库（0003）：`pkg/grpcx`（拦截器链：recovery / metrics / 访问日志 / 错误映射 / 方法注解鉴权 / protovalidate；health 服务；客户端负载均衡、重试、令牌透传、status 与 errorx 互转）、`pkg/httpx`（中间件、统一错误体、grpc-gateway 选项与请求头白名单）、`pkg/principal`（调用主体模型）；`make check-generated`。
+- 改动记录 `docs/0004-project-handoff.md`：项目交接文档，涵盖当前进度、被终止任务的处理、P0 剩余任务规格、技术债、待确认约定、P1–P10 待办与环境要点；`.gitignore` 忽略 `.claude/worktrees/`。

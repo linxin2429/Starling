@@ -31,6 +31,9 @@ node_modules/
 # ---- compose 运行数据 ----
 /deploy/compose/data/
 
+# ---- AI 代理工作区（子代理的 git worktree） ----
+/.claude/worktrees/
+
 # ---- IDE / 系统 ----
 .idea/
 .vscode/*
