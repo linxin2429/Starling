@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package iot.testing.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "iot/common/v1/annotations.proto";
+
+// EchoService 仅用于框架自身的测试（grpcx 拦截器、httpx 网关映射等），业务代码不得使用。
+service EchoService {
+  // Echo 回显消息，需要 testing:echo:read 权限。
+  rpc Echo(EchoRequest) returns (EchoResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/testing/echo"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {permission: "testing:echo:read"};
+  }
+  // PublicEcho 回显消息，无需认证。
+  rpc PublicEcho(PublicEchoRequest) returns (PublicEchoResponse) {
+    option (google.api.http) = {get: "/api/v1/testing/public-echo/{message}"};
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+  // InternalEcho 回显消息，仅供平台内部服务调用。
+  rpc InternalEcho(InternalEchoRequest) returns (InternalEchoResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "testing:echo:internal"
+      internal: true
+    };
+  }
+  // UndeclaredEcho 未声明访问规则，应被拒绝。
+  rpc UndeclaredEcho(UndeclaredEchoRequest) returns (UndeclaredEchoResponse);
+  // Fail 按请求返回指定错误或触发 panic，无需认证。
+  rpc Fail(FailRequest) returns (FailResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/testing/fail"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+}
+
+// EchoRequest 是 Echo 的请求。
+message EchoRequest {
+  // 回显内容，长度 1–16。
+  string message = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 16
+  }];
+}
+
+// EchoResponse 是 Echo 的响应。
+message EchoResponse {
+  // 回显内容。
+  string message = 1;
+  // 调用主体 ID。
+  string principal_id = 2;
+  // 调用主体所属租户。
+  string tenant_id = 3;
+}
+
+// PublicEchoRequest 是 PublicEcho 的请求。
+message PublicEchoRequest {
+  // 回显内容。
+  string message = 1;
+}
+
+// PublicEchoResponse 是 PublicEcho 的响应。
+message PublicEchoResponse {
+  // 回显内容。
+  string message = 1;
+  // 调用主体 ID（匿名时为空）。
+  string principal_id = 2;
+}
+
+// InternalEchoRequest 是 InternalEcho 的请求。
+message InternalEchoRequest {
+  // 回显内容。
+  string message = 1;
+}
+
+// InternalEchoResponse 是 InternalEcho 的响应。
+message InternalEchoResponse {
+  // 回显内容。
+  string message = 1;
+}
+
+// UndeclaredEchoRequest 是 UndeclaredEcho 的请求。
+message UndeclaredEchoRequest {
+  // 回显内容。
+  string message = 1;
+}
+
+// UndeclaredEchoResponse 是 UndeclaredEcho 的响应。
+message UndeclaredEchoResponse {
+  // 回显内容。
+  string message = 1;
+}
+
+// FailRequest 是 Fail 的请求。
+message FailRequest {
+  // 期望返回的 google.rpc.Code 数值。
+  int32 code = 1;
+  // 期望返回的错误原因。
+  string reason = 2;
+  // 为 true 时触发 panic。
+  bool panic = 3;
+}
+
+// FailResponse 是 Fail 的响应（正常情况下不会返回）。
+message FailResponse {}

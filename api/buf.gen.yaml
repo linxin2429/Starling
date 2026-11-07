@@ -1,0 +1,35 @@
+# buf 生成配置：插件全部为本地二进制（make tools 编译到 .cache/tools/bin，Makefile 已加入 PATH）
+version: v2
+clean: true
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/dengxinlin/iot-platform/api/gen/go
+  disable:
+    - module: buf.build/googleapis/googleapis
+    - module: buf.build/bufbuild/protovalidate
+    - module: buf.build/grpc-ecosystem/grpc-gateway
+plugins:
+  - local: protoc-gen-go
+    out: gen/go
+    opt: paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: gen/go
+    opt: paths=source_relative
+  - local: protoc-gen-grpc-gateway
+    out: gen/go
+    opt:
+      - paths=source_relative
+      - generate_unbound_methods=false
+  - local: protoc-gen-go-errors
+    out: gen/go
+    opt: paths=source_relative
+  - local: protoc-gen-openapiv2
+    out: gen/openapi
+    opt:
+      - json_names_for_fields=true
+      - openapi_naming_strategy=fqn
+      - disable_default_errors=true
+inputs:
+  - directory: proto

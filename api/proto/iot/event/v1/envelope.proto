@@ -1,0 +1,167 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构。
+message UplinkEnvelope {
+  // 内部消息 ID（UUIDv7），由接入层生成，作为全链路幂等键与 Nats-Msg-Id。
+  string mid = 1;
+  // 信封类别。
+  UplinkKind kind = 2;
+  // 租户 ID。
+  string tenant_id = 3;
+  // 产品 ID。
+  string product_id = 4;
+  // 设备 ID。
+  string device_id = 5;
+  // 产品 Key。
+  string product_key = 6;
+  // 设备名称。
+  string device_name = 7;
+  // 经网关代理时为网关设备 ID。
+  string gateway_id = 8;
+  // 接入协议。
+  Protocol protocol = 9;
+  // 接入节点 ID（下行回复与踢线按节点路由）。
+  string node = 10;
+  // 连接 ID（节点内唯一）。
+  string connection_id = 11;
+  // 会话 epoch：每次建连单调递增，用于上下线乱序判定。
+  int64 epoch = 12;
+  // 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。
+  string topic = 13;
+  // 原始报文。
+  bytes payload = 14;
+  // QoS 等级。
+  int32 qos = 15;
+  // 接入层接收时间。
+  google.protobuf.Timestamp receive_time = 16;
+  // 设备来源地址（经 PROXY protocol 还原的真实地址）。
+  string remote_addr = 17;
+  // 协议附加属性（如 MQTT5 用户属性）。
+  map<string, string> properties = 18;
+  // 为 true 表示在线调试注入的模拟消息。
+  bool simulated = 19;
+  // 下线原因（kind 为 DISCONNECT / SUB_LOGOUT 时有效），如 keepalive_timeout、kicked、node_down。
+  string reason = 20;
+}
+
+// DownlinkMessage 是发往接入节点的下行消息（NATS core 主题 iot.down.{node}）。
+message DownlinkMessage {
+  // 内部消息 ID（UUIDv7）。
+  string mid = 1;
+  // 消息类别。
+  DownlinkKind kind = 2;
+  // 租户 ID。
+  string tenant_id = 3;
+  // 目标设备 ID。
+  string device_id = 4;
+  // 目标设备产品 Key。
+  string product_key = 5;
+  // 目标设备名称。
+  string device_name = 6;
+  // 子设备经网关下发时为网关设备 ID。
+  string gateway_id = 7;
+  // 目标连接 ID；为空表示投递给该设备当前的会话。
+  string connection_id = 8;
+  // 下行 Topic。
+  string topic = 9;
+  // 报文。
+  bytes payload = 10;
+  // QoS 等级。
+  int32 qos = 11;
+  // 过期时间，超过后不再投递。
+  google.protobuf.Timestamp expire_time = 12;
+  // 协议附加属性（如 MQTT5 响应主题、关联数据）。
+  map<string, string> properties = 13;
+}
+
+// DeliveryAck 是接入节点对下行消息的投递回执。
+message DeliveryAck {
+  // 下行消息 ID。
+  string mid = 1;
+  // 投递结果。
+  DeliveryResult result = 2;
+  // 结果说明。
+  string detail = 3;
+  // 处理节点 ID。
+  string node = 4;
+}
+
+// Protocol 是设备接入协议。
+enum Protocol {
+  // 未指定。
+  PROTOCOL_UNSPECIFIED = 0;
+  // MQTT 3.1.1 / 5.0（含 TLS、WebSocket）。
+  PROTOCOL_MQTT = 1;
+  // HTTP 设备接入。
+  PROTOCOL_HTTP = 2;
+  // CoAP / DTLS。
+  PROTOCOL_COAP = 3;
+  // LwM2M（基于 CoAP）。
+  PROTOCOL_LWM2M = 4;
+  // 泛化 TCP（JS 协议插件）。
+  PROTOCOL_TCP = 5;
+  // 泛化 UDP（JS 协议插件）。
+  PROTOCOL_UDP = 6;
+  // GB28181 视频设备（SIP 信令）。
+  PROTOCOL_GB28181 = 7;
+  // 云云对接（第三方平台 HTTP 推送）。
+  PROTOCOL_CLOUD = 8;
+}
+
+// UplinkKind 是上行信封的类别。
+enum UplinkKind {
+  // 未指定。
+  UPLINK_KIND_UNSPECIFIED = 0;
+  // 设备发布的消息。
+  UPLINK_KIND_PUBLISH = 1;
+  // 设备建立连接（上线）。
+  UPLINK_KIND_CONNECT = 2;
+  // 设备断开连接（下线）。
+  UPLINK_KIND_DISCONNECT = 3;
+  // 子设备经网关上线。
+  UPLINK_KIND_SUB_LOGIN = 4;
+  // 子设备经网关下线。
+  UPLINK_KIND_SUB_LOGOUT = 5;
+}
+
+// DownlinkKind 是下行消息的类别。
+enum DownlinkKind {
+  // 未指定。
+  DOWNLINK_KIND_UNSPECIFIED = 0;
+  // 对设备请求的系统回复（如 post_reply、NTP 响应）。
+  DOWNLINK_KIND_SYSTEM_REPLY = 1;
+  // 属性设置。
+  DOWNLINK_KIND_PROPERTY_SET = 2;
+  // 属性读取。
+  DOWNLINK_KIND_PROPERTY_GET = 3;
+  // 服务调用。
+  DOWNLINK_KIND_SERVICE_INVOKE = 4;
+  // 自定义 Topic 消息。
+  DOWNLINK_KIND_CUSTOM = 5;
+  // 透传数据。
+  DOWNLINK_KIND_RAW = 6;
+  // 平台通知（影子、配置、OTA、拓扑变更、生命周期等）。
+  DOWNLINK_KIND_NOTIFY = 7;
+}
+
+// DeliveryResult 是接入节点对下行消息的投递结果。
+enum DeliveryResult {
+  // 未指定。
+  DELIVERY_RESULT_UNSPECIFIED = 0;
+  // 已写入设备连接。
+  DELIVERY_RESULT_WRITTEN = 1;
+  // 设备未订阅该 Topic。
+  DELIVERY_RESULT_NOT_SUBSCRIBED = 2;
+  // 节点上不存在该设备的会话。
+  DELIVERY_RESULT_NO_SESSION = 3;
+  // 触发设备下行限流。
+  DELIVERY_RESULT_RATE_LIMITED = 4;
+  // 消息已过期。
+  DELIVERY_RESULT_EXPIRED = 5;
+  // 其他错误。
+  DELIVERY_RESULT_ERROR = 6;
+}

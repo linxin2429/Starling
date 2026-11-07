@@ -1,0 +1,22 @@
+# buf 模块配置：proto 源位于 proto/，生成代码见 buf.gen.yaml
+version: v2
+modules:
+  - path: proto
+deps:
+  - buf.build/googleapis/googleapis
+  - buf.build/bufbuild/protovalidate
+  - buf.build/grpc-ecosystem/grpc-gateway
+lint:
+  use:
+    - STANDARD
+    - COMMENTS
+  except:
+    # 与 Google AIP 冲突：Get / Update / Create 直接返回资源（AIP-131/133/134），见 docs/standards/api-design.md
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_RESPONSE_STANDARD_NAME
+  rpc_allow_google_protobuf_empty_requests: false
+  # AIP-135：Delete 返回 google.protobuf.Empty
+  rpc_allow_google_protobuf_empty_responses: true
+breaking:
+  use:
+    - FILE

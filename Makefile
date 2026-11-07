@@ -124,8 +124,19 @@ lint-go: tools ## golangci-lint（逐模块，含 tools 模块中的自研工具
 	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run ./cmd/...
 
 .PHONY: lint-proto
-lint-proto: tools ## buf lint / format 检查
-	@if compgen -G "api/proto/iot/*" >/dev/null; then cd api && buf lint && buf format -d --exit-code; else echo ">> 暂无 proto，跳过"; fi
+lint-proto: tools ## buf lint / format / api-linter（Google AIP）检查
+	@if compgen -G "api/proto/iot/*" >/dev/null; then \
+		cd api && buf lint && buf format -d --exit-code && buf build -o $(CACHE_DIR)/api.binpb && \
+		api-linter --config api-linter.yaml --descriptor-set-in $(CACHE_DIR)/api.binpb --proto-path proto \
+			--set-exit-status $$(cd proto && find iot -name '*.proto' | sort) >$(CACHE_DIR)/api-linter.out \
+			|| { cat $(CACHE_DIR)/api-linter.out; exit 1; }; \
+	else echo ">> 暂无 proto，跳过"; fi
+
+.PHONY: check-generated
+check-generated: proto ## 检查生成代码与 proto 一致（CI 使用）
+	@git diff --exit-code -- api/gen >/dev/null || { echo "✗ 生成代码与 proto 不一致，请执行 make proto 并提交"; exit 1; }
+	@test -z "$$(git status --porcelain -- api/gen)" || { echo "✗ 存在未提交的生成文件，请执行 make proto 并提交"; exit 1; }
+	@echo "✓ 生成代码与 proto 一致"
 
 .PHONY: lint-breaking
 lint-breaking: tools ## buf breaking（对比 main 分支）

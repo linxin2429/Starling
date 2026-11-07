@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package iot.common.v1;
+
+import "google/protobuf/descriptor.proto";
+import "google/rpc/code.proto";
+
+// AuthRule 声明 RPC 方法的认证、鉴权与审计要求，由各服务的 gRPC 拦截器统一执行。
+// 未声明 AuthRule 的方法默认拒绝访问（安全默认）。
+message AuthRule {
+  // 权限码，格式为 {模块}:{资源}:{动作}，例如 device:device:read；allow_anonymous 为 true 时可为空。
+  string permission = 1;
+  // 为 true 时允许匿名访问，无需认证（例如登录、获取 JWKS）。
+  bool allow_anonymous = 2;
+  // 为 true 时记录业务审计日志（变更类操作应开启）。
+  bool audit = 3;
+  // 允许的调用主体类型；为空表示允许 USER 与 APP。
+  repeated PrincipalType principal_types = 4;
+  // 为 true 表示仅供平台内部服务调用，apigw 不得对外暴露。
+  bool internal = 5;
+}
+
+// 方法级扩展：认证、鉴权与审计规则。
+extend google.protobuf.MethodOptions {
+  // 方法级认证与鉴权规则。
+  AuthRule auth = 51000;
+}
+
+// 枚举级扩展：错误原因枚举。
+extend google.protobuf.EnumOptions {
+  // 标记该枚举为错误原因枚举，并指定其默认错误类别；protoc-gen-go-errors 据此生成 Reason()/Code()。
+  google.rpc.Code error_default_code = 51001;
+}
+
+// 枚举值级扩展：错误类别。
+extend google.protobuf.EnumValueOptions {
+  // 错误原因对应的错误类别，覆盖枚举的默认类别。
+  google.rpc.Code error_code = 51002;
+}
+
+// PrincipalType 是调用主体类型。
+enum PrincipalType {
+  // 未指定。
+  PRINCIPAL_TYPE_UNSPECIFIED = 0;
+  // 控制台用户（JWT 认证）。
+  PRINCIPAL_TYPE_USER = 1;
+  // 开放平台应用（AK/SK 签名认证）。
+  PRINCIPAL_TYPE_APP = 2;
+  // 平台内部服务（服务身份令牌）。
+  PRINCIPAL_TYPE_SERVICE = 3;
+  // 设备（HTTP / CoAP 设备令牌）。
+  PRINCIPAL_TYPE_DEVICE = 4;
+}

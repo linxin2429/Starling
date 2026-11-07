@@ -1,0 +1,168 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/testing/v1/echo.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "EchoService",
+      "description": "EchoService 仅用于框架自身的测试（grpcx 拦截器、httpx 网关映射等），业务代码不得使用。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/testing/echo": {
+      "post": {
+        "summary": "Echo 回显消息，需要 testing:echo:read 权限。",
+        "operationId": "EchoService_Echo",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.testing.v1.EchoResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.testing.v1.EchoRequest"
+            }
+          }
+        ],
+        "tags": [
+          "EchoService"
+        ]
+      }
+    },
+    "/api/v1/testing/fail": {
+      "post": {
+        "summary": "Fail 按请求返回指定错误或触发 panic，无需认证。",
+        "operationId": "EchoService_Fail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.testing.v1.FailResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.testing.v1.FailRequest"
+            }
+          }
+        ],
+        "tags": [
+          "EchoService"
+        ]
+      }
+    },
+    "/api/v1/testing/public-echo/{message}": {
+      "get": {
+        "summary": "PublicEcho 回显消息，无需认证。",
+        "operationId": "EchoService_PublicEcho",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.testing.v1.PublicEchoResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "message",
+            "description": "回显内容。",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "EchoService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.testing.v1.EchoRequest": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "title": "回显内容，长度 1–16。"
+        }
+      },
+      "title": "EchoRequest 是 Echo 的请求。"
+    },
+    "iot.testing.v1.EchoResponse": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "title": "回显内容。"
+        },
+        "principalId": {
+          "type": "string",
+          "title": "调用主体 ID。"
+        },
+        "tenantId": {
+          "type": "string",
+          "title": "调用主体所属租户。"
+        }
+      },
+      "title": "EchoResponse 是 Echo 的响应。"
+    },
+    "iot.testing.v1.FailRequest": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "title": "期望返回的 google.rpc.Code 数值。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "期望返回的错误原因。"
+        },
+        "panic": {
+          "type": "boolean",
+          "title": "为 true 时触发 panic。"
+        }
+      },
+      "title": "FailRequest 是 Fail 的请求。"
+    },
+    "iot.testing.v1.FailResponse": {
+      "type": "object",
+      "title": "FailResponse 是 Fail 的响应（正常情况下不会返回）。"
+    },
+    "iot.testing.v1.PublicEchoResponse": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "title": "回显内容。"
+        },
+        "principalId": {
+          "type": "string",
+          "title": "调用主体 ID（匿名时为空）。"
+        }
+      },
+      "title": "PublicEchoResponse 是 PublicEcho 的响应。"
+    }
+  }
+}

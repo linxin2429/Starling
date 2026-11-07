@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package iot.common.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// CommonErrorReason 是平台通用错误原因，各服务专属原因在各自的 proto 中定义。
+// 生成的 Reason() 会去掉 COMMON_ERROR_REASON_ 前缀，例如 INVALID_ARGUMENT。
+enum CommonErrorReason {
+  option (iot.common.v1.error_default_code) = INTERNAL;
+
+  // 未指定。
+  COMMON_ERROR_REASON_UNSPECIFIED = 0;
+  // 请求参数非法。
+  COMMON_ERROR_REASON_INVALID_ARGUMENT = 1 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 未认证或凭据无效。
+  COMMON_ERROR_REASON_UNAUTHENTICATED = 2 [(iot.common.v1.error_code) = UNAUTHENTICATED];
+  // 无权限。
+  COMMON_ERROR_REASON_PERMISSION_DENIED = 3 [(iot.common.v1.error_code) = PERMISSION_DENIED];
+  // 资源不存在。
+  COMMON_ERROR_REASON_NOT_FOUND = 4 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 资源已存在。
+  COMMON_ERROR_REASON_ALREADY_EXISTS = 5 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 并发冲突（如 etag / 版本不匹配）。
+  COMMON_ERROR_REASON_CONFLICT = 6 [(iot.common.v1.error_code) = ABORTED];
+  // 前置条件不满足。
+  COMMON_ERROR_REASON_PRECONDITION_FAILED = 7 [(iot.common.v1.error_code) = FAILED_PRECONDITION];
+  // 被限流。
+  COMMON_ERROR_REASON_RATE_LIMITED = 8 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+  // 配额耗尽。
+  COMMON_ERROR_REASON_QUOTA_EXCEEDED = 9 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+  // 功能未实现。
+  COMMON_ERROR_REASON_UNIMPLEMENTED = 10 [(iot.common.v1.error_code) = UNIMPLEMENTED];
+  // 服务内部错误。
+  COMMON_ERROR_REASON_INTERNAL = 11;
+  // 服务暂不可用。
+  COMMON_ERROR_REASON_UNAVAILABLE = 12 [(iot.common.v1.error_code) = UNAVAILABLE];
+  // 处理超时。
+  COMMON_ERROR_REASON_TIMEOUT = 13 [(iot.common.v1.error_code) = DEADLINE_EXCEEDED];
+  // 跨租户访问。
+  COMMON_ERROR_REASON_TENANT_MISMATCH = 14 [(iot.common.v1.error_code) = PERMISSION_DENIED];
+}

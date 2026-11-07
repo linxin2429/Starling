@@ -188,3 +188,17 @@ func TestParseAcceptLanguage(t *testing.T) {
 		require.Equal(t, tt.want, got, tt.header)
 	}
 }
+
+type fakeReason struct{}
+
+func (fakeReason) Reason() string { return "DEVICE_DISABLED" }
+func (fakeReason) Code() int32    { return int32(errorx.CodeFailedPrecondition) }
+
+func TestFromReason(t *testing.T) {
+	t.Parallel()
+	e := errorx.FromReason(fakeReason{}, "设备已禁用")
+	assert.Equal(t, errorx.CodeFailedPrecondition, e.Code())
+	assert.Equal(t, "DEVICE_DISABLED", e.Reason())
+	assert.True(t, errorx.IsReasonOf(fmt.Errorf("x: %w", e), fakeReason{}))
+	assert.False(t, errorx.IsReasonOf(errDeviceNotFound, fakeReason{}))
+}

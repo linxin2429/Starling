@@ -1,0 +1,17 @@
+# api-linter 配置（Google AIP 检查）。关闭的规则必须写明原因，并与 docs/standards/api-design.md 保持一致。
+- included_paths:
+    - "**/*.proto"
+  disabled_rules:
+    # 仅生成 Go 代码，不需要 Java 选项
+    - "core::0191::java-package"
+    - "core::0191::java-outer-classname"
+    - "core::0191::java-multiple-files"
+    # device_name / product_key 等为设备协议的既定领域术语
+    - "core::0122::name-suffix"
+    # 资源 ID 一律由服务端生成 UUIDv7（ADR-0010），不支持客户端指定 {resource}_id
+    - "core::0133::request-id-field"
+- included_paths:
+    - "iot/testing/**/*.proto"
+  disabled_rules:
+    # 框架测试专用的 proto，不对外暴露
+    - "all"

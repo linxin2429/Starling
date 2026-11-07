@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// Actor 是触发领域事件的操作者。
+message Actor {
+  // 主体类型。
+  iot.common.v1.PrincipalType type = 1;
+  // 主体 ID（用户 ID、应用 AK、服务名等）。
+  string id = 2;
+  // 主体显示名。
+  string display_name = 3;
+}
+
+// DomainEvent 是服务经事务外发件箱（outbox）发布到 DOMAIN 流的领域事件，
+// 主题为 dom.{svc}.{entity}.{action}，用于缓存失效、saga 编排与跨服务联动。
+message DomainEvent {
+  // 事件 ID（UUIDv7），作为 Nats-Msg-Id 去重。
+  string id = 1;
+  // 事件类型，与主题后三段一致，如 device.device.created。
+  string type = 2;
+  // 产生事件的服务名。
+  string source = 3;
+  // 租户 ID（平台级事件为空）。
+  string tenant_id = 4;
+  // 聚合类型，如 device。
+  string aggregate_type = 5;
+  // 聚合 ID。
+  string aggregate_id = 6;
+  // 聚合版本（乐观锁版本号），消费者据此丢弃乱序的旧事件。
+  int64 aggregate_version = 7;
+  // 事件发生时间。
+  google.protobuf.Timestamp occur_time = 8;
+  // 操作者。
+  Actor actor = 9;
+  // 事件内容（具体消息类型由各服务的 proto 定义）。
+  // (-- api-linter: core::0146::any=disabled
+  //     aip.dev/not-precedent: 领域事件载荷天然多态，由消费者按 type 解析。 --)
+  google.protobuf.Any payload = 10;
+}

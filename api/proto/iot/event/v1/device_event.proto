@@ -1,0 +1,151 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/event/v1/envelope.proto";
+
+// PropertyValue 是物模型属性值。
+// int / long / enum / date 使用 int_value；float / double 使用 double_value；
+// text 使用 string_value；struct / array 使用 json_value（JSON 文本）。
+message PropertyValue {
+  // 取值。
+  oneof value {
+    // 整数类取值。
+    int64 int_value = 1;
+    // 浮点类取值。
+    double double_value = 2;
+    // 布尔取值。
+    bool bool_value = 3;
+    // 文本取值。
+    string string_value = 4;
+    // 结构体或数组取值（JSON 文本）。
+    string json_value = 5;
+  }
+}
+
+// PropertyPoint 是单个属性的一次取值。
+message PropertyPoint {
+  // 属性标识符（物模型 identifier）；模块属性为 {模块}:{属性}。
+  string property_id = 1;
+  // 属性值。
+  PropertyValue value = 2;
+  // 取值时间（设备时间，经时间戳校验）。
+  google.protobuf.Timestamp sample_time = 3;
+}
+
+// PropertyReport 是一次属性上报（已通过物模型校验）。
+message PropertyReport {
+  // 属性取值列表。
+  repeated PropertyPoint points = 1;
+  // 校验时被丢弃的非法字段（宽松模式）。
+  repeated string dropped = 2;
+}
+
+// EventReport 是一次设备事件上报。
+message EventReport {
+  // 事件标识符（物模型 identifier）。
+  string event_id = 1;
+  // 事件级别：info / alert / error。
+  string level = 2;
+  // 事件输出参数（JSON 对象文本）。
+  string params_json = 3;
+}
+
+// ConnectivityChange 是一次上下线状态变化。
+message ConnectivityChange {
+  // 新的连接状态（由平台判定）。
+  ConnectivityState state = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话 epoch，用于丢弃乱序的旧状态。
+  int64 epoch = 2;
+  // 接入节点 ID。
+  string node = 3;
+  // 变化原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline。
+  string reason = 4;
+  // 设备来源地址。
+  string remote_addr = 5;
+  // 接入协议。
+  Protocol protocol = 6;
+}
+
+// CommandReply 是设备对下行指令（属性设置 / 服务调用等）的应答。
+message CommandReply {
+  // 对应下行指令的内部消息 ID。
+  string command_mid = 1;
+  // 设备报文中的消息 ID（Alink 报文的 id 字段，仅用于请求与应答配对）。
+  string device_message_id = 2;
+  // 方法名，如 thing.service.reboot。
+  string method = 3;
+  // 设备返回的结果码（200 为成功）。
+  int32 code = 4;
+  // 设备返回的结果说明。
+  string message = 5;
+  // 设备返回的数据（JSON 文本）。
+  string data_json = 6;
+}
+
+// DeviceEvent 是 processor 产出的标准化设备事件，发布到 EVENTS 流供下游消费。
+message DeviceEvent {
+  // 内部消息 ID（沿用上行信封的 mid，派生事件追加序号后缀）。
+  string mid = 1;
+  // 事件类型。
+  DeviceEventType type = 2;
+  // 租户 ID。
+  string tenant_id = 3;
+  // 产品 ID。
+  string product_id = 4;
+  // 设备 ID。
+  string device_id = 5;
+  // 经网关代理时为网关设备 ID。
+  string gateway_id = 6;
+  // 事件时间（设备时间，经校验）。
+  google.protobuf.Timestamp event_time = 7;
+  // 平台接收时间。
+  google.protobuf.Timestamp receive_time = 8;
+  // 为 true 表示补传的历史数据（默认不触发实时规则）。
+  bool backfill = 9;
+  // 为 true 表示在线调试注入的模拟数据。
+  bool simulated = 10;
+  // 为 true 表示设备时间戳异常，已改用服务器时间。
+  bool event_time_corrected = 11;
+  // 规则链路跳数，用于防止场景之间循环触发。
+  int32 hop = 12;
+  // 事件内容。
+  oneof payload {
+    // 属性上报。
+    PropertyReport property = 20;
+    // 事件上报。
+    EventReport event = 21;
+    // 上下线状态变化。
+    ConnectivityChange connectivity = 22;
+    // 指令应答。
+    CommandReply reply = 23;
+  }
+}
+
+// DeviceEventType 是标准化设备事件的类型，同时作为 EVENTS 流主题 iot.evt.{p}.{type}.{tenant}.{pid} 中的 type 段。
+enum DeviceEventType {
+  // 未指定。
+  DEVICE_EVENT_TYPE_UNSPECIFIED = 0;
+  // 属性上报（主题段 prop）。
+  DEVICE_EVENT_TYPE_PROPERTY = 1;
+  // 事件上报（主题段 event）。
+  DEVICE_EVENT_TYPE_EVENT = 2;
+  // 上下线状态变化（主题段 status）。
+  DEVICE_EVENT_TYPE_STATUS = 3;
+  // 设备对下行指令的应答（主题段 reply）。
+  DEVICE_EVENT_TYPE_REPLY = 4;
+}
+
+// ConnectivityState 是设备的连接状态。
+enum ConnectivityState {
+  // 未指定。
+  CONNECTIVITY_STATE_UNSPECIFIED = 0;
+  // 在线。
+  CONNECTIVITY_STATE_ONLINE = 1;
+  // 离线。
+  CONNECTIVITY_STATE_OFFLINE = 2;
+  // 休眠（LwM2M 队列模式、NB-IoT 等预期内的离线）。
+  CONNECTIVITY_STATE_SLEEP = 3;
+}

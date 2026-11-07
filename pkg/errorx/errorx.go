@@ -183,3 +183,20 @@ func IsCode(err error, code Code) bool {
 func IsReason(err error, reason string) bool {
 	return err != nil && ReasonOf(err) == reason
 }
+
+// ReasonCoder 由 protoc-gen-go-errors 为错误原因枚举生成的方法集实现：
+// Reason 返回去掉枚举前缀的原因，Code 返回 google.rpc.Code 数值。
+type ReasonCoder interface {
+	Reason() string
+	Code() int32
+}
+
+// FromReason 用生成的错误原因枚举创建错误，类别取自枚举定义。
+func FromReason(r ReasonCoder, message string) *Error {
+	return New(Code(r.Code()), r.Reason(), message)
+}
+
+// IsReasonOf 判断错误原因是否为指定的错误原因枚举。
+func IsReasonOf(err error, r ReasonCoder) bool {
+	return IsReason(err, r.Reason())
+}

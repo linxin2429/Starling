@@ -26,3 +26,6 @@
 - 改动记录 `docs/0001-bootstrap-repo-and-standards.md`。
 - 改动记录 `docs/0002-pkg-foundation-core.md`。
 - `pkg` 核心基础库（0002）：`app`（应用骨架、组件生命周期、优雅退出、管理端口 /healthz /readyz /metrics /buildinfo /loglevel）、`app/cli`（serve / migrate / version）、`conf`（YAML + 环境变量 + secret 文件）、`log`（slog JSON，trace_id 固定在顶层，脱敏）、`errorx`（与 gRPC 解耦的统一错误模型与多语言消息）、`otelx`（OTLP 追踪）、`metrics`（Prometheus + exemplar）、`health`、`clock`、`idgen`（UUIDv7）、`buildinfo`。
+- 改动记录 `docs/0003-api-contracts-and-rpc-foundation.md`。
+- API 契约与生成链（0003）：`api` 模块 buf v2 配置（STANDARD + COMMENTS，按 AIP 排除冲突规则）、api-linter、`iot.common.v1`（AuthRule 鉴权注解、错误码注解、通用错误原因、GeoLocation）、`iot.event.v1`（上行信封、下行消息、投递回执、设备事件、领域事件）、框架测试用 `iot.testing.v1.EchoService`；自研插件 `protoc-gen-go-errors`。
+- RPC 基础库（0003）：`pkg/grpcx`（拦截器链：recovery / metrics / 访问日志 / 错误映射 / 方法注解鉴权 / protovalidate；health 服务；客户端负载均衡、重试、令牌透传、status 与 errorx 互转）、`pkg/httpx`（中间件、统一错误体、grpc-gateway 选项与请求头白名单）、`pkg/principal`（调用主体模型）；`make check-generated`。

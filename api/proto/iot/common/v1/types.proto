@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package iot.common.v1;
+
+// GeoLocation 是地理位置。
+message GeoLocation {
+  // 经度，取值 [-180, 180]。
+  double longitude = 1;
+  // 纬度，取值 [-90, 90]。
+  double latitude = 2;
+  // 海拔（米）。
+  double altitude = 3;
+  // 坐标系。
+  CoordinateSystem coordinate_system = 4;
+}
+
+// CoordinateSystem 是地理坐标系。国内地图服务普遍使用 GCJ-02 / BD-09，需要明确标注以免偏移。
+enum CoordinateSystem {
+  // 未指定（按 WGS-84 处理）。
+  COORDINATE_SYSTEM_UNSPECIFIED = 0;
+  // WGS-84（GPS 原始坐标）。
+  COORDINATE_SYSTEM_WGS84 = 1;
+  // GCJ-02（国测局坐标，高德、腾讯地图）。
+  COORDINATE_SYSTEM_GCJ02 = 2;
+  // BD-09（百度坐标）。
+  COORDINATE_SYSTEM_BD09 = 3;
+}

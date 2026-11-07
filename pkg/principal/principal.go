@@ -1,0 +1,113 @@
+// Package principal 定义平台统一的调用主体（谁在调用）模型，以及在 context 中的传递方式。
+//
+// 主体由入口（apigw、接入层）完成认证后签发为短期内部令牌，经 gRPC metadata 在服务间传递；
+// 各服务的拦截器校验令牌后，通过 WithPrincipal 放入 context，业务代码用 From 读取。
+// 令牌的签发与校验见 pkg/authn，鉴权见 pkg/authz。
+package principal
+
+import (
+	"context"
+	"slices"
+)
+
+// Type 是主体类型，取值与 iot.common.v1.PrincipalType 一致。
+type Type int32
+
+// 主体类型。
+const (
+	TypeUnspecified Type = 0
+	TypeUser        Type = 1 // 控制台用户
+	TypeApp         Type = 2 // 开放平台应用（AK/SK）
+	TypeService     Type = 3 // 平台内部服务
+	TypeDevice      Type = 4 // 设备
+)
+
+// String 返回主体类型名称。
+func (t Type) String() string {
+	switch t {
+	case TypeUser:
+		return "user"
+	case TypeApp:
+		return "app"
+	case TypeService:
+		return "service"
+	case TypeDevice:
+		return "device"
+	default:
+		return "unspecified"
+	}
+}
+
+// DataScope 是数据权限范围（用于对象级访问控制与列表过滤）。
+type DataScope int32
+
+// 数据权限范围。
+const (
+	ScopeUnspecified DataScope = 0
+	ScopeAll         DataScope = 1 // 租户内全部数据
+	ScopeOrgAndBelow DataScope = 2 // 本部门及下级
+	ScopeOrg         DataScope = 3 // 本部门
+	ScopeSelf        DataScope = 4 // 仅本人创建
+	ScopeCustom      DataScope = 5 // 自定义部门集合
+)
+
+// Principal 是经过认证的调用主体。字段在令牌签发后只读。
+type Principal struct {
+	// Type 为主体类型。
+	Type Type `json:"type"`
+	// ID 为主体标识：用户 ID、应用 AK、服务名或设备 ID。
+	ID string `json:"id"`
+	// Name 为显示名（用于审计）。
+	Name string `json:"name,omitempty"`
+	// TenantID 为主体所属租户；平台管理员代租户操作时为目标租户。
+	TenantID string `json:"tid,omitempty"`
+	// PlatformAdmin 表示平台级管理员（可跨租户，需审计）。
+	PlatformAdmin bool `json:"padm,omitempty"`
+	// Roles 为角色编码列表。
+	Roles []string `json:"roles,omitempty"`
+	// DataScope 为数据权限范围。
+	DataScope DataScope `json:"ds,omitempty"`
+	// OrgIDs 为可访问的部门 ID（DataScope 为部门类时有效）。
+	OrgIDs []string `json:"orgs,omitempty"`
+	// Scopes 为开放平台应用被授予的权限码子集（Type 为 App 时有效）。
+	Scopes []string `json:"scopes,omitempty"`
+	// SessionID 为登录会话 ID（用于吊销）。
+	SessionID string `json:"sid,omitempty"`
+	// PermVersion 为签发时的权限版本，权限变更后旧令牌立即失效。
+	PermVersion int64 `json:"pv,omitempty"`
+}
+
+// HasRole 判断主体是否具有指定角色。
+func (p *Principal) HasRole(role string) bool {
+	return p != nil && slices.Contains(p.Roles, role)
+}
+
+// IsService 表示主体是否为平台内部服务。
+func (p *Principal) IsService() bool { return p != nil && p.Type == TypeService }
+
+type (
+	principalKey struct{}
+	tokenKey     struct{}
+)
+
+// WithPrincipal 返回携带主体的 context。
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
+}
+
+// From 取出 context 中的主体；不存在时 ok 为 false。
+func From(ctx context.Context) (*Principal, bool) {
+	p, ok := ctx.Value(principalKey{}).(*Principal)
+	return p, ok && p != nil
+}
+
+// WithToken 保存调用方传入的原始内部令牌，供下游调用透传。
+func WithToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, tokenKey{}, token)
+}
+
+// Token 取出 context 中的原始内部令牌。
+func Token(ctx context.Context) (string, bool) {
+	t, ok := ctx.Value(tokenKey{}).(string)
+	return t, ok && t != ""
+}
