@@ -1,0 +1,36 @@
+# 提交信息规范（Conventional Commits）：<type>(<scope>): <中文描述>
+min-version: v0.12.0
+formatter: default
+rules:
+  - scope-min-length
+  - header-min-length
+  - header-max-length
+  - body-max-line-length
+  - footer-max-line-length
+  - type-enum
+severity:
+  default: error
+  rules: {}
+settings:
+  # AGENTS.md §2.4：scope 必填（服务名、模块名或 pkg 名）
+  scope-min-length:
+    argument: 1
+    flags: {}
+  header-min-length:
+    argument: 10
+    flags: {}
+  # 中文描述按字节计较长，放宽到 120
+  header-max-length:
+    argument: 120
+    flags: {}
+  body-max-line-length:
+    argument: 200
+    flags: {}
+  footer-max-line-length:
+    argument: 200
+    flags: {}
+  type-enum:
+    argument: [feat, fix, refactor, perf, docs, test, build, ci, chore, revert]
+    flags: {}
+disable-default-ignores: false
+ignores: []

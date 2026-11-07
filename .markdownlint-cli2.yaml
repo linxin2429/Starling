@@ -1,0 +1,30 @@
+# markdownlint-cli2 配置 —— 文档格式门禁（make docs-lint）
+config:
+  default: true
+  # 中文文档长行常见，行长不做限制
+  MD013: false
+  # 允许重复的同级标题（如多个「计划」「实际改动」小节）
+  MD024:
+    siblings_only: true
+  # 允许内联 HTML（表格中的 <br/> 等）
+  MD033: false
+  # 首行不强制为一级标题（ADR 模板以元数据开头）
+  MD041: false
+  # 允许强调样式作为小标题
+  MD036: false
+  # 表格管道风格不强制
+  MD055: false
+  MD056: false
+  MD060: false
+
+globs:
+  - "**/*.md"
+
+ignores:
+  - "node_modules/**"
+  - "bin/**"
+  - "gen/**"
+  - "third_party/**"
+  - "deploy/compose/data/**"
+  - ".cache/**"
+  - "tools/**"

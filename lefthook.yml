@@ -1,0 +1,24 @@
+# lefthook 提交钩子（make hooks 安装；工具来自 .cache/tools/bin，由 make tools 编译）
+# 原则：pre-commit 只做快速检查，完整门禁由 make ci 与 CI 负责。
+pre-commit:
+  parallel: true
+  commands:
+    gofumpt:
+      glob: "*.go"
+      exclude:
+        - "**/gen/**"
+      run: |
+        out=$(.cache/tools/bin/gofumpt -l -extra=group_params,clothe_returns {staged_files})
+        if [ -n "$out" ]; then echo "以下文件未格式化，请执行 make fmt："; echo "$out"; exit 1; fi
+    buf-format:
+      glob: "api/**/*.proto"
+      run: cd api && ../.cache/tools/bin/buf format -d --exit-code
+    gitleaks:
+      run: .cache/tools/bin/gitleaks git --staged --no-banner --redact
+    change-record:
+      run: ./scripts/check-change-record.sh --staged
+
+commit-msg:
+  commands:
+    commitlint:
+      run: .cache/tools/bin/commitlint lint --message {1} < /dev/null

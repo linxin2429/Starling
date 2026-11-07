@@ -1,0 +1,197 @@
+# golangci-lint v2 配置 —— 质量门禁（零告警）
+# 规范说明见 docs/standards/go-coding.md；修改本文件需在改动记录中说明理由。
+version: "2"
+
+run:
+  timeout: 10m
+  modules-download-mode: readonly
+  tests: true
+  build-tags:
+    - integration
+    - e2e
+
+linters:
+  default: none
+  enable:
+    # 正确性
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - govet
+    - ineffassign
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - staticcheck
+    - unused
+    # 安全
+    - gosec
+    # 风格与质量
+    - copyloopvar
+    - gocritic
+    - misspell
+    - nolintlint
+    - prealloc
+    - revive
+    - unparam
+    # 复杂度
+    - cyclop
+    - funlen
+    - gocognit
+    - lll
+    # 架构约束
+    - depguard
+    - forbidigo
+
+  settings:
+    cyclop:
+      max-complexity: 15
+    gocognit:
+      min-complexity: 20
+    funlen:
+      lines: 80
+      statements: 60
+      ignore-comments: true
+    lll:
+      line-length: 120
+      tab-width: 4
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+      disabled-checks:
+        - whyNoLint
+        - unnamedResult
+        - hugeParam
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: errorf
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: package-comments
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+    misspell:
+      locale: US
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: 业务代码请使用 pkg/log；命令行输出请使用 fmt.Fprint* 写入显式的 io.Writer
+        - pattern: ^log\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$
+          msg: 禁止使用标准库 log，请使用 pkg/log
+        - pattern: ^print(ln)?$
+          msg: 禁止使用内建 print/println
+    depguard:
+      rules:
+        biz-layer:
+          list-mode: lax
+          files:
+            - "**/internal/biz/**"
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: biz 层禁止依赖数据库驱动，请在 data 层实现仓储接口
+            - pkg: github.com/redis/go-redis
+              desc: biz 层禁止依赖缓存客户端
+            - pkg: github.com/nats-io
+              desc: biz 层禁止依赖消息客户端
+            - pkg: github.com/taosdata
+              desc: biz 层禁止依赖 TDengine 驱动
+            - pkg: google.golang.org/grpc
+              desc: biz 层禁止依赖传输层
+            - pkg: net/http
+              desc: biz 层禁止依赖传输层
+            - pkg: github.com/dengxinlin/iot-platform/api/gen
+              desc: biz 层禁止依赖生成的 proto 代码，请使用领域模型
+        deprecated-and-archived:
+          list-mode: lax
+          files:
+            - $all
+          deny:
+            - pkg: github.com/golang/protobuf
+              desc: 已废弃，请使用 google.golang.org/protobuf
+            - pkg: github.com/pkg/errors
+              desc: 请使用标准库 errors 与 pkg/errorx
+            - pkg: github.com/google/wire
+              desc: 已归档，项目约定手动依赖注入
+            - pkg: io/ioutil
+              desc: 已废弃，请使用 io 与 os
+            - pkg: math/rand$
+              desc: 请使用 math/rand/v2，或安全场景使用 crypto/rand
+            - pkg: github.com/sirupsen/logrus
+              desc: 统一使用 log/slog（pkg/log）
+            - pkg: go.uber.org/zap
+              desc: 统一使用 log/slog（pkg/log）
+
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+    paths:
+      - gen/
+      - third_party/
+    rules:
+      - path: _test\.go
+        linters:
+          - cyclop
+          - errcheck
+          - funlen
+          - gocognit
+          - gosec
+          - lll
+          - unparam
+      - path: ^(apps/(iotctl|simulator)|test|tools)/
+        linters:
+          - forbidigo
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+    goimports:
+      local-prefixes:
+        - github.com/dengxinlin/iot-platform
+  exclusions:
+    generated: strict
+    paths:
+      - gen/
+      - third_party/
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

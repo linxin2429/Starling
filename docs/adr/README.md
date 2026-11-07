@@ -1,0 +1,87 @@
+# 架构决策记录（ADR）索引
+
+本目录收录影响架构、技术选型和跨服务契约的决策（AGENTS.md §2.2）。
+
+- 规则：[ADR-0001 记录架构决策（MADR）](0001-record-architecture-decisions.md)、[文档规范](../standards/documentation.md)
+- 模板：[docs/templates/adr.md](../templates/adr.md)（MADR 4.0 中文版）
+- 与其他文档的分工：ADR 记录「为什么这样决定」；改动记录（`docs/NNNN-*.md`）记录「这次做了什么、怎么验证」；设计文档描述「系统当前是什么样」。
+
+## 索引
+
+| 编号 | 标题 | 状态 | 日期 | 取代关系 |
+|---|---|---|---|---|
+| ADR-0001 | [记录架构决策（MADR）](0001-record-architecture-decisions.md) | 已接受 | 2026-11-07 | — |
+| ADR-0002 | [微服务架构与多模块工作区](0002-microservices-in-multi-module-workspace.md) | 已接受 | 2026-11-07 | — |
+| ADR-0003 | [Go 1.27 与自动工具链](0003-go-1-27-toolchain.md) | 已接受 | 2026-11-07 | — |
+| ADR-0004 | [NATS JetStream 作为事件总线](0004-nats-jetstream-event-bus.md) | 已接受 | 2026-11-07 | — |
+| ADR-0005 | [TDengine 作为时序存储](0005-tdengine-time-series-storage.md) | 已接受 | 2026-11-07 | — |
+| ADR-0006 | [PostgreSQL 按服务分库并启用 RLS](0006-postgresql-per-service-with-rls.md) | 已接受 | 2026-11-07 | — |
+| ADR-0007 | [基于 mochi-mqtt 自研 MQTT 接入网关](0007-mqtt-gateway-on-mochi-mqtt.md) | 已接受 | 2026-11-07 | — |
+| ADR-0008 | [存储提交点与幂等](0008-storage-commit-points-and-idempotency.md) | 已接受 | 2026-11-07 | — |
+| ADR-0009 | [手动依赖注入](0009-manual-dependency-injection.md) | 已接受 | 2026-11-07 | — |
+| ADR-0010 | [UUIDv7 标识符](0010-uuidv7-identifiers.md) | 已接受 | 2026-11-07 | — |
+| ADR-0011 | [可观测性标准栈](0011-observability-standard-stack.md) | 已接受 | 2026-11-07 | — |
+| ADR-0012 | [脚本执行隔离（script-runner）](0012-script-runner-isolation.md) | 已接受 | 2026-11-07 | — |
+| ADR-0013 | [S3 兼容对象存储](0013-s3-compatible-object-storage.md) | 已接受 | 2026-11-07 | — |
+| ADR-0014 | [类 Alink 设备协议](0014-alink-style-device-protocol.md) | 已接受 | 2026-11-07 | — |
+| ADR-0015 | [文档规范：Mermaid 图与改动记录](0015-documentation-mermaid-and-change-records.md) | 已接受 | 2026-11-07 | — |
+| ADR-0016 | [规则与告警统一运行时](0016-unified-rule-engine-runtime.md) | 已接受 | 2026-11-07 | — |
+| ADR-0017 | [选用 Valkey 替代 Redis](0017-valkey-instead-of-redis.md) | 已接受 | 2026-11-07 | — |
+| ADR-0018 | [grpc-gateway 与 Google AIP](0018-grpc-gateway-and-google-aip.md) | 已接受 | 2026-11-07 | — |
+
+下一个可用编号：**0019**。
+
+### 按主题浏览
+
+| 主题 | ADR |
+|---|---|
+| 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链、0009 手动依赖注入、0015 文档与改动记录 |
+| 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等 |
+| 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey |
+| 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议 |
+| API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
+| 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
+| 可观测性 | 0011 可观测性标准栈 |
+
+## 状态含义
+
+| 状态 | 含义 | 允许的后续变化 |
+|---|---|---|
+| 提议 | 已起草，正在评审 | 正文可以修改；评审后变为「已接受」或「已否决」 |
+| 已接受 | 决策生效，代码与文档必须遵守 | 正文不再修改；只能由新 ADR 取代或废弃 |
+| 已否决 | 评审未通过，保留作为记录 | 不再变化 |
+| 已废弃 | 决策不再适用，且没有替代决策（例如相关组件已下线） | 不再变化 |
+| 已被 ADR-NNNN 取代 | 决策已由更新的 ADR 替代 | 不再变化 |
+
+ADR 生命周期：
+
+```mermaid
+stateDiagram-v2
+  [*] --> 提议: 新建 ADR
+  提议 --> 提议: 评审修改
+  提议 --> 已接受: 评审通过
+  提议 --> 已否决: 评审否决
+  已接受 --> 已被取代: 新 ADR 声明取代
+  已接受 --> 已废弃: 新 ADR 宣布废弃
+  已否决 --> [*]
+  已被取代 --> [*]
+  已废弃 --> [*]
+```
+
+规则：
+
+- 已接受的 ADR **不再修改正文**，只允许更新 front matter 中的 `status` 与 `date`。两种情况都必须先有一份新 ADR 说明原因：
+  - 被新 ADR 取代时，改为「已被 ADR-NNNN 取代」；
+  - 被新 ADR 宣布废弃时，改为「已废弃」，并在本索引的「取代关系」列注明是哪份 ADR。
+- 新 ADR 在「背景与问题」中写明「本 ADR 取代 ADR-xxxx」，并在本索引的「取代关系」列登记，例如「取代 ADR-0005」。
+- P0 技术验证（设计文档 §10 的四项验证）的结论以新 ADR 记录：结论支持原决策时引用原 ADR；结论推翻原决策时取代原 ADR。
+
+## 如何新增 ADR
+
+1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0019）。ADR 编号与改动记录编号互不相关。
+3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
+4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
+5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。
+6. 在本索引中登记新 ADR；如果取代或废弃旧 ADR，同时更新旧 ADR 的 `status` 与 `date`，并填写「取代关系」列。
+7. 执行 `make docs-lint`（或 `make ci`），补全改动记录的「实际改动」后提交。

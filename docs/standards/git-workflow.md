@@ -1,0 +1,363 @@
+# Git 工作流与提交规范
+
+本规范定义分支模型、提交信息、改动记录与提交的关系、提交钩子，以及合并与发布约定。依据为 [AGENTS.md](../../AGENTS.md) §2（优先级最高）、[总体设计](../architecture/platform-design.md) §7.7，以及配置文件 [.commitlint.yaml](../../.commitlint.yaml)、[lefthook.yml](../../lefthook.yml) 和脚本 [check-change-record.sh](../../scripts/check-change-record.sh)。
+
+## 1. 规则速览
+
+| 规则 | 级别 | 门禁 |
+|---|---|---|
+| 每次修改新增一份改动记录 `docs/NNNN-*.md` | 必须 | pre-commit `change-record`；CI 用 `--range` 检查提交区间 |
+| 提交前本地通过 `make ci` | 必须 | 人工执行；CI 执行同等门禁 |
+| 提交信息遵循 Conventional Commits，描述用中文 | 必须 | commit-msg `commitlint` |
+| 不提交密钥、二进制和本地配置 | 必须 | pre-commit `gitleaks`、`.gitignore`、`make secrets` |
+| Go 文件用 gofumpt 格式化 | 必须 | pre-commit `gofumpt`、`make lint` |
+| proto 文件用 buf format 格式化 | 必须 | pre-commit `buf-format`、`make lint-proto` |
+| 禁止 `git commit --no-verify` | 必须 | 约定；CI 兜底 |
+| 合并到 `main` 只用 Squash Merge | 必须 | 远端启用后由托管平台设置强制 |
+| 只做本地提交，不推送远端 | 必须 | 约定（除非仓库所有者明确要求） |
+
+## 2. 端到端流程
+
+```mermaid
+flowchart LR
+  A["从 main 拉出短期分支<br/>或直接在本地 main 上修改"] --> B["make next-change-id<br/>新建改动记录（计划）"]
+  B --> C["编码 / 文档 / 测试"]
+  C --> D["make ci"]
+  D -->|失败| C
+  D -->|通过| E["补写改动记录<br/>实际改动 / 验证结果"]
+  E --> F["git commit<br/>pre-commit 与 commit-msg 钩子"]
+  F -->|钩子失败| C
+  F -->|通过| G["Squash Merge 回 main<br/>（分支开发时）"]
+  G --> H["保留在本地<br/>不推送远端"]
+```
+
+## 3. 分支模型
+
+### 3.1 主干
+
+- `main` 是唯一的长期分支，任何时刻都必须可构建，并能通过 `make ci`。
+- 远端启用后，`main` 设为受保护分支：禁止直接推送、强推和删除；只能通过 PR 合并，合并前必须 CI 全绿并经 CODEOWNERS 评审。
+- 当前只做本地开发：一次修改可以直接在本地 `main` 上形成一个提交；较大、需要分步完成或可以并行的工作，在短期分支上完成后再 squash 合并回 `main`。
+- 禁止改写 `main` 上已有的历史：不对 `main` 执行 rebase、`git reset --hard` 回退已有提交或强推。需要撤销时使用 `git revert`（见第 5 节）。
+
+### 3.2 短期分支
+
+| 前缀 | 用途 | 示例 |
+|---|---|---|
+| `feat/` | 新功能 | `feat/0012-ota-jobs` |
+| `fix/` | 缺陷修复 | `fix/0015-session-epoch` |
+| `refactor/` | 不改变外部行为的重构 | `refactor/0021-mq-consumer` |
+| `perf/` | 性能优化 | `perf/0030-tdx-batch-write` |
+| `test/` | 只补充或调整测试 | `test/0031-alink-fuzz` |
+| `docs/` | 只修改文档 | `docs/0032-api-pagination` |
+| `chore/` | 构建、CI、依赖、工具等维护工作（build / ci 类改动也用该前缀） | `chore/0033-bump-golangci-lint` |
+| `release/x.y` | 发布维护分支，只接受缺陷与安全修复（见第 9 节） | `release/1.2` |
+
+- **命名**：`<前缀>/<NNNN>-<kebab-case 英文短名>`。`NNNN` 是对应的改动记录编号，短名与改动记录文件名一致，全部小写。
+- **生命周期**：尽量短，建议不超过 3 个工作日。长期不合并的分支容易与 `main` 产生代码冲突和改动记录编号冲突。
+- **同步 `main`**：只在自己的分支上执行 `git rebase main`；不对他人共享的分支做 rebase。
+- **清理**：合并后删除分支。
+
+## 4. 提交信息
+
+### 4.1 格式
+
+```text
+<type>(<scope>): <中文描述>
+
+<正文：为什么改、改了什么、影响面（可选）>
+
+<脚注：Refs、BREAKING CHANGE、Co-Authored-By 等（可选）>
+```
+
+header 与正文之间必须空一行，否则 commitlint 的解析器直接报错。
+
+### 4.2 type
+
+| type | 用途 | 示例 |
+|---|---|---|
+| `feat` | 新功能 | `feat(device): 支持批量导入设备` |
+| `fix` | 缺陷修复 | `fix(connector): 修复跨节点踢线后会话 epoch 回退` |
+| `refactor` | 不改变外部行为的重构 | `refactor(mq): 拆分消费者重试逻辑` |
+| `perf` | 性能优化 | `perf(tdx): STMT2 批写按子表合并请求` |
+| `docs` | 只修改文档 | `docs(standards): 补充分页规范` |
+| `test` | 只修改测试 | `test(protocol): 为 alink 解析器补充 fuzz 测试` |
+| `build` | 构建系统、依赖、tools 模块、Makefile | `build(tools): 升级 golangci-lint 与 buf` |
+| `ci` | CI 工作流与质量门禁配置（工作流、lefthook、lint 配置） | `ci(repo): 新增 docs-lint 工作流` |
+| `chore` | 不属于以上类型的维护工作 | `chore(repo): 调整 .gitignore` |
+
+以上 9 种是 AGENTS.md 规定的类型。`.commitlint.yaml` 的 `type-enum` 另外放行两种，约定如下：
+
+- `revert`：只用于撤销已有提交，header 写成 `revert: <被撤销提交的 header>`，正文写明被撤销提交的哈希和原因。
+- `style`：本项目不使用。纯格式调整归入 `chore`，或随相关修改一起提交。
+
+type 必须小写，commitlint 区分大小写，`Feat` 会被拒绝。
+
+### 4.3 scope
+
+- **必填**：AGENTS.md 规定的格式是 `<type>(<scope>): <中文描述>`。commitlint 不校验 scope，由评审把关。
+- **只写一个**：改动跨多个范围时，选影响最大的一个，并在正文中列出其他范围。
+
+| 类别 | 取值 | 示例 |
+|---|---|---|
+| 服务 | `services/` 下的目录名 | `device`、`connector`、`apigw` |
+| 应用 | `apps/` 下的目录名 | `edge-agent`、`simulator`、`iotctl`、`allinone` |
+| 模块 | 模块目录名 | `api`、`protocol`、`sdk`、`test`、`tools` |
+| pkg 子包 | `pkg/` 下的包名 | `errorx`、`log`、`mq`、`db` |
+| 仓库级 | `repo`：Makefile、lint 与钩子配置、脚本等跨模块工程配置；`deps`：批量升级依赖 | `build(repo): …`、`build(deps): …` |
+| 文档 | 文档目录名 | `standards`、`adr`、`design`、`ops` |
+
+### 4.4 描述
+
+- 用中文写「做了什么」，采用动宾结构，例如「支持批量导入设备」；标识符、命令、协议名保留英文。
+- 不以句号结尾，不写「修改代码」「修复问题」这类没有信息量的描述。
+- header（含 type 与 scope）长度为 10–120 **字节**。commitlint 按字节计长，一个汉字占 3 字节：实测以 `feat(device):` 开头（连同其后的空格共 14 字节）时，描述最多容纳 35 个汉字，建议描述不超过 30 个汉字。
+
+### 4.5 正文与脚注
+
+- 正文说明动机、方案要点和影响面。每行不超过 200 字节（约 66 个汉字），超出请换行。
+- 脚注每行同样不超过 200 字节。常用脚注如下，推荐用 `Refs:` 关联本次的改动记录。
+
+| 脚注 | 用途 | 示例 |
+|---|---|---|
+| `Refs:` | 关联改动记录、ADR | `Refs: docs/0012-add-ota-jobs.md, ADR-0008` |
+| `BREAKING CHANGE:` | 说明破坏性变更与迁移方式 | `BREAKING CHANGE: Device.secret 字段已删除` |
+| `Co-Authored-By:` | 结对作者或 AI 编码代理 | `Co-Authored-By: 姓名 <邮箱>` |
+
+### 4.6 破坏性变更
+
+- 在 type / scope 后加 `!`，并在脚注写 `BREAKING CHANGE:`，两者同时使用。
+- **属于破坏性变更**：北向 REST / gRPC 契约的不兼容修改（`make lint-breaking` 报错）、事件契约或 subject 变化、设备协议不兼容、配置项改名或删除、需要人工介入的数据库迁移、命令行参数不兼容。
+- **必须同时做到**：在改动记录中写明迁移方案和回滚方式；涉及跨服务契约时写 ADR；v1.0.0 之后升级主版本号。
+
+```text
+feat(api)!: 删除设备详情中的密钥明文字段
+
+设备密钥只允许通过查看密钥接口获取并记审计，不再随设备详情返回。
+
+Refs: docs/0042-remove-device-secret-field.md
+BREAKING CHANGE: Device.secret 字段已删除，请改用 GetDeviceSecret 获取密钥。
+```
+
+### 4.7 示例
+
+**正确示例**
+
+```text
+feat(device): 支持批量导入设备
+fix(connector): 修复跨节点踢线后会话 epoch 回退
+perf(tdx): STMT2 批写按子表合并请求
+docs(adr): 新增 ADR 记录 mochi 延迟 PUBACK 的验证结论
+build(tools): 升级 golangci-lint 与 buf
+test(protocol): 为 alink 解析器补充 fuzz 测试
+revert: feat(device): 支持批量导入设备
+```
+
+**错误示例**
+
+| 提交信息 | 问题 |
+|---|---|
+| `update code` | 缺少 type 与 scope，描述没有信息量（commitlint 拒绝） |
+| `Feat(device): 支持批量导入设备` | type 大写（commitlint 拒绝） |
+| `fix: 修` | header 不足 10 字节（commitlint 拒绝） |
+| `feat: 新增功能` | 缺少 scope，描述笼统（commitlint 放行，但违反 AGENTS.md，评审打回） |
+| `fix(device): fix bug` | 描述没有用中文，也没有信息量 |
+| `feat(device,product): 批量导入` | 写了多个 scope |
+| `feat(device): 支持批量导入设备。` | 描述以句号结尾 |
+| `style(device): 调整格式` | 本项目不使用 `style` |
+
+## 5. 改动记录与提交
+
+**基本规则**
+
+1. 一次修改对应一份改动记录（[AGENTS.md](../../AGENTS.md) §2.1），通常也对应一个提交：在工作区完成修改、补写「实际改动」后一次性提交。
+2. 提交必须**新增**一份改动记录。只修改已有改动记录的提交（例如补写「实际改动」、修正错别字）不受此限制。
+3. 改动记录与它所描述的修改放在同一个提交中，提交信息脚注用 `Refs:` 引用该记录。
+4. 编号冲突：并行分支用了同一个编号时，后合并的一方改用下一个可用编号，并同时修改文件名和标题中的编号；已经进入 `main` 的记录不再改号。
+
+**钩子的判定逻辑**（`scripts/check-change-record.sh --staged`，比较暂存区与 `HEAD`）
+
+| 暂存区内容 | 结果 |
+|---|---|
+| 只包含改动记录（`docs/NNNN-*` 的新增或修改） | 通过 |
+| 包含其他文件，且新增（状态 A）了至少一份 `docs/NNNN-*.md` | 通过 |
+| 包含其他文件，但没有新增改动记录 | 拒绝提交 |
+
+`docs/adr/` 下的 ADR 不算改动记录。CI 使用 `--range <base>..<head>` 检查整个提交区间至少新增一份改动记录；`make docs-lint` 使用 `--names` 检查命名格式与编号唯一性。
+
+**特殊场景**
+
+- **修正最后一个提交**：`git commit --amend` 时钩子只比较新暂存的内容，修正代码会因「没有新增改动记录」被拒绝。此时只跳过这一项检查，其他钩子照常执行：
+
+  ```bash
+  LEFTHOOK_EXCLUDE=change-record git commit --amend
+  ```
+
+  只允许用于修正刚刚产生、且本身已包含新增改动记录的提交。只修改提交信息的 amend 不受影响。
+- **分支上的多个提交**：同一修改在短期分支上分多次提交时，第一个提交新增改动记录，后续提交按上面的方式跳过 `change-record`；合并回 `main` 时 squash 成一个提交，该提交会重新经过全部钩子。
+- **撤销提交**：执行 `git revert --no-commit <提交>`，新建一份改动记录说明撤销原因和影响，再以 `revert: <原 header>` 提交。
+
+## 6. 提交钩子
+
+钩子由 lefthook 管理，执行 `make hooks` 安装（依赖 `make tools`，内部执行 `lefthook install`）。钩子直接调用 `.cache/tools/bin` 中的工具，无需全局安装。原则是 pre-commit 只做快速检查，完整门禁由 `make ci` 和 CI 负责；pre-commit 中的命令并行执行。
+
+| 钩子 | 命令名 | 触发条件 | 检查内容 | 失败时 |
+|---|---|---|---|---|
+| pre-commit | `gofumpt` | 暂存了 Go 文件（排除 `**/gen/**`） | `gofumpt -l -extra` 列出未格式化的文件 | 执行 `make fmt` 后重新暂存 |
+| pre-commit | `buf-format` | 暂存了 `api/**/*.proto` | `buf format -d --exit-code` | 在 `api/` 目录执行 `buf format -w` 后重新暂存 |
+| pre-commit | `gitleaks` | 每次提交 | `gitleaks git --staged --no-banner --redact` 扫描暂存区 | 移除密钥；已经泄露的密钥立即轮换；确认是误报时登记到 `.gitleaksignore` 并在改动记录中说明 |
+| pre-commit | `change-record` | 每次提交 | `scripts/check-change-record.sh --staged` | 新增改动记录（见第 5 节） |
+| commit-msg | `commitlint` | 每次提交 | 按 `.commitlint.yaml` 校验提交信息 | 按第 4 节修改提交信息 |
+
+```mermaid
+sequenceDiagram
+  participant Dev as 开发者
+  participant Git as git
+  participant LH as lefthook
+  Dev->>Git: git commit
+  Git->>LH: pre-commit
+  par 并行检查
+    LH->>LH: gofumpt（暂存的 Go 文件）
+  and
+    LH->>LH: buf format（暂存的 proto 文件）
+  and
+    LH->>LH: gitleaks（暂存区）
+  and
+    LH->>LH: 改动记录检查
+  end
+  LH-->>Git: 全部通过
+  Git->>LH: commit-msg
+  LH->>LH: commitlint 校验提交信息
+  LH-->>Git: 通过
+  Git-->>Dev: 提交完成
+```
+
+- **禁止**使用 `git commit --no-verify` 绕过钩子。
+- 确需跳过单项检查时，用 `LEFTHOOK_EXCLUDE=<命令名>` 只跳过该项，并在改动记录中说明原因（第 5 节的 amend 与多提交场景除外）。
+- `gitleaks` 与 `commitlint` 在任何情况下都不得跳过。
+
+## 7. 提交前检查清单
+
+- [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
+- [ ] `make ci` 通过（lint、docs-lint、test、cover-check、secrets）
+- [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
+- [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
+- [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
+- [ ] 新增第三方依赖已在改动记录中写明理由与许可证
+- [ ] 暂存区里没有二进制、密钥和本地配置
+- [ ] 提交信息符合第 4 节
+
+## 8. 合并策略与 PR
+
+**合并方式**
+
+- 只允许 Squash Merge：一个 PR（或一个短期分支）在 `main` 上只形成一个提交，`main` 保持线性历史；禁用 merge commit 和 rebase merge。
+- squash 提交的 header 就是 PR 标题，必须符合第 4 节；正文概括改动内容，并保留 `Refs:`、`BREAKING CHANGE:` 等脚注。
+- 本地合并短期分支：
+
+  ```bash
+  git switch main
+  git merge --squash feat/0012-ota-jobs
+  git commit                       # 触发全部钩子，提交信息按第 4 节编写
+  git branch -D feat/0012-ota-jobs # squash 合并不会把分支标记为已合并，需要强制删除
+  ```
+
+**PR 要求**（远端启用后生效）
+
+- 标题使用 Conventional Commits header。
+- PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`，随 CI 工作流的改动记录落地）包含：
+  - **变更说明**：做了什么、为什么做。
+  - **关联**：改动记录 `docs/NNNN-*.md`、ADR、设计文档。
+  - **测试证据**：实际执行的命令（`make ci`、`make test-integration`、e2e 等）和结果摘要。
+  - **风险与回滚**：影响面、回滚步骤、数据库迁移是否满足只前滚和 N-1 兼容。
+  - **检查清单**：本文第 7 节和[完成定义](definition-of-done.md)。
+- 评审：由 CODEOWNERS 指定的负责人批准，评审要点见[代码评审清单](code-review-checklist.md)。
+- CI：lint、docs-lint、test、integration、security、build 等门禁全部通过（总体设计 §7.8）。
+- 规模：建议单个 PR 不超过约 400 行有效改动（不含生成代码），过大时拆分。
+
+## 9. 版本与发布
+
+### 9.1 语义化版本
+
+版本号遵循 SemVer 2.0.0，格式为 `vMAJOR.MINOR.PATCH`：
+
+| 位 | 何时递增 |
+|---|---|
+| MAJOR | 公开契约不兼容：北向 REST / gRPC、事件契约、设备协议、配置项、需要人工介入的迁移 |
+| MINOR | 向后兼容的新功能 |
+| PATCH | 向后兼容的缺陷修复与安全修复 |
+
+- v1.0.0 之前（P0–P9）不承诺兼容；按总体设计 §10，在 P10 发布 v1.0.0。之前如需标记里程碑，使用 `v0.y.z`。
+- API 版本（`/api/v1`、proto 包 `iot.<domain>.v1`）和设备协议版本独立于产品版本号，规则见 [API 设计规范](api-design.md) 和 [ADR-0014](../adr/0014-alink-style-device-protocol.md)。
+
+### 9.2 tag
+
+- 次版本在 `main` 上打 tag，补丁版本在 `release/x.y` 上打 tag，一律使用附注 tag：`git tag -a v1.2.0 -m "v1.2.0"`。
+- tag 一经创建不移动、不删除；发现问题时发布新的补丁版本。
+- 构建时由 `git describe --tags --always --dirty` 生成版本号，经 ldflags 注入 `pkg/buildinfo`（见 Makefile 中的 `LDFLAGS`）。
+- tag 同样只在本地创建，推送需要仓库所有者明确要求。
+
+### 9.3 发布分支与热修复
+
+```mermaid
+flowchart LR
+  A["main 上发布 vX.Y.0"] --> B["从 tag 创建 release/x.y"]
+  C["缺陷先在 main 修复<br/>fix/NNNN-xxx → Squash Merge"] --> D["cherry-pick -x 到 release/x.y"]
+  B --> D
+  D --> E["release/x.y 上执行 make ci 与回归测试"]
+  E --> F["打补丁 tag vX.Y.Z"]
+  F --> G["更新 CHANGELOG 并发布"]
+```
+
+- `release/x.y` 在发布次版本 `vX.Y.0` 时从 tag 创建，只接受缺陷与安全修复，不接受新功能。
+- 修复先合入 `main`，再回移到 `release/x.y`：执行 `git cherry-pick -x --no-commit <提交>` 后正常 `git commit`，让钩子照常检查；`-x` 记录来源提交，原提交新增的改动记录会随之进入发布分支。
+- 只存在于旧版本的问题可以直接在 `release/x.y` 上修复（同样新增改动记录），并评估是否需要同步到 `main`。
+
+### 9.4 CHANGELOG
+
+- [CHANGELOG.md](../../CHANGELOG.md) 采用 Keep a Changelog 1.1.0 格式，未发布的变更记在 `[Unreleased]` 下。
+- 发布时由 git-cliff 依据 Conventional Commits 生成草稿，人工校对后写入对应版本小节（总体设计 §7.7）。git-cliff 尚未纳入 tools 模块，引入时需走改动记录；在此之前由提交者在 `[Unreleased]` 下手工维护。
+- type 与小节的对应关系：
+
+| type | CHANGELOG 小节 |
+|---|---|
+| `feat` | `Added` |
+| `fix` | `Fixed`；安全修复记入 `Security` |
+| `perf`、`refactor`（仅当用户可感知行为变化时） | `Changed` |
+| 删除功能 / 标记废弃 | `Removed` / `Deprecated` |
+| `docs`、`test`、`build`、`ci`、`chore` | 默认不记录 |
+
+### 9.5 发布物
+
+自 P10 起，每个正式版本的发布物包括：多架构镜像（amd64 / arm64）、Helm Chart、SBOM（syft）、cosign 签名和 CHANGELOG。发布前必须 `make ci`、`make test-integration` 与 e2e 全部通过。
+
+## 10. 推送约定
+
+- **只做本地提交，不推送远端**（[AGENTS.md](../../AGENTS.md) §2.4），分支和 tag 都一样，除非仓库所有者明确要求。
+- 该约定适用于所有贡献者和 AI 编码代理；代理不得自行添加 remote、推送或创建远端 PR。
+- 获准推送时，只推送约定的分支或 tag；禁止对 `main` 和 `release/*` 强推。
+
+## 11. 禁止提交的内容
+
+| 类别 | 示例 | 防护 |
+|---|---|---|
+| 构建产物与二进制 | `bin/`、`dist/`、`*.exe`、`*.test` | `.gitignore` |
+| 测试与剖析输出 | `.cache/`、`coverage.*`、`*.out`、`*.prof`、`*.pprof` | `.gitignore` |
+| 密钥与证书 | 口令、令牌、`*.pem`、`*.key`、`*.crt`、`*.p12`、`*.pfx`、`*.jks` | `.gitignore` + gitleaks |
+| 本地配置 | `.env`、`.env.*`（`.env.example` 除外）、`*.local.yaml`、`*.local.yml` | `.gitignore` |
+| 运行数据 | `deploy/compose/data/` | `.gitignore` |
+| IDE 与系统文件 | `.idea/`、`.vscode/*`（`extensions.json` 除外）、`.DS_Store` | `.gitignore` |
+
+生成的源代码（proto、sqlc、mock）需要入库，由 CI 做漂移检查；测试所需的证书和密钥在测试运行时生成，不入库。
+
+## 12. 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 钩子报找不到 `.cache/tools/bin/…` 下的工具 | 执行 `make tools`，必要时重新执行 `make hooks` |
+| 提示「本次改动未新增改动记录」 | 执行 `make next-change-id`，新建 `docs/NNNN-xxx.md` 并 `git add` |
+| `header-max-length` 报错 | 缩短描述，header 不超过 120 字节（以 `feat(device):` 开头时描述不超过 35 个汉字） |
+| `at least one empty line required after header` | 在 header 与正文之间加一个空行 |
+| `type-enum` 报错 | type 用小写，并且在允许的列表内 |
+| 修正最后一个提交时被 `change-record` 拒绝 | 执行 `LEFTHOOK_EXCLUDE=change-record git commit --amend`（见第 5 节） |
+| gitleaks 报警 | 移除并轮换密钥；确认是误报时登记到 `.gitleaksignore`，并在改动记录中说明 |

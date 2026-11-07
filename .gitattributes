@@ -1,0 +1,25 @@
+* text=auto eol=lf
+
+*.go     text eol=lf diff=golang
+*.proto  text eol=lf
+*.sh     text eol=lf
+*.md     text eol=lf
+*.yaml   text eol=lf
+*.yml    text eol=lf
+Makefile text eol=lf
+
+# 生成代码：评审时折叠、语言统计时排除
+gen/**              linguist-generated=true
+*.pb.go             linguist-generated=true
+*.pb.gw.go          linguist-generated=true
+*.pb.validate.go    linguist-generated=true
+*_grpc.pb.go        linguist-generated=true
+*.swagger.json      linguist-generated=true
+**/mock_*.go        linguist-generated=true
+**/*.sql.go         linguist-generated=true
+
+# 二进制
+*.png  binary
+*.jpg  binary
+*.gz   binary
+*.bin  binary

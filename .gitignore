@@ -1,0 +1,41 @@
+# ---- 构建产物 ----
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+*.prof
+*.pprof
+
+# ---- 测试与缓存 ----
+/.cache/
+coverage.*
+node_modules/
+
+# ---- 本地环境与配置（禁止提交） ----
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+/tmp/
+
+# ---- 密钥材料（禁止提交；测试数据在运行时生成） ----
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+
+# ---- compose 运行数据 ----
+/deploy/compose/data/
+
+# ---- IDE / 系统 ----
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

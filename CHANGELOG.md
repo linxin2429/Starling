@@ -1,0 +1,26 @@
+# 变更日志
+
+本文件记录本项目的所有重要变更。
+
+- 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)，版本号遵循 [语义化版本 2.0.0](https://semver.org/spec/v2.0.0.html)；v1.0.0 之前不承诺向后兼容。
+- 小节使用 Keep a Changelog 的标准名称：`Added`（新增）、`Changed`（变更）、`Deprecated`（废弃）、`Removed`（移除）、`Fixed`（修复）、`Security`（安全）。
+- 发布时由 git-cliff 依据 Conventional Commits 生成草稿并人工校对（总体设计 §7.7）。git-cliff 目前尚未纳入 tools 模块，引入时需走改动记录；在此之前，由提交者在 `[Unreleased]` 下手工维护条目。type 与小节的对应关系见 [Git 工作流与提交规范](docs/standards/git-workflow.md)。
+
+## [Unreleased]
+
+### Added
+
+- 仓库级工作约定 `AGENTS.md`（改动记录、ADR、Mermaid 图、多模块规则、编码与安全要点、完成定义），以及引用它的 `CLAUDE.md`。
+- 总体设计文档 `docs/architecture/platform-design.md`（2026-11-07 批准的设计基线）。
+- 多模块工作区 `go.work` 与模块骨架：`api`、`pkg`、`protocol`、`sdk/device-go`、`test`；全部模块统一为 `go 1.27.0` + `toolchain go1.27.3`（ADR-0002、ADR-0003）。
+- 独立的开发工具模块 `tools`（不加入工作区），工具统一编译到 `.cache/tools/bin`：
+  - 第三方工具：buf、golangci-lint、gofumpt、goimports、sqlc、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint，以及 protoc-gen-go、protoc-gen-go-grpc、protoc-gen-grpc-gateway、protoc-gen-openapiv2。
+  - 自研工具：`archcheck`（模块依赖矩阵、本地 replace、go / toolchain 版本一致性检查）和 `covercheck`（多模块覆盖率汇总与门禁）。
+- `Makefile`：本地开发与 CI 的统一入口，包括工具、依赖整理、代码生成、格式化、lint、文档检查、测试、覆盖率门禁、构建、本地环境和改动记录等目标（`make help`）。
+- 质量门禁配置：`.golangci.yml`（golangci-lint v2，含复杂度阈值与 depguard 分层约束）、`.markdownlint-cli2.yaml`、`lefthook.yml`（提交钩子）、`.commitlint.yaml`（提交信息规范），以及 `.editorconfig`、`.gitattributes`、`.gitignore`。
+- 脚本：`scripts/check-mermaid.sh`（Mermaid 渲染校验）、`scripts/check-change-record.sh`（改动记录检查）、`scripts/next-change-id.sh`（输出下一个改动记录编号）。
+- 开发规范 `docs/standards/`（索引 + 17 篇专题，共 18 篇）：Go 编码、分层与模块、API 设计、错误码、日志、可观测性、PostgreSQL、TDengine、NATS 消息、配置、安全、测试、Git 工作流、代码评审清单、文档、依赖管理、完成定义。
+- 首批架构决策记录 `docs/adr/`：ADR-0001 至 ADR-0018，以及索引 `docs/adr/README.md`。
+- 文档模板 `docs/templates/`：改动记录、ADR（MADR 4.0）、服务设计文档、告警 runbook。
+- 根目录文档：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`。
+- 改动记录 `docs/0001-bootstrap-repo-and-standards.md`。

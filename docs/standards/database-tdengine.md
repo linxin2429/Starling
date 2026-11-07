@@ -1,0 +1,367 @@
+# TDengine 时序库规范
+
+本规范约束平台对 TDengine 的全部使用方式，适用于 data 服务（writer、api 两个部署单元）、`pkg/tdx`、`iotctl` 中的 TDengine 脚本，以及物模型发布时的行长预算校验。
+
+- 上位约定：[AGENTS.md](../../AGENTS.md) §6；与本规范冲突时以 AGENTS.md 为准。
+- 相关决策：[ADR-0005 TDengine 作为时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)。
+- 设计依据：[总体设计](../architecture/platform-design.md) §3、§5.3、§5.5、§5.8、§7.5、§9、§12。
+- 相关规范：[NATS 消息规范](messaging-nats.md)、[PostgreSQL 规范](database-postgresql.md)、[安全规范](security.md)、[可观测性规范](observability.md)、[测试规范](testing.md)。
+
+## 1. 约定与门禁
+
+- **必须** / **禁止**：违反即阻断合并；**推荐**：默认遵守，偏离时在改动记录中写明理由。
+- 每条规则带编号 `TD-NN`，评审意见直接引用编号。`pkg/tdx` 的函数名均为示意，以其 godoc 为准。
+- 文中 SQL 的 `?` 表示由 `pkg/tdx` 绑定或安全转义的参数。
+
+| 检查项 | 工具 / 门禁 |
+|---|---|
+| 查询三要素（时间范围、`tenant_id`、LIMIT） | `pkg/tdx` 查询构造器强制，缺任一要素即拒绝生成语句；data-api 单元测试覆盖 |
+| DDL 只由 schema 管理器执行 | 账号权限（reader 只读）+ NetworkPolicy + 代码评审 |
+| 行长与列数预算 | 物模型发布校验（`protocol` 模块的 TSL 校验器，单元测试 + fuzz） |
+| 写入幂等、自动建表、加列 | 集成测试（testcontainers，`make test-integration`）+ P0 技术验证 ④ |
+| 命名、标签、类型映射 | 代码评审（第 14 节速查表） |
+
+## 2. 访问边界与版本
+
+- **TD-01 必须**：data 服务是 TDengine 的唯一访问方。其他服务需要写入时发事件（例如 command 发 `cmd` 事件，由 data-writer 归档到 `cmd_log`）；需要读取时调用 data 的 gRPC 接口。rule 的 SQL 周期聚合规则、asset 的计算指标同样经 data 执行受限查询，由 data 强制注入租户条件和限额。
+- **TD-02 必须**：版本固定到 3.4.x 的具体补丁版本：开发环境镜像为 `tdengine/tsdb:3.4.3.9`，生产使用经验证的同一补丁版本（不低于 3.4.2.8，流计算崩溃问题在该版本修复）。禁止使用 `latest` 等浮动标签。
+- **TD-03 必须**：Go 驱动使用 `taosdata/driver-go` v3 的纯 WebSocket 实现：写入用 `ws/unified`（STMT2），查询用 `taosWS`；保持 `CGO_ENABLED=0`。
+- **TD-04 必须**：升级按以下顺序执行：阅读发布说明，确认是否需要全集群停机 → 在预发环境演练升级与回滚 → 停机型升级安排在维护窗口 → 升级后确认 data-writer 积压回落、抽样核对写入完整性。维护窗口必须明显短于 EVENTS 流的实际缓冲时长（MaxAge 24h，以 MaxBytes 折算的有效缓冲时长为准，见 [NATS 消息规范](messaging-nats.md)），建议不超过 4 小时。
+- **TD-05 必须**：版本变更（包括补丁升级）写改动记录；出现行为差异时补写 ADR。
+
+## 3. 库设计
+
+- **TD-06 必须**：按保留档位分库，多租户共享，库清单固定如下；新增库须改动记录与评审。
+
+| 库 | 内容 | KEEP | 选项 |
+|---|---|---|---|
+| `iot_d30` / `iot_d90` / `iot_d365` / `iot_d1095` | 设备数据：属性、扩展属性、事件、状态、指令 / Job / OTA 流水；按租户套餐路由 | 30d / 90d / 365d / 1095d | `CACHEMODEL 'both'` |
+| `iot_trace` | 报文日志 `msg_log`、连接日志 `conn_log` | 15d | `DURATION 1d` |
+| `iot_ops` | 规则执行记录 `rule_exec`、计量 `usage` | 400d | — |
+| `iot_rollup` | 降采样数据 | 长期（可选） | — |
+
+- **TD-07 必须**：所有库使用 `PRECISION 'ms'`；生产 `REPLICA 3`，开发环境单节点为 1，由 `iotctl` 按环境参数化。设备数据库开启 `CACHEMODEL 'both'`（最新值缓存，可用于重建 Valkey 最新值）。短保留期的库相应调小 `DURATION`，满足 3.x 对 `KEEP` 与 `DURATION` 的约束（KEEP 不小于 DURATION 的 3 倍）。
+- **TD-08 必须**：`VGROUPS` 在建库时按「dnode 数 × 单 dnode 核数」初估，并以压测校准；`CACHESIZE` 按子表数和最新值缓存的需要估算；`WAL_LEVEL` 等持久化参数在 P0 技术验证中按吞吐与持久性权衡确定并写入 ADR。这些参数建库后调整代价很高，必须在上线前确定。
+- **TD-09 必须**：库参数以版本化脚本管理，由 `iotctl` 执行；脚本与执行结果写入改动记录。
+- **TD-10 必须**：租户按套餐路由到档位库，路由表由 data 服务维护（存 PostgreSQL）并缓存。大客户可开专属库（命名建议 `iot_t<租户短码>_d<天数>`，以 data 服务设计文档为准）。租户换档后新数据写入新库，旧库数据按原 KEEP 自然过期；过渡期内由 data-api 按时间段路由到多个库并合并结果。
+- **TD-11 禁止**：为每个租户建库（专属库除外）或为每个设备建库。
+
+```sql
+-- 由 iotctl 执行的版本化脚本（示意；VGROUPS 以压测结果为准）
+CREATE DATABASE IF NOT EXISTS iot_d90
+    KEEP 90d DURATION 10d REPLICA 3 PRECISION 'ms' CACHEMODEL 'both' VGROUPS 48;
+
+CREATE DATABASE IF NOT EXISTS iot_trace
+    KEEP 15d DURATION 1d REPLICA 3 PRECISION 'ms';
+```
+
+## 4. 超级表、子表与列
+
+- **TD-12 必须**：超级表、列、标签名一律小写 snake_case。TDengine 标识符大小写不敏感（未加反引号时转为小写），因此物模型标识符映射为列名时统一转小写，物模型发布时拒绝转小写后发生冲突的标识符。
+- **TD-13 必须**：超级表清单固定如下（标注「建议」的项设计文档未规定，以 data 服务设计文档为准）；新增超级表须改动记录与评审。
+
+| 超级表 | 所在库 | 子表前缀 | 子表粒度 | 主键 | 内容 |
+|---|---|---|---|---|---|
+| `prop_{pid}` | `iot_d*` | `p_` | 每设备 | `ts` | 每个产品一张，每个属性一列 |
+| `prop_ext` | `iot_d*` | `px_` | 每设备 | `(ts, mid)` | 超长或数组属性：`prop_id`、`value` |
+| `event` | `iot_d*` | `ev_` | 每设备 | `(ts, mid)` | `event_id`、`event_type`、`params`（JSON 文本） |
+| `status_log` | `iot_d*` | `st_` | 每设备 | `(ts, mid)` | 上下线与状态变化 |
+| `cmd_log` | `iot_d*` | `cmd_` | 每设备 | `(ts, mid)` | 指令流水 |
+| `job_log` | `iot_d*` | `job_` | 每设备 | `(ts, mid)` | Job 执行流水 |
+| `ota_log` | `iot_d*` | `ota_` | 每设备 | `(ts, mid)` | OTA 流水 |
+| `msg_log` | `iot_trace` | `msg_` | 每设备 | `(ts, mid)`（建议） | 报文元数据；产品开启调试或出错时附 payload（不超过 16KB） |
+| `conn_log` | `iot_trace` | `conn_` | 每设备 | `(ts, mid)`（建议） | 连接日志 |
+| `rule_exec` | `iot_ops` | `rx_` | 每规则（建议） | `(ts, mid)`（建议） | 规则执行记录 |
+| `usage` | `iot_ops` | `u_` | 每租户 | `(ts, writer_id)` | 计量，`ts` 取整到分钟 |
+| `asset_metric_{typeId}` | 租户档位库（建议） | `am_` | 每资产 | `ts` | 资产计算指标 |
+
+- **TD-14 必须**：子表名为「前缀 + 实体 ID 的 32 位十六进制」，如 `p_0190f3c25b7e7cc2a1f4d5e6f7a8b9c0`。子表只在首次写入时经 `USING … TAGS` 自动创建，禁止预建或手工建表。
+- **TD-15 必须**：TDengine 内的 ID（表名、标签值、`mid` 列）一律使用 32 位小写十六进制的紧凑形式；API、PostgreSQL、日志、消息头使用 RFC 9562 标准形式（36 个字符）。两种形式由 `pkg/idgen` 互转，禁止各处自行转换。
+- **TD-16 必须**：属性列命名：普通属性 `c_{prop}`；struct 展开为 `c_{prop}__{field}`；模块属性为 `c_{mod}__{prop}`，模块内的 struct 依此类推为 `c_{mod}__{prop}__{field}`。`c_` 前缀用于避开保留字与系统列。列名不超过 64 字节，物模型发布时校验展开后的长度。
+- **TD-17 必须**：物模型类型按下表映射；映射规则由 data 服务的 schema 管理器统一实现。
+
+| TSL 类型 | TDengine 列类型 | 说明 |
+|---|---|---|
+| `int` | `INT` | 32 位有符号整数 |
+| `long` | `BIGINT` | 64 位有符号整数 |
+| `float` | `FLOAT` | — |
+| `double` | `DOUBLE` | — |
+| `bool` | `BOOL` | — |
+| `enum` | `INT` | 存枚举值 |
+| `text` | `VARCHAR(n)` | n 为物模型定义的最大字节数；超过扩展阈值（默认 1024 字节，由 product 服务配置）的写入 `prop_ext` |
+| `date` | `BIGINT` | UTC 毫秒时间戳 |
+| `struct` | 展开为多列 `c_{prop}__{field}` | 各字段按自身类型映射 |
+| `array` | 写入 `prop_ext` | `value` 列存 JSON 文本 |
+
+- **TD-18 必须**：文本列用 `VARCHAR(n)`（按 UTF-8 字节计长）；禁止 `NCHAR`（按每字符 4 字节存储，浪费行长预算）。
+- **TD-19 禁止**：JSON 类型（TDengine 只允许标签为 JSON）；半结构化数据（如事件参数）存为 `VARCHAR` 中的 JSON 文本。
+- **TD-20 推荐**：原始报文 payload 用 `VARBINARY` 存储（不超过 16KB）。
+
+```sql
+-- 由 schema 管理器根据物模型生成（示意）
+CREATE STABLE IF NOT EXISTS prop_0190f3c35a1b7e2f9c4d8e6a1b2c3d4e (
+    ts            TIMESTAMP,
+    c_temperature DOUBLE,
+    c_humidity    FLOAT,
+    c_switch      BOOL,
+    c_mode        INT,
+    c_label       VARCHAR(64),
+    c_gps__lat    DOUBLE,
+    c_gps__lng    DOUBLE,
+    c_motor__rpm  INT
+) TAGS (
+    tenant_id  VARCHAR(32),
+    product_id VARCHAR(32),
+    device_id  VARCHAR(32)
+);
+
+CREATE STABLE IF NOT EXISTS event (
+    ts         TIMESTAMP,
+    mid        VARCHAR(32) PRIMARY KEY,
+    event_id   VARCHAR(64),
+    event_type VARCHAR(8),
+    params     VARCHAR(16000)
+) TAGS (
+    tenant_id  VARCHAR(32),
+    product_id VARCHAR(32),
+    device_id  VARCHAR(32)
+);
+```
+
+## 5. 标签与复合主键
+
+- **TD-21 必须**：标签只放不可变 ID：设备类超级表固定为 `tenant_id`、`product_id`、`device_id`（均为 `VARCHAR(32)`），顺序固定，`tenant_id` 在第一位（第一个标签自带索引）；其他超级表按粒度取相应的 ID（如 `usage` 只有 `tenant_id`）。
+- **TD-22 禁止**：把可变属性（设备名、昵称、分组、区域标签、固件版本、在线状态）放进标签。修改标签需要逐个子表执行 `ALTER TABLE … SET TAG`，而且会改变历史查询的结果。
+- **TD-23 必须**：需要按设备元数据（标签、分组、检索 DSL）筛选时，先由 device 服务解析出设备 ID 集合，再按 `device_id` 查询 TDengine。
+- **TD-24 必须**：流水类与事件类超级表使用复合主键 `(ts, mid)`：第二列为 `mid VARCHAR(32) PRIMARY KEY`，(ts, mid) 相同的记录保留最后写入的一条，消息重投时覆盖写入即实现幂等（TDengine 3.3.0.0 起支持）。
+- **TD-25 必须**：流水类表（`status_log`、`cmd_log`、`job_log`、`ota_log`）以「创建时刻 ts + mid」为主键，状态推进时用相同主键重写**整行**（携带全部列）。`prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）；跨批次只写部分列时的覆盖语义在 P0 技术验证 ④ 中确认并写入 ADR，确认之前不得依赖。
+
+反例与正例：
+
+```sql
+-- 反例：可变属性放进标签，改名或调整分组都要改标签，历史查询结果随之改变
+CREATE STABLE prop_x (ts TIMESTAMP, c_temperature DOUBLE)
+    TAGS (tenant_id VARCHAR(32), device_name VARCHAR(64), region VARCHAR(32), fw_version VARCHAR(16));
+
+-- 正例：标签只有不可变 ID；设备名、区域、固件版本在 device 服务的 PostgreSQL 中维护
+CREATE STABLE prop_x (ts TIMESTAMP, c_temperature DOUBLE)
+    TAGS (tenant_id VARCHAR(32), product_id VARCHAR(32), device_id VARCHAR(32));
+```
+
+## 6. Schema 管理
+
+- **TD-26 必须**：只有 data 服务的 schema 管理器（基于 `pkg/tdx` 的 schema 组件）可以执行 DDL。其他代码路径、其他服务、人工操作都不得执行 DDL；紧急情况下的人工 DDL 须事先写改动记录并留审计。
+- **TD-27 必须**：事件驱动建表与加列：product 发布物模型后发出领域事件 `dom.product.tsl.published` → data 的 leader（`pkg/leader` 选主）执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE … ADD COLUMN`。
+- **TD-28 必须**：写入补偿：writer 写入遇到 schema 不一致（如列不存在）时，按超级表用 singleflight 合并并发请求，调用 schema 管理器补执行 DDL 后重试一次；仍失败则 NAK 退避，不得 ack。
+- **TD-29 必须**：DDL 全部幂等：建表用 `IF NOT EXISTS`；加列前用 `DESCRIBE` 比对现有结构，「列已存在」视为成功。
+- **TD-30 必须**：只加列，不改类型、不删列、不改名，与物模型「已发布的标识符禁止改变类型」的约束一致；`VARCHAR` 只允许加宽（`ALTER STABLE … MODIFY COLUMN`），且加宽前重新校验行长预算。
+- **TD-31 必须**：每条 DDL 都写审计：执行主体、触发来源（物模型版本或补偿写入）、语句、结果，经 AUDIT 流落库（见 [NATS 消息规范](messaging-nats.md)），并计入指标 `iot_tdx_schema_ddl_total`。
+- **TD-32 必须**：删除类 DDL（`DROP TABLE`、`DROP STABLE`、`DROP DATABASE`）只由删除 saga 或 `iotctl` 执行（见第 11 节）。
+
+```mermaid
+sequenceDiagram
+  participant PR as product
+  participant DOM as NATS DOMAIN
+  participant L as data schema 管理器（leader）
+  participant W as data-writer
+  participant T as TDengine
+  participant AU as NATS AUDIT
+  PR->>DOM: dom.product.tsl.published
+  DOM->>L: 投递（只有 leader 执行 DDL）
+  L->>T: CREATE STABLE IF NOT EXISTS 或 ALTER STABLE ADD COLUMN
+  L->>AU: 记录 DDL 审计
+  W->>T: STMT2 批量写入
+  T-->>W: 列不存在（schema 不一致）
+  W->>W: singleflight 合并同一超级表的补偿请求
+  W->>T: 补执行幂等 DDL
+  W->>T: 重试写入一次
+  W->>DOM: ack 对应的 EVENTS 消息（全部成功后）
+```
+
+## 7. 写入
+
+- **TD-33 必须**：业务数据只用 `ws/unified` 的 STMT2 参数绑定写入，禁止拼接 INSERT 语句。
+- **TD-34 必须**：按子表攒批，满足「行数达到上限（默认 1000）」或「等待时间达到上限（默认 100ms）」任一条件即提交；单批请求体小于 1MB。
+- **TD-35 必须**：同一批次内，同一设备同一 ts 的多条属性记录先合并为一行再写入（字段取并集，同名字段取后到者）。
+- **TD-36 必须**：一批全部写入成功后才 ack 对应的 JetStream 消息。失败按类别处理：暂时性错误（连接中断、超时、taosAdapter 不可用）NAK 退避重试；schema 不一致按 TD-28 处理；数据本身非法（类型无法转换等）视为永久错误，计入指标后转入 DLQ，不阻塞后续数据；早于库 KEEP 的过旧数据计数并记录 TRACE 后丢弃。
+- **TD-37 必须**：连接配置多个 taosAdapter 端点，由驱动做故障切换（driver-go 3.8.2 起支持）；单个端点不可用不得导致写入停止。
+- **TD-38 必须**：各存储的写入使用独立的 JetStream consumer（`data-writer-tdengine`、`data-writer-latest`、`data-writer-trace`），互不阻塞（ADR-0008）。
+- **TD-39 必须**：时间戳为 UTC 毫秒。超前超过 5 分钟的数据由 processor 改用服务器时间并打标（设计文档 §5.8），writer 不再修正。
+
+```sql
+-- STMT2 参数绑定：子表名、标签、列值均为参数，子表不存在时自动创建
+INSERT INTO ? USING event TAGS (?, ?, ?) VALUES (?, ?, ?, ?, ?)
+```
+
+## 8. 查询
+
+- **TD-40 必须**：每条查询同时具备三要素：时间范围（`ts >= ? AND ts < ?`）、`tenant_id` 条件、`LIMIT`（按分组查询时再加 `SLIMIT`）。`pkg/tdx` 的查询构造器缺少任一要素时拒绝生成语句。
+- **TD-41 禁止**：`SELECT *`；使用客户端传入的表名或列名；拼接未经转义的用户输入。表名与列名只能由 data 服务根据已校验归属的 ID 和物模型生成。
+- **TD-42 必须**：查询超级表并用标签过滤（`tenant_id` 必带）。单设备的高频查询可以直接查子表，但子表名必须由已经过对象级权限（BOLA）校验的 deviceId 生成。
+- **TD-43 必须**：原始数据用 ts 游标分页（`ts < 游标 ORDER BY ts DESC LIMIT n`），复合主键表用 `(ts, mid)` 作游标；禁止用 OFFSET 深翻页。
+- **TD-44 必须**：聚合用 `INTERVAL` + `FILL`；多设备查询用 `PARTITION BY tbname`，并用 `SLIMIT` 限制分组数、`LIMIT` 限制每组点数。
+- **TD-45 必须**：连接时区统一为 UTC。按租户时区对齐日界时，用 INTERVAL 的 offset 参数表达，offset =（24h − 租户时区的 UTC 偏移）mod 24h，UTC+8 对应 16h。日界边界用测试固定；有夏令时的时区在设计文档中说明误差。
+- **TD-46 推荐**：状态分析用 `STATE_WINDOW`、`EVENT_WINDOW`、`COUNT_WINDOW`、`STATEDURATION`、`ELAPSED`；插值用 `INTERP`；时间加权平均用 `TWA`；变化量用 `SPREAD`、`DIFF`。
+- **TD-47 必须**：每个租户的查询都有并发上限、超时和最大点数限制（默认值见下表，以 data 服务配置为准）。超出并发或点数上限返回 `RESOURCE_EXHAUSTED`，时间范围超出保留期返回 `OUT_OF_RANGE`（见 [错误码规范](error-codes.md)）。
+- **TD-48 必须**：查询使用 reader 账号（只读）。
+
+| 保护项 | 默认值 |
+|---|---|
+| 单租户并发查询 | 8 |
+| 交互查询超时 | 10s |
+| 导出单批超时 | 60s |
+| 单序列最大点数 | 10 000 |
+| 单次请求最多设备数 | 100 |
+| 时间范围 | 不超过租户档位的 KEEP |
+
+反例：
+
+```sql
+-- 反例：SELECT *，没有时间范围、tenant_id 和 LIMIT
+SELECT * FROM event WHERE device_id = '0190f3c25b7e7cc2a1f4d5e6f7a8b9c0';
+```
+
+正例：
+
+```sql
+-- 原始事件：显式列名、三要素齐全，按 ts 游标翻页
+SELECT ts, mid, event_id, event_type, params
+FROM event
+WHERE tenant_id = ? AND device_id = ?
+  AND ts >= ? AND ts < ?
+ORDER BY ts DESC
+LIMIT 200;
+
+-- 多设备小时聚合：每个设备一组，SLIMIT 限制设备数，LIMIT 限制每组点数
+SELECT tbname, _wstart, AVG(c_temperature) AS avg_temperature, MAX(c_temperature) AS max_temperature
+FROM prop_0190f3c35a1b7e2f9c4d8e6a1b2c3d4e
+WHERE tenant_id = ? AND device_id IN (?, ?, ?)
+  AND ts >= ? AND ts < ?
+PARTITION BY tbname
+INTERVAL(1h) FILL(NULL)
+SLIMIT 100 LIMIT 1000;
+
+-- 租户时区 UTC+8 的日用量：日窗口从当地 00:00（UTC 16:00）开始
+SELECT _wstart, SUM(c_energy) AS energy
+FROM prop_0190f3c35a1b7e2f9c4d8e6a1b2c3d4e
+WHERE tenant_id = ? AND device_id = ?
+  AND ts >= ? AND ts < ?
+INTERVAL(1d, 16h) FILL(NONE)
+LIMIT 400;
+
+-- 运行状态持续时长：连续相同的 c_run_state 构成一个窗口
+SELECT _wstart, _wend, c_run_state, ELAPSED(ts, 1s) AS duration_s
+FROM prop_0190f3c35a1b7e2f9c4d8e6a1b2c3d4e
+WHERE tenant_id = ? AND device_id = ?
+  AND ts >= ? AND ts < ?
+PARTITION BY tbname
+STATE_WINDOW(c_run_state)
+LIMIT 1000;
+```
+
+## 9. 行长与列数预算
+
+- **TD-49 必须**：遵守 TDengine 的硬限制：单行不超过 48KB；每表最多 4096 列（含标签）；最多 128 个标签，标签总长不超过 16KB；单条 SQL 不超过 1MB。
+- **TD-50 必须**：物模型发布时由 product 服务用 `protocol` 模块的 TSL 校验器检查：单个产品属性列的定义长度合计小于 40KB（为 ts 等列留出余量）；列数（含 ts 与标签）不超过 4096。计算方法：定长类型按字节数计（`BOOL` 1、`INT` 4、`FLOAT` 4、`BIGINT` 8、`DOUBLE` 8、`TIMESTAMP` 8），`VARCHAR(n)` 按 n + 2 计。
+- **TD-51 必须**：超长的 text、struct、array 属性写入 `prop_ext`（共享表，`(ts, mid)` 主键，列 `prop_id`、`value VARCHAR`），不占 `prop_{pid}` 的行长预算。
+
+```text
+示例：产品 A 定义了 50 个 text(1000) 属性和 20 个 double 属性
+列宽合计 = 50 × (1000 + 2) + 20 × 8 = 50 260 字节 ≥ 40 960 字节（40KB）
+结果：发布被拒绝。处理方式：缩短 text 的最大长度，或把低频的长文本属性改为写入 prop_ext
+```
+
+## 10. 账号、网络与开源版能力补偿
+
+- **TD-52 必须**：账号分离，见下表；具体授权语句由 `iotctl` 脚本固化，writer 执行 DDL 所需的最小权限在 P0 技术验证中确认。
+- **TD-53 必须**：账号口令经 Secret 文件注入（`*_FILE` 约定）；生产环境检测到默认口令 `taosdata` 时服务拒绝启动（见 [配置规范](configuration.md)）。
+- **TD-54 必须**：NetworkPolicy 只放行 data（writer、api）与 `iotctl` Job 访问 taosAdapter（6041 端口）；taosd 端口只在集群内部使用，应用不直连。
+- **TD-55 必须**：开源版缺失的能力按下表补偿。若合规要求必须由数据库自身提供这些能力，评估企业版并写 ADR。
+
+| 账号 | 权限 | 使用方 |
+|---|---|---|
+| `root` | 全部 | 只由 `iotctl` 用于初始化、库参数变更和升级；日常不使用，定期轮换口令 |
+| `iot_writer` | 设备数据库与 `iot_trace`、`iot_ops`、`iot_rollup` 的写入，以及建超级表、加列 | data writer（含 schema 管理器） |
+| `iot_reader` | 上述库只读 | data api |
+
+| 缺失能力（企业版功能） | 补偿措施 |
+|---|---|
+| 传输加密 | 服务网格 mTLS 覆盖 data、taosAdapter、taosd 之间的全部链路 |
+| 静态加密 | 磁盘加密（LUKS 或云盘加密） |
+| 审计 | 应用层审计：DDL 与删除写 AUDIT 流；查询由 data-api 的访问日志与业务审计覆盖 |
+| IP 白名单 | NetworkPolicy 只放行 data 与 `iotctl` |
+| 分级存储 | 按保留档位分库；降采样写入 `iot_rollup`；按需导出归档到 S3 `iot-archive` |
+| 跨集群复制 | CSI 卷快照 + taosdump 异地备份；恢复期间由 NATS EVENTS 缓冲补写 |
+
+## 11. 降采样、备份与删除
+
+- **TD-56 必须**：降采样默认由 data 服务的应用层任务完成：scheduler 按 cron 触发，按租户、按产品计算小时与日聚合并写入 `iot_rollup`（表名建议 `rollup_1h_{pid}`、`rollup_1d_{pid}`，以 data 服务设计文档为准）。每次重算最近若干个窗口（如最近 3 小时、最近 2 天）以容纳迟到数据，相同 ts 覆盖写保证幂等。
+- **TD-57 禁止**：未经单独验证就启用 TDengine 流计算；启用前须在压测环境验证稳定性并写 ADR。
+- **TD-58 必须**：备份采用 CSI 卷快照 + `taosdump` 逻辑备份（导出到 S3），频率与保留期在运维文档中定义，并定期做恢复演练。
+- **TD-59 必须**：Valkey 最新值（`iot:dp:*`）丢失时，从 TDengine 用 `LAST` / `LAST_ROW` 按设备回填（`CACHEMODEL 'both'` 使其开销很小）。
+- **TD-60 必须**：数据删除由 saga 驱动并写审计：删除设备时，data 删除该设备在各库中的全部子表；注销租户时，按标签查出该租户的子表分批删除，专属库直接 `DROP DATABASE`；删除产品时，在其设备全部删除后执行 `DROP STABLE prop_{pid}`。
+
+## 12. 监控
+
+- **TD-61 必须**：服务端指标由 taosKeeper 导出到 Prometheus，覆盖 dnode / mnode / vnode 状态、写入与查询延迟、子表数量、磁盘用量。
+- **TD-62 必须**：应用侧指标由 `pkg/tdx` 统一输出（见下表）。标签只用有限取值的类别：`stable_kind` 取超级表类别（`prop`、`prop_ext`、`event`、`status_log` 等），禁止把 `prop_{pid}` 的实际表名、租户 ID、设备 ID 作为标签值。
+- **TD-63 必须**：至少配置以下告警：写入错误率升高、写入延迟 P99 超阈值、dnode 离线、磁盘使用率超过 80%、子表数量异常增长；data-writer 的消费积压告警见 [NATS 消息规范](messaging-nats.md)。
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `iot_tdx_write_duration_seconds` | histogram | `db`、`stable_kind` | 单批写入耗时 |
+| `iot_tdx_write_rows_total` | counter | `db`、`stable_kind` | 写入行数 |
+| `iot_tdx_write_errors_total` | counter | `db`、`kind`（transient、schema、invalid、expired） | 写入失败次数 |
+| `iot_tdx_batch_rows` | histogram | `stable_kind` | 每批行数 |
+| `iot_tdx_query_duration_seconds` | histogram | `query_kind`（raw、agg、state、interp） | 查询耗时 |
+| `iot_tdx_query_rejected_total` | counter | `reason`（concurrency、points、range） | 被保护机制拒绝的查询 |
+| `iot_tdx_schema_ddl_total` | counter | `op`（create、add_column、modify_column、drop）、`result` | DDL 执行次数 |
+
+## 13. 数据模型示例
+
+```mermaid
+erDiagram
+  prop_pid ||--o{ prop_subtable : "每设备一张子表"
+  event ||--o{ event_subtable : "每设备一张子表"
+  prop_pid {
+    timestamp ts PK "毫秒时间戳"
+    double c_temperature "数值属性"
+    varchar c_label "text 属性"
+    double c_gps__lat "struct 展开列"
+    varchar tenant_id "TAG，不可变"
+    varchar product_id "TAG，不可变"
+    varchar device_id "TAG，不可变"
+  }
+  prop_subtable {
+    varchar tbname PK "p_ 加 deviceId 的 32 位十六进制"
+  }
+  event {
+    timestamp ts PK "事件时间"
+    varchar mid PK "复合主键第二列，用于幂等"
+    varchar event_id "事件标识"
+    varchar event_type "info、alert、error"
+    varchar params "JSON 文本"
+    varchar tenant_id "TAG，不可变"
+    varchar product_id "TAG，不可变"
+    varchar device_id "TAG，不可变"
+  }
+  event_subtable {
+    varchar tbname PK "ev_ 加 deviceId 的 32 位十六进制"
+  }
+```
+
+## 14. 评审速查
+
+| 检查点 | 规则 |
+|---|---|
+| 只有 data 服务访问 TDengine，其他服务经事件或 gRPC | TD-01 |
+| 版本固定到补丁版本，升级有演练和维护窗口 | TD-02、TD-04 |
+| 库、超级表、子表、列名符合命名约定，ID 用紧凑形式 | TD-06、TD-12 至 TD-16 |
+| 类型映射正确，文本用 VARCHAR，没有 NCHAR 和 JSON 列 | TD-17 至 TD-19 |
+| 标签只放不可变 ID，`tenant_id` 第一位 | TD-21、TD-22 |
+| 流水表用 `(ts, mid)` 复合主键，状态推进重写整行 | TD-24、TD-25 |
+| DDL 只由 schema 管理器执行，幂等、只加列、有审计 | TD-26 至 TD-32 |
+| STMT2 批量写入，批内合并，全部成功才 ack | TD-33 至 TD-36 |
+| 查询三要素齐全，没有 `SELECT *` 和客户端传入的表名 | TD-40 至 TD-42 |
+| 物模型行长预算与 `prop_ext` 分流 | TD-49 至 TD-51 |
+| 账号分离、默认口令拒绝启动、NetworkPolicy | TD-52 至 TD-54 |
