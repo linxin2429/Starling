@@ -1,0 +1,287 @@
+// Package app 提供服务进程骨架：日志、追踪、指标、健康检查、管理端口、组件生命周期与优雅退出。
+//
+// 典型用法（在 services/<svc>/server 中装配）：
+//
+//	a, err := app.New(ctx, cfg.App)
+//	if err != nil { return err }
+//	db := ...                                   // 构造依赖（手动 DI）
+//	a.OnStop("postgres", func(context.Context) error { db.Close(); return nil })
+//	a.Add(grpcServer, natsConsumer)             // 注册长期运行的组件
+//	return a.Run(ctx)                           // 阻塞直到退出
+//
+// 退出流程：收到 SIGINT/SIGTERM 或组件异常 → 就绪置 false → 等待 DrainDelay 摘流
+// → 取消组件 context → 等待组件退出 → 逆序执行 OnStop 清理 → 关闭追踪与管理端口。
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
+	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/health"
+	"github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/dengxinlin/iot-platform/pkg/otelx"
+)
+
+// Component 是由 App 管理生命周期的长期运行单元（gRPC/HTTP 服务、消息消费者、定时任务等）。
+//
+// Run 必须阻塞运行，直到 ctx 被取消后完成收尾并返回 nil；
+// 返回非 nil 错误表示组件异常，会触发整个进程优雅退出。
+type Component interface {
+	Name() string
+	Run(ctx context.Context) error
+}
+
+type componentFunc struct {
+	name string
+	run  func(ctx context.Context) error
+}
+
+func (c componentFunc) Name() string                  { return c.name }
+func (c componentFunc) Run(ctx context.Context) error { return c.run(ctx) }
+
+// ComponentFunc 用函数构造组件。
+func ComponentFunc(name string, run func(ctx context.Context) error) Component {
+	return componentFunc{name: name, run: run}
+}
+
+type cleanup struct {
+	name string
+	fn   func(ctx context.Context) error
+}
+
+// App 是服务进程骨架。
+type App struct {
+	cfg        Config
+	logger     *slog.Logger
+	levelVar   *slog.LevelVar
+	health     *health.Registry
+	metrics    *prometheus.Registry
+	clock      clock.Clock
+	signals    []os.Signal
+	otelStop   otelx.ShutdownFunc
+	components []Component
+	cleanups   []cleanup
+	admin      *adminServer
+}
+
+type settings struct {
+	logWriter     io.Writer
+	clock         clock.Clock
+	signals       []os.Signal
+	setDefaultLog bool
+}
+
+// Option 定制 App。
+type Option func(*settings)
+
+// WithLogWriter 指定日志输出位置（默认 stdout）。
+func WithLogWriter(w io.Writer) Option { return func(s *settings) { s.logWriter = w } }
+
+// WithClock 注入时钟（测试用）。
+func WithClock(c clock.Clock) Option { return func(s *settings) { s.clock = c } }
+
+// WithSignals 指定触发优雅退出的信号（默认 SIGINT、SIGTERM）。
+func WithSignals(sig ...os.Signal) Option { return func(s *settings) { s.signals = sig } }
+
+// WithoutDefaultLogger 不把日志器设置为 slog 默认日志器（测试中并行创建多个 App 时使用）。
+func WithoutDefaultLogger() Option { return func(s *settings) { s.setDefaultLog = false } }
+
+// New 创建 App：校验配置并初始化日志、追踪、指标与健康检查。
+func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
+	s := settings{
+		logWriter:     os.Stdout,
+		clock:         clock.Real(),
+		signals:       []os.Signal{os.Interrupt, syscall.SIGTERM},
+		setDefaultLog: true,
+	}
+	for _, o := range opts {
+		o(&s)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("app: 配置非法: %w", err)
+	}
+	info := buildinfo.Get()
+	logger, levelVar, err := log.New(cfg.Log, s.logWriter,
+		slog.String(log.KeyService, cfg.Name),
+		slog.String(log.KeyVersion, info.Version),
+		slog.String(log.KeyEnv, cfg.Env),
+		slog.String(log.KeyInstance, cfg.InstanceID),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("app: 初始化日志: %w", err)
+	}
+	if s.setDefaultLog {
+		// 进程级默认日志器：让使用 slog.Default 的第三方库输出到统一格式。
+		slog.SetDefault(logger)
+	}
+	otelStop, err := otelx.Setup(ctx, cfg.Telemetry, otelx.Resource{
+		Service: cfg.Name, Version: info.Version, Env: cfg.Env, Instance: cfg.InstanceID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("app: 初始化追踪: %w", err)
+	}
+	a := &App{
+		cfg:      cfg,
+		logger:   logger,
+		levelVar: levelVar,
+		health:   health.NewRegistry(2*time.Second, time.Second),
+		metrics:  metrics.NewRegistry(cfg.Name),
+		clock:    s.clock,
+		signals:  s.signals,
+		otelStop: otelStop,
+	}
+	a.admin = newAdminServer(a)
+	return a, nil
+}
+
+// Config 返回进程配置。
+func (a *App) Config() Config { return a.cfg }
+
+// Logger 返回进程日志器。
+func (a *App) Logger() *slog.Logger { return a.logger }
+
+// LevelVar 返回可动态调整的日志级别。
+func (a *App) LevelVar() *slog.LevelVar { return a.levelVar }
+
+// Health 返回健康检查注册表，依赖组件应在此注册就绪检查。
+func (a *App) Health() *health.Registry { return a.health }
+
+// Metrics 返回进程级指标注册表。
+func (a *App) Metrics() *prometheus.Registry { return a.metrics }
+
+// Clock 返回进程时钟。
+func (a *App) Clock() clock.Clock { return a.clock }
+
+// AdminAddr 返回管理端口实际监听地址（Run 启动后有效，未启动时为空）。
+func (a *App) AdminAddr() string { return a.admin.addr() }
+
+// Add 注册长期运行的组件。必须在 Run 之前调用。
+func (a *App) Add(c ...Component) { a.components = append(a.components, c...) }
+
+// OnStop 注册退出时的清理函数（如关闭连接池），按注册的逆序执行。必须在 Run 之前调用。
+func (a *App) OnStop(name string, fn func(ctx context.Context) error) {
+	a.cleanups = append(a.cleanups, cleanup{name: name, fn: fn})
+}
+
+// Run 启动管理端口与全部组件，阻塞直到收到退出信号、ctx 被取消或某个组件异常，然后执行优雅退出。
+// 返回第一个导致退出的组件错误；正常退出返回 nil。
+func (a *App) Run(ctx context.Context) error {
+	sigCtx, stopSignals := signal.NotifyContext(ctx, a.signals...)
+	defer stopSignals()
+
+	adminErr, err := a.admin.start(ctx)
+	if err != nil {
+		return a.finish(ctx, fmt.Errorf("app: 启动管理端口: %w", err))
+	}
+
+	// 组件 context 与信号解耦：收到信号后先摘流，再取消组件。
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRun()
+	g, gctx := errgroup.WithContext(runCtx)
+	for _, c := range a.components {
+		g.Go(func() error {
+			if err := c.Run(gctx); err != nil {
+				return fmt.Errorf("组件 %s: %w", c.Name(), err)
+			}
+			return nil
+		})
+	}
+	groupDone := make(chan error, 1)
+	go func() { groupDone <- g.Wait() }()
+
+	a.health.SetReady(true)
+	a.logger.InfoContext(ctx, "服务已启动", "components", len(a.components), "admin", a.AdminAddr())
+
+	var runErr error
+	select {
+	case <-sigCtx.Done():
+		a.logger.InfoContext(ctx, "收到退出信号，开始优雅退出")
+	case runErr = <-groupDone:
+		groupDone = nil
+		if runErr != nil {
+			a.logger.ErrorContext(ctx, "组件异常退出，开始优雅退出", log.Err(runErr))
+		}
+	case err := <-adminErr:
+		runErr = fmt.Errorf("app: 管理端口异常: %w", err)
+		a.logger.ErrorContext(ctx, "管理端口异常退出，开始优雅退出", log.Err(err))
+	}
+	a.health.SetReady(false)
+	if runErr == nil && groupDone != nil {
+		if exited, err := a.drain(sigCtx, groupDone); exited {
+			runErr, groupDone = err, nil
+		}
+	}
+	cancelRun()
+	return a.stop(ctx, groupDone, runErr)
+}
+
+// drain 等待 DrainDelay 供负载均衡摘流。期间若全部组件提前退出则停止等待，
+// 并返回 exited=true 与组件的退出结果，调用方不得再从 groupDone 读取。
+func (a *App) drain(ctx context.Context, groupDone <-chan error) (exited bool, err error) {
+	if a.cfg.Shutdown.DrainDelay <= 0 {
+		return false, nil
+	}
+	a.logger.InfoContext(ctx, "等待摘流", "delay", a.cfg.Shutdown.DrainDelay.String())
+	t := a.clock.NewTimer(a.cfg.Shutdown.DrainDelay)
+	defer t.Stop()
+	select {
+	case <-t.C():
+		return false, nil
+	case err := <-groupDone:
+		return true, err
+	}
+}
+
+// stop 等待组件退出、执行清理并返回最终错误。
+func (a *App) stop(ctx context.Context, groupDone <-chan error, runErr error) error {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cfg.Shutdown.Timeout)
+	defer cancel()
+	if groupDone != nil {
+		select {
+		case err := <-groupDone:
+			if runErr == nil {
+				runErr = err
+			}
+		case <-shutdownCtx.Done():
+			a.logger.ErrorContext(ctx, "组件在超时时间内未退出", "timeout", a.cfg.Shutdown.Timeout.String())
+			if runErr == nil {
+				runErr = errors.New("app: 组件退出超时")
+			}
+		}
+	}
+	return a.finish(shutdownCtx, runErr)
+}
+
+// finish 逆序执行清理函数并关闭追踪与管理端口。
+func (a *App) finish(ctx context.Context, runErr error) error {
+	for i := len(a.cleanups) - 1; i >= 0; i-- {
+		c := a.cleanups[i]
+		if err := c.fn(ctx); err != nil {
+			a.logger.ErrorContext(ctx, "资源清理失败", "resource", c.name, log.Err(err))
+		}
+	}
+	if err := a.admin.shutdown(ctx); err != nil {
+		a.logger.ErrorContext(ctx, "关闭管理端口失败", log.Err(err))
+	}
+	if err := a.otelStop(ctx); err != nil {
+		a.logger.ErrorContext(ctx, "关闭追踪导出失败", log.Err(err))
+	}
+	if runErr != nil {
+		return runErr
+	}
+	a.logger.InfoContext(ctx, "服务已退出")
+	return nil
+}

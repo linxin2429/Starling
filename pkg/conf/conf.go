@@ -1,0 +1,175 @@
+// Package conf 加载服务配置，遵循 12-Factor 原则（详见 docs/standards/configuration.md）。
+//
+// 加载顺序（后者覆盖前者）：
+//
+//  1. 结构体默认值：调用方在 Load 之前填好；
+//  2. YAML 文件：WithFile / WithOptionalFile；
+//  3. 环境变量：前缀由 WithEnvPrefix 指定，例如 IOT_DEVICE_；
+//  4. Secret 文件：以 _FILE 结尾的环境变量，读取其指向文件的内容作为值，适配 K8s / Docker secret。
+//
+// 环境变量映射规则：去掉前缀后转小写，双下划线 "__" 表示层级。例如：
+//
+//	IOT_DEVICE_DB__MAX_CONNS=50          → db.max_conns
+//	IOT_DEVICE_DB__PASSWORD_FILE=/run/s  → db.password（值为文件内容）
+//
+// 结构体字段使用 `koanf:"..."` 标签；time.Duration 支持 "5s" 形式，[]string 支持逗号分隔。
+// 若目标实现了 Validator，加载完成后会调用 Validate 做校验。
+package conf
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/confmap"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
+)
+
+const (
+	delim      = "."
+	nestSep    = "__"
+	fileSuffix = "_FILE"
+)
+
+// Validator 由配置结构体实现，在加载完成后被调用。
+type Validator interface {
+	Validate() error
+}
+
+type options struct {
+	files     []fileSpec
+	envPrefix string
+	environ   func() []string
+	readFile  func(string) ([]byte, error)
+}
+
+type fileSpec struct {
+	path     string
+	optional bool
+}
+
+// Option 配置 Load 的行为。
+type Option func(*options)
+
+// WithFile 加载必需的 YAML 文件，文件不存在时报错。
+func WithFile(path string) Option {
+	return func(o *options) { o.files = append(o.files, fileSpec{path: path}) }
+}
+
+// WithOptionalFile 加载可选的 YAML 文件，文件不存在时忽略；path 为空时不做任何事。
+func WithOptionalFile(path string) Option {
+	return func(o *options) {
+		if path != "" {
+			o.files = append(o.files, fileSpec{path: path, optional: true})
+		}
+	}
+}
+
+// WithEnvPrefix 指定环境变量前缀（如 "IOT_DEVICE_"），为空则不读取环境变量。
+func WithEnvPrefix(prefix string) Option {
+	return func(o *options) { o.envPrefix = prefix }
+}
+
+// WithEnviron 替换环境变量来源（仅用于测试）。
+func WithEnviron(environ func() []string) Option {
+	return func(o *options) { o.environ = environ }
+}
+
+// Load 按顺序加载配置到 target（必须为结构体指针），并在 target 实现 Validator 时执行校验。
+func Load(target any, opts ...Option) error {
+	o := options{environ: os.Environ, readFile: os.ReadFile}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	k := koanf.New(delim)
+	for _, f := range o.files {
+		if err := loadFile(k, f); err != nil {
+			return err
+		}
+	}
+	if o.envPrefix != "" {
+		values, err := envValues(o)
+		if err != nil {
+			return err
+		}
+		if err := k.Load(confmap.Provider(values, delim), nil); err != nil {
+			return fmt.Errorf("conf: 加载环境变量: %w", err)
+		}
+	}
+	if err := unmarshal(k, target); err != nil {
+		return err
+	}
+	if v, ok := target.(Validator); ok {
+		if err := v.Validate(); err != nil {
+			return fmt.Errorf("conf: 配置校验失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func loadFile(k *koanf.Koanf, f fileSpec) error {
+	if _, err := os.Stat(f.path); err != nil {
+		if f.optional && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("conf: 配置文件 %s: %w", f.path, err)
+	}
+	if err := k.Load(file.Provider(filepath.Clean(f.path)), yaml.Parser()); err != nil {
+		return fmt.Errorf("conf: 解析配置文件 %s: %w", f.path, err)
+	}
+	return nil
+}
+
+// envValues 将带前缀的环境变量转换为扁平键值；_FILE 后缀的变量读取文件内容。
+func envValues(o options) (map[string]any, error) {
+	values := map[string]any{}
+	for _, kv := range o.environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(name, o.envPrefix) {
+			continue
+		}
+		key := strings.TrimPrefix(name, o.envPrefix)
+		if trimmed, isFile := strings.CutSuffix(key, fileSuffix); isFile {
+			data, err := o.readFile(filepath.Clean(value))
+			if err != nil {
+				return nil, fmt.Errorf("conf: 读取 secret 文件 %s（来自 %s）: %w", value, name, err)
+			}
+			key = trimmed
+			value = strings.TrimRight(string(data), "\r\n")
+		}
+		if key == "" {
+			continue
+		}
+		values[envKey(key)] = value
+	}
+	return values, nil
+}
+
+func envKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(key, nestSep, delim))
+}
+
+func unmarshal(k *koanf.Koanf, target any) error {
+	err := k.UnmarshalWithConf("", target, koanf.UnmarshalConf{
+		Tag: "koanf",
+		DecoderConfig: &mapstructure.DecoderConfig{
+			DecodeHook: mapstructure.ComposeDecodeHookFunc(
+				mapstructure.StringToTimeDurationHookFunc(),
+				mapstructure.StringToSliceHookFunc(","),
+				mapstructure.TextUnmarshallerHookFunc(),
+			),
+			Result:           target,
+			WeaklyTypedInput: true,
+			TagName:          "koanf",
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("conf: 解码配置: %w", err)
+	}
+	return nil
+}

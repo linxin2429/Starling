@@ -24,3 +24,5 @@
 - 文档模板 `docs/templates/`：改动记录、ADR（MADR 4.0）、服务设计文档、告警 runbook。
 - 根目录文档：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`。
 - 改动记录 `docs/0001-bootstrap-repo-and-standards.md`。
+- 改动记录 `docs/0002-pkg-foundation-core.md`。
+- `pkg` 核心基础库（0002）：`app`（应用骨架、组件生命周期、优雅退出、管理端口 /healthz /readyz /metrics /buildinfo /loglevel）、`app/cli`（serve / migrate / version）、`conf`（YAML + 环境变量 + secret 文件）、`log`（slog JSON，trace_id 固定在顶层，脱敏）、`errorx`（与 gRPC 解耦的统一错误模型与多语言消息）、`otelx`（OTLP 追踪）、`metrics`（Prometheus + exemplar）、`health`、`clock`、`idgen`（UUIDv7）、`buildinfo`。
