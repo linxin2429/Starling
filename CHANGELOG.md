@@ -31,3 +31,9 @@
 - RPC 基础库（0003）：`pkg/grpcx`（拦截器链：recovery / metrics / 访问日志 / 错误映射 / 方法注解鉴权 / protovalidate；health 服务；客户端负载均衡、重试、令牌透传、status 与 errorx 互转）、`pkg/httpx`（中间件、统一错误体、grpc-gateway 选项与请求头白名单）、`pkg/principal`（调用主体模型）；`make check-generated`。
 - 改动记录 `docs/0004-project-handoff.md`：项目交接文档，涵盖当前进度、被终止任务的处理、P0 剩余任务规格、技术债、待确认约定、P1–P10 待办与环境要点；`.gitignore` 忽略 `.claude/worktrees/`。
 - 改动记录 `docs/0005-worktree-and-tmp-location-rules.md`：`AGENTS.md` 新增 §2.5，约定 git worktree 统一放在 `.worktree/`、临时文件统一放在 `./tmp/`（禁止使用系统 `/tmp`），用完即删；`.gitignore` 忽略 `.worktree/`。
+- 改动记录 `docs/0011-pkg-authz-egress-ratelimit.md`。
+- 安全基础库（0011）：
+  - `pkg/authz`：权限码解析与通配匹配（`device:*:read`、`*`）、`RoleProvider`、实现 `grpcx.Authorizer` 的授权器（缓存 key 为租户 + 角色 + perm_ver，平台管理员旁路，应用主体按 Scopes 求交集；按租户记录观测到的最大权限版本，旧令牌即使命中缓存也拒绝，`ObserveVersion` / `Invalidate` 供权限变更事件调用；singleflight 加载与调用方取消解耦）、数据范围 `ScopeFilter`、`CheckTenant`（`TENANT_MISMATCH`）。
+  - `pkg/egress`：出站目标策略（默认禁止私网、回环、链路本地、CGNAT、云元数据、IPv6 ULA 及 NAT64 / 6to4 / Teredo / SIIT 等过渡地址，IPv6 只放行 `2000::/3`；云元数据地址不可被放行；支持 Allow / Deny 名单与端口白名单）、`ValidateURL`（拒绝带凭据的 URL 与十进制 / 八进制 / 十六进制等非规范 IP）、在 `Dialer.Control` 中按实际 IP 校验的拨号器（防 DNS rebinding）、HTTP 客户端（重定向逐跳校验与次数限制、超时、响应体上限、代理、不传播 baggage 与内部头；span 与错误信息不含 URL 路径和查询参数）、webhook HMAC 签名头 `X-Iot-Signature`。
+  - `pkg/ratelimit`：Valkey 分布式 GCRA 限流（自研 Lua 脚本，基于 go-redis v9 `UniversalClient`；ADR-0023 部分取代 ADR-0017 中的 redis_rate）、本地按 key 令牌桶限流（LRU 淘汰）、降级组合 `Fallback`、指标装饰器，以及统一的 `Result`。
+  - `pkg/internal/lru`（泛型 LRU + TTL）、`pkg/testutil`（Valkey 测试容器）；新增指标登记到可观测性规范。

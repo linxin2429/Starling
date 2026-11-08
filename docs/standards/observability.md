@@ -86,6 +86,7 @@ flowchart LR
 | 指令与任务 | `iot_command_rtt_seconds`、`iot_command_results_total{result}`、Job / OTA 执行进度 |
 | 定时器 | `iot_scheduler_timers_pending`、`iot_scheduler_fire_delay_seconds` |
 | 出站 | `iot_egress_requests_total{result}`、`iot_egress_blocked_total{reason}` |
+| 鉴权与限流 | `iot_authz_decisions_total{result}`、`iot_authz_cache_requests_total{result}`、`iot_ratelimit_requests_total{limiter,result}` |
 
 - **OBS-14 必须**：延迟类 histogram 默认使用 `metrics.DurationBuckets`（gRPC、HTTP 标准指标同样使用）；数据面的处理延迟根据 SLO（P99 < 1s）在 1s 附近加密桶；自定义桶在指标的帮助文本中说明。
 - **OBS-15 必须**：消费积压指标是扩缩容的依据（KEDA 按 NATS 积压扩缩 processor、data-writer 等），必须准确、及时。

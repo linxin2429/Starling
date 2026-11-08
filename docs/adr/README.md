@@ -28,8 +28,9 @@
 | ADR-0016 | [规则与告警统一运行时](0016-unified-rule-engine-runtime.md) | 已接受 | 2026-11-07 | — |
 | ADR-0017 | [选用 Valkey 替代 Redis](0017-valkey-instead-of-redis.md) | 已接受 | 2026-11-07 | — |
 | ADR-0018 | [grpc-gateway 与 Google AIP](0018-grpc-gateway-and-google-aip.md) | 已接受 | 2026-11-07 | — |
+| ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
 
-下一个可用编号：**0019**。
+下一个可用编号：**0024**（0019～0022 已预留给 P0 技术验证：0019 TDengine stmt2，0020～0022 mochi-mqtt、LwM2M、GB28181）。
 
 ### 按主题浏览
 
@@ -37,7 +38,7 @@
 |---|---|
 | 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链、0009 手动依赖注入、0015 文档与改动记录 |
 | 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等 |
-| 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey |
+| 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey、0023 自研 GCRA 限流 |
 | 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议 |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
 | 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
@@ -79,7 +80,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0019）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0024；0019～0022 已预留给 P0 技术验证）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。
