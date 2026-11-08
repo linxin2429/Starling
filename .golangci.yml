@@ -9,6 +9,7 @@ run:
   build-tags:
     - integration
     - e2e
+    - spike
 
 linters:
   default: none

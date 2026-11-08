@@ -276,6 +276,30 @@ test-integration: ## 集成测试（-tags integration，依赖 Docker；覆盖�
 .PHONY: ci
 ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
+##@ 技术验证
+
+# 技术验证②：go-coap v3 自研 LwM2M 服务端与 Leshan demo client 互通（ADR-0021）。
+# jar 从 Maven Central 下载到 tmp/ 并校验 sha256（不入库）；Leshan 跑在固定 tag 的 eclipse-temurin 容器中，
+# 容器与网络带 project 标签 iot-spike-lwm2m，由 testcontainers 在用例结束时删除，退出时再按标签兜底清理。
+LESHAN_VERSION   := 2.0.0-M18
+LESHAN_SHA256    := 7519d31d94ef053aa9ccd269a12169b4d46f17cd7ffcdf1af437137114a59443
+LESHAN_JAR_URL   := https://repo1.maven.org/maven2/org/eclipse/leshan/leshan-demo-client/$(LESHAN_VERSION)/leshan-demo-client-$(LESHAN_VERSION)-jar-with-dependencies.jar
+SPIKE_LWM2M_DIR  := $(ROOT)/tmp/spike-lwm2m
+SPIKE_LWM2M_PROJ := iot-spike-lwm2m
+SPIKE_FLAGS      ?=
+
+.PHONY: spike-lwm2m
+spike-lwm2m: ## 技术验证②：LwM2M 服务端原型与 Leshan 互通（依赖 Docker 与 Maven Central；SPIKE_FLAGS=-v 输出详细日志）
+	@mkdir -p $(SPIKE_LWM2M_DIR)
+	@trap 'rm -rf $(SPIKE_LWM2M_DIR); \
+		docker ps -aq --filter label=com.docker.compose.project=$(SPIKE_LWM2M_PROJ) | xargs -r docker rm -f >/dev/null; \
+		docker network ls -q --filter label=com.docker.compose.project=$(SPIKE_LWM2M_PROJ) | xargs -r docker network rm >/dev/null' EXIT; \
+	jar=$(SPIKE_LWM2M_DIR)/leshan-demo-client-$(LESHAN_VERSION).jar; \
+	echo ">> 下载 leshan-demo-client $(LESHAN_VERSION)"; \
+	curl -fsSL --retry 3 -o "$$jar" "$(LESHAN_JAR_URL)"; \
+	echo "$(LESHAN_SHA256)  $$jar" | sha256sum -c --quiet -; \
+	cd test && IOT_SPIKE_LWM2M_JAR="$$jar" $(GO) test -race -count=1 -tags spike $(SPIKE_FLAGS) ./spike/lwm2m/...
+
 ##@ 构建
 
 .PHONY: build

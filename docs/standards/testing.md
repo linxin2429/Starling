@@ -34,7 +34,7 @@
 | 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | 场景脚本（后续阶段提供） | P2、P5 验收；发布前 |
 | 混沌 | `test/chaos` | `e2e` | compose 全栈 + toxiproxy | 场景脚本（后续阶段提供） | P5 演练；重大变更前 |
 | 安全 | `test/e2e/security` + 扫描工具 | `e2e` | compose 全栈、ZAP | 越权矩阵用例；ZAP（CI 规划） | P1、P4 验收；发布前 |
-| 技术验证 | `test/spike` | `integration` 或 `e2e` | 视验证内容 | 按目录运行 | P0；结论写入 ADR |
+| 技术验证 | `test/spike` | `spike`（依赖 Docker 或外部对端的用例） | 视验证内容 | `make spike-<名称>`，按目录运行 | P0；结论写入 ADR |
 
 ```mermaid
 flowchart LR
@@ -130,7 +130,7 @@ cd protocol && go test -run='^$' -fuzz='^FuzzParseTopic$' -fuzztime=5m ./topic
 - **TEST-44 必须**：混沌测试放在 `test/chaos`：用 toxiproxy 注入延迟与网络分区；分别 kill connector、processor、NATS 单节点、TDengine 单个 dnode、Valkey 主节点；验证至少一次语义成立、没有幽灵在线、能够自动恢复，结果写入演练报告。
 - **TEST-45 必须**：P0 技术验证代码放在 `test/spike`，结论以新的 ADR 记录。
 - **TEST-46 推荐**：interop、load、chaos 用例较重，只按目录运行，不要在 `test` 模块根目录对 `./...` 加 `-tags e2e` 一次性全部运行；这类用例在环境变量 `IOT_TEST_SUITE` 未包含对应名称时跳过。
-- **TEST-47 必须**：当前只允许 `integration` 与 `e2e` 两个 build tag。新增 tag 前须同步修改 `.golangci.yml` 的 `run.build-tags`（否则这些文件不受 lint 检查），并写改动记录。
+- **TEST-47 必须**：当前只允许 `integration`、`e2e`、`spike` 三个 build tag（`spike` 由 [0015](../0015-spike-lwm2m-leshan.md) 引入，仅用于 `test/spike` 中依赖 Docker 或外部对端的技术验证用例；同目录不依赖外部环境的单元测试不加 tag，随 `make test` 运行）。新增 tag 前须同步修改 `.golangci.yml` 的 `run.build-tags`（否则这些文件不受 lint 检查），并写改动记录。
 
 ```bash
 # 在 test 模块内按目录运行（compose 全栈已启动）
@@ -383,5 +383,5 @@ func FuzzParseTopic(f *testing.F) {
 | 解析类代码有 fuzz，发现的失败输入已入库 | TEST-32 至 TEST-34 |
 | 契约变更通过 buf breaking，事件历史样例可解码 | TEST-36、TEST-37 |
 | e2e 使用独立租户并清理 | TEST-39、TEST-40 |
-| 只使用 `integration`、`e2e` 两个 build tag | TEST-47 |
+| 只使用 `integration`、`e2e`、`spike` 三个 build tag | TEST-47 |
 | 覆盖率达标，阈值没有被下调，没有空断言测试 | TEST-52 至 TEST-56 |
