@@ -291,7 +291,7 @@ func TestDomainErrorsMatchProto(t *testing.T) {
 
 ## 10. 设备协议错误码
 
-设备协议（类 Alink）应答中的 `code` 是另一套面向设备的数字码表，定义在 `docs/protocol/device-protocol-v1.md`（后续编写），不使用本文的 reason。processor、connector 需要向设备返回错误时，按协议文档的映射表把 errorx reason 转换为设备错误码。
+设备协议（类 Alink）应答中的 `code` 是另一套面向设备的数字码表，定义在 [设备接入协议规范 v1](../protocol/device-protocol-v1.md) 4.4 节，不使用本文的 reason。processor、connector 及应答设备请求的服务需要向设备返回错误时，按该文 4.5 节的映射表把 errorx reason 转换为设备错误码；新增需要设备区分处理的领域 reason 时，同步在映射表中登记。
 
 ## 11. 新增 reason 检查清单
 

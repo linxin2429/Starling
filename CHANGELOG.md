@@ -49,6 +49,7 @@
 - 改动记录 `docs/0012-ci-pipeline.md`：GitHub Actions CI 工作流 `.github/workflows/ci.yml`（lint / docs / test / integration / cover-diff / security / build，汇总 job `ci-ok`；开发工具经复合 action `setup-tools` 缓存；PR 上执行 buf breaking、改动记录与逐提交 commitlint 检查、合并单元与集成测试覆盖率的变更行覆盖率门禁）与发布工作流骨架 `release.yml`（复用 CI、只针对发布二进制的 syft SBOM、cosign 无密钥签名、git-cliff 发布说明）；第三方 action 全部按 commit SHA 固定。
 - 协作配置（0012）：`.github/dependabot.yml`（全部 Go 模块、tools、GitHub Actions、docker、docker-compose）、PR 模板、Issue 表单（缺陷、功能需求、入口配置）、`CODEOWNERS`。
 - 开发工具（0012）：actionlint v1.7.12（独立子模块 `tools/actionlint`）与 `make lint-ci`（纳入 `make lint`）；自研 `tools/cmd/diffcover` 与 `make cover-diff`（变更行覆盖率 ≥ 80%，纳入 `make ci`，合并 `make test-integration` 以 `-coverpkg` 输出到 `.cache/cover-integration` 的覆盖率）；git-cliff 2.14.2（`scripts/install-git-cliff.sh` 校验 SHA-256 安装）、`cliff.toml`、`make changelog` / `make release-notes`；`scripts/check-commits.sh` 与 `make lint-commits`；`make security`（vuln + secrets + license-check）；`make vuln` 支持 `VULN_DB` 指定漏洞库镜像；`make lint-breaking` 支持 `BREAKING_BRANCH`；`make test` 同时输出 tools 模块的覆盖率文件。
+- 改动记录 `docs/0014-device-protocol-spec.md`：新增设备接入协议规范 `docs/protocol/device-protocol-v1.md`（ADR-0014 的规范化落地），覆盖设备身份与认证（一机一密口令签名、一型一密 HTTPS / MQTT 动态注册、X.509 与 JITP、HTTP / CoAP 令牌、DTLS-PSK 派生，附测试向量）、Topic 体系与 ACL、统一报文与错误码（含 errorx reason 映射）、时间戳、大小限制、QoS 与幂等、全部消息类型、在线判定与防抖、限流与踢线、版本演进、HTTP / CoAP / LwM2M 映射、与事件契约 proto 的字段对应及与阿里云 Alink 的差异；`docs/standards/error-codes.md` 第 10 节改为链接该规范。
 
 ### Security
 
