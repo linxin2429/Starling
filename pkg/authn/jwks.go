@@ -1,0 +1,301 @@
+package authn
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+
+	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/errorx"
+)
+
+const (
+	jwkKeyType   = "OKP"
+	jwkCurve     = "Ed25519"
+	jwkUseSig    = "sig"
+	jwtAlgorithm = "EdDSA"
+
+	maxJWKSBytes = 1 << 20
+)
+
+// JWK 是 Ed25519 公钥的 JSON Web Key 表示（RFC 8037）。
+type JWK struct {
+	// Kty 固定为 OKP。
+	Kty string `json:"kty"`
+	// Crv 固定为 Ed25519。
+	Crv string `json:"crv"`
+	// X 为公钥的 base64url（无填充）编码。
+	X string `json:"x"`
+	// Kid 为密钥标识。
+	Kid string `json:"kid"`
+	// Use 为用途，固定为 sig。
+	Use string `json:"use,omitempty"`
+	// Alg 为算法，固定为 EdDSA。
+	Alg string `json:"alg,omitempty"`
+}
+
+// JWKS 是 JSON Web Key Set。
+type JWKS struct {
+	// Keys 为公钥列表。
+	Keys []JWK `json:"keys"`
+}
+
+// JWKS 返回密钥集中全部公钥的 JWKS 表示（按加入顺序）。
+func (s *KeySet) JWKS() JWKS {
+	pubs := s.publicKeys()
+	out := JWKS{Keys: make([]JWK, 0, len(pubs))}
+	for _, p := range pubs {
+		out.Keys = append(out.Keys, JWK{
+			Kty: jwkKeyType, Crv: jwkCurve, X: base64.RawURLEncoding.EncodeToString(p.Key),
+			Kid: p.ID, Use: jwkUseSig, Alg: jwtAlgorithm,
+		})
+	}
+	return out
+}
+
+// PublicKeys 解析 JWKS 中的 Ed25519 签名公钥；忽略其他类型、曲线或用途的密钥，kid 重复或公钥非法时返回错误。
+func (j JWKS) PublicKeys() ([]PublicKey, error) {
+	out := make([]PublicKey, 0, len(j.Keys))
+	seen := make(map[string]bool, len(j.Keys))
+	for _, k := range j.Keys {
+		if k.Kty != jwkKeyType || k.Crv != jwkCurve || (k.Use != "" && k.Use != jwkUseSig) ||
+			(k.Alg != "" && k.Alg != jwtAlgorithm) {
+			continue
+		}
+		x, err := base64.RawURLEncoding.DecodeString(k.X)
+		if err != nil || len(x) != ed25519.PublicKeySize || k.Kid == "" {
+			return nil, fmt.Errorf("authn: JWKS 中的密钥 %q 非法", k.Kid)
+		}
+		if seen[k.Kid] {
+			return nil, fmt.Errorf("authn: JWKS 中的密钥标识 %q 重复", k.Kid)
+		}
+		seen[k.Kid] = true
+		out = append(out, PublicKey{ID: k.Kid, Key: x})
+	}
+	return out, nil
+}
+
+// JWKSHandler 返回发布密钥集公钥的 HTTP 处理器（GET / HEAD），响应带 Cache-Control: max-age。
+// 每次请求读取 KeySet 的当前状态，因此轮换后立即生效。
+func JWKSHandler(ks *KeySet, maxAge time.Duration) http.Handler {
+	cacheControl := "public, max-age=" + strconv.Itoa(int(maxAge.Seconds()))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		body, err := json.Marshal(ks.JWKS())
+		if err != nil {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/jwk-set+json")
+		w.Header().Set("Cache-Control", cacheControl)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(body) // 写响应失败说明客户端已断开，无需处理
+	})
+}
+
+// RemoteJWKSConfig 是远程 JWKS 配置。
+type RemoteJWKSConfig struct {
+	// URL 为 JWKS 地址，如 http://iam.iot-system.svc:8080/.well-known/jwks.json。
+	URL string `koanf:"url"`
+	// RefreshInterval 为正常刷新周期，默认 10m。
+	RefreshInterval time.Duration `koanf:"refresh_interval"`
+	// MinRefreshInterval 为两次拉取之间的最小间隔，默认 30s；遇到未知 kid 时也不会比它更频繁地拉取。
+	MinRefreshInterval time.Duration `koanf:"min_refresh_interval"`
+	// MaxStale 为拉取失败时继续使用旧数据的最长时间（自上次成功拉取起算），默认 24h。
+	MaxStale time.Duration `koanf:"max_stale"`
+	// Timeout 为单次拉取超时，默认 5s。
+	Timeout time.Duration `koanf:"timeout"`
+}
+
+// DefaultRemoteJWKSConfig 返回默认配置。
+func DefaultRemoteJWKSConfig(url string) RemoteJWKSConfig {
+	return RemoteJWKSConfig{
+		URL: url, RefreshInterval: 10 * time.Minute, MinRefreshInterval: 30 * time.Second,
+		MaxStale: 24 * time.Hour, Timeout: 5 * time.Second,
+	}
+}
+
+// RemoteJWKS 远程拉取并缓存 JWKS，实现 KeyResolver：
+//
+//   - 缓存超过 RefreshInterval 或遇到未知 kid 时刷新；成功拉取后至少间隔 MinRefreshInterval 才再次拉取；
+//   - 拉取失败后按指数退避重试（从 jwksRetryBase 起翻倍，上限 MinRefreshInterval），避免冷启动时一次失败就长时间不可用；
+//   - 并发刷新合并为一次请求；
+//   - 拉取失败时在 MaxStale 内继续使用旧数据。
+//
+// 拉取由调用方按需触发，但与调用方的 ctx 解耦：使用 context.WithoutCancel 加 Timeout 作为拉取的 ctx，
+// 单个请求被取消只会让该调用方提前返回，拉取在后台继续完成（至多持续 Timeout），结果供后续调用使用。
+type RemoteJWKS struct {
+	cfg    RemoteJWKSConfig
+	client *http.Client
+	clk    clock.Clock
+	sf     singleflight.Group
+
+	mu        sync.RWMutex
+	keys      map[string]ed25519.PublicKey // 由 mu 保护
+	fetchedAt time.Time                    // 由 mu 保护：上次成功拉取时间
+	nextFetch time.Time                    // 由 mu 保护：最早允许下次拉取的时间（拉取完成后更新）
+	failures  int                          // 由 mu 保护：连续拉取失败次数
+}
+
+// jwksRetryBase 是拉取失败后的首次重试间隔，之后翻倍，上限为 MinRefreshInterval。
+const jwksRetryBase = time.Second
+
+var _ KeyResolver = (*RemoteJWKS)(nil)
+
+// NewRemoteJWKS 创建远程 JWKS 缓存。client 为 nil 时使用带超时的默认客户端；
+// 平台内部地址（iam）可直接访问，访问外部身份源（OIDC）时调用方应传入 pkg/egress 的客户端。
+func NewRemoteJWKS(cfg RemoteJWKSConfig, client *http.Client, clk clock.Clock) (*RemoteJWKS, error) {
+	if cfg.URL == "" {
+		return nil, errors.New("authn: JWKS 地址不能为空")
+	}
+	if cfg.RefreshInterval <= 0 || cfg.MinRefreshInterval <= 0 || cfg.MaxStale <= 0 || cfg.Timeout <= 0 {
+		return nil, errors.New("authn: JWKS 的刷新周期、最小间隔、最长沿用时间与超时必须为正数")
+	}
+	if client == nil {
+		client = &http.Client{Timeout: cfg.Timeout}
+	}
+	return &RemoteJWKS{cfg: cfg, client: client, clk: clk}, nil
+}
+
+// PublicKey 返回 kid 对应的公钥，按需刷新缓存。
+func (r *RemoteJWKS) PublicKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+	now := r.clk.Now()
+	r.mu.RLock()
+	key, found := r.keys[kid]
+	fresh := !r.fetchedAt.IsZero() && now.Sub(r.fetchedAt) < r.cfg.RefreshInterval
+	canFetch := !now.Before(r.nextFetch)
+	hasData := !r.fetchedAt.IsZero() && now.Sub(r.fetchedAt) < r.cfg.MaxStale
+	r.mu.RUnlock()
+
+	if found && fresh {
+		return key, nil
+	}
+	if !canFetch {
+		return r.fallback(kid, found && hasData, key)
+	}
+	if err := r.Refresh(ctx); err != nil {
+		if found && hasData {
+			return key, nil // 拉取失败或调用方已取消，沿用旧数据
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr // 调用方已取消，拉取在后台继续
+		}
+		if hasData {
+			return nil, ErrKeyNotFound
+		}
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if key, ok := r.keys[kid]; ok {
+		return key, nil
+	}
+	return nil, ErrKeyNotFound
+}
+
+// fallback 处理处于最小拉取间隔内的情况：有可用旧数据时使用，否则视为未知 kid 或不可用。
+func (r *RemoteJWKS) fallback(kid string, usable bool, key ed25519.PublicKey) (ed25519.PublicKey, error) {
+	if usable {
+		return key, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.fetchedAt.IsZero() || r.clk.Since(r.fetchedAt) >= r.cfg.MaxStale {
+		return nil, errJWKSUnavailable(fmt.Errorf("authn: JWKS 尚未成功拉取，kid=%s", kid))
+	}
+	return nil, ErrKeyNotFound
+}
+
+// Refresh 立即拉取 JWKS（并发调用合并为一次），可在启动时预热。
+// 拉取不受 ctx 取消影响（见 RemoteJWKS 说明）；ctx 先结束时返回 ctx 的错误，拉取在后台继续完成。
+func (r *RemoteJWKS) Refresh(ctx context.Context) error {
+	ch := r.sf.DoChan("refresh", func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.Timeout)
+		defer cancel()
+		keys, err := r.fetch(fetchCtx)
+		r.complete(keys, err)
+		return nil, err
+	})
+	select {
+	case res := <-ch:
+		return res.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// complete 记录一次拉取的结果：成功时替换缓存并按 MinRefreshInterval 限制下次拉取；失败时按指数退避。
+func (r *RemoteJWKS) complete(keys map[string]ed25519.PublicKey, err error) {
+	now := r.clk.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		r.keys, r.fetchedAt, r.failures = keys, now, 0
+		r.nextFetch = now.Add(r.cfg.MinRefreshInterval)
+		return
+	}
+	r.failures++
+	r.nextFetch = now.Add(retryBackoff(r.failures, r.cfg.MinRefreshInterval))
+}
+
+// retryBackoff 返回第 failures 次连续失败后的重试间隔：jwksRetryBase·2^(failures-1)，上限 maxInterval。
+func retryBackoff(failures int, maxInterval time.Duration) time.Duration {
+	d := min(jwksRetryBase, maxInterval)
+	for i := 1; i < failures && d < maxInterval; i++ {
+		d *= 2
+	}
+	return min(d, maxInterval)
+}
+
+func (r *RemoteJWKS) fetch(ctx context.Context) (map[string]ed25519.PublicKey, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.URL, http.NoBody)
+	if err != nil {
+		return nil, errJWKSUnavailable(fmt.Errorf("authn: 构造 JWKS 请求: %w", err))
+	}
+	req.Header.Set("Accept", "application/jwk-set+json, application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, errJWKSUnavailable(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errJWKSUnavailable(fmt.Errorf("authn: 拉取 JWKS 返回 %d", resp.StatusCode))
+	}
+	var set JWKS
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&set); err != nil {
+		return nil, errJWKSUnavailable(fmt.Errorf("authn: 解析 JWKS: %w", err))
+	}
+	pubs, err := set.PublicKeys()
+	if err != nil {
+		return nil, errJWKSUnavailable(err)
+	}
+	if len(pubs) == 0 {
+		return nil, errJWKSUnavailable(errors.New("authn: JWKS 中没有可用的 Ed25519 公钥"))
+	}
+	keys := make(map[string]ed25519.PublicKey, len(pubs))
+	for _, p := range pubs {
+		keys[p.ID] = p.Key
+	}
+	return keys, nil
+}
+
+// errJWKSUnavailable 把 JWKS 拉取、解析或校验失败统一归类为 UNAVAILABLE（认证公钥暂不可用）。
+func errJWKSUnavailable(cause error) error {
+	return errorx.Unavailable(errorx.ReasonUnavailable, "认证公钥暂不可用").WithCause(cause)
+}

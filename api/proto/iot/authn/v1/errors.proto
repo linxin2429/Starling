@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package iot.authn.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// AuthnErrorReason 是平台认证（用户令牌、内部主体令牌、AK/SK 签名）的错误原因，由 pkg/authn 使用。
+// 生成的 Reason() 会去掉 AUTHN_ERROR_REASON_ 前缀，例如 TOKEN_EXPIRED。
+// 认证失败统一为 UNAUTHENTICATED；为防止探测，消息与 metadata 不说明具体是哪一项校验失败。
+enum AuthnErrorReason {
+  option (iot.common.v1.error_default_code) = UNAUTHENTICATED;
+
+  // 未指定。
+  AUTHN_ERROR_REASON_UNSPECIFIED = 0;
+  // 令牌格式、签名、签发方、受众、类型或密钥标识无效。不携带 metadata。
+  AUTHN_ERROR_REASON_TOKEN_INVALID = 1;
+  // 令牌已过期，客户端应使用 refresh token 换取新的访问令牌。不携带 metadata。
+  AUTHN_ERROR_REASON_TOKEN_EXPIRED = 2;
+  // AK/SK 签名缺失、格式非法、版本不支持、AccessKey 不存在或签名不匹配。不携带 metadata。
+  AUTHN_ERROR_REASON_SIGNATURE_INVALID = 3;
+  // AK/SK 签名的时间戳超出允许的时间窗（默认 ±5 分钟），客户端应校准时钟后重新签名。不携带 metadata。
+  AUTHN_ERROR_REASON_SIGNATURE_EXPIRED = 4;
+  // AK/SK 签名的 nonce 在时间窗内已被使用（疑似重放）。不携带 metadata。
+  AUTHN_ERROR_REASON_NONCE_REPLAYED = 5;
+}

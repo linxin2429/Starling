@@ -37,6 +37,8 @@
   - `pkg/egress`：出站目标策略（默认禁止私网、回环、链路本地、CGNAT、云元数据、IPv6 ULA 及 NAT64 / 6to4 / Teredo / SIIT 等过渡地址，IPv6 只放行 `2000::/3`；云元数据地址不可被放行；支持 Allow / Deny 名单与端口白名单）、`ValidateURL`（拒绝带凭据的 URL 与十进制 / 八进制 / 十六进制等非规范 IP）、在 `Dialer.Control` 中按实际 IP 校验的拨号器（防 DNS rebinding）、HTTP 客户端（重定向逐跳校验与次数限制、超时、响应体上限、代理、不传播 baggage 与内部头；span 与错误信息不含 URL 路径和查询参数）、webhook HMAC 签名头 `X-Iot-Signature`。
   - `pkg/ratelimit`：Valkey 分布式 GCRA 限流（自研 Lua 脚本，基于 go-redis v9 `UniversalClient`；ADR-0023 部分取代 ADR-0017 中的 redis_rate）、本地按 key 令牌桶限流（LRU 淘汰）、降级组合 `Fallback`、指标装饰器，以及统一的 `Result`。
   - `pkg/internal/lru`（泛型 LRU + TTL）、`pkg/testutil`（Valkey 测试容器）；新增指标登记到可观测性规范。
+- 改动记录 `docs/0010-pkg-crypto-authn.md`。
+- 安全基础库（0010）：`pkg/crypto`（多版本 AES-256-GCM `Keyring`、`KMS` 接口与本地 / OpenBao Transit 实现、按租户 DEK 的信封加密 `Envelope`（带版本密文、KEK 轮换 Rewrap、DEK 轮换重加密）、argon2id 口令哈希、HMAC、安全随机数与常量时间比较）；`pkg/authn`（Ed25519 JWT 签发与校验、kid 轮换、JWKS 发布与远程缓存、`UserClaims`、内部主体令牌实现 `grpcx.TokenVerifier` / `grpcx.TokenSource`、AK/SK 签名与 Valkey / 内存 nonce 防重放）；认证错误原因 `iot.authn.v1.AuthnErrorReason`；集成测试镜像定义 `pkg/testutil`。
 - 改动记录 `docs/0007-pkg-data-access.md`。
 - 数据访问基础库（0007）：`pkg/db`（pgx v5 连接池与 OTel 追踪、`iot_db_pool_*` / `iot_db_tx_*` 指标、`InTx` 事务入口（默认要求租户，缺失时返回 `ErrTenantRequired`，平台级表用 `TenantOptional` 豁免；嵌套事务校验隔离级别与只读要求）与 40001 / 40P01 退避重试、`(*DB).Tx` 按库取事务、`WithTenant` / `AsPlatform` 租户与平台模式、`MapError`、RLS 策略 SQL 生成、基于 goose v3 的 `Migrator` 与 `MigrateFunc`、按月分区维护 `Partman` 与维护组件）、`pkg/cache`（Valkey UniversalClient、`iot_cache_pool_*` 指标、otter v2 泛型本地缓存 `Local[K, V]`）、`pkg/pagination`（page_size / skip 规范化与 HMAC-SHA256 签名的 page token）、`pkg/testutil`（testcontainers 启动 PostgreSQL / Valkey）。
 - 改动记录 `docs/0006-local-compose-stack.md`：本地全栈 compose 环境（`deploy/compose`，profile `infra` / `observability` / `tools`，预留 `demo`）。

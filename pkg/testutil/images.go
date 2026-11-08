@@ -6,4 +6,6 @@ const (
 	PostgresImage = "postgres:17.11"
 	// ValkeyImage 为 Valkey 镜像。
 	ValkeyImage = "valkey/valkey:8.1.11"
+	// OpenBaoImage 为 OpenBao 镜像，集成测试以开发模式（-dev）运行，用于 Transit KMS。
+	OpenBaoImage = "openbao/openbao:2.7.2"
 )
