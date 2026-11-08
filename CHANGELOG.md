@@ -74,6 +74,7 @@
   - compose `demo` profile 运行 obsdemo（只读根文件系统、丢弃 capabilities、`_FILE` secret），Prometheus 以 DNS 服务发现抓取（`iot-demo` 任务），Grafana 看板「IoT 平台 / 示例服务 obsdemo」（UID `iot-obsdemo`）；`make up` 先构建示例服务镜像并纳入 demo profile，新增 `make docker-demo`。
   - `scripts/verify-observability.sh` 与 `make verify-obs`：经 Grafana 数据源代理验证 exemplar → Tempo 追踪 → Loki 日志关联、span-metrics / service-graph 与数据源关联配置。
   - `deploy/docker/Dockerfile` 新增 `MAIN` 构建参数，`scripts/docker-build.sh` 支持 `test/cmd/<名称>` 目标；`make e2e` 新增示例服务 REST 用例。
+- 改动记录 `docs/0021-p0-completion-handoff.md`：P0 完成后的项目交接（完成情况、所有者待决事项、遗留问题汇总 L-xx、P1 起步方式、环境与踩坑记录），取代 0004 的进度与待办部分。
 
 ### Fixed
 

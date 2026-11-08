@@ -8,6 +8,8 @@
 | 状态 | 已完成 |
 | 关联 | 0001、0002、0003；`docs/architecture/platform-design.md`；`AGENTS.md` |
 
+> **本文的进度与待办部分已被 [0021 P0 完成后的交接](0021-p0-completion-handoff.md) 取代**（P0 已于 2026-11-08 完成）；以下内容保留为当时的历史记录。
+>
 > **接手者请先读**：
 >
 > 1. `AGENTS.md`：强制规则，包括改动记录、提交方式、Mermaid、多模块约定。
