@@ -135,7 +135,8 @@ func DefaultRemoteJWKSConfig(url string) RemoteJWKSConfig {
 //
 //   - 缓存超过 RefreshInterval 或遇到未知 kid 时刷新；成功拉取后至少间隔 MinRefreshInterval 才再次拉取；
 //   - 拉取失败后按指数退避重试（从 jwksRetryBase 起翻倍，上限 MinRefreshInterval），避免冷启动时一次失败就长时间不可用；
-//   - 并发刷新合并为一次请求；
+//   - 并发刷新合并为一次请求；按需刷新在合并后的拉取函数内重新检查拉取间隔，
+//     调用方读取缓存状态之后刚完成的拉取不会被重复发起（L-41，见 refreshIfDue）；
 //   - 拉取失败时在 MaxStale 内继续使用旧数据。
 //
 // 拉取由调用方按需触发，但与调用方的 ctx 解耦：使用 context.WithoutCancel 加 Timeout 作为拉取的 ctx，
@@ -151,6 +152,7 @@ type RemoteJWKS struct {
 	fetchedAt time.Time                    // 由 mu 保护：上次成功拉取时间
 	nextFetch time.Time                    // 由 mu 保护：最早允许下次拉取的时间（拉取完成后更新）
 	failures  int                          // 由 mu 保护：连续拉取失败次数
+	lastErr   error                        // 由 mu 保护：最近一次拉取的错误（成功为 nil）
 }
 
 // jwksRetryBase 是拉取失败后的首次重试间隔，之后翻倍，上限为 MinRefreshInterval。
@@ -189,7 +191,7 @@ func (r *RemoteJWKS) PublicKey(ctx context.Context, kid string) (ed25519.PublicK
 	if !canFetch {
 		return r.fallback(kid, found && hasData, key)
 	}
-	if err := r.Refresh(ctx); err != nil {
+	if err := r.refreshIfDue(ctx); err != nil {
 		if found && hasData {
 			return key, nil // 拉取失败或调用方已取消，沿用旧数据
 		}
@@ -222,10 +224,28 @@ func (r *RemoteJWKS) fallback(kid string, usable bool, key ed25519.PublicKey) (e
 	return nil, ErrKeyNotFound
 }
 
-// Refresh 立即拉取 JWKS（并发调用合并为一次），可在启动时预热。
+// Refresh 立即拉取 JWKS（并发调用合并为一次），可在启动时预热；不受 MinRefreshInterval 与退避限制。
 // 拉取不受 ctx 取消影响（见 RemoteJWKS 说明）；ctx 先结束时返回 ctx 的错误，拉取在后台继续完成。
-func (r *RemoteJWKS) Refresh(ctx context.Context) error {
+// 恰有按需刷新进行中时与其合并，返回该次的结果。
+func (r *RemoteJWKS) Refresh(ctx context.Context) error { return r.refresh(ctx, true) }
+
+// refreshIfDue 是 PublicKey 使用的按需刷新：与 Refresh 相同，但在合并后的拉取函数内重新检查
+// MinRefreshInterval / 退避，未到期时不发起请求，直接返回最近一次拉取的结果。
+//
+// PublicKey 先在读锁下取缓存快照、再进入 singleflight，两步之间不持锁。若另一次拉取恰好在这两步之间
+// 完成（complete 已更新缓存，singleflight 也已移除该键），按快照判断「需要拉取」的调用方会再发起一次
+// 请求——即 L-41 中 TestRemoteJWKSCallerCancelDuringFetch 偶发「拉取 2 次」的根因，生产中表现为
+// 突破 MinRefreshInterval（或退避）的重复拉取。在拉取函数内复查即可消除该窗口：complete 在
+// singleflight 移除键之前执行，因此新发起的拉取函数一定能看到已完成拉取的结果。
+func (r *RemoteJWKS) refreshIfDue(ctx context.Context) error { return r.refresh(ctx, false) }
+
+func (r *RemoteJWKS) refresh(ctx context.Context, force bool) error {
 	ch := r.sf.DoChan("refresh", func() (any, error) {
+		if !force {
+			if due, lastErr := r.due(); !due {
+				return nil, lastErr
+			}
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.Timeout)
 		defer cancel()
 		keys, err := r.fetch(fetchCtx)
@@ -240,11 +260,23 @@ func (r *RemoteJWKS) Refresh(ctx context.Context) error {
 	}
 }
 
+// due 报告当前是否允许拉取；不允许时同时返回最近一次拉取的错误。
+func (r *RemoteJWKS) due() (bool, error) {
+	now := r.clk.Now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if now.Before(r.nextFetch) {
+		return false, r.lastErr
+	}
+	return true, nil
+}
+
 // complete 记录一次拉取的结果：成功时替换缓存并按 MinRefreshInterval 限制下次拉取；失败时按指数退避。
 func (r *RemoteJWKS) complete(keys map[string]ed25519.PublicKey, err error) {
 	now := r.clk.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastErr = err
 	if err == nil {
 		r.keys, r.fetchedAt, r.failures = keys, now, 0
 		r.nextFetch = now.Add(r.cfg.MinRefreshInterval)

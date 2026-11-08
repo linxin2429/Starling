@@ -16,7 +16,7 @@
 
 ## 2. 加载顺序与优先级
 
-服务入口由 `pkg/app/cli` 统一提供（`serve`、`migrate`、`version` 子命令），配置由 `conf.Load` 按以下顺序加载，后者覆盖前者：
+服务入口由 `pkg/app/cli` 统一提供（`serve`、`migrate`、`version` 子命令，以及容器健康检查用的内置 `probe`），配置由 `conf.Load` 按以下顺序加载，后者覆盖前者：
 
 | 顺序 | 来源 | 说明 |
 |---|---|---|

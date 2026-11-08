@@ -89,7 +89,7 @@ flowchart BT
 ```text
 services/device/                       # 模块 github.com/dengxinlin/iot-platform/services/device
 ├── go.mod
-├── cmd/device/main.go                 # 入口：cli.Execute（pkg/app/cli），提供 serve / migrate / version 子命令
+├── cmd/device/main.go                 # 入口：cli.Execute（pkg/app/cli），提供 serve / migrate / version / probe 子命令
 ├── server/                            # 公开：组合根，Serve / Migrate 供 cmd 使用，Register 供 apps/allinone 复用
 │   └── server.go
 ├── conf/                              # 公开：配置结构（内嵌 app.Config）、Default()、Validate()
@@ -181,7 +181,7 @@ flowchart LR
 
 - **LAY-30 必须**：依赖在 `services/<svc>/server` 中手动构造并注入（[ADR-0009](../adr/0009-manual-dependency-injection.md)）。构造顺序：基础设施连接 → data → biz → service → 注册传输与消费者。
 - **LAY-31 必须**：构造函数通过参数接收全部必填依赖，返回具体类型；可选项用 functional options。
-- **LAY-32 必须**：每个持有资源的对象（连接池、消费者、后台任务）都登记到 `pkg/app` 的生命周期中，关闭顺序与创建顺序相反。
+- **LAY-32 必须**：每个持有资源的对象（连接池、消费者、后台任务）都登记到 `pkg/app` 的生命周期中，关闭顺序与创建顺序相反。资源创建成功后立即 `OnStop` 登记；`app.New` 之后、`Run` 之前装配失败时调用 `(*app.App).Close` 释放（幂等，`Run` 结束后调用为无操作）。
 - **LAY-33 禁止**：`init()` 副作用、全局可变状态、服务定位器、反射式 DI 框架（google/wire 已归档并被 depguard 禁止，uber/fx、dig 同样不使用）。
 
 入口与装配示意（`pkg/app`、`pkg/app/cli`、`pkg/grpcx` 已实现，`pkg/db` 等尚在实现，签名以 godoc 为准）：
@@ -213,7 +213,8 @@ func Serve(ctx context.Context, configFile string) error {
         return fmt.Errorf("创建应用: %w", err)
     }
     if err := Register(ctx, a, &cfg); err != nil {
-        return err
+        // 装配失败：释放 app.New 创建的资源（追踪导出等）与 Register 已登记的清理（LAY-32）
+        return errors.Join(err, a.Close(ctx))
     }
     return a.Run(ctx)
 }

@@ -76,6 +76,9 @@
   - `deploy/docker/Dockerfile` 新增 `MAIN` 构建参数，`scripts/docker-build.sh` 支持 `test/cmd/<名称>` 目标；`make e2e` 新增示例服务 REST 用例。
 - 改动记录 `docs/0021-p0-completion-handoff.md`：P0 完成后的项目交接（完成情况、所有者待决事项、遗留问题汇总 L-xx、P1 起步方式、环境与踩坑记录），取代 0004 的进度与待办部分。
 - 改动记录 `docs/0022-bump-go-directive-1-27-3.md` 与 ADR-0024。
+- 改动记录 `docs/0023-pkg-p1-prereq.md`：P1 首个服务接入前的 pkg 补强（0021 L-10、L-11、L-41）。
+  - `pkg/app`：新增幂等的 `(*App).Close(ctx)`，供 `app.New` 之后、`Run` 之前装配失败时逆序执行已登记的 `OnStop` 清理并关闭管理端口与追踪导出；与 `Run` 收尾共用同一段释放逻辑，`Run` 结束后调用为无操作，`Close` 之后 `Run` 返回错误。`test/obsdemo` 装配失败时调用 `Close`；LAY-32 与装配示意同步。
+  - `pkg/app/cli`：内置 `probe` 子命令（`--url` 默认 `http://127.0.0.1:9090/readyz`、`--timeout` 默认 3s，可由 `Spec.ProbeURL` 改默认地址；2xx 退出码为 0，不跟随重定向），供 distroless 镜像的容器 healthcheck 使用；obsdemo 改用内置版本，compose 中的用法不变；`docs/ops/container-images.md` 补充说明。
 
 ### Changed
 
@@ -87,6 +90,7 @@
 - `pkg/httpx`：`Tracing` 的 span 名在路由匹配前就已确定，恒为「方法 unmatched」；改为在内层返回后按路由模板更新 span 名并设置 `http.route`，并与 `Metrics` 共用路由容器，使推荐顺序 RequestID → Tracing → Metrics 下 HTTP 指标带 exemplar；`Tracing` 新增可选的 otelhttp 选项参数（0019）。
 - `scripts/check-change-record.sh --staged` 在 `git commit --amend` 与同一分支的后续提交上误拦：当前分支相对 `merge-base(main)`（可用 `CHANGE_RECORD_BASE` 指定基线）已新增改动记录时放行（0013）。
 - P0 审计收尾（0020）：补齐 `test/go.mod` 间接依赖；`make lint` 新增 `lint-tidy` 检查 go.mod 整理；测试类目标的临时文件改写到 `./tmp/gotest`；设计文档 §4 / §5.5 与 ADR-0023 及实际 Valkey key 前缀对齐。
+- `pkg/authn`：`RemoteJWKS` 的调用方按旧缓存快照判断需要拉取、而另一次拉取恰好在其进入 singleflight 前完成时，会突破 `MinRefreshInterval`（或失败退避）重复拉取，导致 `TestRemoteJWKSCallerCancelDuringFetch` 偶发失败；按需刷新改为在合并后的拉取函数内复查拉取间隔（0023，L-41）。
 
 ### Security
 

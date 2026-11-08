@@ -4,7 +4,7 @@
 |---|---|
 | 构建文件 | `deploy/docker/Dockerfile`（全部服务与应用共用） |
 | 构建脚本 | `scripts/docker-build.sh`（`make docker`、`make docker SVC=<名称>`） |
-| 关联 | 设计文档 §9；[安全编码规范](../standards/security.md) SEC-100；[依赖管理规范](../standards/dependency-management.md) DEP-40；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0019](../0019-p0-acceptance.md)（`MAIN` 参数与 `test/cmd/*` 示例服务） |
+| 关联 | 设计文档 §9；[安全编码规范](../standards/security.md) SEC-100；[依赖管理规范](../standards/dependency-management.md) DEP-40；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0019](../0019-p0-acceptance.md)（`MAIN` 参数与 `test/cmd/*` 示例服务）、[0023](../0023-pkg-p1-prereq.md)（内置 `probe` 子命令） |
 
 ## 1. 构建流程
 
@@ -48,6 +48,22 @@ flowchart TB
 | 权限 | 不需要任何 capability：`capabilities.drop: [ALL]`、`allowPrivilegeEscalation: false`、`seccompProfile: RuntimeDefault`（SEC-100） |
 | 配置 | 默认读取 `/etc/iot/<名称>.yaml`（ConfigMap 挂载），口令经 `*_FILE` 指向 Secret 挂载的文件（CFG-04：禁止写入镜像） |
 | 版本 | ldflags 注入 `pkg/buildinfo`：`<名称> version` 与管理端口 `/buildinfo` 输出 |
+| 健康检查 | 镜像内没有 shell / wget / curl，容器 healthcheck 使用二进制内置的 `probe` 子命令（见下文） |
+
+**健康检查（`probe` 子命令）**：凡以 `pkg/app/cli` 为入口的程序都内置 `probe`，以 GET 请求管理端口的就绪端点，2xx 时退出码为 0，非 2xx、重定向、连接失败或超时时退出码为 1。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--url` | `http://127.0.0.1:9090/readyz` | 探测地址；默认值与 `app.DefaultConfig` 的管理端口一致，程序可通过 `cli.Spec.ProbeURL` 修改默认值 |
+| `--timeout` | `3s` | 单次探测超时 |
+
+```yaml
+# compose（deploy/compose/docker-compose.yaml 中的 obsdemo 即为此写法）
+healthcheck:
+  test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+```
+
+Kubernetes 直接使用 `httpGet` 探针访问管理端口的 `/healthz`、`/readyz`，不需要 `probe` 子命令。
 
 OCI 标签（`docker image inspect` 可见）：
 

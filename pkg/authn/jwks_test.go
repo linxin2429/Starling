@@ -249,6 +249,8 @@ func TestRemoteJWKSCanceledCallerDoesNotPoison(t *testing.T) {
 }
 
 // 调用方在拉取进行中取消：调用方提前返回，拉取在后台完成并供后续调用使用。
+// close(release) 之后的 PublicKey 可能与后台拉取的收尾任意交错（合并进行中的拉取、读到已完成的缓存，
+// 或读到旧快照后才进入 singleflight），三种情况都只能拉取 1 次（L-41）。
 func TestRemoteJWKSCallerCancelDuringFetch(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(testStart)
@@ -273,6 +275,53 @@ func TestRemoteJWKSCallerCancelDuringFetch(t *testing.T) {
 	_, err = r.PublicKey(t.Context(), k.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, srv.count())
+}
+
+// TestRemoteJWKSRefreshIfDueRechecksAfterSnapshot 确定性地构造 L-41 的交错：调用方按旧快照判断需要拉取，
+// 进入 singleflight 之前另一次拉取已经完成（直接调用 refreshIfDue 模拟「快照之后、合并之前」）。
+// 按需刷新必须复用刚完成的结果，不得突破 MinRefreshInterval / 退避再拉一次；显式 Refresh 不受限制。
+func TestRemoteJWKSRefreshIfDueRechecksAfterSnapshot(t *testing.T) {
+	t.Parallel()
+	k := mustKey(t)
+	ks, err := NewKeySet(&k)
+	require.NoError(t, err)
+	tests := []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{"上次拉取成功", http.StatusOK, false},
+		{"上次拉取失败（退避期内）", http.StatusServiceUnavailable, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			clk := clock.NewFake(testStart)
+			srv := &jwksServer{}
+			srv.set(ks, tt.status, nil)
+			r := newRemote(t, srv, clk)
+
+			_, firstErr := r.PublicKey(t.Context(), k.ID)
+			require.Equal(t, 1, srv.count())
+
+			err := r.refreshIfDue(t.Context())
+			assert.Equal(t, 1, srv.count(), "刚完成的拉取不被重复发起")
+			if tt.wantErr {
+				require.Error(t, firstErr)
+				assert.True(t, errorx.IsCode(err, errorx.CodeUnavailable), "返回最近一次拉取的错误：%v", err)
+			} else {
+				require.NoError(t, firstErr)
+				require.NoError(t, err)
+			}
+
+			clk.Advance(r.cfg.MinRefreshInterval) // 不小于成功后的最小间隔与首次失败的退避
+			_ = r.refreshIfDue(t.Context())
+			assert.Equal(t, 2, srv.count(), "到期后按需刷新照常拉取")
+
+			_ = r.Refresh(t.Context())
+			assert.Equal(t, 3, srv.count(), "显式 Refresh 不受最小间隔限制")
+		})
+	}
 }
 
 func TestRemoteJWKSRetryBackoff(t *testing.T) {

@@ -1,4 +1,7 @@
-// Package cli 为服务与应用提供统一的命令行入口：serve / migrate / version。
+// Package cli 为服务与应用提供统一的命令行入口：serve / migrate / version / probe。
+//
+// probe 为内置子命令，请求管理端口的就绪端点，供 distroless 镜像的容器 healthcheck 使用
+// （如 compose 中的 ["CMD", "/usr/local/bin/app", "probe"]）。
 //
 // 每个服务的 main 函数只需：
 //
@@ -41,6 +44,9 @@ type Spec struct {
 	Serve func(ctx context.Context, configFile string) error
 	// Migrate 执行数据库迁移（可选），args 为 up / down / status / version 等子命令参数。
 	Migrate func(ctx context.Context, configFile string, args []string) error
+	// ProbeURL 为内置 probe 子命令的默认探测地址（可选）；为空时使用 DefaultProbeURL，
+	// 管理端口不是默认 :9090 的程序应设置，或在调用时以 --url 指定。
+	ProbeURL string
 	// Commands 为额外的子命令。
 	Commands []*cobra.Command
 	// Out 为命令输出（默认 os.Stdout，测试可替换）。
@@ -96,7 +102,7 @@ func NewRootCommand(spec Spec) *cobra.Command {
 			return spec.Serve(cmd.Context(), configFile)
 		},
 	}
-	root.AddCommand(serve, versionCommand(spec))
+	root.AddCommand(serve, versionCommand(spec), ProbeCommand(spec.ProbeURL))
 	if spec.Migrate != nil {
 		root.AddCommand(&cobra.Command{
 			Use:   "migrate [up|down|status|version|redo|reset] [参数...]",

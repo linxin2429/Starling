@@ -4,6 +4,9 @@
 //
 //	a, err := app.New(ctx, cfg.App)
 //	if err != nil { return err }
+//	defer func() {
+//		if err != nil { _ = a.Close(ctx) }      // 装配失败：释放 New 创建的资源与已登记的清理
+//	}()
 //	db := ...                                   // 构造依赖（手动 DI）
 //	a.OnStop("postgres", func(context.Context) error { db.Close(); return nil })
 //	a.Add(grpcServer, natsConsumer)             // 注册长期运行的组件
@@ -11,6 +14,9 @@
 //
 // 退出流程：收到 SIGINT/SIGTERM 或组件异常 → 就绪置 false → 等待 DrainDelay 摘流
 // → 取消组件 context → 等待组件退出 → 逆序执行 OnStop 清理 → 关闭追踪与管理端口。
+//
+// 资源释放（清理函数、管理端口、追踪导出）只执行一次：Run 退出时执行；
+// New 之后、Run 之前装配失败时由 Close 执行；Run 结束后再调用 Close 为无操作。
 package app
 
 import (
@@ -21,6 +27,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -75,7 +83,13 @@ type App struct {
 	components []Component
 	cleanups   []cleanup
 	admin      *adminServer
+
+	releaseOnce sync.Once   // 保证资源只释放一次（Run 收尾与 Close 共用）
+	released    atomic.Bool // 资源已释放（或正在释放），之后不能再 Run
 }
+
+// errClosed 表示 App 已经释放资源（Close 或 Run 已结束），不能再运行。
+var errClosed = errors.New("app: 已关闭，不能再运行")
 
 type settings struct {
 	logWriter     io.Writer
@@ -190,7 +204,11 @@ func (a *App) OnStop(name string, fn func(ctx context.Context) error) {
 
 // Run 启动管理端口与全部组件，阻塞直到收到退出信号、ctx 被取消或某个组件异常，然后执行优雅退出。
 // 返回第一个导致退出的组件错误；正常退出返回 nil。
+// App 只能运行一次：Close 之后或 Run 结束后再次调用返回错误。
 func (a *App) Run(ctx context.Context) error {
+	if a.released.Load() {
+		return errClosed
+	}
 	sigCtx, stopSignals := signal.NotifyContext(ctx, a.signals...)
 	defer stopSignals()
 
@@ -277,23 +295,66 @@ func (a *App) stop(ctx context.Context, groupDone <-chan error, runErr error) er
 	return a.finish(shutdownCtx, runErr)
 }
 
-// finish 逆序执行清理函数并关闭追踪与管理端口。
+// finish 释放资源（逐项记录失败日志）并返回最终错误。
 func (a *App) finish(ctx context.Context, runErr error) error {
-	for i := len(a.cleanups) - 1; i >= 0; i-- {
-		c := a.cleanups[i]
-		if err := c.fn(ctx); err != nil {
-			a.logger.ErrorContext(ctx, "资源清理失败", "resource", c.name, log.Err(err))
+	for _, f := range a.release(ctx) {
+		if f.resource != "" {
+			a.logger.ErrorContext(ctx, f.msg, "resource", f.resource, log.Err(f.err))
+		} else {
+			a.logger.ErrorContext(ctx, f.msg, log.Err(f.err))
 		}
-	}
-	if err := a.admin.shutdown(ctx); err != nil {
-		a.logger.ErrorContext(ctx, "关闭管理端口失败", log.Err(err))
-	}
-	if err := a.otelStop(ctx); err != nil {
-		a.logger.ErrorContext(ctx, "关闭追踪导出失败", log.Err(err))
 	}
 	if runErr != nil {
 		return runErr
 	}
 	a.logger.InfoContext(ctx, "服务已退出")
 	return nil
+}
+
+// Close 释放 App 持有的资源：逆序执行 OnStop 登记的清理函数，再关闭管理端口与追踪导出。
+//
+// 用于 New 之后、Run 之前装配失败的路径（装配代码在返回错误前调用）；
+// Close 是幂等的，Run 退出时已释放过资源，因此 Run 结束后调用为无操作。
+// Close 不记录日志，以 errors.Join 返回全部释放失败，由调用方决定如何处理；Close 之后不能再调用 Run。
+// Close 不能与 Run 并发调用——运行中的进程应通过取消 Run 的 ctx 退出。
+func (a *App) Close(ctx context.Context) error {
+	failures := a.release(ctx)
+	errs := make([]error, 0, len(failures))
+	for _, f := range failures {
+		if f.resource != "" {
+			errs = append(errs, fmt.Errorf("app: %s（%s）: %w", f.msg, f.resource, f.err))
+		} else {
+			errs = append(errs, fmt.Errorf("app: %s: %w", f.msg, f.err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// releaseFailure 是一项资源释放失败。
+type releaseFailure struct {
+	msg      string
+	resource string // OnStop 登记的资源名，其他项为空
+	err      error
+}
+
+// release 逆序执行清理函数并关闭管理端口与追踪导出，整个生命周期只执行一次；
+// 第二次及以后调用直接返回 nil。
+func (a *App) release(ctx context.Context) []releaseFailure {
+	var failures []releaseFailure
+	a.releaseOnce.Do(func() {
+		a.released.Store(true)
+		for i := len(a.cleanups) - 1; i >= 0; i-- {
+			c := a.cleanups[i]
+			if err := c.fn(ctx); err != nil {
+				failures = append(failures, releaseFailure{"资源清理失败", c.name, err})
+			}
+		}
+		if err := a.admin.shutdown(ctx); err != nil {
+			failures = append(failures, releaseFailure{"关闭管理端口失败", "", err})
+		}
+		if err := a.otelStop(ctx); err != nil {
+			failures = append(failures, releaseFailure{"关闭追踪导出失败", "", err})
+		}
+	})
+	return failures
 }

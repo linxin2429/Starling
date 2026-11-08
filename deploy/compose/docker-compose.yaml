@@ -482,7 +482,7 @@ services:
         required: false
     healthcheck:
       <<: *healthcheck-defaults
-      # distroless 镜像没有 shell / wget，使用二进制自带的 probe 子命令
+      # distroless 镜像没有 shell / wget，使用 pkg/app/cli 内置的 probe 子命令
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
   # ======================================================================

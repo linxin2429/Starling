@@ -2,6 +2,7 @@ package obsdemo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -42,6 +43,7 @@ func Serve(ctx context.Context, configFile string) error {
 
 // New 装配示例服务：先监听 gRPC 与 HTTP 端口（端口冲突时立即失败，且回环连接能拿到实际地址），
 // 再创建 gRPC 服务端、回环客户端、grpc-gateway 与 HTTP 中间件链。opts 透传给 app.New。
+// 装配失败时关闭已监听的端口，并调用 app.Close 释放 app.New 创建的资源与已登记的清理（L-10）。
 func New(ctx context.Context, cfg Config, opts ...app.Option) (_ *Server, err error) {
 	a, err := app.New(ctx, cfg.App, opts...)
 	if err != nil {
@@ -52,6 +54,10 @@ func New(ctx context.Context, cfg Config, opts ...app.Option) (_ *Server, err er
 	defer func() {
 		if err != nil {
 			s.closeListeners()
+			// 装配错误才是要返回的结果，释放失败只追加在其后。
+			if cerr := a.Close(context.WithoutCancel(ctx)); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
 		}
 	}()
 	if s.grpcLn, err = lc.Listen(ctx, "tcp", cfg.GRPC.Addr); err != nil {
@@ -73,9 +79,10 @@ func New(ctx context.Context, cfg Config, opts ...app.Option) (_ *Server, err er
 	if err != nil {
 		return nil, fmt.Errorf("obsdemo: 创建回环 gRPC 连接: %w", err)
 	}
+	// 创建后立即登记：之后的装配失败由 a.Close 关闭，正常运行时由 Run 退出时关闭。
+	a.OnStop("grpc-loopback", func(context.Context) error { return conn.Close() })
 	handler, err := newHTTPHandler(ctx, a, conn, auth, ew)
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	hs := httpx.NewServer("api", cfg.HTTP, handler, a.Logger())
@@ -84,7 +91,6 @@ func New(ctx context.Context, cfg Config, opts ...app.Option) (_ *Server, err er
 		app.ComponentFunc("grpc", func(ctx context.Context) error { return gs.Serve(ctx, grpcLn) }),
 		app.ComponentFunc("http-api", func(ctx context.Context) error { return hs.Serve(ctx, httpLn) }),
 	)
-	a.OnStop("grpc-loopback", func(context.Context) error { return conn.Close() })
 	return s, nil
 }
 

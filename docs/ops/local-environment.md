@@ -373,7 +373,7 @@ flowchart LR
 **约定**
 
 - 服务定义写在 `deploy/compose/docker-compose.yaml` 的 `demo` 段（`profiles: [demo]`）。镜像由统一 Dockerfile 构建（`make docker-demo`，即 `scripts/docker-build.sh <名称>`，见[容器镜像](container-images.md)），标签为 compose 项目名、`pull_policy: never`，多套环境互不覆盖。新增服务时把名称加入 Makefile 的 `DEMO_IMAGES`。
-- 运行约束与生产 Pod 一致：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`。distroless 镜像没有 shell 与 wget，healthcheck 使用二进制自带的探测子命令（obsdemo 为 `probe`）。
+- 运行约束与生产 Pod 一致：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`。distroless 镜像没有 shell 与 wget，healthcheck 使用 `pkg/app/cli` 内置的 `probe` 子命令（`["CMD", "/usr/local/bin/app", "probe"]`，参数见[容器镜像](container-images.md)第 2 节）。
 - 口令以 `_FILE` 形式注入（CFG-30）：compose `secrets` 的文件由 `make env` 根据 `.env` 生成到 `deploy/compose/data/secrets/`（只读根文件系统的服务只支持 `file` 来源的 secret）。
 - 追踪导出到 `otel-collector:4317`（`app.telemetry.sample_ratio=1`）；日志输出 slog JSON 到 stdout，由 Collector 采集；Prometheus 以 DNS 服务发现抓取管理端口（`iot-demo` 任务，`service` 标签取服务名），容器未运行时解析不到地址，不会产生 down 目标。
 - 依赖用 `depends_on` 声明；需要迁移的服务用同一镜像的 `migrate` 子命令作为一次性服务（`<svc>-migrate`），并加入 Makefile 的 `COMPOSE_INIT_SERVICES`。

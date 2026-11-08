@@ -23,6 +23,7 @@ import (
 
 	testingv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1"
 	"github.com/dengxinlin/iot-platform/pkg/app"
+	"github.com/dengxinlin/iot-platform/pkg/app/cli"
 	"github.com/dengxinlin/iot-platform/pkg/clock"
 	"github.com/dengxinlin/iot-platform/pkg/conf"
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
@@ -249,6 +250,29 @@ func TestNewFailsOnPortConflict(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+
+	t.Run("装配失败后已监听的端口被释放", func(t *testing.T) {
+		grpcAddr := freeAddr(t)
+		cfg := testConfig()
+		cfg.GRPC.Addr = grpcAddr
+		cfg.HTTP.Addr = ln.Addr().String()
+		_, err := New(context.Background(), cfg, app.WithLogWriter(io.Discard), app.WithoutDefaultLogger())
+		require.Error(t, err)
+		again, err := lc.Listen(context.Background(), "tcp", grpcAddr)
+		require.NoError(t, err, "gRPC 端口应已关闭")
+		require.NoError(t, again.Close())
+	})
+}
+
+// freeAddr 返回一个当前空闲的回环地址（监听后立即关闭）。
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
 }
 
 // TestEchoExemplarAndTraceLog 校验业务处理：创建子 span，业务指标附带当前 trace 的 exemplar，日志带 trace_id。
@@ -442,6 +466,7 @@ func TestLoopbackTarget(t *testing.T) {
 	}
 }
 
+// TestProbe 用 pkg/app/cli 内置的 probe 子命令探测运行中的示例服务（compose healthcheck 的用法）。
 func TestProbe(t *testing.T) {
 	t.Parallel()
 	s, _ := startServer(t)
@@ -458,7 +483,7 @@ func TestProbe(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := ProbeCommand()
+			cmd := cli.ProbeCommand("")
 			cmd.SetArgs(tt.args)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
