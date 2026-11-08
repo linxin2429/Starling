@@ -1,0 +1,447 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/audit_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "AuditService",
+      "description": "AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。\n两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip）。时间范围（occur_time）可选，\n缺省为最近 24 小时；单次范围不超过 31 天，超出返回 INVALID_ARGUMENT（field.filter）。\n平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：\n后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。\n导出能力在 P4 以导出任务提供。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/auditLogs": {
+      "get": {
+        "summary": "ListAuditLogs 按发生时间倒序分页列出审计日志。\n可过滤字段：occur_time（\u003e=、\u003c；可选，缺省最近 24 小时，范围不超过 31 天）、source、actor_id、resource_type、resource_name、\naction、result、tenant（被操作租户的资源名，只在平台租户中对副本有意义）。",
+        "operationId": "AuditService_ListAuditLogs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListAuditLogsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token（键集游标，与 filter 绑定）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释，如 occur_time \u003e= \"2026-11-01T00:00:00Z\" AND action = \"deleted\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AuditService"
+        ]
+      }
+    },
+    "/api/v1/loginLogs": {
+      "get": {
+        "summary": "ListLoginLogs 按发生时间倒序分页列出登录日志。\n可过滤字段：occur_time（\u003e=、\u003c；可选，缺省最近 24 小时，范围不超过 31 天）、user、username、event、result、client_ip。",
+        "operationId": "AuditService_ListLoginLogs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListLoginLogsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token（键集游标，与 filter 绑定）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AuditService"
+        ]
+      }
+    },
+    "/api/v1/{name_1}": {
+      "get": {
+        "summary": "GetLoginLog 获取单条登录日志。",
+        "operationId": "AuditService_GetLoginLog",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginLog"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name_1",
+            "description": "登录日志资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "loginLogs/[^/]+"
+          }
+        ],
+        "tags": [
+          "AuditService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。",
+        "operationId": "AuditService_GetAuditLog",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AuditLog"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "审计日志资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "auditLogs/[^/]+"
+          }
+        ],
+        "tags": [
+          "AuditService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.common.v1.PrincipalType": {
+      "type": "string",
+      "enum": [
+        "PRINCIPAL_TYPE_UNSPECIFIED",
+        "PRINCIPAL_TYPE_USER",
+        "PRINCIPAL_TYPE_APP",
+        "PRINCIPAL_TYPE_SERVICE",
+        "PRINCIPAL_TYPE_DEVICE"
+      ],
+      "default": "PRINCIPAL_TYPE_UNSPECIFIED",
+      "description": "- PRINCIPAL_TYPE_UNSPECIFIED: 未指定。\n - PRINCIPAL_TYPE_USER: 控制台用户（JWT 认证）。\n - PRINCIPAL_TYPE_APP: 开放平台应用（AK/SK 签名认证）。\n - PRINCIPAL_TYPE_SERVICE: 平台内部服务（服务身份令牌）。\n - PRINCIPAL_TYPE_DEVICE: 设备（HTTP / CoAP 设备令牌）。",
+      "title": "PrincipalType 是调用主体类型。"
+    },
+    "iot.iam.v1.AuditLog": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 auditLogs/{audit_log}，{audit_log} 为审计记录 ID（UUIDv7）。"
+        },
+        "source": {
+          "type": "string",
+          "title": "产生审计的服务名。",
+          "readOnly": true
+        },
+        "actorType": {
+          "$ref": "#/definitions/iot.common.v1.PrincipalType",
+          "title": "操作者类型。",
+          "readOnly": true
+        },
+        "actorId": {
+          "type": "string",
+          "title": "操作者 ID（用户 ID、应用 ID、服务名等；应用为应用 UUID，不是 AK）。",
+          "readOnly": true
+        },
+        "actorDisplayName": {
+          "type": "string",
+          "title": "操作者显示名（记录时的快照）。",
+          "readOnly": true
+        },
+        "actorTenant": {
+          "type": "string",
+          "title": "操作者所属租户的资源名；与 tenant 不同时表示跨租户操作（平台管理员代租户操作或平台运营管理该租户）。",
+          "readOnly": true
+        },
+        "sessionId": {
+          "type": "string",
+          "title": "操作者会话 ID。",
+          "readOnly": true
+        },
+        "method": {
+          "type": "string",
+          "title": "gRPC 方法全名。",
+          "readOnly": true
+        },
+        "permission": {
+          "type": "string",
+          "title": "权限码。",
+          "readOnly": true
+        },
+        "action": {
+          "type": "string",
+          "title": "动作，如 created、updated。",
+          "readOnly": true
+        },
+        "resourceType": {
+          "type": "string",
+          "title": "资源类型，如 iam.iot/User。",
+          "readOnly": true
+        },
+        "resourceName": {
+          "type": "string",
+          "title": "资源名。",
+          "readOnly": true
+        },
+        "oldValue": {
+          "type": "object",
+          "title": "变更前的值（已脱敏）。",
+          "readOnly": true
+        },
+        "newValue": {
+          "type": "object",
+          "title": "变更后的值（已脱敏）。",
+          "readOnly": true
+        },
+        "changedFields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "发生变化的字段路径。",
+          "readOnly": true
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "前后值是否因超限被截断。",
+          "readOnly": true
+        },
+        "result": {
+          "$ref": "#/definitions/iot.iam.v1.AuditLog.Result",
+          "title": "操作结果。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "失败时的错误 reason。",
+          "readOnly": true
+        },
+        "requestId": {
+          "type": "string",
+          "title": "请求 ID。",
+          "readOnly": true
+        },
+        "traceId": {
+          "type": "string",
+          "title": "追踪 ID。",
+          "readOnly": true
+        },
+        "clientIp": {
+          "type": "string",
+          "title": "客户端 IP。",
+          "readOnly": true
+        },
+        "occurTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "发生时间。",
+          "readOnly": true
+        },
+        "receiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "iam 落库时间。",
+          "readOnly": true
+        },
+        "tenant": {
+          "type": "string",
+          "title": "被操作数据所属租户的资源名：原记录为本租户；平台租户中的副本为被操作租户（取自 audit_log.origin_tenant_id）。",
+          "readOnly": true
+        },
+        "sourceAuditLog": {
+          "type": "string",
+          "title": "本记录为跨租户副本时，原记录的资源名（auditLogs/{id}，位于 tenant 所指租户）；原记录本身为空。",
+          "readOnly": true
+        }
+      },
+      "title": "AuditLog 是一条业务审计日志（由 AUDIT 流的 iot.event.v1.AuditRecord 落库而来）。"
+    },
+    "iot.iam.v1.AuditLog.Result": {
+      "type": "string",
+      "enum": [
+        "RESULT_UNSPECIFIED",
+        "RESULT_SUCCEEDED",
+        "RESULT_FAILED"
+      ],
+      "default": "RESULT_UNSPECIFIED",
+      "description": "- RESULT_UNSPECIFIED: 未指定。\n - RESULT_SUCCEEDED: 成功。\n - RESULT_FAILED: 失败。",
+      "title": "Result 操作结果。"
+    },
+    "iot.iam.v1.ListAuditLogsResponse": {
+      "type": "object",
+      "properties": {
+        "auditLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.AuditLog"
+          },
+          "title": "当前页的审计日志。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListAuditLogsResponse 列出审计日志的响应（不返回总数）。"
+    },
+    "iot.iam.v1.ListLoginLogsResponse": {
+      "type": "object",
+      "properties": {
+        "loginLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.LoginLog"
+          },
+          "title": "当前页的登录日志。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListLoginLogsResponse 列出登录日志的响应（不返回总数）。"
+    },
+    "iot.iam.v1.LoginLog": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 loginLogs/{login_log}，{login_log} 为 UUIDv7。"
+        },
+        "user": {
+          "type": "string",
+          "title": "用户资源名；登录名不存在时为空。",
+          "readOnly": true
+        },
+        "username": {
+          "type": "string",
+          "title": "提交的登录名（已转小写，截断到 64 字符）。",
+          "readOnly": true
+        },
+        "event": {
+          "$ref": "#/definitions/iot.iam.v1.LoginLog.Event",
+          "title": "事件类型。",
+          "readOnly": true
+        },
+        "result": {
+          "$ref": "#/definitions/iot.iam.v1.LoginLog.Result",
+          "title": "结果。",
+          "readOnly": true
+        },
+        "failureReason": {
+          "type": "string",
+          "title": "失败原因（错误 reason，如 LOGIN_FAILED、ACCOUNT_LOCKED、CAPTCHA_INVALID）；成功时为空。",
+          "readOnly": true
+        },
+        "clientIp": {
+          "type": "string",
+          "title": "客户端 IP。",
+          "readOnly": true
+        },
+        "userAgent": {
+          "type": "string",
+          "title": "User-Agent（截断到 256 字符）。",
+          "readOnly": true
+        },
+        "session": {
+          "type": "string",
+          "title": "关联的会话资源名（成功登录、注销、重放检测时）。",
+          "readOnly": true
+        },
+        "occurTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "发生时间。",
+          "readOnly": true
+        },
+        "attemptedTenantCode": {
+          "type": "string",
+          "title": "提交的租户编码不存在时记录在平台租户的登录日志中，本字段保存提交的编码（截断到 32 字符）；其他情况为空。",
+          "readOnly": true
+        }
+      },
+      "title": "LoginLog 是一条登录日志（登录、注销、改密登录、refresh token 重放检测），由 iam 在认证流程中直接写入。"
+    },
+    "iot.iam.v1.LoginLog.Event": {
+      "type": "string",
+      "enum": [
+        "EVENT_UNSPECIFIED",
+        "EVENT_LOGIN",
+        "EVENT_LOGOUT",
+        "EVENT_CHANGE_EXPIRED_PASSWORD",
+        "EVENT_REFRESH_TOKEN_REUSED"
+      ],
+      "default": "EVENT_UNSPECIFIED",
+      "description": "- EVENT_UNSPECIFIED: 未指定。\n - EVENT_LOGIN: 口令登录。\n - EVENT_LOGOUT: 注销。\n - EVENT_CHANGE_EXPIRED_PASSWORD: 过期改密并登录。\n - EVENT_REFRESH_TOKEN_REUSED: 检测到 refresh token 重放，会话族被吊销。",
+      "title": "Event 登录事件类型。"
+    },
+    "iot.iam.v1.LoginLog.Result": {
+      "type": "string",
+      "enum": [
+        "RESULT_UNSPECIFIED",
+        "RESULT_SUCCEEDED",
+        "RESULT_FAILED"
+      ],
+      "default": "RESULT_UNSPECIFIED",
+      "description": "- RESULT_UNSPECIFIED: 未指定。\n - RESULT_SUCCEEDED: 成功。\n - RESULT_FAILED: 失败。",
+      "title": "Result 结果。"
+    }
+  }
+}

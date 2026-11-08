@@ -1,0 +1,252 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// AuthService 提供控制台用户的登录、令牌刷新、注销与验证码。
+// 登录类方法匿名可调（allow_anonymous），由 apigw 按 IP 与「租户 + 登录名」两个维度限流；
+// iam 自身另有失败计数、锁定与验证码，不依赖网关限流保证安全。
+// apigw 按可信代理规则（只根据 TCP 对端地址与配置的可信代理 CIDR，从 X-Forwarded-For 自右向左取第一个不可信地址，
+// 绝不取最左值）还原客户端地址，转发前删除 x-forwarded-* 等 metadata，再经内部 metadata（x-iot-client-ip、x-iot-user-agent）
+// 传给 iam，并丢弃客户端自带的同名头；对匿名方法 apigw 同样附带自己的服务令牌。iam 只在请求携带 apigw kid 签发、
+// 受众为 iot-internal-iam 的有效令牌时才采信这两个 metadata，从不读取 x-forwarded-*；否则连接对端地址只用于「未知来源」的
+// 最严限流，不参与登录 IP 白名单判定（租户配置了白名单时一律 LOGIN_IP_DENIED）。契约见 docs/design/iam.md 第 9.3 节。
+service AuthService {
+  // GenerateCaptcha 生成一次性图形验证码。匿名理由：登录前调用，此时还没有身份。
+  // 验证码 2 分钟内有效、只能使用一次；同一 IP 每分钟最多生成 20 个（超出返回 RATE_LIMITED）。
+  rpc GenerateCaptcha(GenerateCaptchaRequest) returns (GenerateCaptchaResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:generateCaptcha"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+
+  // Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。
+  // 匿名理由：登录本身就是取得身份的过程。
+  // (-- api-linter: core::0136::verb-noun=disabled
+  //     aip.dev/not-precedent: Login / Logout 是认证领域的通用术语，加名词反而含义不清。 --)
+  // 错误：LOGIN_FAILED（凭据错误，不区分租户 / 用户 / 口令；库内锁定期内不论口令对错同样返回它）、
+  // ACCOUNT_LOCKED（只由口令校验前的锁标记产生，与口令是否正确无关）、CAPTCHA_REQUIRED、CAPTCHA_INVALID、
+  // PASSWORD_EXPIRED、TENANT_DISABLED、USER_DISABLED、LOGIN_IP_DENIED（这四类只在口令正确后返回）、RATE_LIMITED、
+  // UNAVAILABLE（锁定与验证码状态存储不可用而策略要求验证码，或平台租户在该状态下登录）。
+  rpc Login(LoginRequest) returns (LoginResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:login"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+
+  // RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。
+  // 匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。
+  // 已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；
+  // 为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。
+  rpc RefreshToken(RefreshTokenRequest) returns (RefreshTokenResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:refreshToken"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+
+  // Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。
+  // 重复注销幂等返回成功。
+  // (-- api-linter: core::0136::verb-noun=disabled
+  //     aip.dev/not-precedent: Login / Logout 是认证领域的通用术语，加名词反而含义不清。 --)
+  rpc Logout(LogoutRequest) returns (LogoutResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:logout"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // ChangeExpiredPassword 在口令过期或首次登录必须改密时，用原口令换新口令并完成登录。
+  // 匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：
+  // 限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、
+  // 登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。
+  // 只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。
+  rpc ChangeExpiredPassword(ChangeExpiredPasswordRequest) returns (ChangeExpiredPasswordResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:changeExpiredPassword"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+}
+
+// AuthTokens 是登录、刷新成功后签发的令牌对。
+message AuthTokens {
+  // 访问令牌（EdDSA JWT，typ=at+jwt，带 kid），默认 15 分钟有效；请求时放在 Authorization: Bearer 头中。
+  string access_token = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 令牌类型，固定为 Bearer。
+  string token_type = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 访问令牌的过期时间。
+  google.protobuf.Timestamp access_token_expire_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // refresh token（不透明字符串，内含租户与会话路由信息，见 ADR-0026），每次刷新都会轮换。
+  string refresh_token = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // refresh token 的过期时间（会话空闲超时与绝对超时中较早者）。
+  google.protobuf.Timestamp refresh_token_expire_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话资源名，格式 users/{user}/sessions/{session}。
+  string session = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Session"
+  ];
+  // 口令过期时间；为空表示口令不过期。客户端可据此提前提醒用户改密。
+  google.protobuf.Timestamp password_expire_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GenerateCaptchaRequest 生成验证码的请求。
+message GenerateCaptchaRequest {}
+
+// GenerateCaptchaResponse 生成验证码的响应。
+message GenerateCaptchaResponse {
+  // 验证码 ID（不透明字符串），提交登录时原样回传。
+  string captcha_id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 验证码图片内容（JSON 中为 base64）。
+  bytes image = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 图片的媒体类型，如 image/png。
+  string image_content_type = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 验证码过期时间。
+  google.protobuf.Timestamp expire_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LoginRequest 登录请求。
+message LoginRequest {
+  // 租户编码；为空时使用部署配置的默认租户（login.default_tenant_code，私有化单租户部署使用），未配置默认租户时按登录失败处理。
+  // 平台管理员使用平台租户编码 platform。
+  string tenant = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 登录名（大小写不敏感，服务端统一转小写比较）。
+  string username = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 口令。
+  string password = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 验证码 ID（GenerateCaptcha 返回）；需要验证码时必填。
+  string captcha_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 验证码答案（大小写不敏感）。
+  string captcha_answer = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 16
+  ];
+}
+
+// LoginResponse 登录响应。
+message LoginResponse {
+  // 签发的令牌对。
+  AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RefreshTokenRequest 刷新令牌的请求。
+message RefreshTokenRequest {
+  // 当前持有的 refresh token。
+  string refresh_token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+}
+
+// RefreshTokenResponse 刷新令牌的响应。
+message RefreshTokenResponse {
+  // 新签发的令牌对（refresh token 已轮换）。
+  AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LogoutRequest 注销当前会话的请求（会话取自调用方令牌）。
+message LogoutRequest {}
+
+// LogoutResponse 注销响应。
+message LogoutResponse {}
+
+// ChangeExpiredPasswordRequest 过期改密并登录的请求。
+message ChangeExpiredPasswordRequest {
+  // 租户编码，规则同 LoginRequest.tenant。
+  string tenant = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 登录名。
+  string username = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 原口令。
+  string password = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 新口令，须满足租户口令策略且不同于原口令。
+  string new_password = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 8
+      max_len: 128
+    }
+  ];
+  // 验证码 ID；需要验证码时必填。
+  string captcha_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 验证码答案。
+  string captcha_answer = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 16
+  ];
+}
+
+// ChangeExpiredPasswordResponse 过期改密并登录的响应。
+message ChangeExpiredPasswordResponse {
+  // 改密成功后签发的令牌对。
+  AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

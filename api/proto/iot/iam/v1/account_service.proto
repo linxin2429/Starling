@@ -1,0 +1,226 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/menu_service.proto";
+import "iot/iam/v1/session_service.proto";
+import "iot/iam/v1/types.proto";
+import "iot/iam/v1/user_service.proto";
+
+// AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。
+// 只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     aip.dev/not-precedent: Session 的标准 Get 由 SessionService 提供，本服务只做本人视图。 --)
+service AccountService {
+  // GetAccount 获取当前账号：用户信息（邮箱、手机号为完整值）、租户、有效权限、数据范围与可见菜单。
+  rpc GetAccount(GetAccountRequest) returns (Account) {
+    option (google.api.http) = {get: "/api/v1/{name=account}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateAccount 按 update_mask 更新本人信息。可更新字段：user.display_name、user.email、user.phone。
+  rpc UpdateAccount(UpdateAccountRequest) returns (Account) {
+    option (google.api.http) = {
+      patch: "/api/v1/{account.name=account}"
+      body: "account"
+    };
+    option (google.api.method_signature) = "account,update_mask";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。
+  // 原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。
+  rpc ChangeAccountPassword(ChangeAccountPasswordRequest) returns (ChangeAccountPasswordResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=account}:changePassword"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,password,new_password";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。
+  rpc ListAccountSessions(ListAccountSessionsRequest) returns (ListAccountSessionsResponse) {
+    option (google.api.http) = {get: "/api/v1/account/sessions"};
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RevokeAccountSession 吊销本人的某个会话（如在其他设备上登出）；吊销当前会话等同于 Logout。已结束的会话幂等返回成功。
+  rpc RevokeAccountSession(RevokeAccountSessionRequest) returns (RevokeAccountSessionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=account}:revokeSession"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,session";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// Account 是当前登录用户的账号视图（单例资源，资源名固定为 account）。
+message Account {
+  option (google.api.resource) = {
+    type: "iam.iot/Account"
+    pattern: "account"
+    singular: "account"
+    plural: "accounts"
+  };
+
+  // 资源名，固定为 account。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 本人的用户信息（邮箱、手机号为完整值）。UpdateAccount 只接受 display_name、email、phone。
+  // (-- api-linter: core::0122::embedded-resource=disabled
+  //     aip.dev/not-precedent: 账号视图是本人用户资源的聚合投影，控制台一次请求取全。 --)
+  User user = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 所属租户的资源名 tenants/{tenant}。
+  string tenant = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Tenant"
+  ];
+  // 所属租户的编码。
+  string tenant_code = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 所属租户的显示名。
+  string tenant_display_name = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 角色编码列表（与访问令牌的 roles 一致）。
+  repeated string role_codes = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 有效权限模式（全部角色权限的并集，可能含通配），供前端控制按钮显隐；服务端鉴权不依赖此字段。
+  repeated string permissions = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 合成后的数据范围。
+  DataScope data_scope = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。
+  // (-- api-linter: core::0122::embedded-resource=disabled
+  //     aip.dev/not-precedent: 菜单为只读目录，登录后一次取全以渲染导航。 --)
+  repeated Menu menus = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（与 user.etag 相同）。
+  string etag = 10 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetAccountRequest 获取当前账号的请求。
+message GetAccountRequest {
+  // 资源名，固定为 account。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Account",
+    (buf.validate.field).string.const = "account"
+  ];
+}
+
+// UpdateAccountRequest 更新本人信息的请求。
+message UpdateAccountRequest {
+  // 要更新的账号，etag 用于乐观锁。
+  Account account = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段，如 user.display_name。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ChangeAccountPasswordRequest 修改本人口令的请求。
+message ChangeAccountPasswordRequest {
+  // 资源名，固定为 account。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Account",
+    (buf.validate.field).string.const = "account"
+  ];
+  // 原口令。
+  string password = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 新口令。
+  string new_password = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 8
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ChangeAccountPasswordResponse 修改本人口令的响应。
+message ChangeAccountPasswordResponse {
+  // 被吊销的其他会话数。
+  int32 revoked_session_count = 1;
+}
+
+// ListAccountSessionsRequest 列出本人会话的请求。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0158::request-page-size-field=disabled
+//     api-linter: core::0158::request-page-token-field=disabled
+//     aip.dev/not-precedent: 自助接口的父资源恒为调用方本人，不允许客户端指定；结果最多 50 条，无需分页。 --)
+message ListAccountSessionsRequest {}
+
+// ListAccountSessionsResponse 列出本人会话的响应。
+// (-- api-linter: core::0158::response-next-page-token-field=disabled
+//     aip.dev/not-precedent: 结果最多 50 条，不分页。 --)
+message ListAccountSessionsResponse {
+  // 有效会话。
+  // (-- api-linter: core::0132::response-unknown-fields=disabled
+  //     aip.dev/not-precedent: 非分页列表，字段名沿用资源复数。 --)
+  repeated Session sessions = 1;
+  // 当前请求所用会话的资源名。
+  // (-- api-linter: core::0132::response-unknown-fields=disabled
+  //     aip.dev/not-precedent: 标出当前会话，避免用户误踢自己。 --)
+  string current_session = 2 [(google.api.resource_reference).type = "iam.iot/Session"];
+}
+
+// RevokeAccountSessionRequest 吊销本人会话的请求。
+message RevokeAccountSessionRequest {
+  // 资源名，固定为 account。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Account",
+    (buf.validate.field).string.const = "account"
+  ];
+  // 要吊销的会话资源名，必须属于调用方本人，否则返回 USER_SESSION_NOT_FOUND。
+  string session = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Session",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}/sessions/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RevokeAccountSessionResponse 吊销本人会话的响应。
+message RevokeAccountSessionResponse {}

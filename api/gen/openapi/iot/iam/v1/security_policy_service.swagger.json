@@ -1,0 +1,259 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/security_policy_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "SecurityPolicyService",
+      "description": "SecurityPolicyService 管理当前租户的账号安全策略（口令、锁定、验证码、会话、登录 IP 白名单）。\n每个租户恰好一份策略（单例资源），创建租户时按平台默认值初始化。取值不得超出平台部署配置给出的边界，\n否则返回 SECURITY_POLICY_INVALID。策略变更对后续登录、改密与刷新立即生效，不影响已签发的访问令牌。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetSecurityPolicy 获取当前租户的安全策略。",
+        "operationId": "SecurityPolicyService_GetSecurityPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.SecurityPolicy"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 securityPolicy。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "securityPolicy"
+          }
+        ],
+        "tags": [
+          "SecurityPolicyService"
+        ]
+      }
+    },
+    "/api/v1/{securityPolicy.name}": {
+      "patch": {
+        "summary": "UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、\ncaptcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。",
+        "operationId": "SecurityPolicyService_UpdateSecurityPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.SecurityPolicy"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "securityPolicy.name",
+            "description": "资源名，固定为 securityPolicy。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "securityPolicy"
+          },
+          {
+            "name": "securityPolicy",
+            "description": "要更新的安全策略，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "passwordPolicy": {
+                  "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.PasswordPolicy",
+                  "title": "口令策略。"
+                },
+                "lockoutPolicy": {
+                  "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.LockoutPolicy",
+                  "title": "登录失败锁定策略。"
+                },
+                "captchaPolicy": {
+                  "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.CaptchaPolicy",
+                  "title": "验证码策略。"
+                },
+                "sessionPolicy": {
+                  "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.SessionPolicy",
+                  "title": "会话策略。"
+                },
+                "loginIpAllowlist": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "登录 IP 白名单（CIDR，如 10.0.0.0/8）；为空表示不限制。只约束控制台登录，不约束 AK/SK（应用有自己的白名单）。\n生产环境的平台租户不得为空（UpdateSecurityPolicy 返回 SECURITY_POLICY_INVALID；为空时平台租户登录一律 LOGIN_IP_DENIED）。\n客户端 IP 只采信 apigw 设置的 x-iot-client-ip（须同时携带 apigw 的有效服务令牌），否则取连接对端地址。"
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的安全策略，etag 用于乐观锁。"
+            }
+          }
+        ],
+        "tags": [
+          "SecurityPolicyService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.SecurityPolicy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，固定为 securityPolicy。"
+        },
+        "passwordPolicy": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.PasswordPolicy",
+          "title": "口令策略。"
+        },
+        "lockoutPolicy": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.LockoutPolicy",
+          "title": "登录失败锁定策略。"
+        },
+        "captchaPolicy": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.CaptchaPolicy",
+          "title": "验证码策略。"
+        },
+        "sessionPolicy": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.SessionPolicy",
+          "title": "会话策略。"
+        },
+        "loginIpAllowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "登录 IP 白名单（CIDR，如 10.0.0.0/8）；为空表示不限制。只约束控制台登录，不约束 AK/SK（应用有自己的白名单）。\n生产环境的平台租户不得为空（UpdateSecurityPolicy 返回 SECURITY_POLICY_INVALID；为空时平台租户登录一律 LOGIN_IP_DENIED）。\n客户端 IP 只采信 apigw 设置的 x-iot-client-ip（须同时携带 apigw 的有效服务令牌），否则取连接对端地址。"
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。\n下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，\n服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（MFA 偏差的补偿控制，设计文档第 14 节）：\nmax_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。"
+    },
+    "iot.iam.v1.SecurityPolicy.CaptchaPolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode",
+          "title": "触发方式。"
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "format": "int32",
+          "title": "AFTER_FAILURES 模式的失败次数阈值，取值 1～10，默认 3；须小于 LockoutPolicy.max_failures。"
+        }
+      },
+      "title": "CaptchaPolicy 验证码策略。"
+    },
+    "iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_NEVER",
+        "MODE_AFTER_FAILURES",
+        "MODE_ALWAYS"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定（按 AFTER_FAILURES 处理）。\n - MODE_NEVER: 不要求验证码（仍受锁定与限流约束）。\n - MODE_AFTER_FAILURES: 同一登录名或同一 IP 的失败次数达到阈值后要求验证码（默认）。\n - MODE_ALWAYS: 每次登录都要求验证码。",
+      "title": "Mode 验证码触发方式。"
+    },
+    "iot.iam.v1.SecurityPolicy.LockoutPolicy": {
+      "type": "object",
+      "properties": {
+        "maxFailures": {
+          "type": "integer",
+          "format": "int32",
+          "title": "统计窗口内允许的连续失败次数，达到即锁定，取值 3～20，默认 5。"
+        },
+        "failureWindow": {
+          "type": "string",
+          "title": "失败次数的统计窗口，1 分钟～24 小时，默认 15 分钟。"
+        },
+        "lockDuration": {
+          "type": "string",
+          "title": "锁定时长，1 分钟～4 小时，默认 15 分钟；到期自动解锁，管理员也可经 UnlockUser 提前解锁。"
+        }
+      },
+      "title": "LockoutPolicy 登录失败锁定策略。锁定一律自动到期（不提供「须管理员解锁」，防止匿名攻击者永久锁定管理员）；\n失败次数达到验证码阈值后，只有验证码正确的失败尝试才计入锁定计数，提高恶意锁定的成本。\n锁定状态只由锁定到期时间决定：加锁的同一步清零失败计数，锁定期间的尝试不计数、不延长锁定；\n锁定期间无论口令对错都不签发令牌，响应与口令错误一致或为 ACCOUNT_LOCKED（与口令是否正确无关，不构成口令预言机）。"
+    },
+    "iot.iam.v1.SecurityPolicy.PasswordPolicy": {
+      "type": "object",
+      "properties": {
+        "minLength": {
+          "type": "integer",
+          "format": "int32",
+          "title": "最小长度，平台下限 8，默认 12（ASVS 2.1.1）。"
+        },
+        "minCharacterClasses": {
+          "type": "integer",
+          "format": "int32",
+          "title": "至少包含的字符类别数（大写、小写、数字、符号四类），默认 3。"
+        },
+        "forbidUsername": {
+          "type": "boolean",
+          "title": "是否禁止口令包含登录名（不区分大小写），默认 true。"
+        },
+        "maxAge": {
+          "type": "string",
+          "title": "口令有效期；0 表示不过期，默认 90 天，最长 365 天。"
+        },
+        "historyCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "新口令不得与最近 N 次使用过的口令相同，取值 0～24，默认 5；0 表示不检查。"
+        }
+      },
+      "title": "PasswordPolicy 口令策略。除以下可配置项外，iam 总是拒绝内嵌常见弱口令表中的口令（不可关闭）。\n默认值按等保三级取舍（字符类别组合、90 天过期）；不需要等保的租户可把 min_character_classes 设为 1、max_age 设为 0，\n与 OWASP ASVS 2.1.9 / 2.1.10 的建议一致（设计文档第 14 节）。"
+    },
+    "iot.iam.v1.SecurityPolicy.SessionPolicy": {
+      "type": "object",
+      "properties": {
+        "idleTimeout": {
+          "type": "string",
+          "title": "空闲超时：超过该时长未刷新令牌则会话过期，5 分钟～7 天，默认 2 小时。"
+        },
+        "absoluteTimeout": {
+          "type": "string",
+          "title": "绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时（MFA 前移前的补偿控制）。"
+        },
+        "maxSessionsPerUser": {
+          "type": "integer",
+          "format": "int32",
+          "title": "单用户同时有效的会话数上限，超出时最早的会话被挤下线，取值 1～50，默认 10。"
+        }
+      },
+      "title": "SessionPolicy 会话策略。"
+    }
+  }
+}

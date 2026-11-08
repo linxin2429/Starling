@@ -79,6 +79,7 @@
 - 改动记录 `docs/0023-pkg-p1-prereq.md`：P1 首个服务接入前的 pkg 补强（0021 L-10、L-11、L-41）。
   - `pkg/app`：新增幂等的 `(*App).Close(ctx)`，供 `app.New` 之后、`Run` 之前装配失败时逆序执行已登记的 `OnStop` 清理并关闭管理端口与追踪导出；与 `Run` 收尾共用同一段释放逻辑，`Run` 结束后调用为无操作，`Close` 之后 `Run` 返回错误。`test/obsdemo` 装配失败时调用 `Close`；LAY-32 与装配示意同步。
   - `pkg/app/cli`：内置 `probe` 子命令（`--url` 默认 `http://127.0.0.1:9090/readyz`、`--timeout` 默认 3s，可由 `Spec.ProbeURL` 改默认地址；2xx 退出码为 0，不跟随重定向），供 distroless 镜像的容器 healthcheck 使用；obsdemo 改用内置版本，compose 中的用法不变；`docs/ops/container-images.md` 补充说明。
+- 改动记录 `docs/0024-iam-design-and-contracts.md`：P1 iam 设计与契约冻结——服务设计文档 `docs/design/iam.md`；`api/proto/iot/iam/v1`（12 个 gRPC 服务、`IamErrorReason`、领域事件载荷）；全平台审计消息 `iot.event.v1.AuditRecord`；字段敏感级别注解 `(iot.common.v1.sensitivity)`；ADR-0025～0028（登录标识与租户路由、会话 / refresh 令牌族与吊销分发、内部主体令牌密钥、业务审计管道）；NATS 规范（两项缓存失效广播例外、「只追加写入」幂等手段、发布权归属与 data-api 重放例外）与总体设计 §5.5 的 iam 登记；SEC-41 改为「服务端不保存可直接使用的 refresh token」；iam 事件的二进制样例与 api 模块解码测试（TEST-37）；登记 SEC-43（管理员 MFA，截止 P4）、TEST-40、API-121 自助方法与 DoD Helm 四项偏差。
 
 ### Changed
 

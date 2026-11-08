@@ -1,0 +1,650 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/account_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "AccountService",
+      "description": "AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。\n只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/account/sessions": {
+      "get": {
+        "summary": "ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。",
+        "operationId": "AccountService_ListAccountSessions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListAccountSessionsResponse"
+            }
+          }
+        },
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/{account.name}": {
+      "patch": {
+        "summary": "UpdateAccount 按 update_mask 更新本人信息。可更新字段：user.display_name、user.email、user.phone。",
+        "operationId": "AccountService_UpdateAccount",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Account"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "account.name",
+            "description": "资源名，固定为 account。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "account"
+          },
+          {
+            "name": "account",
+            "description": "要更新的账号，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "user": {
+                  "$ref": "#/definitions/iot.iam.v1.User",
+                  "title": "本人的用户信息（邮箱、手机号为完整值）。UpdateAccount 只接受 display_name、email、phone。"
+                },
+                "tenant": {
+                  "type": "string",
+                  "title": "所属租户的资源名 tenants/{tenant}。",
+                  "readOnly": true
+                },
+                "tenantCode": {
+                  "type": "string",
+                  "title": "所属租户的编码。",
+                  "readOnly": true
+                },
+                "tenantDisplayName": {
+                  "type": "string",
+                  "title": "所属租户的显示名。",
+                  "readOnly": true
+                },
+                "roleCodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "角色编码列表（与访问令牌的 roles 一致）。",
+                  "readOnly": true
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "有效权限模式（全部角色权限的并集，可能含通配），供前端控制按钮显隐；服务端鉴权不依赖此字段。",
+                  "readOnly": true
+                },
+                "dataScope": {
+                  "$ref": "#/definitions/iot.iam.v1.DataScope",
+                  "title": "合成后的数据范围。",
+                  "readOnly": true
+                },
+                "menus": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.iam.v1.Menu"
+                  },
+                  "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（与 user.etag 相同）。"
+                }
+              },
+              "title": "要更新的账号，etag 用于乐观锁。"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetAccount 获取当前账号：用户信息（邮箱、手机号为完整值）、租户、有效权限、数据范围与可见菜单。",
+        "operationId": "AccountService_GetAccount",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Account"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 account。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "account"
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/{name}:changePassword": {
+      "post": {
+        "summary": "ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。\n原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。",
+        "operationId": "AccountService_ChangeAccountPassword",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ChangeAccountPasswordResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 account。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "account"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccountService.ChangeAccountPasswordBody"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/{name}:revokeSession": {
+      "post": {
+        "summary": "RevokeAccountSession 吊销本人的某个会话（如在其他设备上登出）；吊销当前会话等同于 Logout。已结束的会话幂等返回成功。",
+        "operationId": "AccountService_RevokeAccountSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RevokeAccountSessionResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 account。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "account"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccountService.RevokeAccountSessionBody"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.Account": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，固定为 account。"
+        },
+        "user": {
+          "$ref": "#/definitions/iot.iam.v1.User",
+          "title": "本人的用户信息（邮箱、手机号为完整值）。UpdateAccount 只接受 display_name、email、phone。"
+        },
+        "tenant": {
+          "type": "string",
+          "title": "所属租户的资源名 tenants/{tenant}。",
+          "readOnly": true
+        },
+        "tenantCode": {
+          "type": "string",
+          "title": "所属租户的编码。",
+          "readOnly": true
+        },
+        "tenantDisplayName": {
+          "type": "string",
+          "title": "所属租户的显示名。",
+          "readOnly": true
+        },
+        "roleCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "角色编码列表（与访问令牌的 roles 一致）。",
+          "readOnly": true
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "有效权限模式（全部角色权限的并集，可能含通配），供前端控制按钮显隐；服务端鉴权不依赖此字段。",
+          "readOnly": true
+        },
+        "dataScope": {
+          "$ref": "#/definitions/iot.iam.v1.DataScope",
+          "title": "合成后的数据范围。",
+          "readOnly": true
+        },
+        "menus": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Menu"
+          },
+          "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（与 user.etag 相同）。"
+        }
+      },
+      "title": "Account 是当前登录用户的账号视图（单例资源，资源名固定为 account）。"
+    },
+    "iot.iam.v1.AccountService.ChangeAccountPasswordBody": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "原口令。"
+        },
+        "newPassword": {
+          "type": "string",
+          "title": "新口令。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "ChangeAccountPasswordRequest 修改本人口令的请求。",
+      "required": [
+        "password",
+        "newPassword"
+      ]
+    },
+    "iot.iam.v1.AccountService.RevokeAccountSessionBody": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "title": "要吊销的会话资源名，必须属于调用方本人，否则返回 USER_SESSION_NOT_FOUND。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "RevokeAccountSessionRequest 吊销本人会话的请求。",
+      "required": [
+        "session"
+      ]
+    },
+    "iot.iam.v1.ChangeAccountPasswordResponse": {
+      "type": "object",
+      "properties": {
+        "revokedSessionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "被吊销的其他会话数。"
+        }
+      },
+      "title": "ChangeAccountPasswordResponse 修改本人口令的响应。"
+    },
+    "iot.iam.v1.DataScope": {
+      "type": "string",
+      "enum": [
+        "DATA_SCOPE_UNSPECIFIED",
+        "DATA_SCOPE_ALL",
+        "DATA_SCOPE_DEPARTMENT_AND_BELOW",
+        "DATA_SCOPE_DEPARTMENT",
+        "DATA_SCOPE_SELF",
+        "DATA_SCOPE_CUSTOM"
+      ],
+      "default": "DATA_SCOPE_UNSPECIFIED",
+      "description": "- DATA_SCOPE_UNSPECIFIED: 未指定：什么数据都看不到（fail closed）。\n - DATA_SCOPE_ALL: 租户内全部数据。\n - DATA_SCOPE_DEPARTMENT_AND_BELOW: 本部门及全部下级部门。\n - DATA_SCOPE_DEPARTMENT: 仅本部门（不含下级）。\n - DATA_SCOPE_SELF: 仅本人创建的数据。\n - DATA_SCOPE_CUSTOM: 自定义部门集合（Role.custom_departments，不自动包含下级）。",
+      "title": "DataScope 是角色的数据权限范围，数值与 pkg/principal.DataScope、令牌声明 ds 一致。\n多个角色叠加时取「最宽」的范围，合成规则见 docs/design/iam.md 第 8.4 节。"
+    },
+    "iot.iam.v1.ListAccountSessionsResponse": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Session"
+          },
+          "title": "有效会话。"
+        },
+        "currentSession": {
+          "type": "string",
+          "title": "当前请求所用会话的资源名。"
+        }
+      },
+      "title": "ListAccountSessionsResponse 列出本人会话的响应。"
+    },
+    "iot.iam.v1.Menu": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 menus/{menu}，{menu} 为目录中稳定的菜单编码（如 iam-user），不是 UUID：菜单由平台目录定义，编码即标识。"
+        },
+        "parent": {
+          "type": "string",
+          "title": "上级节点资源名；顶层节点为空。",
+          "readOnly": true
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.iam.v1.Menu.Kind",
+          "title": "节点类型。",
+          "readOnly": true
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名（按 Accept-Language 返回中文或英文）。",
+          "readOnly": true
+        },
+        "permission": {
+          "type": "string",
+          "title": "访问该节点所需的权限码（页面通常为 {模块}:{资源}:read，操作为具体权限码）；目录节点为空，可见性由下级决定。",
+          "readOnly": true
+        },
+        "path": {
+          "type": "string",
+          "title": "前端路由路径（页面节点）。",
+          "readOnly": true
+        },
+        "icon": {
+          "type": "string",
+          "title": "图标标识（前端约定的图标名）。",
+          "readOnly": true
+        },
+        "sortOrder": {
+          "type": "integer",
+          "format": "int32",
+          "title": "同级排序号，越小越靠前。",
+          "readOnly": true
+        },
+        "platformOnly": {
+          "type": "boolean",
+          "title": "是否为平台专用节点（只对平台租户可见，其权限不能授予普通租户的角色）。",
+          "readOnly": true
+        },
+        "feature": {
+          "type": "string",
+          "title": "依赖的功能编码；租户未开通该功能时节点不可见。为空表示不依赖。",
+          "readOnly": true
+        }
+      },
+      "title": "Menu 是控制台菜单节点（目录、页面或操作按钮）。"
+    },
+    "iot.iam.v1.Menu.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_DIRECTORY",
+        "KIND_PAGE",
+        "KIND_ACTION"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_DIRECTORY: 目录（只用于分组）。\n - KIND_PAGE: 页面（路由）。\n - KIND_ACTION: 操作（按钮），对应一个权限码。",
+      "title": "Kind 节点类型。"
+    },
+    "iot.iam.v1.RevokeAccountSessionResponse": {
+      "type": "object",
+      "title": "RevokeAccountSessionResponse 吊销本人会话的响应。"
+    },
+    "iot.iam.v1.Session": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 users/{user}/sessions/{session}，{session} 为 UUIDv7（即令牌中的 sid）。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.Session.State",
+          "title": "会话状态。",
+          "readOnly": true
+        },
+        "authMethods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "认证方式（与令牌 amr 一致），P1 只有 pwd。",
+          "readOnly": true
+        },
+        "clientIp": {
+          "type": "string",
+          "title": "登录时的客户端 IP。",
+          "readOnly": true
+        },
+        "userAgent": {
+          "type": "string",
+          "title": "登录时的 User-Agent（截断到 256 字符）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建（登录）时间。",
+          "readOnly": true
+        },
+        "lastRefreshTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次刷新令牌的时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "会话过期时间（空闲超时与绝对超时中较早者）。",
+          "readOnly": true
+        },
+        "revokeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "吊销时间；未吊销时为空。",
+          "readOnly": true
+        },
+        "revokeReason": {
+          "$ref": "#/definitions/iot.iam.v1.Session.RevokeReason",
+          "title": "吊销原因。",
+          "readOnly": true
+        }
+      },
+      "title": "Session 是一次登录产生的会话；会话内的 refresh token 构成一个轮换族（ADR-0026）。"
+    },
+    "iot.iam.v1.Session.RevokeReason": {
+      "type": "string",
+      "enum": [
+        "REVOKE_REASON_UNSPECIFIED",
+        "REVOKE_REASON_LOGOUT",
+        "REVOKE_REASON_FORCE_LOGOUT",
+        "REVOKE_REASON_PASSWORD_CHANGED",
+        "REVOKE_REASON_USER_DISABLED",
+        "REVOKE_REASON_TENANT_DISABLED",
+        "REVOKE_REASON_REFRESH_TOKEN_REUSED",
+        "REVOKE_REASON_SESSION_LIMIT"
+      ],
+      "default": "REVOKE_REASON_UNSPECIFIED",
+      "description": "- REVOKE_REASON_UNSPECIFIED: 未指定（会话未吊销）。\n - REVOKE_REASON_LOGOUT: 用户主动注销。\n - REVOKE_REASON_FORCE_LOGOUT: 管理员强制下线。\n - REVOKE_REASON_PASSWORD_CHANGED: 口令被修改或重置。\n - REVOKE_REASON_USER_DISABLED: 用户被禁用或删除。\n - REVOKE_REASON_TENANT_DISABLED: 租户被停用。\n - REVOKE_REASON_REFRESH_TOKEN_REUSED: 检测到已轮换的 refresh token 被重复使用。\n - REVOKE_REASON_SESSION_LIMIT: 超过单用户会话数上限，最早的会话被挤下线。",
+      "title": "RevokeReason 会话吊销原因。"
+    },
+    "iot.iam.v1.Session.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_REVOKED",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 有效。\n - STATE_REVOKED: 已吊销（注销、强制下线、改密、禁用、refresh token 重放等）。\n - STATE_EXPIRED: 已过期（空闲超时或绝对超时）。",
+      "title": "State 会话状态。"
+    },
+    "iot.iam.v1.User": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 users/{user}，{user} 为 UUIDv7（即令牌中的 sub）。"
+        },
+        "username": {
+          "type": "string",
+          "title": "登录名，租户内唯一（不区分大小写，统一存小写），创建后不可修改。\n零值不做格式校验（部分更新时可省略）；CreateUser 时必填由服务端判定。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "email": {
+          "type": "string",
+          "title": "邮箱。读取时返回掩码（如 z***@example.com），完整值只对本人（AccountService）可见。"
+        },
+        "phone": {
+          "type": "string",
+          "title": "手机号（E.164，如 +8613800000000）。读取时返回掩码。"
+        },
+        "department": {
+          "type": "string",
+          "title": "所属部门资源名 departments/{department}；为空表示未分配部门（部门类数据范围对其不生效）。"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "角色资源名列表。仅 CreateUser 时可指定初始角色，之后经 AssignUserRoles 修改。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.User.State",
+          "title": "用户状态。",
+          "readOnly": true
+        },
+        "locked": {
+          "type": "boolean",
+          "title": "是否因连续登录失败被锁定。",
+          "readOnly": true
+        },
+        "lockExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "锁定的自动解除时间（锁定一律自动到期）；未锁定时为空。",
+          "readOnly": true
+        },
+        "password": {
+          "type": "string",
+          "title": "初始口令，只写不回显；仅 CreateUser 使用，之后经 ResetUserPassword 或 AccountService.ChangePassword 修改。"
+        },
+        "passwordChangeRequired": {
+          "type": "boolean",
+          "title": "下次登录是否必须修改口令（管理员创建或重置口令后为 true）。",
+          "readOnly": true
+        },
+        "passwordUpdateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次修改口令的时间。",
+          "readOnly": true
+        },
+        "lastLoginTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次成功登录的时间。",
+          "readOnly": true
+        },
+        "lastLoginIp": {
+          "type": "string",
+          "title": "最近一次成功登录的客户端 IP。",
+          "readOnly": true
+        },
+        "platformAdmin": {
+          "type": "boolean",
+          "title": "是否为平台超级管理员（仅平台租户内的用户可能为 true，令牌中的 padm 由此而来）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+        }
+      },
+      "title": "User 是租户内的控制台用户。",
+      "required": [
+        "username"
+      ]
+    },
+    "iot.iam.v1.User.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_DISABLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用。",
+      "title": "State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。"
+    }
+  }
+}

@@ -1,0 +1,115 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "iot/common/v1/annotations.proto";
+
+// MenuService 提供控制台菜单与权限码目录（只读）。
+// 菜单目录随平台版本发布（iam 内嵌的目录文件，不入库、租户不可定制），同时是权限码的人类可读目录：
+// 每个 ACTION 节点对应一个权限码，角色编辑页据此展示可授予的权限。平台专用节点只对平台租户可见。
+service MenuService {
+  // GetMenu 获取单个菜单节点。
+  rpc GetMenu(GetMenuRequest) returns (Menu) {
+    option (google.api.http) = {get: "/api/v1/{name=menus/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:menu:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListMenus 列出当前租户可见的菜单节点（按功能开关与平台专用标记过滤），按 (depth, sort_order) 排序。
+  // 目录总数小于 500，page_size 取 500 时一次返回全部。可过滤字段：kind、parent。
+  rpc ListMenus(ListMenusRequest) returns (ListMenusResponse) {
+    option (google.api.http) = {get: "/api/v1/menus"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:menu:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Menu 是控制台菜单节点（目录、页面或操作按钮）。
+message Menu {
+  option (google.api.resource) = {
+    type: "iam.iot/Menu"
+    pattern: "menus/{menu}"
+    singular: "menu"
+    plural: "menus"
+  };
+
+  // Kind 节点类型。
+  enum Kind {
+    // 未指定。
+    KIND_UNSPECIFIED = 0;
+    // 目录（只用于分组）。
+    KIND_DIRECTORY = 1;
+    // 页面（路由）。
+    KIND_PAGE = 2;
+    // 操作（按钮），对应一个权限码。
+    KIND_ACTION = 3;
+  }
+
+  // 资源名，格式 menus/{menu}，{menu} 为目录中稳定的菜单编码（如 iam-user），不是 UUID：菜单由平台目录定义，编码即标识。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 上级节点资源名；顶层节点为空。
+  string parent = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Menu"
+  ];
+  // 节点类型。
+  Kind kind = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 显示名（按 Accept-Language 返回中文或英文）。
+  string display_name = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 访问该节点所需的权限码（页面通常为 {模块}:{资源}:read，操作为具体权限码）；目录节点为空，可见性由下级决定。
+  string permission = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 前端路由路径（页面节点）。
+  string path = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 图标标识（前端约定的图标名）。
+  string icon = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 同级排序号，越小越靠前。
+  int32 sort_order = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否为平台专用节点（只对平台租户可见，其权限不能授予普通租户的角色）。
+  bool platform_only = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 依赖的功能编码；租户未开通该功能时节点不可见。为空表示不依赖。
+  string feature = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetMenuRequest 获取菜单节点的请求。
+message GetMenuRequest {
+  // 菜单资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Menu",
+    (buf.validate.field).string.pattern = "^menus/[a-z][a-z0-9-]{1,63}$"
+  ];
+}
+
+// ListMenusRequest 列出菜单节点的请求。
+message ListMenusRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListMenusResponse 列出菜单节点的响应。
+message ListMenusResponse {
+  // 当前页的菜单节点。
+  repeated Menu menus = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}

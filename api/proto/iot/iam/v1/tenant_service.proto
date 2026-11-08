@@ -1,0 +1,393 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/types.proto";
+
+// TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的主体调用（服务端另行校验调用方属于平台租户，
+// 租户内自定义角色即使配置了 iam:tenant:* 也无效；服务主体与应用主体一律拒绝）。tenant 表为平台级表，不受 RLS 约束（PG-27）。
+// 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
+// 租户删除（注销 saga）属于 P4，本版本不提供。
+service TenantService {
+  // GetTenant 获取单个租户。
+  rpc GetTenant(GetTenantRequest) returns (Tenant) {
+    option (google.api.http) = {get: "/api/v1/{name=tenants/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse) {
+    option (google.api.http) = {get: "/api/v1/tenants"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），
+  // 并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。
+  rpc CreateTenant(CreateTenantRequest) returns (Tenant) {
+    option (google.api.http) = {
+      post: "/api/v1/tenants"
+      body: "tenant"
+    };
+    option (google.api.method_signature) = "tenant";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
+  // storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。
+  rpc UpdateTenant(UpdateTenantRequest) returns (Tenant) {
+    option (google.api.http) = {
+      patch: "/api/v1/{tenant.name=tenants/*}"
+      body: "tenant"
+    };
+    option (google.api.method_signature) = "tenant,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled
+  //（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。
+  // 平台租户不能停用。已停用时幂等返回。
+  rpc DisableTenant(DisableTenantRequest) returns (Tenant) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenants/*}:disable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:disable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。
+  rpc EnableTenant(EnableTenantRequest) returns (Tenant) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenants/*}:enable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:enable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+  rpc GetPlan(GetPlanRequest) returns (Plan) {
+    option (google.api.http) = {get: "/api/v1/{name=plans/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:plan:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListPlans 列出全部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
+  rpc ListPlans(ListPlansRequest) returns (ListPlansResponse) {
+    option (google.api.http) = {get: "/api/v1/plans"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:plan:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Tenant 是租户。
+message Tenant {
+  option (google.api.resource) = {
+    type: "iam.iot/Tenant"
+    pattern: "tenants/{tenant}"
+    singular: "tenant"
+    plural: "tenants"
+  };
+
+  // State 租户状态。注销中、已注销状态随 P4 注销 saga 增加。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 正常。
+    STATE_ACTIVE = 1;
+    // 已停用。
+    STATE_DISABLED = 2;
+  }
+
+  // 资源名，格式 tenants/{tenant}，{tenant} 为 UUIDv7（即令牌中的 tid）；平台租户为固定 ID（见设计文档）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户编码，全平台唯一、创建后不可修改，用于登录时定位租户；platform 为平台租户保留。
+  // 零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名。零值不做校验（部分更新时可省略），CreateTenant 时必填由服务端判定。
+  string display_name = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 租户状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 套餐资源名 plans/{plan}。零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。
+  string plan = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Plan",
+    (buf.validate.field).string.pattern = "^plans/[a-z][a-z0-9_]{1,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。
+  StorageTier storage_tier = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 功能开关覆盖：键为功能编码（如 open_api），值为是否开通；未出现的功能沿用套餐默认值。
+  map<string, bool> feature_overrides = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).map = {
+      max_pairs: 50
+      keys: {
+        string: {pattern: "^[a-z][a-z0-9_]{1,31}$"}
+      }
+    }
+  ];
+  // 生效的功能编码列表（套餐默认值叠加覆盖后的结果）。
+  repeated string features = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否为平台租户。
+  bool platform = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 初始租户管理员，只写不回显，仅 CreateTenant 使用（必填）。管理员获得内置角色 tenant_admin，首次登录必须修改口令。
+  InitialAdmin initial_admin = 10 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+  // 停用时间；未停用时为空。
+  google.protobuf.Timestamp disable_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 14 [(google.api.field_behavior) = OPTIONAL];
+
+  // InitialAdmin 创建租户时一并创建的租户管理员。
+  message InitialAdmin {
+    // 登录名。
+    string username = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9_.@-]{1,63}$"
+    ];
+    // 显示名。
+    string display_name = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string.max_len = 64
+    ];
+    // 初始口令（须满足平台默认口令策略）。
+    string password = 3 [
+      (google.api.field_behavior) = REQUIRED,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+      (buf.validate.field).string = {
+        min_len: 8
+        max_len: 128
+      }
+    ];
+    // 邮箱。
+    string email = 4 [
+      (google.api.field_behavior) = OPTIONAL,
+      (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+      (buf.validate.field).string = {
+        email: true
+        max_len: 254
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+  }
+}
+
+// Plan 是套餐：默认存储档位与默认开通的功能集合。
+message Plan {
+  option (google.api.resource) = {
+    type: "iam.iot/Plan"
+    pattern: "plans/{plan}"
+    singular: "plan"
+    plural: "plans"
+  };
+
+  // 资源名，格式 plans/{plan}，{plan} 为套餐编码（平台目录定义，如 basic、standard、enterprise）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名。
+  string display_name = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 描述。
+  string description = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 默认存储档位。
+  StorageTier default_storage_tier = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 默认开通的功能编码。
+  repeated string features = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetTenantRequest 获取租户的请求。
+message GetTenantRequest {
+  // 租户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Tenant",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListTenantsRequest 列出租户的请求。
+message ListTenantsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "create_time desc"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListTenantsResponse 列出租户的响应。
+message ListTenantsResponse {
+  // 当前页的租户。
+  repeated Tenant tenants = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateTenantRequest 创建租户的请求。
+message CreateTenantRequest {
+  // 要创建的租户（initial_admin 必填）。
+  Tenant tenant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateTenantRequest 更新租户的请求。
+message UpdateTenantRequest {
+  // 要更新的租户，name 标识目标资源，etag 用于乐观锁。
+  Tenant tenant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DisableTenantRequest 停用租户的请求。
+message DisableTenantRequest {
+  // 租户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Tenant",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableTenantRequest 启用租户的请求。
+message EnableTenantRequest {
+  // 租户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Tenant",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetPlanRequest 获取套餐的请求。
+message GetPlanRequest {
+  // 套餐资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Plan",
+    (buf.validate.field).string.pattern = "^plans/[a-z][a-z0-9_]{1,31}$"
+  ];
+}
+
+// ListPlansRequest 列出套餐的请求。
+message ListPlansRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListPlansResponse 列出套餐的响应。
+message ListPlansResponse {
+  // 当前页的套餐。
+  repeated Plan plans = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}

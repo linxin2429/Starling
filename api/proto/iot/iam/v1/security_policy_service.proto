@@ -1,0 +1,241 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// SecurityPolicyService 管理当前租户的账号安全策略（口令、锁定、验证码、会话、登录 IP 白名单）。
+// 每个租户恰好一份策略（单例资源），创建租户时按平台默认值初始化。取值不得超出平台部署配置给出的边界，
+// 否则返回 SECURITY_POLICY_INVALID。策略变更对后续登录、改密与刷新立即生效，不影响已签发的访问令牌。
+service SecurityPolicyService {
+  // GetSecurityPolicy 获取当前租户的安全策略。
+  rpc GetSecurityPolicy(GetSecurityPolicyRequest) returns (SecurityPolicy) {
+    option (google.api.http) = {get: "/api/v1/{name=securityPolicy}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:securityPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、
+  // captcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。
+  rpc UpdateSecurityPolicy(UpdateSecurityPolicyRequest) returns (SecurityPolicy) {
+    option (google.api.http) = {
+      patch: "/api/v1/{security_policy.name=securityPolicy}"
+      body: "security_policy"
+    };
+    option (google.api.method_signature) = "security_policy,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:securityPolicy:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。
+// 下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，
+// 服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（MFA 偏差的补偿控制，设计文档第 14 节）：
+// max_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。
+message SecurityPolicy {
+  option (google.api.resource) = {
+    type: "iam.iot/SecurityPolicy"
+    pattern: "securityPolicy"
+    singular: "securityPolicy"
+    plural: "securityPolicies"
+  };
+
+  // PasswordPolicy 口令策略。除以下可配置项外，iam 总是拒绝内嵌常见弱口令表中的口令（不可关闭）。
+  // 默认值按等保三级取舍（字符类别组合、90 天过期）；不需要等保的租户可把 min_character_classes 设为 1、max_age 设为 0，
+  // 与 OWASP ASVS 2.1.9 / 2.1.10 的建议一致（设计文档第 14 节）。
+  message PasswordPolicy {
+    // 最小长度，平台下限 8，默认 12（ASVS 2.1.1）。
+    int32 min_length = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 8
+        lte: 64
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 至少包含的字符类别数（大写、小写、数字、符号四类），默认 3。
+    int32 min_character_classes = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 4
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 是否禁止口令包含登录名（不区分大小写），默认 true。
+    bool forbid_username = 3 [(google.api.field_behavior) = OPTIONAL];
+    // 口令有效期；0 表示不过期，默认 90 天，最长 365 天。
+    google.protobuf.Duration max_age = 4 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {}
+        lte: {seconds: 31536000}
+      }
+    ];
+    // 新口令不得与最近 N 次使用过的口令相同，取值 0～24，默认 5；0 表示不检查。
+    int32 history_count = 5 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 0
+        lte: 24
+      }
+    ];
+  }
+
+  // LockoutPolicy 登录失败锁定策略。锁定一律自动到期（不提供「须管理员解锁」，防止匿名攻击者永久锁定管理员）；
+  // 失败次数达到验证码阈值后，只有验证码正确的失败尝试才计入锁定计数，提高恶意锁定的成本。
+  // 锁定状态只由锁定到期时间决定：加锁的同一步清零失败计数，锁定期间的尝试不计数、不延长锁定；
+  // 锁定期间无论口令对错都不签发令牌，响应与口令错误一致或为 ACCOUNT_LOCKED（与口令是否正确无关，不构成口令预言机）。
+  message LockoutPolicy {
+    // 统计窗口内允许的连续失败次数，达到即锁定，取值 3～20，默认 5。
+    int32 max_failures = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 3
+        lte: 20
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 失败次数的统计窗口，1 分钟～24 小时，默认 15 分钟。
+    google.protobuf.Duration failure_window = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {seconds: 60}
+        lte: {seconds: 86400}
+      }
+    ];
+    // 锁定时长，1 分钟～4 小时，默认 15 分钟；到期自动解锁，管理员也可经 UnlockUser 提前解锁。
+    google.protobuf.Duration lock_duration = 3 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {seconds: 60}
+        lte: {seconds: 14400}
+      }
+    ];
+  }
+
+  // CaptchaPolicy 验证码策略。
+  message CaptchaPolicy {
+    // Mode 验证码触发方式。
+    enum Mode {
+      // 未指定（按 AFTER_FAILURES 处理）。
+      MODE_UNSPECIFIED = 0;
+      // 不要求验证码（仍受锁定与限流约束）。
+      MODE_NEVER = 1;
+      // 同一登录名或同一 IP 的失败次数达到阈值后要求验证码（默认）。
+      MODE_AFTER_FAILURES = 2;
+      // 每次登录都要求验证码。
+      MODE_ALWAYS = 3;
+    }
+
+    // 触发方式。
+    Mode mode = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).enum.defined_only = true
+    ];
+    // AFTER_FAILURES 模式的失败次数阈值，取值 1～10，默认 3；须小于 LockoutPolicy.max_failures。
+    int32 failure_threshold = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 10
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+  }
+
+  // SessionPolicy 会话策略。
+  message SessionPolicy {
+    // 空闲超时：超过该时长未刷新令牌则会话过期，5 分钟～7 天，默认 2 小时。
+    google.protobuf.Duration idle_timeout = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {seconds: 300}
+        lte: {seconds: 604800}
+      }
+    ];
+    // 绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时（MFA 前移前的补偿控制）。
+    google.protobuf.Duration absolute_timeout = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {seconds: 3600}
+        lte: {seconds: 2592000}
+      }
+    ];
+    // 单用户同时有效的会话数上限，超出时最早的会话被挤下线，取值 1～50，默认 10。
+    int32 max_sessions_per_user = 3 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 50
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+  }
+
+  // 资源名，固定为 securityPolicy。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 口令策略。
+  PasswordPolicy password_policy = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 登录失败锁定策略。
+  LockoutPolicy lockout_policy = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 验证码策略。
+  CaptchaPolicy captcha_policy = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 会话策略。
+  SessionPolicy session_policy = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 登录 IP 白名单（CIDR，如 10.0.0.0/8）；为空表示不限制。只约束控制台登录，不约束 AK/SK（应用有自己的白名单）。
+  // 生产环境的平台租户不得为空（UpdateSecurityPolicy 返回 SECURITY_POLICY_INVALID；为空时平台租户登录一律 LOGIN_IP_DENIED）。
+  // 客户端 IP 只采信 apigw 设置的 x-iot-client-ip（须同时携带 apigw 的有效服务令牌），否则取连接对端地址。
+  repeated string login_ip_allowlist = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {
+          min_len: 3
+          max_len: 43
+        }
+      }
+    }
+  ];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 8 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetSecurityPolicyRequest 获取安全策略的请求。
+message GetSecurityPolicyRequest {
+  // 资源名，固定为 securityPolicy。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/SecurityPolicy",
+    (buf.validate.field).string.const = "securityPolicy"
+  ];
+}
+
+// UpdateSecurityPolicyRequest 更新安全策略的请求。
+message UpdateSecurityPolicyRequest {
+  // 要更新的安全策略，etag 用于乐观锁。
+  SecurityPolicy security_policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段（支持子字段路径，如 lockout_policy.max_failures）；"*" 表示全量替换。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}

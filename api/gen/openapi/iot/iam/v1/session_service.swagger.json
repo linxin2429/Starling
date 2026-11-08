@@ -1,0 +1,265 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/session_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "SessionService",
+      "description": "SessionService 供管理员查看与吊销用户会话（在线用户管理）。\n用户管理自己的会话使用 AccountService。所有方法按调用方数据范围过滤目标用户，越权返回 USER_SESSION_NOT_FOUND。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetSession 获取单个会话。",
+        "operationId": "SessionService_GetSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Session"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "会话资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+/sessions/[^/]+"
+          }
+        ],
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/api/v1/{name}:revoke": {
+      "post": {
+        "summary": "RevokeSession 吊销指定会话（强制该会话下线）。已结束的会话幂等返回当前状态。",
+        "operationId": "SessionService_RevokeSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Session"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "会话资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+/sessions/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.SessionService.RevokeSessionBody"
+            }
+          }
+        ],
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/api/v1/{parent}/sessions": {
+      "get": {
+        "summary": "ListSessions 分页列出会话，按创建时间倒序。parent 为 users/- 时列出租户内全部用户的会话（受数据范围约束）。\n可过滤字段：state（默认只返回 ACTIVE）。",
+        "operationId": "SessionService_ListSessions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListSessionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "用户资源名 users/{user}；users/- 表示租户内全部用户。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数，用于按页码跳转。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），只支持 state，如 state = \"REVOKED\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SessionService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.ListSessionsResponse": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Session"
+          },
+          "title": "当前页的会话。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListSessionsResponse 列出会话的响应。"
+    },
+    "iot.iam.v1.Session": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 users/{user}/sessions/{session}，{session} 为 UUIDv7（即令牌中的 sid）。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.Session.State",
+          "title": "会话状态。",
+          "readOnly": true
+        },
+        "authMethods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "认证方式（与令牌 amr 一致），P1 只有 pwd。",
+          "readOnly": true
+        },
+        "clientIp": {
+          "type": "string",
+          "title": "登录时的客户端 IP。",
+          "readOnly": true
+        },
+        "userAgent": {
+          "type": "string",
+          "title": "登录时的 User-Agent（截断到 256 字符）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建（登录）时间。",
+          "readOnly": true
+        },
+        "lastRefreshTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次刷新令牌的时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "会话过期时间（空闲超时与绝对超时中较早者）。",
+          "readOnly": true
+        },
+        "revokeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "吊销时间；未吊销时为空。",
+          "readOnly": true
+        },
+        "revokeReason": {
+          "$ref": "#/definitions/iot.iam.v1.Session.RevokeReason",
+          "title": "吊销原因。",
+          "readOnly": true
+        }
+      },
+      "title": "Session 是一次登录产生的会话；会话内的 refresh token 构成一个轮换族（ADR-0026）。"
+    },
+    "iot.iam.v1.Session.RevokeReason": {
+      "type": "string",
+      "enum": [
+        "REVOKE_REASON_UNSPECIFIED",
+        "REVOKE_REASON_LOGOUT",
+        "REVOKE_REASON_FORCE_LOGOUT",
+        "REVOKE_REASON_PASSWORD_CHANGED",
+        "REVOKE_REASON_USER_DISABLED",
+        "REVOKE_REASON_TENANT_DISABLED",
+        "REVOKE_REASON_REFRESH_TOKEN_REUSED",
+        "REVOKE_REASON_SESSION_LIMIT"
+      ],
+      "default": "REVOKE_REASON_UNSPECIFIED",
+      "description": "- REVOKE_REASON_UNSPECIFIED: 未指定（会话未吊销）。\n - REVOKE_REASON_LOGOUT: 用户主动注销。\n - REVOKE_REASON_FORCE_LOGOUT: 管理员强制下线。\n - REVOKE_REASON_PASSWORD_CHANGED: 口令被修改或重置。\n - REVOKE_REASON_USER_DISABLED: 用户被禁用或删除。\n - REVOKE_REASON_TENANT_DISABLED: 租户被停用。\n - REVOKE_REASON_REFRESH_TOKEN_REUSED: 检测到已轮换的 refresh token 被重复使用。\n - REVOKE_REASON_SESSION_LIMIT: 超过单用户会话数上限，最早的会话被挤下线。",
+      "title": "RevokeReason 会话吊销原因。"
+    },
+    "iot.iam.v1.Session.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_REVOKED",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 有效。\n - STATE_REVOKED: 已吊销（注销、强制下线、改密、禁用、refresh token 重放等）。\n - STATE_EXPIRED: 已过期（空闲超时或绝对超时）。",
+      "title": "State 会话状态。"
+    },
+    "iot.iam.v1.SessionService.RevokeSessionBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "RevokeSessionRequest 吊销会话的请求。"
+    }
+  }
+}

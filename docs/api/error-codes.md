@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 2 个，reason 19 个。
+- 错误枚举 3 个，reason 56 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码，由错误类别决定（`errorx.Code.HTTPStatus`）。
 
@@ -48,3 +48,51 @@
 | `UNAVAILABLE` | `UNAVAILABLE` | 503 | 服务暂不可用。 |
 | `TIMEOUT` | `DEADLINE_EXCEEDED` | 504 | 处理超时。 |
 | `TENANT_MISMATCH` | `PERMISSION_DENIED` | 403 | 跨租户访问。 |
+
+## iot.iam.v1
+
+### IamErrorReason
+
+- 定义：`iot/iam/v1/errors.proto` 中的 `iot.iam.v1.IamErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：IamErrorReason 是 iam 域（ErrorInfo.domain = iam.iot）的错误原因。生成的 Reason() 去掉 IAM\_ERROR\_REASON\_ 前缀，例如 USER\_NOT\_FOUND。能用公共原因表达的场景（etag 冲突 CONFLICT、限流 RATE\_LIMITED、字段校验 INVALID\_ARGUMENT）不在此重复定义。认证类原因（LOGIN\_FAILED、REFRESH\_TOKEN\_INVALID）为防探测，不区分具体失败项，也不携带 metadata。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `TENANT_NOT_FOUND` | `NOT_FOUND` | 404 | 租户不存在，或调用方无权访问该租户。metadata：tenant\_id。 |
+| `TENANT_CODE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户编码已被占用（编码全平台唯一，删除后也不复用）。metadata：code。 |
+| `TENANT_DISABLED` | `FAILED_PRECONDITION` | 400 | 租户已停用：拒绝登录、刷新令牌与该租户内的写操作。只在凭据校验通过后返回，避免泄露租户状态。metadata：无。 |
+| `PLATFORM_TENANT_PROTECTED` | `FAILED_PRECONDITION` | 400 | 平台租户受保护，不能停用、修改套餐或档位。metadata：无。 |
+| `PLAN_NOT_FOUND` | `NOT_FOUND` | 404 | 套餐不存在。metadata：plan。 |
+| `FEATURE_NOT_ENABLED` | `FAILED_PRECONDITION` | 400 | 租户未开通该功能（套餐与功能开关决定）。metadata：feature。 |
+| `SECURITY_POLICY_INVALID` | `INVALID_ARGUMENT` | 400 | 安全策略超出平台允许的范围（例如口令最小长度低于平台下限）。metadata：field。 |
+| `USER_NOT_FOUND` | `NOT_FOUND` | 404 | 用户不存在，或调用方无权访问该用户（BOLA 统一返回本原因）。metadata：user\_id。 |
+| `USERNAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内登录名已存在。metadata：username。 |
+| `USER_DISABLED` | `FAILED_PRECONDITION` | 400 | 用户已禁用：拒绝登录与刷新令牌；只在凭据校验通过后返回。metadata：无。 |
+| `USER_PROTECTED` | `FAILED_PRECONDITION` | 400 | 受保护的用户不允许该操作：禁用 / 删除自己、租户最后一个系统管理员、平台超级管理员。metadata：user\_id。 |
+| `LOGIN_FAILED` | `UNAUTHENTICATED` | 401 | 登录失败：租户编码、登录名或口令错误（三者不区分，防止枚举）。不携带 metadata。 |
+| `ACCOUNT_LOCKED` | `FAILED_PRECONDITION` | 400 | 账号因连续登录失败被锁定（锁定一律自动到期），只在口令校验之前由锁标记判定、与口令是否正确无关；对不存在的登录名同样可能返回（防枚举）。metadata：retry\_after\_seconds（距自动解锁的秒数）。 |
+| `CAPTCHA_REQUIRED` | `FAILED_PRECONDITION` | 400 | 本次登录需要验证码：客户端先调用 GenerateCaptcha，再携带 captcha\_id 与 captcha\_answer 重试。metadata：无。 |
+| `CAPTCHA_INVALID` | `INVALID_ARGUMENT` | 400 | 验证码错误、已过期或已被使用（验证码一次性）。metadata：无。 |
+| `PASSWORD_POLICY_VIOLATED` | `INVALID_ARGUMENT` | 400 | 新口令不满足租户口令策略。metadata：rule（min\_length、character\_classes、contains\_username、max\_length、weak\_password（命中内嵌弱口令表）、reused（与最近 history\_count 次口令相同））。 |
+| `PASSWORD_EXPIRED` | `FAILED_PRECONDITION` | 400 | 口令已过期或首次登录必须修改：凭据正确，但须先调用 ChangeExpiredPassword。metadata：无。 |
+| `PASSWORD_MISMATCH` | `INVALID_ARGUMENT` | 400 | 修改口令时原口令不正确。metadata：无。 |
+| `LOGIN_IP_DENIED` | `PERMISSION_DENIED` | 403 | 登录来源 IP 不在租户安全策略的白名单内；只在凭据校验通过后返回。metadata：无。 |
+| `REFRESH_TOKEN_INVALID` | `UNAUTHENTICATED` | 401 | refresh token 无效、已过期，或所属会话已被吊销 / 过期（不区分）。不携带 metadata。 |
+| `REFRESH_TOKEN_REUSED` | `UNAUTHENTICATED` | 401 | 检测到已轮换的 refresh token 被重复使用，整个会话族已被吊销，必须重新登录。不携带 metadata。 |
+| `USER_SESSION_NOT_FOUND` | `NOT_FOUND` | 404 | 会话不存在、已结束，或不属于调用方可管理的用户。metadata：session\_id。 |
+| `DEPARTMENT_NOT_FOUND` | `NOT_FOUND` | 404 | 部门不存在，或调用方无权访问该部门。metadata：department\_id。 |
+| `DEPARTMENT_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 同一上级部门下显示名重复。metadata：display\_name。 |
+| `DEPARTMENT_NOT_EMPTY` | `FAILED_PRECONDITION` | 400 | 部门仍有下级部门或成员，不能删除。metadata：department\_id。 |
+| `DEPARTMENT_TREE_INVALID` | `FAILED_PRECONDITION` | 400 | 部门树约束不满足：移动到自身或下级之下、层级超过上限（10 层）、部门总数超过上限（5000）。metadata：limit。 |
+| `ROLE_NOT_FOUND` | `NOT_FOUND` | 404 | 角色不存在，或调用方无权访问该角色。metadata：role。 |
+| `ROLE_CODE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内角色编码已存在。metadata：code。 |
+| `ROLE_IN_USE` | `FAILED_PRECONDITION` | 400 | 角色仍被用户或应用使用，不能删除。metadata：role。 |
+| `ROLE_BUILTIN_IMMUTABLE` | `FAILED_PRECONDITION` | 400 | 内置角色的编码、权限与数据范围由平台维护，不能修改或删除。metadata：role。 |
+| `PERMISSION_PATTERN_INVALID` | `INVALID_ARGUMENT` | 400 | 权限模式格式非法（须为 {模块}:{资源}:{动作}，段可为 \*）。metadata：permission。 |
+| `PERMISSION_NOT_GRANTABLE` | `PERMISSION_DENIED` | 403 | 越权（防止越权提升）：授出的权限超出调用方自身拥有的权限或属于平台专用权限；授出的数据范围宽于调用方；或被操作的用户 / 应用的有效权限、数据范围未被调用方覆盖（目标可管理性）。metadata：check（permission / data\_scope / target），以及对应的 permission、department、user\_id 或 app\_id。 |
+| `APP_NOT_FOUND` | `NOT_FOUND` | 404 | 应用不存在，或调用方无权访问该应用。metadata：app\_id。 |
+| `APP_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内应用显示名重复。metadata：display\_name。 |
+| `APP_DISABLED` | `FAILED_PRECONDITION` | 400 | 应用已禁用，不能创建或轮换访问密钥。metadata：app\_id。 |
+| `ACCESS_KEY_NOT_FOUND` | `NOT_FOUND` | 404 | 访问密钥不存在、已禁用或已过期（内部查询统一返回本原因，apigw 再映射为 SIGNATURE\_INVALID）。metadata：无。 |
+| `ACCESS_KEY_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。 |

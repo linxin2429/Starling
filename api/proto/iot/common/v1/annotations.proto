@@ -38,6 +38,22 @@ extend google.protobuf.EnumValueOptions {
   google.rpc.Code error_code = 51002;
 }
 
+// 字段级扩展：敏感级别。
+extend google.protobuf.FieldOptions {
+  // 字段的敏感级别，供审计记录脱敏、日志脱敏与默认响应裁剪使用（ADR-0028）。
+  Sensitivity sensitivity = 51003;
+}
+
+// Sensitivity 是字段的敏感级别。
+enum Sensitivity {
+  // 未指定，按普通字段处理。
+  SENSITIVITY_UNSPECIFIED = 0;
+  // 机密：口令、密钥、令牌、私钥等。任何审计、日志、事件中都只能输出固定掩码 "******"。
+  SENSITIVITY_SECRET = 1;
+  // 个人信息：手机号、邮箱等。审计与日志中做部分掩码（保留首尾少量字符）。
+  SENSITIVITY_PII = 2;
+}
+
 // PrincipalType 是调用主体类型。
 enum PrincipalType {
   // 未指定。

@@ -101,6 +101,9 @@ flowchart LR
 - **MQ-17 必须**：租户数据的 subject 带租户段（`iot.evt` 的 `{tenant}`、`sink`、`sub`、`rt`），用于 consumer 过滤与账号授权。
 - **MQ-18 必须**：只向具体的 subject 发布；通配符只用于订阅和 consumer 过滤。
 - **MQ-19 必须**：core NATS（非 JetStream）subject 只用于下行请求-应答、节点控制、同步调用应答和实时推送（下表中类型为 core 的行）。它们是「至多一次」语义，可靠性由上层的超时、重试与回执保证。
+  - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共两项，均由 ADR-0026 批准并登记在第 9 节：`dom.iam.permission.changed`（各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底）与 `dom.iam.app.changed`（apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）。新增须经 ADR 并登记到第 9 节。
+  - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），弥补断线期间丢失的消息；订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）。
+  - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效。
 - **MQ-20 必须**：新增 subject 前先在本节表格中登记，并同步更新账号授权（第 13 节）。
 
 | Subject | 示例 | 类型 | 用途 |
@@ -166,7 +169,15 @@ flowchart LR
 | 指令应答 | `iot.evt.{p}.reply.{tenant}.{pid}` | `iot.device.service.replied.v1` | `DeviceEvent`（`type = REPLY`，`payload.reply`） |
 | 物模型发布 | `dom.product.tsl.published` | `iot.product.tsl.published.v1` | `DomainEvent`（`type = product.tsl.published`） |
 | 设备删除 | `dom.device.device.deleted` | `iot.device.device.deleted.v1` | `DomainEvent`（`type = device.device.deleted`） |
-| 业务审计 | `audit.iam.user.updated` | `iot.audit.record.created.v1` | 审计记录消息（随 iam 落地定义，所有审计共用一种类型） |
+| 业务审计 | `audit.{svc}.{entity}.{action}`，如 `audit.iam.user.updated` | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord`（所有服务共用一种类型，ADR-0028） |
+| 租户创建 | `dom.iam.tenant.created` | `iot.iam.tenant.created.v1` | `DomainEvent` + `iamv1.TenantCreatedPayload` |
+| 租户变更 | `dom.iam.tenant.updated` | `iot.iam.tenant.updated.v1` | `DomainEvent` + `iamv1.TenantUpdatedPayload` |
+| 租户停用 / 启用 | `dom.iam.tenant.disabled` / `dom.iam.tenant.enabled` | `iot.iam.tenant.disabled.v1` / `iot.iam.tenant.enabled.v1` | `DomainEvent` + `iamv1.TenantStateChangedPayload` |
+| 租户权限版本递增 | `dom.iam.permission.changed` | `iot.iam.permission.changed.v1` | `DomainEvent` + `iamv1.PermissionChangedPayload` |
+| 用户令牌失效 | `dom.iam.token.revoked` | `iot.iam.token.revoked.v1` | `DomainEvent` + `iamv1.TokenRevokedPayload` |
+| 用户创建 / 删除 | `dom.iam.user.created` / `dom.iam.user.deleted` | `iot.iam.user.created.v1` / `iot.iam.user.deleted.v1` | `DomainEvent` + `iamv1.UserCreatedPayload` / `UserDeletedPayload` |
+| 部门删除 | `dom.iam.department.deleted` | `iot.iam.department.deleted.v1` | `DomainEvent` + `iamv1.DepartmentDeletedPayload` |
+| 应用 / 访问密钥变化 | `dom.iam.app.changed` | `iot.iam.app.changed.v1` | `DomainEvent` + `iamv1.AppChangedPayload` |
 
 ## 7. 幂等、顺序与时间
 
@@ -183,6 +194,7 @@ flowchart LR
 | Valkey 最新值 | 以事件时间做 LWW：Lua CAS 只在新值的事件时间更晚时写入 |
 | 影子、设备状态 | 比较 `version` / `epoch`，旧版本直接丢弃 |
 | 有副作用的处理（发通知、扣配额、创建 Job、推进状态机） | inbox 去重（MQ-34） |
+| 只追加写入（写入本身即去重标记，如 iam 的审计落库） | 以 `ce-id`（mid）为主键，同一 PostgreSQL 事务内 `INSERT … ON CONFLICT DO NOTHING`；消费端先校验消息体 ID 等于 `ce-id`；不另写 inbox（MQ-34 的特例：副作用与去重标记是同一行） |
 | 外部 sink | 请求带 `X-Iot-Message-Id: <mid>`，由接收方去重 |
 
 ```sql
@@ -299,7 +311,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 
 ## 9. 消费者
 
-- **MQ-44 必须**：业务数据只用 pull consumer（durable、`AckExplicit`）消费，禁止使用 push consumer 或临时（ephemeral）consumer；横向扩展通过多个实例绑定同一个 durable 实现。
+- **MQ-44 必须**：业务数据只用 pull consumer（durable、`AckExplicit`）消费，禁止使用 push consumer 或临时（ephemeral）consumer；横向扩展通过多个实例绑定同一个 durable 实现。MQ-19 的「缓存失效广播」是 core 订阅、不创建任何 JetStream consumer，不属于本条约束的对象（ADR-0026）。
 - **MQ-45 必须**：durable 名使用 kebab-case 的 `<svc>-<用途>`，并在下表登记；同名 durable 在每个分区 stream（`EVENTS_0` … `EVENTS_7`）上各建一个。
 - **MQ-46 必须**：WorkQueue 流中同一个 subject 只能被一个 consumer 消费（JetStream 要求各 consumer 的过滤 subject 互不重叠）；需要多方处理的数据放 Interest 或 Limits 流。
 - **MQ-47 必须**：批量拉取（按 `BatchSize`），handler 处理后逐条 ack、nak 或 term。
@@ -321,7 +333,12 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | ota | `ota-progress` | `EVENTS_{p}` | `iot.evt.*.ota.>` | 升级进度 |
 | rule（sink） | `rule-sink-<分组>` | `SINK_{分组}` | `sink.>` | 外部转发 |
 | notify | `notify-send` | `NOTIFY` | `notify.>` | 通知发送 |
-| iam | `iam-audit` | `AUDIT` | `audit.>` | 审计落库 |
+| iam | `iam-audit` | `AUDIT` | `audit.>` | 审计落库（幂等：记录 ID 即主键，`ON CONFLICT DO NOTHING`） |
+| apigw | `apigw-dom-token` | `DOMAIN` | `dom.iam.token.revoked` | 写 apigw 自有的令牌吊销表（ADR-0026；名称由 apigw 设计确认） |
+| apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户封禁（名称由 apigw 设计确认） |
+| data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由 |
+| 各服务（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.permission.changed` | `pkg/iamclient` 订阅器：`Authorizer.ObserveVersionBounded` 与清除部门展开缓存；重连 / slow consumer 时 Purge（MQ-19 受控例外，ADR-0026） |
+| apigw（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.app.changed` | 清除进程内 AK 缓存（`app_id` 为空时清该租户全部）；重连 / slow consumer 时清空（MQ-19 第二项受控例外，ADR-0026） |
 | 各服务 | `<svc>-dom-<用途>` | `DOMAIN` | 具体的 `dom.…` subject | 例：data 的 `data-dom-tsl` 订阅 `dom.product.tsl.published` |
 | 各服务 | `<svc>-task-<用途>` | `TASKS` | `task.<svc>.>` 下的具体任务 | 内部任务 |
 
@@ -417,6 +434,18 @@ err := h.pub.Publish(ctx, mq.Event{
 - **MQ-65 必须**：授权与 subject 设计一一对应，例如 processor 只能拉取 UPLINK 上自己的 durable、发布 `iot.evt.>`、`iot.trace.>` 与下行回复；rule-sink 只能拉取 SINK 上自己的 durable。配置集中在 `deploy/nats/`，变更须评审。
 - **MQ-66 必须**：客户（托管订阅）不直接连接 NATS，只能经 HTTP / WebSocket API 拉取与 ack。
 - **MQ-67 必须**：链路加密由服务网格 mTLS 或 NATS TLS 提供。
+- MQ-65 的补充（领域事件与审计的发布权归属唯一）：`dom.{svc}.>` 只授予服务 `{svc}` 的 NATS 用户发布；`audit.{svc}.>` 只授予服务 `{svc}` 发布（各服务的 outbox relay 只发布自己前缀下的 subject）。消费端仍须校验消息体与 subject 一致（例如 iam-audit 校验 `source` 等于 subject 第 2 段），作为纵深防御。
+  - **唯一例外：data-api 的 DLQ 重放**（MQ-59 / MQ-60）。重放必须发布回原 subject，因此 data-api 被授予 `dom.>`、`audit.>` 的发布权，但显式拒绝 MQ-19 的两个广播 subject（`dom.iam.permission.changed`、`dom.iam.app.changed`：它们没有 durable 消费者、不会进入 DLQ，也就无需重放）。重放保持原 `ce-id` 与消息体、带 `Iot-Replay` 头、每次写审计；消费端的校验对重放消息照常生效。这使 data-api 成为受信组件：它被攻破时可以伪造审计、吊销与租户状态事件，作为剩余风险登记在 iam 设计第 14 节，data-api 的设计须给出相应的访问控制与告警。
+  - 每个服务还需要：转发死信的 `dlq.{svc}.>` 发布权（MQ-58，由 `pkg/mq` 写入）；使用 `pkg/leader` 选主时对租约 KV 的访问（`$KV.<bucket>.>` 的发布与订阅，默认 bucket `iot_leader`，以及 KV 读取所需的 JetStream API，如 `$JS.API.DIRECT.GET.KV_<bucket>.>`、`$JS.API.STREAM.INFO.KV_<bucket>`，以 `deploy/nats/` 模板为准）。
+
+已登记的 iam 相关授权（P1，随部署任务落到 `deploy/nats/`）：
+
+| NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
+|---|---|---|
+| iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`） | `dom.iam.permission.changed`（core 广播）；leader KV 所需的订阅 |
+| apigw | `audit.apigw.>`、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack；leader KV（若 apigw 设计使用） | `dom.iam.permission.changed`、`dom.iam.app.changed`（core 广播） |
+| 其他使用 `pkg/authz` 的服务（product、device、pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
+| data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
 
 ```text
 # deploy/nats 中 processor 用户的授权（示意；完整的 JetStream API 授权以模板为准）

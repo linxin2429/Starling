@@ -31,7 +31,8 @@ message DomainEvent {
   string aggregate_type = 5;
   // 聚合 ID。
   string aggregate_id = 6;
-  // 聚合版本（乐观锁版本号），消费者据此丢弃乱序的旧事件。
+  // 聚合版本（乐观锁版本号）。大于 0 时消费者可（或按事件约定必须）据此丢弃乱序的旧事件；
+  // 为 0 表示该事件天然幂等、与顺序无关，消费者不得按版本丢弃。具体语义以各事件载荷的注释为准。
   int64 aggregate_version = 7;
   // 事件发生时间。
   google.protobuf.Timestamp occur_time = 8;

@@ -1,0 +1,353 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/auth_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "AuthService",
+      "description": "AuthService 提供控制台用户的登录、令牌刷新、注销与验证码。\n登录类方法匿名可调（allow_anonymous），由 apigw 按 IP 与「租户 + 登录名」两个维度限流；\niam 自身另有失败计数、锁定与验证码，不依赖网关限流保证安全。\napigw 按可信代理规则（只根据 TCP 对端地址与配置的可信代理 CIDR，从 X-Forwarded-For 自右向左取第一个不可信地址，\n绝不取最左值）还原客户端地址，转发前删除 x-forwarded-* 等 metadata，再经内部 metadata（x-iot-client-ip、x-iot-user-agent）\n传给 iam，并丢弃客户端自带的同名头；对匿名方法 apigw 同样附带自己的服务令牌。iam 只在请求携带 apigw kid 签发、\n受众为 iot-internal-iam 的有效令牌时才采信这两个 metadata，从不读取 x-forwarded-*；否则连接对端地址只用于「未知来源」的\n最严限流，不参与登录 IP 白名单判定（租户配置了白名单时一律 LOGIN_IP_DENIED）。契约见 docs/design/iam.md 第 9.3 节。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/auth:changeExpiredPassword": {
+      "post": {
+        "summary": "ChangeExpiredPassword 在口令过期或首次登录必须改密时，用原口令换新口令并完成登录。\n匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：\n限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、\n登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。\n只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。",
+        "operationId": "AuthService_ChangeExpiredPassword",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ChangeExpiredPasswordResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ChangeExpiredPasswordRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:generateCaptcha": {
+      "post": {
+        "summary": "GenerateCaptcha 生成一次性图形验证码。匿名理由：登录前调用，此时还没有身份。\n验证码 2 分钟内有效、只能使用一次；同一 IP 每分钟最多生成 20 个（超出返回 RATE_LIMITED）。",
+        "operationId": "AuthService_GenerateCaptcha",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.GenerateCaptchaResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.GenerateCaptchaRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:login": {
+      "post": {
+        "summary": "Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。\n匿名理由：登录本身就是取得身份的过程。\n错误：LOGIN_FAILED（凭据错误，不区分租户 / 用户 / 口令；库内锁定期内不论口令对错同样返回它）、\nACCOUNT_LOCKED（只由口令校验前的锁标记产生，与口令是否正确无关）、CAPTCHA_REQUIRED、CAPTCHA_INVALID、\nPASSWORD_EXPIRED、TENANT_DISABLED、USER_DISABLED、LOGIN_IP_DENIED（这四类只在口令正确后返回）、RATE_LIMITED、\nUNAVAILABLE（锁定与验证码状态存储不可用而策略要求验证码，或平台租户在该状态下登录）。",
+        "operationId": "AuthService_Login",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:logout": {
+      "post": {
+        "summary": "Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。\n重复注销幂等返回成功。",
+        "operationId": "AuthService_Logout",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LogoutResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LogoutRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:refreshToken": {
+      "post": {
+        "summary": "RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。\n匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。\n已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；\n为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。",
+        "operationId": "AuthService_RefreshToken",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RefreshTokenResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RefreshTokenRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.AuthTokens": {
+      "type": "object",
+      "properties": {
+        "accessToken": {
+          "type": "string",
+          "title": "访问令牌（EdDSA JWT，typ=at+jwt，带 kid），默认 15 分钟有效；请求时放在 Authorization: Bearer 头中。",
+          "readOnly": true
+        },
+        "tokenType": {
+          "type": "string",
+          "title": "令牌类型，固定为 Bearer。",
+          "readOnly": true
+        },
+        "accessTokenExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "访问令牌的过期时间。",
+          "readOnly": true
+        },
+        "refreshToken": {
+          "type": "string",
+          "title": "refresh token（不透明字符串，内含租户与会话路由信息，见 ADR-0026），每次刷新都会轮换。",
+          "readOnly": true
+        },
+        "refreshTokenExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "refresh token 的过期时间（会话空闲超时与绝对超时中较早者）。",
+          "readOnly": true
+        },
+        "session": {
+          "type": "string",
+          "title": "会话资源名，格式 users/{user}/sessions/{session}。",
+          "readOnly": true
+        },
+        "passwordExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "口令过期时间；为空表示口令不过期。客户端可据此提前提醒用户改密。",
+          "readOnly": true
+        }
+      },
+      "title": "AuthTokens 是登录、刷新成功后签发的令牌对。"
+    },
+    "iot.iam.v1.ChangeExpiredPasswordRequest": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string",
+          "title": "租户编码，规则同 LoginRequest.tenant。"
+        },
+        "username": {
+          "type": "string",
+          "title": "登录名。"
+        },
+        "password": {
+          "type": "string",
+          "title": "原口令。"
+        },
+        "newPassword": {
+          "type": "string",
+          "title": "新口令，须满足租户口令策略且不同于原口令。"
+        },
+        "captchaId": {
+          "type": "string",
+          "title": "验证码 ID；需要验证码时必填。"
+        },
+        "captchaAnswer": {
+          "type": "string",
+          "title": "验证码答案。"
+        }
+      },
+      "title": "ChangeExpiredPasswordRequest 过期改密并登录的请求。",
+      "required": [
+        "username",
+        "password",
+        "newPassword"
+      ]
+    },
+    "iot.iam.v1.ChangeExpiredPasswordResponse": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/definitions/iot.iam.v1.AuthTokens",
+          "title": "改密成功后签发的令牌对。",
+          "readOnly": true
+        }
+      },
+      "title": "ChangeExpiredPasswordResponse 过期改密并登录的响应。"
+    },
+    "iot.iam.v1.GenerateCaptchaRequest": {
+      "type": "object",
+      "title": "GenerateCaptchaRequest 生成验证码的请求。"
+    },
+    "iot.iam.v1.GenerateCaptchaResponse": {
+      "type": "object",
+      "properties": {
+        "captchaId": {
+          "type": "string",
+          "title": "验证码 ID（不透明字符串），提交登录时原样回传。",
+          "readOnly": true
+        },
+        "image": {
+          "type": "string",
+          "format": "byte",
+          "title": "验证码图片内容（JSON 中为 base64）。",
+          "readOnly": true
+        },
+        "imageContentType": {
+          "type": "string",
+          "title": "图片的媒体类型，如 image/png。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "验证码过期时间。",
+          "readOnly": true
+        }
+      },
+      "title": "GenerateCaptchaResponse 生成验证码的响应。"
+    },
+    "iot.iam.v1.LoginRequest": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string",
+          "title": "租户编码；为空时使用部署配置的默认租户（login.default_tenant_code，私有化单租户部署使用），未配置默认租户时按登录失败处理。\n平台管理员使用平台租户编码 platform。"
+        },
+        "username": {
+          "type": "string",
+          "title": "登录名（大小写不敏感，服务端统一转小写比较）。"
+        },
+        "password": {
+          "type": "string",
+          "title": "口令。"
+        },
+        "captchaId": {
+          "type": "string",
+          "title": "验证码 ID（GenerateCaptcha 返回）；需要验证码时必填。"
+        },
+        "captchaAnswer": {
+          "type": "string",
+          "title": "验证码答案（大小写不敏感）。"
+        }
+      },
+      "title": "LoginRequest 登录请求。",
+      "required": [
+        "username",
+        "password"
+      ]
+    },
+    "iot.iam.v1.LoginResponse": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/definitions/iot.iam.v1.AuthTokens",
+          "title": "签发的令牌对。",
+          "readOnly": true
+        }
+      },
+      "title": "LoginResponse 登录响应。"
+    },
+    "iot.iam.v1.LogoutRequest": {
+      "type": "object",
+      "title": "LogoutRequest 注销当前会话的请求（会话取自调用方令牌）。"
+    },
+    "iot.iam.v1.LogoutResponse": {
+      "type": "object",
+      "title": "LogoutResponse 注销响应。"
+    },
+    "iot.iam.v1.RefreshTokenRequest": {
+      "type": "object",
+      "properties": {
+        "refreshToken": {
+          "type": "string",
+          "title": "当前持有的 refresh token。"
+        }
+      },
+      "title": "RefreshTokenRequest 刷新令牌的请求。",
+      "required": [
+        "refreshToken"
+      ]
+    },
+    "iot.iam.v1.RefreshTokenResponse": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/definitions/iot.iam.v1.AuthTokens",
+          "title": "新签发的令牌对（refresh token 已轮换）。",
+          "readOnly": true
+        }
+      },
+      "title": "RefreshTokenResponse 刷新令牌的响应。"
+    }
+  }
+}

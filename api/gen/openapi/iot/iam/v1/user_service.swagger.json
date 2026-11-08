@@ -1,0 +1,875 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/user_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "UserService",
+      "description": "UserService 管理租户内的控制台用户。\n租户取自调用方主体（API-16）；所有按 ID 访问的方法都按调用方数据范围校验目标用户的所属部门，\n不可见时返回 USER_NOT_FOUND（BOLA）。口令、状态、角色只能经专用方法修改，UpdateUser 不接受这些字段。\n目标可管理性（设计文档第 9.4 节）：UpdateUser、DeleteUser、DisableUser、EnableUser、ResetUserPassword、AssignUserRoles\n要求目标用户的有效权限被调用方的有效权限覆盖，且目标在调用方数据范围内，否则返回 PERMISSION_NOT_GRANTABLE；\nUnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。\n平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。\n调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。\n写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/users": {
+      "get": {
+        "summary": "ListUsers 分页列出调用方数据范围内的用户。\n可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = \"zhang*\"）、display_name（前缀）。\n可排序字段：create_time（默认倒序）、username。",
+        "operationId": "UserService_ListUsers",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListUsersResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数，用于控制台按页码跳转。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"create_time desc\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      },
+      "post": {
+        "summary": "CreateUser 创建用户。未提供口令时生成随机初始口令并要求首次登录修改（随机口令不回显，须由管理员重置后告知）。",
+        "operationId": "UserService_CreateUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "description": "要创建的用户。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users:batchCreate": {
+      "post": {
+        "summary": "BatchCreateUsers 原子地批量创建用户（单次最多 100 个，任一失败则全部不创建）。大批量导入在 P4 以导入任务提供。",
+        "operationId": "UserService_BatchCreateUsers",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.BatchCreateUsersResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.BatchCreateUsersRequest"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users:batchGet": {
+      "get": {
+        "summary": "BatchGetUsers 按资源名批量获取用户（单次最多 100 个），供控制台与开放接口解析用户显示名。\n不供服务主体调用（服务主体没有租户）；其他服务需要时在 InternalService 中另增方法。\n不存在或不可见的用户不报错，直接从结果中省略（AIP-231 的宽松变体，便于展示历史数据）。",
+        "operationId": "UserService_BatchGetUsers",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.BatchGetUsersResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "names",
+            "description": "用户资源名列表。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetUser 获取单个用户；不存在或无权访问统一返回 USER_NOT_FOUND。邮箱、手机号以掩码形式返回。",
+        "operationId": "UserService_GetUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteUser 删除用户（软删除）：吊销其全部会话，解除角色绑定，清空部门、部门负责人引用与邮箱 / 手机号密文，\n禁用其负责的应用；登录名释放可复用。不能删除自己、租户最后一个系统管理员与平台超级管理员。",
+        "operationId": "UserService_DeleteUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:assignRoles": {
+      "post": {
+        "summary": "AssignUserRoles 以请求为准全量替换用户的角色集合，并递增该用户的授权版本（访问令牌需刷新）。\n新增的角色须可授予（权限被调用方覆盖、数据范围不宽于调用方），移除角色同样要求目标可管理；\n内置角色 platform_super_admin 不能经本方法分配（只由 iam bootstrap 产生）。违反时返回 PERMISSION_NOT_GRANTABLE。",
+        "operationId": "UserService_AssignUserRoles",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.AssignUserRolesBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:disable": {
+      "post": {
+        "summary": "DisableUser 禁用用户：吊销其全部会话并拒绝后续登录，同时禁用其负责的应用。已禁用时幂等返回。",
+        "operationId": "UserService_DisableUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.DisableUserBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:enable": {
+      "post": {
+        "summary": "EnableUser 启用已禁用的用户。已启用时幂等返回。",
+        "operationId": "UserService_EnableUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.EnableUserBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:forceLogout": {
+      "post": {
+        "summary": "ForceLogoutUser 强制用户下线：吊销其全部有效会话（用户仍可重新登录）。\n只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。",
+        "operationId": "UserService_ForceLogoutUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ForceLogoutUserResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.ForceLogoutUserBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:resetPassword": {
+      "post": {
+        "summary": "ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。\n受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。",
+        "operationId": "UserService_ResetUserPassword",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.ResetUserPasswordBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{name}:unlock": {
+      "post": {
+        "summary": "UnlockUser 解除因连续登录失败造成的锁定（同时清除 Valkey 锁标记与库内锁定），并清零失败计数。未锁定时幂等返回。\n只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。",
+        "operationId": "UserService_UnlockUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "用户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.UnlockUserBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/{user.name}": {
+      "patch": {
+        "summary": "UpdateUser 按 update_mask 更新用户。可更新字段：display_name、email、phone、department。\n新部门必须在调用方数据范围内；修改 department 会递增用户授权版本，使其访问令牌需刷新（数据范围随部门变化），\n并对其负责的应用发布 dom.iam.app.changed。",
+        "operationId": "UserService_UpdateUser",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user.name",
+            "description": "资源名，格式 users/{user}，{user} 为 UUIDv7（即令牌中的 sub）。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "users/[^/]+"
+          },
+          {
+            "name": "user",
+            "description": "要更新的用户，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "username": {
+                  "type": "string",
+                  "title": "登录名，租户内唯一（不区分大小写，统一存小写），创建后不可修改。\n零值不做格式校验（部分更新时可省略）；CreateUser 时必填由服务端判定。"
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名。"
+                },
+                "email": {
+                  "type": "string",
+                  "title": "邮箱。读取时返回掩码（如 z***@example.com），完整值只对本人（AccountService）可见。"
+                },
+                "phone": {
+                  "type": "string",
+                  "title": "手机号（E.164，如 +8613800000000）。读取时返回掩码。"
+                },
+                "department": {
+                  "type": "string",
+                  "title": "所属部门资源名 departments/{department}；为空表示未分配部门（部门类数据范围对其不生效）。"
+                },
+                "roles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "角色资源名列表。仅 CreateUser 时可指定初始角色，之后经 AssignUserRoles 修改。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.iam.v1.User.State",
+                  "title": "用户状态。",
+                  "readOnly": true
+                },
+                "locked": {
+                  "type": "boolean",
+                  "title": "是否因连续登录失败被锁定。",
+                  "readOnly": true
+                },
+                "lockExpireTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "锁定的自动解除时间（锁定一律自动到期）；未锁定时为空。",
+                  "readOnly": true
+                },
+                "password": {
+                  "type": "string",
+                  "title": "初始口令，只写不回显；仅 CreateUser 使用，之后经 ResetUserPassword 或 AccountService.ChangePassword 修改。"
+                },
+                "passwordChangeRequired": {
+                  "type": "boolean",
+                  "title": "下次登录是否必须修改口令（管理员创建或重置口令后为 true）。",
+                  "readOnly": true
+                },
+                "passwordUpdateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近一次修改口令的时间。",
+                  "readOnly": true
+                },
+                "lastLoginTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近一次成功登录的时间。",
+                  "readOnly": true
+                },
+                "lastLoginIp": {
+                  "type": "string",
+                  "title": "最近一次成功登录的客户端 IP。",
+                  "readOnly": true
+                },
+                "platformAdmin": {
+                  "type": "boolean",
+                  "title": "是否为平台超级管理员（仅平台租户内的用户可能为 true，令牌中的 padm 由此而来）。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+                }
+              },
+              "title": "要更新的用户，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "username"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.BatchCreateUsersRequest": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.CreateUserRequest"
+          },
+          "title": "逐个用户的创建请求（其中的 request_id 忽略，以本请求的 request_id 为准）。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "BatchCreateUsersRequest 批量创建用户的请求。",
+      "required": [
+        "requests"
+      ]
+    },
+    "iot.iam.v1.BatchCreateUsersResponse": {
+      "type": "object",
+      "properties": {
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.User"
+          },
+          "title": "创建成功的用户，顺序与请求一致。"
+        }
+      },
+      "title": "BatchCreateUsersResponse 批量创建用户的响应。"
+    },
+    "iot.iam.v1.BatchGetUsersResponse": {
+      "type": "object",
+      "properties": {
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.User"
+          },
+          "title": "找到且可见的用户，顺序与请求一致（缺失的项被省略）。"
+        }
+      },
+      "title": "BatchGetUsersResponse 批量获取用户的响应。"
+    },
+    "iot.iam.v1.CreateUserRequest": {
+      "type": "object",
+      "properties": {
+        "user": {
+          "$ref": "#/definitions/iot.iam.v1.User",
+          "title": "要创建的用户。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CreateUserRequest 创建用户的请求。",
+      "required": [
+        "user"
+      ]
+    },
+    "iot.iam.v1.ForceLogoutUserResponse": {
+      "type": "object",
+      "properties": {
+        "revokedSessionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "被吊销的会话数。"
+        }
+      },
+      "title": "ForceLogoutUserResponse 强制下线的响应。"
+    },
+    "iot.iam.v1.ListUsersResponse": {
+      "type": "object",
+      "properties": {
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.User"
+          },
+          "title": "当前页的用户。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListUsersResponse 列出用户的响应。"
+    },
+    "iot.iam.v1.User": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 users/{user}，{user} 为 UUIDv7（即令牌中的 sub）。"
+        },
+        "username": {
+          "type": "string",
+          "title": "登录名，租户内唯一（不区分大小写，统一存小写），创建后不可修改。\n零值不做格式校验（部分更新时可省略）；CreateUser 时必填由服务端判定。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "email": {
+          "type": "string",
+          "title": "邮箱。读取时返回掩码（如 z***@example.com），完整值只对本人（AccountService）可见。"
+        },
+        "phone": {
+          "type": "string",
+          "title": "手机号（E.164，如 +8613800000000）。读取时返回掩码。"
+        },
+        "department": {
+          "type": "string",
+          "title": "所属部门资源名 departments/{department}；为空表示未分配部门（部门类数据范围对其不生效）。"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "角色资源名列表。仅 CreateUser 时可指定初始角色，之后经 AssignUserRoles 修改。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.User.State",
+          "title": "用户状态。",
+          "readOnly": true
+        },
+        "locked": {
+          "type": "boolean",
+          "title": "是否因连续登录失败被锁定。",
+          "readOnly": true
+        },
+        "lockExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "锁定的自动解除时间（锁定一律自动到期）；未锁定时为空。",
+          "readOnly": true
+        },
+        "password": {
+          "type": "string",
+          "title": "初始口令，只写不回显；仅 CreateUser 使用，之后经 ResetUserPassword 或 AccountService.ChangePassword 修改。"
+        },
+        "passwordChangeRequired": {
+          "type": "boolean",
+          "title": "下次登录是否必须修改口令（管理员创建或重置口令后为 true）。",
+          "readOnly": true
+        },
+        "passwordUpdateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次修改口令的时间。",
+          "readOnly": true
+        },
+        "lastLoginTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次成功登录的时间。",
+          "readOnly": true
+        },
+        "lastLoginIp": {
+          "type": "string",
+          "title": "最近一次成功登录的客户端 IP。",
+          "readOnly": true
+        },
+        "platformAdmin": {
+          "type": "boolean",
+          "title": "是否为平台超级管理员（仅平台租户内的用户可能为 true，令牌中的 padm 由此而来）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+        }
+      },
+      "title": "User 是租户内的控制台用户。",
+      "required": [
+        "username"
+      ]
+    },
+    "iot.iam.v1.User.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_DISABLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用。",
+      "title": "State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。"
+    },
+    "iot.iam.v1.UserService.AssignUserRolesBody": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "分配后的完整角色集合（空列表表示移除全部角色，因此为 OPTIONAL）。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "AssignUserRolesRequest 分配用户角色的请求。"
+    },
+    "iot.iam.v1.UserService.DisableUserBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableUserRequest 禁用用户的请求。"
+    },
+    "iot.iam.v1.UserService.EnableUserBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "EnableUserRequest 启用用户的请求。"
+    },
+    "iot.iam.v1.UserService.ForceLogoutUserBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "ForceLogoutUserRequest 强制下线的请求。"
+    },
+    "iot.iam.v1.UserService.ResetUserPasswordBody": {
+      "type": "object",
+      "properties": {
+        "newPassword": {
+          "type": "string",
+          "title": "新口令，须满足租户口令策略。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "ResetUserPasswordRequest 重置用户口令的请求。",
+      "required": [
+        "newPassword"
+      ]
+    },
+    "iot.iam.v1.UserService.UnlockUserBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "UnlockUserRequest 解锁用户的请求。"
+    }
+  }
+}

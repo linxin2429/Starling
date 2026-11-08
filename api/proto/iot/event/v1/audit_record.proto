@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/event/v1/domain_event.proto";
+
+// AuditRecord 是业务审计记录，全平台共用一种消息类型（ADR-0028）。
+// 各服务在业务事务内经 outbox 发布到 AUDIT 流，主题为 audit.{svc}.{entity}.{action}，
+// ce-type 固定为 iot.audit.record.created.v1；iam 的 iam-audit 消费者落库，保留不少于 180 天。
+// 记录中不得出现机密字段的明文：old_value / new_value 在生产方按字段敏感级别脱敏后再写入。
+// 发布授权：audit.{svc}.> 只允许服务 {svc} 的 NATS 用户发布，唯一例外是 data-api 的 DLQ 重放（原主题、原 ce-id 与消息体，
+// messaging-nats.md 第 13 节）。iam 落库前校验：id 等于 ce-id；source 等于主题第 2 段；tenant_id 非空且等于 ce-tenant；
+// actor_tenant_id 为空、等于 tenant_id 或等于平台租户 ID；occur_time 不晚于接收时间 5 分钟、不早于 30 天（覆盖 DLQ 14 天重放窗口）；
+// 不满足即永久错误（进入 DLQ 并告警）。actor_tenant_id 为平台租户且 tenant_id 不是平台租户时（平台人员的跨租户操作），
+// iam 另以确定性派生的 ID 在平台租户再写一份副本（平台审计员可见平台人员的代租户操作；被操作租户的原记录就在本租户）。
+message AuditRecord {
+  // Result 是被审计操作的结果。
+  enum Result {
+    // 未指定（按成功处理，兼容只写成功记录的生产方）。
+    RESULT_UNSPECIFIED = 0;
+    // 操作成功并已提交。
+    RESULT_SUCCEEDED = 1;
+    // 操作失败（拒绝或出错）；P1 只记录成功操作，失败审计随拦截器能力补齐。
+    RESULT_FAILED = 2;
+  }
+
+  // 审计记录 ID（UUIDv7），同时作为 mid（ce-id）与 Nats-Msg-Id；消费端以 (id, occur_time) 幂等落库。
+  // 生产方用与 occur_time 相同的时钟读数生成（ID 中的毫秒时间等于 occur_time），使 ID 时间前缀与分区键落在同一个月。
+  string id = 1;
+  // 产生审计的服务名，如 iam、device。
+  string source = 2;
+  // 被操作数据所属的租户 ID，必填（以消息体为准，ce-tenant 必须与之相同）。对某个租户的平台级操作（租户管理）填被操作租户；
+  // 不针对任何租户的平台运维操作填平台租户 ID（00000000-0000-7000-8000-000000000001）。
+  string tenant_id = 3;
+  // 操作者。
+  Actor actor = 4;
+  // 操作者所属租户 ID（取自主体的 htid，未代租户操作时取 tid）；与 tenant_id 不同时表示跨租户操作
+  //（平台管理员经 X-Tenant-Id 代租户操作，或平台运营管理某个租户），此时只能是平台租户 ID，其他取值被 iam 拒收。
+  string actor_tenant_id = 5;
+  // 操作者的会话 ID（用户主体时为令牌 sid，其他主体为空）。
+  string session_id = 6;
+  // gRPC 方法全名，如 /iot.iam.v1.UserService/UpdateUser；非 RPC 触发的操作（消费者、定时任务）为空。
+  string method = 7;
+  // 方法声明的权限码，如 iam:user:update；无权限码时为空。
+  string permission = 8;
+  // 动作，与主题末段一致，小写过去式，如 created、updated、deleted、disabled。
+  string action = 9;
+  // 资源类型，如 iam.iot/User。
+  string resource_type = 10;
+  // 资源名，如 users/0190f3c2-…；批量操作时为集合名，如 users。
+  string resource_name = 11;
+  // 变更前的值（已脱敏）；创建类操作为空。
+  google.protobuf.Struct old_value = 12;
+  // 变更后的值（已脱敏）；删除类操作为空。
+  google.protobuf.Struct new_value = 13;
+  // 发生变化的字段路径（lower_snake_case），如 display_name、roles。
+  repeated string changed_fields = 14;
+  // 为 true 表示 old_value / new_value 超过大小上限（各 32 KiB）而被截断为只含 changed_fields 涉及的字段。
+  bool truncated = 15;
+  // 操作结果。
+  Result result = 16;
+  // 失败时的错误 reason；成功时为空。
+  string error_reason = 17;
+  // 请求 ID（X-Request-Id，与日志字段 request_id 相同）。
+  // (-- api-linter: core::0155::request-id-format=disabled
+  //     aip.dev/not-precedent: 这里是网关请求 ID，不是 AIP-155 的幂等键。 --)
+  string request_id = 18;
+  // 追踪 ID（W3C trace-id，32 位十六进制）。
+  string trace_id = 19;
+  // 客户端 IP（由 apigw 还原），无法取得时为空。
+  string client_ip = 20;
+  // 事件发生时间（业务事务内取自 pkg/clock，与 id 同一次时钟读数），同时作为 ce-time 与落库分区键。
+  google.protobuf.Timestamp occur_time = 21;
+}

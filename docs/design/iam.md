@@ -1,0 +1,1336 @@
+# iam 服务设计
+
+| 项目 | 内容 |
+|---|---|
+| 服务 | `services/iam`（部署单元：1 个，`iam serve`；另有一次性 / 运维子命令 `migrate`、`bootstrap`、`seed`、`user unlock`、`dek rewrap`） |
+| 负责人 | iam 首席设计者（P1） |
+| 评审人 | 仓库所有者 + 架构组 |
+| 状态 | 评审中（第 3 轮：已处理第 2 轮安全、数据、API、计划四方复审意见与所有者决定，见第 21 节） |
+| 日期 | 2026-11-09 |
+| 实施阶段 | P1（iam 核心）；第 3 节列出后移到 P4 的部分 |
+| 关联 ADR | [ADR-0025 登录标识与租户路由](../adr/0025-iam-login-identity-and-tenant-routing.md)、[ADR-0026 会话、refresh 令牌族与吊销 / 权限变更分发](../adr/0026-session-refresh-family-and-revocation-fanout.md)、[ADR-0027 内部主体令牌签名密钥分发](../adr/0027-internal-principal-token-keys.md)、[ADR-0028 业务审计管道与 AuditRecord 契约](../adr/0028-business-audit-pipeline.md)；相关：ADR-0006（PG 分库与 RLS）、ADR-0010（UUIDv7）、ADR-0017 / ADR-0023（Valkey 与限流）、ADR-0018（gRPC-Gateway 与 AIP） |
+| 关联改动记录 | [0024 P1 iam 设计与契约冻结](../0024-iam-design-and-contracts.md) |
+| 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§5.10、§5.11、§6 iam、§10 P1 |
+
+## 1. 背景
+
+- **业务场景**：iam 是平台的身份根。它管理租户、用户、部门、角色与数据权限，签发控制台用户的访问令牌，为 apigw 提供 AK/SK 校验所需的密钥，为所有服务提供角色权限（`pkg/authz.RoleProvider` 的数据源），并统一存储全平台的业务审计日志与登录日志。
+- **现状与问题**：P0 已完成 `pkg/authn`（令牌签发 / 校验、JWKS、AK/SK 签名）、`pkg/authz`（权限码匹配、Authorizer、ScopeFilter）、`pkg/crypto`（信封加密、argon2id）、`pkg/db`（RLS、分区、迁移）、`pkg/mq`（outbox / inbox / consumer）等基础库，但没有任何业务服务；以下跨服务问题在 pkg 中没有答案，需要由 iam 设计给出：
+  - 登录、refresh、AK 查找时租户未知，与「租户只来自主体」（PG-24）和「跨租户只限登记的平台任务」（PG-28）冲突；
+  - 会话吊销信息归 apigw 的 Valkey（LAY-41），由 iam 产生；
+  - 权限变更要让每个服务副本都调用 `Authorizer.ObserveVersion`，而 durable consumer 只投递给一个副本；
+  - `AuthRule.audit` 没有执行者，审计消息也没有 proto；
+  - 内部主体令牌的签名密钥由谁持有没有规定。
+- **与其他服务的关系**：apigw 依赖 iam 的 JWKS、`ResolveAccessKey` 与令牌吊销事件；全部服务经 `ResolveRolePermissions` / `ExpandDepartments` 与权限变更广播实现鉴权与数据范围；全部服务经 AUDIT 流把审计交给 iam；data 服务（P2）订阅租户创建事件建立 TDengine 档位路由。
+
+## 2. 目标
+
+| 编号 | 目标 | 验收标准 |
+|---|---|---|
+| G1 | 租户：创建（单事务初始化管理员、内置角色、安全策略、存储档位）、停用 / 启用、套餐与功能开关 | 创建租户后其管理员可登录；停用后该租户登录与刷新被拒（停用前的会话重新启用后也不能刷新）、apigw 在 5 秒内拒绝其访问令牌 |
+| G2 | 用户、部门树、角色权限菜单、数据权限（全部 / 本部门及下级 / 本部门 / 本人 / 自定义）；可授予性与目标可管理性（防越权提升） | P1 e2e：RBAC、数据权限、BOLA 场景通过；越权矩阵覆盖 iam 全部对外 RPC × 主体类型（USER / APP / SERVICE）× 权限 / 数据范围 / 目标用户 |
+| G3 | 登录：口令 + 验证码 + 失败锁定（自动到期）+ 口令策略（含弱口令表与历史）；访问令牌 EdDSA JWT 15 分钟（kid、pv、uv）；refresh 存服务端状态、每次轮换、重放即吊销会话族；注销与吊销（按会话 / 用户授权版本，不比较时间）；JWKS | 登录 P99 < 500ms；重放检测用例、吊销传播用例（含同一用户连续吊销两个会话）通过；用户枚举与定时攻击用例通过（含租户编码不存在、锁定 24 小时后） |
+| G4 | 应用 AK/SK：范围、IP 白名单、限流参数、轮换；SK 信封加密；`ResolveAccessKey` 内部契约（调用方仅限 apigw）；DEKStore 的 PG 实现（L-13） | e2e：AK/SK 调用、轮换宽限、禁用后 60 秒内失效；角色权限变化后 AK 调用不出现 401 |
+| G5 | 权限数据源：`ResolveRolePermissions`、`ExpandDepartments`、租户级 perm_ver / 部门树版本与变更广播（L-14）；各服务以自身服务身份调用（ADR-0027） | 修改角色权限后，任一服务副本在 5 秒内拒绝旧令牌（返回需刷新）；NATS 重连后旧令牌仍被判为陈旧 |
+| G6 | 审计：消费 AUDIT 落库、登录日志直写、按月分区、保留 ≥ 180 天、游标查询；partman 接 leader（L-17） | 审计消费幂等（重复投递不产生重复行）；分区不足告警可触发 |
+| G7 | 平台引导：平台租户与超级管理员（L-26） | `iam bootstrap` 幂等（已存在时不修改任何凭据）；生产拒绝不合规的初始口令；超级管理员首次登录必须改密 |
+
+## 3. 非目标
+
+| 能力 | 处理 | 理由 |
+|---|---|---|
+| MFA / TOTP | **P4**（所有者已定 Q1 方案 b）；P1 落实补偿控制（第 14 节「管理员 MFA 偏差与补偿控制」），正式登记为 SEC-43 偏差，截止 P4；P1 预留：`amr` 声明、`features.totp` 开关（默认关闭） | 0004 §3.5.4 的 P1 清单未列；SEC-43 要求管理员 MFA，P1 不满足，偏差已由所有者确认 |
+| OIDC / LDAP、首次登录开通 | P4 | 需要 egress 出站与第三方库评审 |
+| 配额扣减 | P4；套餐模型预留 | 设计 §10 P4「配额」 |
+| 租户注销 saga、`TenantService.DeleteTenant` | P4；租户状态机预留 | 设计 §10 P4 |
+| 三员分立的互斥绑定校验 | P4；P1 提供三员内置角色模板（权限已互斥），并以「可授予性 + 目标可管理性」保证系统管理员不能开通、重置、禁用或改动安全管理员与审计管理员（第 9.4 节）；三员账号在 P1 由平台超级管理员代租户开通 | 设计 §10 P4「IAM 全量」 |
+| 客户（B2B2C）层级 | 预留：`department.kind` 的 `customer` 取值，P1 只接受 `department` | 设计 §5.10，P7 资产维度一起落地 |
+| 资源授权（对单个资源授权给用户 / 角色） | P1 **只冻结数据模型设计**（第 8.6 节），表与 API 随 P4 一起迁移 | 没有消费方的空表不入库，避免提前固化 schema（PG-52） |
+| 用户批量导入（导入任务） | **后移到 P4**；P1 提供 `BatchCreateUsers`（≤ 100，原子） | 导入任务框架与 S3 由 device 导入（P1）先建立，iam 随后复用；成本不可控 |
+| 审计 / 登录日志导出 | **后移到 P4**（导出任务 + `iot-exports`）；P1 提供游标查询 | 同上；`pkg` 尚无 S3 客户端 |
+| 系统配置、字典、平台运营总览 | P4 | 0004 P1 清单未列 |
+| 平台菜单 / 套餐的在线编辑 | P4；P1 由 iam 内嵌的平台目录发布 | 目录随版本演进，P1 无编辑需求 |
+| 失败操作的审计 | P1 只审计成功的变更（同事务）；失败审计随 `pkg/audit` 拦截器（P4） | ADR-0028 |
+| 审计防篡改（哈希链 / WORM 摘要） | P4；P1 登记为已知缺口：只追加靠 REVOKE，表 owner 与 DBA 仍可改（第 14 节） | 需要对象存储 WORM 与归档能力 |
+| apigw 本身 | 不在本服务内；iam 提供 apigw 所需的全部契约（第 9.3 节） | — |
+
+## 4. 架构
+
+```mermaid
+flowchart LR
+  subgraph callers["调用方"]
+    GW["apigw（REST 转码、令牌校验、吊销表、代租户改写）"]
+    PEER["其他服务（authz / ScopeFilter，经 pkg/iamclient 以自身服务身份调用）"]
+    OPS["运维 Job（iam bootstrap / seed / user unlock）"]
+  end
+  subgraph iam["services/iam（iam serve）"]
+    direction TB
+    SRV["service 传输层<br/>12 个 gRPC 服务 / JWKS HTTP<br/>iam-audit 消费者 / 权限广播订阅"]
+    BIZ["biz 领域层<br/>租户 · 用户 · 部门 · 角色 · 数据范围 · 可授予性<br/>认证 · 会话 · 应用 · 审计 · 平台目录同步"]
+    DATA["data 数据层<br/>sqlc 仓储 · outbox · DEKStore（独立连接池）<br/>Valkey（验证码 / 失败计数 / 锁标记）· 平台目录"]
+    BG["后台组件<br/>outbox relay · partman · 会话清理 · 目录同步"]
+    SRV --> BIZ
+    DATA --> BIZ
+    BG --> DATA
+  end
+  subgraph deps["依赖"]
+    PG[("PostgreSQL iot_iam")]
+    VK[("Valkey（ACL 用户 iam）")]
+    BUS[["NATS JetStream"]]
+    KMS["KMS / OpenBao Transit"]
+  end
+  GW -->|"gRPC + apigw 签发的内部主体令牌"| SRV
+  PEER -->|"InternalService（服务令牌，kid 与服务名绑定）"| SRV
+  GW -->|"GET /.well-known/jwks.json"| SRV
+  OPS -->|"直连库（迁移账号 / 应用账号），不经 gRPC"| PG
+  BUS -->|"AUDIT audit.&gt;"| SRV
+  BUS -->|"core 订阅 dom.iam.permission.changed"| SRV
+  DATA --> PG
+  DATA --> VK
+  DATA --> KMS
+  BG -->|"outbox → DOMAIN / AUDIT"| BUS
+```
+
+**组件说明**
+
+| 组件 | 职责 | 部署单元 / 副本 | 备注 |
+|---|---|---|---|
+| service | proto ↔ 领域模型、update_mask 白名单映射、AIP-160 过滤解析、分页令牌、错误映射；消费者与订阅 | `iam serve`，≥ 3 副本 | grpcx 拦截器完成认证、主体类型与权限码校验；服务主体另按调用方白名单判定（第 9.2 节） |
+| biz | 用例编排、领域规则（口令策略、锁定、数据范围合成、可授予性与目标可管理性、版本递增时机） | 同上 | 不依赖 proto / pgx / redis / nats；加密、令牌、哈希经接口注入 |
+| data | sqlc 仓储、Transactor、outbox 写入、审计写入、DEKStore、Valkey、平台目录加载、pkg 适配器 | 同上 | `internal/data/{migrations,queries,sqlcgen}` |
+| 后台组件 | outbox relay（leader `outbox.iam`）、partman（leader `partman.iam`）、会话清理（leader `cleanup.iam`）、平台目录同步（leader `catalog.iam`） | 每副本运行，leader 执行 | 均为 `app.Component` |
+| `iam migrate` | goose 迁移 + 迁移后执行一次 partman | K8s Job / compose 一次性服务 | 账号 `iam_migrator` |
+| `iam bootstrap` | 平台租户与超级管理员**不存在时**创建；已存在时不修改任何数据（含口令与需改密标志），只输出提示 | K8s Job / compose 一次性服务 | 账号 `iam_app`；初始口令经 secret 文件注入，生产须通过口令策略且不在弱口令表与 `DenySHA256` 中，否则拒绝执行；完成后提示删除 secret |
+| `iam seed demo` | 本地 / e2e 演示租户与用户（替代 iotctl 经 gRPC 写入） | compose 一次性服务（`make seed` 调用） | `app.env=prod` 时拒绝执行；直连库，写审计（actor `system:iam-seed`） |
+| `iam user unlock` | break-glass：解除锁定 / 清零失败计数，可选强制下线 | 运维手工执行（K8s Job） | 直连库**并连接 Valkey**：与 `UnlockUser` 共用同一个 biz 端口，用 `key_hash_key` 算出 `tkey` / `uhash` 后删除 `lk`、`lf` 键，同时清零库内计数与 `locked_until`；Valkey 不可达时明确提示「库内已解锁，Valkey 锁标记将在 TTL 到期后消失」并以非零退出码结束；写平台租户审计（actor `system:iam-cli`） |
+| `iam dek rewrap` | KEK 轮换后重新包装 DEK（唯一的平台任务） | 运维 Job | `iam_platform` + `db.AsPlatform` |
+
+**关键设计决策**
+
+| # | 决策 | 理由 / 出处 |
+|---|---|---|
+| D1 | 登录标识为「租户编码 + 登录名」，租户编码在平台级 `tenant` 表中定位租户后进入租户事务 | 认证路径不需要平台账号与跨租户查询（ADR-0025） |
+| D2 | refresh token 与 AK 自带租户路由信息（`rt1.…`、`ak1-…`），服务端据此 `WithTenant` | 同上；AK / refresh 查找无需全局索引表 |
+| D3 | 平台租户使用固定 ID `00000000-0000-7000-8000-000000000001`、编码 `platform`；不针对任何租户的平台级审计归入平台租户 | 不使用全零 UUID（`TenantOptional` 陷阱） |
+| D4 | 会话 = 一个 refresh 令牌族；refresh token 为「代数 + HMAC（定长二进制输入）」，服务端只存代数与盐；旧代数被使用即吊销整个会话，5 秒宽限内幂等重发 | 完整重放检测且表不随刷新增长（ADR-0026） |
+| D5 | 令牌失效经 `dom.iam.token.revoked` 交给 apigw，判定**不比较时间**：会话吊销按 sid 集合，角色 / 部门变化按用户授权版本 `uv`；租户权限版本与部门树版本经 `dom.iam.permission.changed` core 广播到各服务副本 | LAY-41 + 每副本都需收到；消除 iat 秒级精度与时钟偏差问题（ADR-0026） |
+| D6 | 三个版本各司其职：租户 `perm_version`（角色权限 / 数据范围 / 删除角色 / 目录升级）、租户 `org_tree_version`（部门结构，只影响展开缓存，不使令牌失效）、用户 `authz_version`（该用户的角色或部门变化） | 避免一次部门或用户编辑使整个租户的令牌失效 |
+| D7 | 用户访问令牌私钥由 iam 独占；内部主体令牌**每个签发方一把独立密钥**，验签时 kid 与「允许的主体类型 + 服务名」绑定：USER / APP 主体只接受 apigw 的 kid，SERVICE 主体的 sub 必须等于 kid 登记的服务名；发往 iam 的内部令牌使用 iam **专用受众** `iot-internal-iam`，iam 只接受该受众 | 任一业务服务被攻破不能伪造用户或其他服务，也不能把 grpcx 透传给它的用户 / 平台管理员令牌重放到 iam（受众不符即拒）；业务服务之间的透传重放与服务主体默认放行登记为剩余风险（ADR-0027、Q4） |
+| D8 | 其他服务调用 iam `InternalService` 一律用自己的服务身份（丢弃上游用户令牌，令牌受众为 `iot-internal-iam`）；iam 对服务主体按配置的调用方白名单逐方法放行，`ResolveAccessKey` 只放行 apigw | 解决 grpcx 透传上游令牌导致 internal 方法被拒，同时把 SK 暴露面限定到 apigw |
+| D9 | 平台管理员代租户操作：apigw 校验 `padm` 后把内部主体的 `tid` 改写为目标租户、新增声明 `htid` 记录原租户；iam 与各服务一律只从主体取租户，不读 `x-tenant-id` | 现有 `CheckTenant` / `ScopeFilter` 无需修改即可工作；审计取 `htid` 为 `actor_tenant_id` |
+| D10 | 审计由业务在事务内经 outbox 显式写入 `AuditRecord`（`iot.event.v1`），字段脱敏依据 `(iot.common.v1.sensitivity)`；iam-audit 校验来源、租户、操作者租户与时间后落库，平台人员的跨租户操作在平台租户另存一份副本 | ADR-0028 |
+| D11 | 菜单、角色模板、套餐为 iam 内嵌的平台目录（YAML，带单调的目录版本），内置角色的权限由 leader 同步到库中 | 所有副本从库中读权限，滚动升级期间结果一致（第 5.3 节） |
+| D12 | 平台账号（`iam_platform`）只用于 DEK 的 `ListStale` / 重新包装这一项平台任务 | 把对待决事项 2a 的依赖降到最低（第 8.3 节） |
+| D13 | 授权管理同时校验「可授予性」（授出的权限与数据范围不超过调用方）与「目标可管理性」（被操作的用户或应用的权限被调用方覆盖） | 防越权提升，P1 即保证三员分立不被系统管理员绕过，低权限的应用管理员也不能为高权限应用签发密钥（第 9.4 节） |
+| D14 | 静态查询用 sqlc，动态过滤用 squirrel | 仓库规范（PG-38 / PG-39）与现有 `make sqlc` |
+
+## 5. 领域模型
+
+### 5.1 概念与关系
+
+| 概念 | 说明 | 所在表 |
+|---|---|---|
+| 租户 Tenant | 隔离边界；编码全局唯一；套餐决定默认存储档位与功能；平台租户是特殊租户 | `tenant`（平台级） |
+| 租户设置 | 安全策略 + 租户权限版本、部门树版本、平台目录版本 | `tenant_setting` |
+| 部门 Department | 租户内的树，物化路径；数据范围的基础 | `department` |
+| 用户 User | 登录名租户内唯一；一个主部门；状态 active / disabled；锁定为叠加状态（自动到期）；用户授权版本 | `iam_user` |
+| 角色 Role | 权限模式集合 + 数据范围；内置角色引用平台模板（`template_code`），权限由目录同步写入；全部角色的权限都存 `role_permission` | `role`、`role_permission`、`role_department` |
+| 角色绑定 | 用户或应用 ↔ 角色 | `role_binding` |
+| 会话 Session | 一次登录；refresh 令牌族 | `session` |
+| 应用 App / 访问密钥 AccessKey | 开放平台调用主体与其 AK/SK（每应用 ≤ 2 个有效密钥） | `app`、`app_access_key` |
+| 数据密钥 DEK | 每租户的信封加密数据密钥（`pkg/crypto.DEKStore`） | `tenant_data_key` |
+| 审计日志 / 登录日志 | 只追加的月分区表 | `audit_log`、`login_log` |
+| 平台目录 | 菜单树（含权限码）、角色模板、套餐 | 内嵌 YAML（`internal/data/catalog`） |
+
+### 5.2 访问令牌声明
+
+由 `pkg/authn.UserTokenIssuer` 签发（`alg=EdDSA`、`typ=at+jwt`、`kid`，`iss=iot-platform`、`aud=iot-api`，TTL 15 分钟）：
+
+| 声明 | 来源 | 说明 |
+|---|---|---|
+| `sub` | 用户 ID | — |
+| `tid` | 租户 ID | 用户所属租户；平台管理员为平台租户 ID（代租户时由 apigw 在**内部主体令牌**中改写，用户令牌本身不变） |
+| `sid` | 会话 ID | apigw 按 sid 判定会话吊销、注销 |
+| `roles` | 角色编码 | `RoleProvider` 的查询键 |
+| `ds` / `orgs` | 数据范围合成结果（第 8.4 节） | 只放 roots / exact / custom，不放展开结果；`orgs` 最多 50 个（标准 UUID 约 2 KB，令牌总长约 3 KB，远低于 8 KB 请求头预算），`pkg/authn` 签发时校验上限（P-A1） |
+| `pv` | 租户 perm_version（签发时读取） | 与 `Grant.Version` 同源 |
+| `uv` | 用户 authz_version（签发时读取，**新增声明**，P-A1） | apigw 据 `token.revoked` 的 `min_user_version` 判定是否需刷新 |
+| `amr` | `["pwd"]` | P4 增加 `otp` / `mfa` |
+| `padm` | 用户在平台租户内且绑定内置角色 `platform_super_admin` | authz 平台管理员旁路 |
+| `jti` / `iat` / `exp` | 签发方生成 | 吊销判定不使用 `iat`（第 6.3 节） |
+
+内部主体令牌（apigw 签发，60 秒）在上表基础上新增 `htid`（P-A1，`principal.Principal.HomeTenantID`）：只在代租户操作时出现，值为操作者所属租户；此时 `tid` 为目标租户、`roles=[]`、`pv=0`、`ds=ALL`（平台管理员在目标租户内的旁路不依赖角色，见第 9.3 节）。应用主体的 `sub` 为应用 UUID，`pv=0`。
+
+### 5.3 三个版本号
+
+| 版本 | 存放 | 递增时机（同一事务内 `UPDATE … RETURNING`，并写 outbox） | 作用 |
+|---|---|---|---|
+| 租户权限版本 `perm_version` | `tenant_setting.perm_version` | 角色权限集合变化、角色数据范围 / 自定义部门变化、删除角色、平台目录升级使内置角色权限变化 | 令牌 `pv`；各服务 `Authorizer.ObserveVersion`；令牌 `pv` 小于观察值 → `ErrStalePermission`（客户端刷新），大于 → `ErrPermissionNotSynced` |
+| 租户部门树版本 `org_tree_version` | `tenant_setting.org_tree_version` | 部门创建、移动、删除 | 只用于 `ExpandDepartments` 的缓存失效；**不**使任何令牌失效（令牌不含展开结果） |
+| 用户授权版本 `authz_version` | `iam_user.authz_version` | 分配用户角色、修改用户部门 | 令牌 `uv`；`token.revoked(refresh_allowed=true, min_user_version)`，只让该用户的令牌需刷新 |
+
+- 两个租户版本的变化都经 `dom.iam.permission.changed` 广播（载荷同时带两个当前值）。新建用户、新建角色（未被引用）不影响任何已签发令牌，不递增任何版本。
+- **加锁与读取一致性**（全部写事务为默认的 READ COMMITTED；规则按「锁什么、按什么顺序、读的先后」三方面写定，T1～T5 的仓储实现与并发集成测试据此核对）：
+  - **全局锁顺序**：`tenant_setting` → 被引用的 `role` / `department` 行 → `iam_user` → `session` → `app` / `app_access_key`。任何事务只能按此顺序取锁；需要先知道 `user_id` 的路径（刷新）先做一次**不加锁**的读取，再按顺序加锁并在锁内复核。
+  - **租户级串行**（第一步 `SELECT … FROM tenant_setting WHERE tenant_id = $1 FOR UPDATE`）：凡递增租户版本的事务（角色变更与删除、部门创建 / 移动 / 删除、目录同步），以及会改变「有效系统管理员集合」的事务——`DisableUser`、`DeleteUser`、`AssignUserRoles`（不论是否涉及管理员角色，一律串行，低频操作）。由此消除并发移动成环、「最后一个系统管理员」与 `DeleteRole` / `AssignUserRoles` 之间的写偏斜。
+  - **被引用行**：`AssignUserRoles`、`CreateUser`（初始角色）、`UpdateApp` / `CreateApp`（角色）对引用的 `role` 行 `FOR KEY SHARE`，`UpdateRole` / `DeleteRole` 对 `role` 行 `FOR UPDATE`；`CreateUser`、`BatchCreateUsers`、`UpdateUser`（调部门）对目标 `department` 行 `FOR KEY SHARE`，`DeleteDepartment` 在租户级锁之后对 `department` 行 `FOR UPDATE` 再检查「无下级、无成员」。被引用行在锁内不存在即返回对应的 `*_NOT_FOUND`。
+  - **用户级**：递增用户版本的事务在上述锁之后执行 `UPDATE iam_user SET authz_version = authz_version + 1 … RETURNING`；会话吊销类事务（禁用、删除、重置口令）先 `UPDATE iam_user` 再 `UPDATE session … RETURNING id`。
+  - **登录**：`SELECT … FROM iam_user … FOR UPDATE`（登录随后要更新失败计数与 `last_login_*`，统一取排他锁，避免共享锁升级死锁，也使并发登录的会话上限判定互斥）→ 锁内复核（第 6.1 节）→ **先读 `perm_version`、再读角色绑定与数据范围** → 吊销超额会话 → `INSERT session`。
+  - **刷新**：无锁读 `session` 取 `user_id` → `SELECT … FROM iam_user … FOR SHARE`（刷新不改用户行；与 `authz_version` 递增、登录互斥）→ `SELECT … FROM session … FOR UPDATE` 并复核代数与状态 → 先读 `perm_version`、再读角色与数据范围。
+  - **为什么先读 `perm_version`**：签发路径不锁 `tenant_setting`，READ COMMITTED 下每条语句各取一次快照。先读版本再读角色，交错时只会得到「旧 pv + 新数据范围」，authz 观察到新版本后判它陈旧、客户端刷新即可；反过来的顺序可能签出「新 pv + 旧数据范围」的令牌并一直有效到过期（违反 G5）。
+  - **只读快照**：`ResolveRolePermissions` 与 `ExpandDepartments` 都以 `REPEATABLE READ` 只读事务在同一快照中读取结果与对应版本（`perm_version` / `org_tree_version`），缓存方不会把旧结果记在新版本下。登录、刷新、内部 RPC 一律走主库，不使用 PG-06 的只读副本。
+  - 死锁与序列化失败（40P01 / 40001）由 `pkg/db.InTx` 重试兜底，但按上述顺序在正常路径上不应出现；并发集成测试断言不发生死锁重试（第 17 节）。
+- **平台目录同步**（取代「比对模板摘要」）：角色模板 YAML 带单调整数 `catalog_version`（单测校验：模板内容摘要变化而版本未递增则失败）。内置角色的权限像自定义角色一样存入 `role_permission`。leader `catalog.iam` 在启动与每 10 分钟逐租户执行：`WithTenant` 事务内 `SELECT … FROM tenant_setting … FOR UPDATE`，仅当库中 `catalog_version` **小于**二进制中的版本时，重写内置角色的权限与数据范围、补建新增的内置角色、递增 `perm_version`、写 `permission.changed`（`REASON_ROLE_TEMPLATE_CHANGED`）与平台审计，并把 `catalog_version` 设为新值。旧版本副本的版本更小，不会回退；所有副本都从库中读权限，滚动升级期间结果一致。`CreateTenant` 按当前目录直接写入并设置 `catalog_version`。
+
+## 6. 关键流程
+
+### 6.1 登录
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 客户端
+  participant G as apigw
+  participant S as iam service
+  participant B as iam biz
+  participant V as Valkey
+  participant P as PostgreSQL
+  C->>G: POST /api/v1/auth:login（tenant、username、password、captcha）
+  G->>G: 按可信代理规则还原客户端 IP；IP 维度限流（iot:rl:gw:*）
+  G->>S: Login（受众 iot-internal-iam 的 apigw 服务令牌 + metadata x-iot-client-ip / x-iot-user-agent）
+  S->>S: 只在 apigw kid 签发的令牌伴随时采信 x-iot-client-ip；否则对端地址只用于「未知来源」限流
+  S->>B: Login(cmd)
+  B->>P: 按编码查平台级 tenant（无 RLS，不需事务）
+  B->>B: 租户键 = 租户存在 ? tenant32 : HMAC(编码) 前 32 位（不存在的编码与存在时走同样的计数与锁定）
+  B->>V: 限流 iot:rl:iam:login:ip / login:user；读锁标记 iot:iam:lk 与失败计数 iot:iam:lf
+  alt 锁标记存在（对存在 / 不存在的登录名一致）
+    B-->>S: ACCOUNT_LOCKED（retry_after_seconds）
+  else 失败计数达到验证码阈值且验证码缺失或错误
+    B->>V: GETDEL iot:iam:cap:{id}
+    B-->>S: CAPTCHA_REQUIRED / CAPTCHA_INVALID（不计入锁定计数）
+  end
+  B->>P: WithTenant 只读：按登录名取用户（租户或用户不存在则用固定假哈希）
+  B->>B: argon2id 校验（受并发上限保护，事务外执行；库内锁定期间同样执行）
+  alt 库内 locked_until 未到期（不论口令对错）
+    B->>P: INSERT login_log（failure_reason = locked）
+    B-->>S: LOGIN_FAILED（与口令错误完全相同，不签发令牌）
+  else 口令错误或租户 / 用户不存在
+    B->>V: INCR 失败计数；达到 max_failures 时写锁标记（TTL = lock_duration）并在同一步 DEL 失败计数
+    B->>P: 短事务：用户存在则更新库内失败计数；达到 max_failures 时写 locked_until 并把库内计数清零；INSERT login_log（租户不存在时写平台租户并记 attempted_tenant_code）
+    B-->>S: LOGIN_FAILED
+  else 口令正确
+    B->>B: 依次检查：租户状态、用户状态、登录 IP 白名单、口令过期 / 需改密
+    B->>P: WithTenant 事务：SELECT iam_user FOR UPDATE → 锁内复核（state、deleted_at、password_hash、locked_until 与事务外一致，租户仍为 active）→ 读 perm_version → 读角色 / 数据范围 / uv → 超额会话吊销 → INSERT session → 清零库内失败计数、更新 last_login（不递增 revision）→ INSERT login_log → outbox（被挤下线的会话 → token.revoked）
+    B->>V: DEL 失败计数
+    B->>B: 签发访问令牌（Ed25519）与 refresh token（HMAC）
+    S-->>G: LoginResponse
+    G-->>C: 200
+  end
+```
+
+要点：
+
+- **不可区分**：租户编码不存在、用户不存在、口令错误三者返回同一个 `LOGIN_FAILED`，都执行一次 argon2id，都写一条登录日志（存在的租户写本租户；不存在的编码写平台租户，便于平台安全人员发现探测），DB 写入量对齐；锁定、验证码、限流以「租户键 + HMAC(登录名)」为键，不依赖账号或租户是否存在。安全用例覆盖「编码不存在 / 存在」的耗时差。
+- **默认策略下不可区分租户编码**：不存在的编码只能使用平台默认的锁定与验证码策略。租户若修改了 `CaptchaPolicy` / `LockoutPolicy`（例如验证码设为 `ALWAYS`、改阈值或锁定时长），探测者可以据「首次是否要求验证码、第几次失败触发验证码或锁定」区分该编码是否存在。租户编码不是机密（控制台常按子域名公开），P1 接受并登记为已知缺口（第 14 节）；需要隐藏编码的私有化部署可在 `policy_bounds` 中禁止租户自定义这几项。
+- **状态类错误只在口令正确后返回**：`TENANT_DISABLED`、`USER_DISABLED`、`LOGIN_IP_DENIED`、`PASSWORD_EXPIRED` 都在口令校验通过后才判定，不构成枚举预言机。`ACCOUNT_LOCKED` **只**由口令校验之前的 Valkey 锁标记产生，而锁标记对存在与不存在的登录名写法相同、TTL 相同，因此「锁定 24 小时后」两者响应仍一致。
+- **库内锁定不构成口令预言机**：库内 `locked_until` 未到期时，无论口令对错都返回与口令错误相同的 `LOGIN_FAILED`（照常执行 argon2id 对齐耗时、写登录日志、不签发令牌）。因此 Valkey 故障、锁标记被淘汰或主从切换丢失、锁标记先于库内锁定到期等任何情况下，攻击者都无法借响应差异判断口令是否猜中；合法用户在锁定期内只看到通用失败，这是可接受的代价。
+- **锁定状态只由 `locked_until` 与 `lk` 决定**：写锁的同一步把 Valkey 失败计数（`DEL lf`）与库内失败计数（`failed_login_count = 0`、`failed_window_start = NULL`）一起清零；「库内失败计数」只用于决定何时加锁，不直接判定锁定。锁定期间的尝试不计数、不延长锁定。锁定因此一律在 `lock_duration` 后自动结束，不受 `failure_window` 长于锁定时长的影响。
+- **锁定一律自动到期**：`lock_duration` 取 1 分钟～4 小时（不再提供「须管理员解锁」），匿名攻击者最多造成有界的锁定；失败计数达到验证码阈值后，没有正确验证码的尝试直接返回 `CAPTCHA_REQUIRED`、不计数，恶意锁定必须逐次破解验证码。管理员可 `UnlockUser` 提前解锁，运维另有 break-glass 子命令 `iam user unlock`（同时清除 Valkey 键）。
+- **Valkey 不可用时**（第 8.5、13 节）：iam 内部限流降级为进程内限额的 1/5；失败计数改用**进程内计数**（按 `tkey:uhash`，对存在与不存在的登录名对称，LRU 上限 10 万项）：`CaptchaPolicy` 为 `ALWAYS`、或为 `AFTER_FAILURES` 且进程内计数达到验证码阈值时返回 `UNAVAILABLE`（验证码无法校验，fail closed），未达阈值照常处理；库内失败计数照常累加并在达到 `max_failures` 时写 `locked_until`，锁定期内一律 `LOGIN_FAILED`。每账号的猜测次数因此仍受「`max_failures` 次 / `lock_duration`」约束。平台租户登录一律 `UNAVAILABLE`。
+- **锁内复核**：租户状态、用户状态、IP 白名单、口令过期与 argon2id 都在登录事务之外判定。登录事务 `SELECT iam_user FOR UPDATE` 之后重新读取 `state`、`deleted_at`、`password_hash`（或 `password_updated_at`）、`locked_until` 并与事务外的值比较，同时复核租户仍为 `active`；不一致时（期间被禁用、删除、重置口令或锁定）放弃签发，按对应状态错误返回（口令哈希变化按 `LOGIN_FAILED`）。并发的 `DisableUser` / `ResetUserPassword` 因此不会漏掉随后插入的新会话。
+- argon2id 计算在事务外；登录事务只包含会话写入与日志，满足 PG-43。登录事务先锁 `iam_user` 行再统计会话数，并发登录不会超过会话上限。
+- 平台租户在生产环境必须配置登录 IP 白名单，否则平台租户登录一律 `LOGIN_IP_DENIED`；平台管理员（`padm`）登录成功产生告警级审计与指标（第 14 节）。
+- **`ChangeExpiredPassword`** 复用 Login 的**完整流水线**，判定顺序与对称处理都与 Login 相同：客户端信息可信判定与限流 → 锁标记预检 → 验证码 → argon2id 校验原口令（失败按口令错误计数、锁定，库内锁定期间一律 `LOGIN_FAILED`）→ 租户 / 用户状态 → 登录 IP 白名单（含平台租户强制白名单）→ **只有口令确实已过期或 `is_password_change_required` 为真时才受理**，否则按 `LOGIN_FAILED` 返回 → 新口令策略校验 → 与登录相同的事务（锁内复核、会话上限、登录日志 `event = change_expired_password`）→ `padm` 登录告警与审计。它只是「先改密再登录」，不是一条独立的、较弱的登录路径。
+
+### 6.2 刷新与重放检测
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 客户端
+  participant S as iam
+  participant P as PostgreSQL
+  C->>S: RefreshToken(rt1.kid.tenant.session.gen.mac)
+  S->>S: 解析格式与 kid；格式错误 → REFRESH_TOKEN_INVALID
+  S->>P: WithTenant(tenant) 事务：无锁读 session 取 user_id → SELECT iam_user FOR SHARE → SELECT session FOR UPDATE（锁序见第 5.3 节）
+  S->>S: 用 refresh_salt 重算 MAC（定长二进制输入），常量时间比较；不匹配 → REFRESH_TOKEN_INVALID
+  alt 会话已吊销 / 过期、用户禁用、租户停用，或会话早于 tenant.sessions_not_before
+    S-->>C: REFRESH_TOKEN_INVALID（或 TENANT_DISABLED / USER_DISABLED）
+  else gen 等于当前代数
+    S->>P: UPDATE generation+1、refreshed_at、idle_expire_at
+    S->>P: 先读 perm_version，再读最新角色 / 数据范围 / uv（iam_user 已在本事务内 FOR SHARE）
+    S-->>C: 新访问令牌 + 第 gen+1 代 refresh token
+  else gen 等于当前代数 − 1 且距上次轮换 ≤ 宽限期（默认 5s）
+    S-->>C: 新访问令牌 + 重新计算的当前代 refresh token（多页签并发刷新，不吊销）
+  else gen 更旧，或超出宽限期
+    S->>P: UPDATE session 为 revoked（refresh_token_reused）；INSERT login_log；写 outbox dom.iam.token.revoked（session_ids=[该会话]）
+    S-->>C: REFRESH_TOKEN_REUSED
+  end
+```
+
+refresh MAC 的输入为定长二进制：`"iot-rt1\x00"`（域分隔前缀）‖ 租户 ID 16 字节 ‖ 会话 ID 16 字节 ‖ 代数 uint64 大端 ‖ 盐 32 字节，消除拼接歧义（ADR-0026）。
+
+### 6.3 注销、吊销与传播到 apigw
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as 管理员 / 用户
+  participant S as iam
+  participant P as PostgreSQL
+  participant R as outbox relay（leader）
+  participant N as NATS DOMAIN
+  participant G as apigw（durable apigw-dom-token）
+  participant K as apigw Valkey（吊销表）
+  A->>S: DisableUser / ForceLogoutUser / Logout / ResetUserPassword / AssignUserRoles
+  S->>P: 事务：会话类：UPDATE session … RETURNING id；授权类：UPDATE iam_user SET authz_version+1 RETURNING；写 outbox（dom.iam.token.revoked、audit.iam.user.*）
+  S-->>A: 成功
+  R->>P: 读取未发布记录（200ms 轮询）
+  R->>N: 发布 dom.iam.token.revoked（Nats-Msg-Id = outbox ID）
+  N->>G: 投递（任一 apigw 副本）
+  G->>K: 会话类：SADD 吊销 sid（TTL 20 分钟）；授权类：(租户, 用户) → max(min_user_version)（TTL 20 分钟）
+  Note over G,K: 之后所有 apigw 副本校验令牌时：sid 在吊销集合中 → 401；uv 小于下限 → 401（需刷新）
+```
+
+- 判定不比较时间：会话类吊销列出全部被吊销的 sid（`UPDATE … RETURNING` 的结果，超过 100 个时拆成多条事件）；授权类变化给出 `min_user_version`。两类合并都是「并集 / 取最大值」，重复与乱序都安全，也不受 `iat` 秒级精度与副本时钟偏差影响。
+- 并发正确性：刷新事务对 `session` 行 `FOR UPDATE`，与吊销的 `UPDATE session` 串行，刷新出的新令牌 sid 不变，仍被拒；登录对 `iam_user` 行 `FOR UPDATE`、刷新 `FOR SHARE`，与 `authz_version` 递增串行，读到旧角色的令牌必然带旧 `uv`。全部事务按第 5.3 节的全局锁顺序（`iam_user` 先于 `session`）取锁，刷新与禁用 / 改密、登录挤下线与刷新之间不形成死锁环。
+- 目标：吊销在 5 秒内（P99）对 apigw 生效；访问令牌最长 15 分钟，吊销表条目 TTL 取 20 分钟。
+- apigw 的 Valkey 丢失时，可新建 consumer `DeliverByStartTime(now − 20m)` 重放 DOMAIN 流重建吊销表（DOMAIN 保留 7 天）。
+- 停用租户不逐用户吊销：apigw 按 `dom.iam.tenant.disabled` 封禁整个租户（条目保存 `(state, aggregate_version)`，**只接受版本更大的租户状态事件**，保持到收到版本更大的 `enabled`；启动与封禁表丢失时经 `InternalService` 回源全量租户状态，第 9.3 节）；`tenant.sessions_not_before` 使停用前建立的会话即使在重新启用后也不能刷新，会话状态由清理任务分批（每批 ≤ 5000）落库。
+
+### 6.4 AK/SK 请求
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 应用
+  participant G as apigw
+  participant S as iam InternalService
+  participant P as PostgreSQL
+  participant E as Envelope（KMS + DEK）
+  C->>G: 带 X-Iot-AccessKey / Timestamp / Nonce / Signature 的请求
+  G->>G: 进程内缓存命中？（≤ 60s；dom.iam.app.changed 经 core 广播逐副本提前失效，重连 / slow consumer 时清空）
+  alt 未命中
+    G->>S: ResolveAccessKey(ak1-tenant-xxx)（受众 iot-internal-iam 的 apigw 服务令牌；iam 只放行 apigw）
+    S->>S: 从 AK 解析租户（格式不符 → ACCESS_KEY_NOT_FOUND）
+    S->>P: WithTenant 事务：读应用、访问密钥、角色绑定、负责人部门、租户状态与 open_api 功能（任一不满足 → ACCESS_KEY_NOT_FOUND）
+    S->>E: Decrypt(secret_cipher, AAD{tenant, app_access_key, secret, 行 ID})
+    S-->>G: SK + 租户、应用 ID、角色、scopes、数据范围、白名单、限流、过期时间
+  end
+  G->>G: IP 白名单 → 时间窗 → HMAC 常量时间比较 → nonce 去重 → 应用限流
+  G->>G: 签发 60 秒内部主体令牌（Type APP，ID = 应用 UUID，pv = 0）
+```
+
+### 6.5 权限变更广播
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as 租户管理员
+  participant S as iam
+  participant P as PostgreSQL
+  participant R as outbox relay
+  participant N as NATS
+  participant X as 任一服务的每个副本（含 iam 自身）
+  A->>S: UpdateRole（permissions）/ MoveDepartment
+  S->>P: 事务：SELECT tenant_setting FOR UPDATE → 业务写入 → perm_version+1 或 org_tree_version+1 → outbox（dom.iam.permission.changed、audit.iam.*）
+  R->>N: 发布到 DOMAIN（JetStream 持久化；只有 iam 的 NATS 用户可发布 dom.iam.>）
+  N-->>X: 同一 subject 的 core 订阅（无队列组）逐副本投递
+  X->>X: pkg/iamclient 订阅器：perm_version 变大 → Authorizer.ObserveVersionBounded（有基准且跳变不超过上限才提升版本）；org_tree_version 变大 → 清该租户展开缓存
+  Note over X: 至多一次：重连 / slow consumer 时 Purge 全部缓存；无基准或单次跳变超过上限只清缓存不提升版本；兜底为缓存 TTL（5 分钟）
+```
+
+### 6.6 创建租户
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant O as 平台运营
+  participant S as iam
+  participant P as PostgreSQL
+  participant N as NATS
+  participant D as data 服务（P2）
+  O->>S: CreateTenant（code、plan、tier、initial_admin）
+  S->>S: 校验调用方为平台租户的用户主体；事务外：预查编码是否已占用（减少孤儿 DEK）、生成新租户 ID、argon2id 哈希管理员口令、信封加密管理员 PII（DEK 由独立连接池创建并提交）
+  S->>P: 单个事务 WithTenant(新租户 ID)：INSERT tenant（平台级表，无 RLS）→ tenant_setting → 内置角色与权限 → 管理员用户与角色绑定 → outbox（dom.iam.tenant.created、audit：tenant_id = 新租户，actor_tenant_id = 平台租户）
+  S-->>O: Tenant
+  N-->>D: dom.iam.tenant.created（plan、storage_tier）→ 建立档位路由
+```
+
+`pkg/db.WithTenant` 只设置 `app.tenant_id`、不校验租户是否存在，`tenant` 表又不受 RLS 约束，因此一个以新租户为上下文的事务即可写入全部业务数据，任一步失败整体回滚，业务数据不需要补偿与巡检。唯一的例外是事务外经 `db_dek` 池为新租户 ID 创建的 DEK：主事务失败（如并发下的 `TENANT_CODE_DUPLICATED`）时会留下一个「租户不存在」的孤儿 DEK。它不保护任何数据、无害，`iam dek rewrap` 在遍历 DEK 时顺带删除「`tenant` 表中不存在且创建超过 1 小时」的租户的 DEK（`db_dek` 池 `WithTenant(该 ID)` 删除，计数 `iot_iam_orphan_deks_deleted_total`），不再进入后续的重新包装。`uk_tenant_code` 冲突映射为 `TENANT_CODE_DUPLICATED`。租户行永不物理删除（编码不复用），注销在 P4 以状态 `deleted` 表达。
+
+### 6.7 审计落库
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant X as 任一服务（含 iam）
+  participant O as 该服务 outbox relay
+  participant N as NATS AUDIT（WorkQueue）
+  participant C as iam-audit 消费者
+  participant P as iam PostgreSQL
+  X->>X: 业务事务内 auditor.Record → outbox（audit.{svc}.{entity}.{action}，ce-type iot.audit.record.created.v1；ID 与 occur_time 取自同一次时钟读数）
+  O->>N: 发布（Nats-Msg-Id = 记录 ID；NATS 只允许 {svc} 发布 audit.{svc}.>，DLQ 重放例外见第 10 节）
+  N->>C: 批量拉取（BatchSize 64，并发 4）
+  C->>C: 校验：解码、必填字段、id = ce-id、source = subject 第 2 段、tenant_id 非空且 = ce-tenant、actor_tenant_id ∈ {空, tenant_id, 平台租户}、occur_time ∈ [接收时间 − 30 天, 接收时间 + 5 分钟]
+  alt 校验失败
+    C->>C: mq.Permanent → dlq.iam.iam-audit，告警
+  end
+  C->>P: WithTenant(tenant_id) 事务：INSERT audit_log … ON CONFLICT (id, created_at) DO NOTHING
+  opt actor_tenant_id = 平台租户 且 tenant_id ≠ 平台租户（平台人员的跨租户操作）
+    C->>P: WithTenant(平台租户) 事务：INSERT 副本（ID 确定性派生，origin_tenant_id = 原 tenant_id，source_id 指向原记录）… ON CONFLICT DO NOTHING
+  end
+  alt 发生时间落在已删除或未预建的分区之外
+    C->>C: mq.Permanent → dlq.iam.iam-audit，告警
+  end
+  C->>N: ack
+```
+
+- **操作者租户校验**：按 D9，只有平台租户的主体会跨租户操作（代租户的 `htid` 恒为平台租户，平台运营也属于平台租户）。因此 `actor_tenant_id` 只能为空、等于 `tenant_id` 或等于平台租户 ID，其余一律 `mq.Permanent` 进 DLQ 并告警（`IotIamAuditDLQ`）；副本只写到平台租户。被攻破或有缺陷的服务即使自报任意 `actor_tenant_id`，也不能把伪造的审计写进第三个租户。
+- **副本各列**：`tenant_id` = 平台租户（RLS 列）；`origin_tenant_id` = 原记录的 `tenant_id`（被操作租户，平台审计员据此按租户过滤，`AuditLog.tenant` 由它填充）；`actor_tenant_id` 保持原值；`source_id` = 原记录 ID；其余列与原记录相同。原记录的 `origin_tenant_id` 为空。
+- **副本 ID**：保留源 ID 的 48 位毫秒时间前缀（`GetAuditLog` 仍可按 ID 定位分区），其余位取 `SHA-256("iot-audit-mirror" ‖ 源 ID ‖ 目标租户 ID)` 并设置 UUIDv7 的版本与变体位；重复投递得到同一 ID，幂等。
+- **ID 与分区**：`pkg/audit` 用同一次时钟读数生成 UUIDv7 与 `occur_time`（`occur_time` 等于 ID 中的毫秒时间），因此 ID 的时间前缀与分区键落在同一个月。`GetAuditLog` 仍按「ID 时间 ±1 天」查询（最多跨两个相邻分区），兼容未使用 `pkg/audit` 构造的记录。
+- **时间下限 30 天**：覆盖 DLQ 的 14 天重放窗口（MQ-35）与 outbox 隔离记录的人工处理时间，仍能阻止回填更早的历史分区；配置 `audit.max_age`（下限 15 天）。
+- 平台审计管理员因此能在平台租户下看到平台人员的代租户操作；被操作租户的审计管理员也能看到平台对本租户的停用、改套餐等操作（原记录就在本租户）。
+- **duplicate 判定**：`INSERT … ON CONFLICT DO NOTHING` 未生效时，在本租户事务内按 `(id, created_at)` 查询；查得到即正常重复（`duplicate`），查不到说明冲突行属于另一个租户（RLS 下不可见），计为 `duplicate_tenant_mismatch` 并告警（主键不含租户，防止跨租户 ID 冲突被静默吞掉）。
+
+## 7. 状态机
+
+### 7.1 租户
+
+```mermaid
+stateDiagram-v2
+  state "正常 active" as Active
+  state "已停用 disabled" as Disabled
+  state "注销中 deleting（P4 预留）" as Deleting
+  [*] --> Active: CreateTenant / bootstrap
+  Active --> Disabled: DisableTenant
+  Disabled --> Active: EnableTenant
+  Disabled --> Deleting: DeleteTenant（P4 注销 saga）
+  Deleting --> [*]
+```
+
+| 迁移 | 触发者 | 前置条件 | 副作用 |
+|---|---|---|---|
+| 创建 | 平台运营（`iam:tenant:create`）/ `iam bootstrap`（平台租户） | 编码未占用、套餐存在 | 单事务初始化；`dom.iam.tenant.created`、审计（被操作租户与平台租户各一份） |
+| 正常 → 停用 | 平台运营 | 非平台租户 | 设置 `sessions_not_before = now`（停用前的会话不能再刷新）、`dom.iam.tenant.disabled`、审计；会话状态由清理任务分批落库，不逐用户发 `token.revoked` |
+| 停用 → 正常 | 平台运营 | — | `dom.iam.tenant.enabled`、审计 |
+
+### 7.2 用户
+
+```mermaid
+stateDiagram-v2
+  state "正常 active" as Active
+  state "锁定（叠加于 active）" as Locked
+  state "需改密（叠加于 active）" as MustChange
+  state "已禁用 disabled" as Disabled
+  state "已删除（软删除）" as Deleted
+  [*] --> Active: CreateUser（默认需改密）
+  Active --> MustChange: 管理员重置口令 / 口令过期
+  MustChange --> Active: ChangeExpiredPassword
+  Active --> Locked: 连续失败达到阈值
+  Locked --> Active: 锁定到期（1 分钟～4 小时）/ UnlockUser / iam user unlock
+  Active --> Disabled: DisableUser
+  Disabled --> Active: EnableUser
+  Active --> Deleted: DeleteUser
+  Disabled --> Deleted: DeleteUser
+  Deleted --> [*]
+```
+
+| 迁移 | 副作用 |
+|---|---|
+| 禁用、删除、重置口令 | 吊销全部会话，`dom.iam.token.revoked`（`refresh_allowed=false`，列出被吊销的 sid），审计；禁用 / 删除时其负责的应用一并禁用并发布 `dom.iam.app.changed`；删除时清空部门、部门负责人引用与 PII 密文，删除 Valkey 中该登录名的 `lf` / `lk` 键 |
+| 分配角色、修改部门 | `authz_version + 1`，`dom.iam.token.revoked`（`refresh_allowed=true`，`min_user_version`），审计；修改部门时对其负责的应用发布 `dom.iam.app.changed` |
+| 锁定 | Valkey 锁标记（TTL = 锁定时长）+ `locked_until` 落库（有限时间，不再有 `infinity`），登录日志 |
+| 登录成功 / 失败 | 只更新 `last_login_*`、`failed_login_count`、`failed_window_start`、`locked_until` 等认证流程维护的列，**不**递增 `revision`、不改 `updated_by`（不使管理员手里的 etag 失效） |
+
+### 7.3 会话
+
+```mermaid
+stateDiagram-v2
+  state "有效 active" as Active
+  state "已吊销 revoked" as Revoked
+  state "已过期 expired" as Expired
+  [*] --> Active: Login / ChangeExpiredPassword
+  Active --> Active: RefreshToken（代数 +1）
+  Active --> Revoked: 注销 / 强制下线 / 改密 / 禁用 / 停用租户 / 重放 / 超出会话数
+  Active --> Expired: 空闲超时或绝对超时（读时判定，清理任务落状态）
+  Revoked --> [*]: 结束 30 天后清理
+  Expired --> [*]: 结束 30 天后清理
+```
+
+### 7.4 访问密钥
+
+```mermaid
+stateDiagram-v2
+  state "有效 active" as Active
+  state "宽限中（active 且有 expire_time）" as Grace
+  state "已过期 expired" as Expired
+  [*] --> Active: CreateAccessKey
+  Active --> Grace: RotateAccessKey（旧密钥）
+  Grace --> Expired: 到达 expire_time
+  Active --> Expired: 到达创建时设定的 expire_time
+  Active --> [*]: DeleteAccessKey / DeleteApp
+  Grace --> [*]: DeleteAccessKey
+  Expired --> [*]: 过期 30 天后清理
+```
+
+应用被禁用时其全部密钥不可用，但密钥状态本身不变（启用应用后恢复）。
+
+## 8. 数据模型
+
+### 8.1 实体关系
+
+```mermaid
+erDiagram
+  tenant ||..|| tenant_setting : "tenant_id（逻辑关联）"
+  tenant ||..o{ tenant_data_key : "tenant_id"
+  tenant ||..o{ department : "tenant_id"
+  department ||..o{ department : "parent_id"
+  department ||..o{ iam_user : "department_id"
+  iam_user ||..o{ session : "user_id"
+  iam_user ||..o{ role_binding : "subject_id（subject_type=user）"
+  app ||..o{ role_binding : "subject_id（subject_type=app）"
+  role ||..o{ role_binding : "role_id"
+  role ||..o{ role_permission : "role_id（仅自定义角色）"
+  role ||..o{ role_department : "role_id（自定义数据范围）"
+  department ||..o{ role_department : "department_id"
+  app ||..o{ app_access_key : "app_id"
+  iam_user ||..o{ login_log : "user_id（可空）"
+  tenant {
+    uuid id PK "平台级表，无 tenant_id"
+    text code UK "全局唯一"
+    text state "active / disabled"
+    text plan_code "套餐编码"
+    text storage_tier "d30 / d90 / d365 / d1095"
+    timestamptz sessions_not_before "停用时设置，可空"
+  }
+  tenant_setting {
+    uuid id PK
+    uuid tenant_id UK
+    bigint perm_version "租户权限版本"
+    bigint org_tree_version "部门树版本"
+    integer catalog_version "已同步的平台目录版本"
+    jsonb security_policy "安全策略"
+  }
+  department {
+    uuid id PK
+    uuid tenant_id
+    uuid parent_id "可空"
+    text path "物化路径"
+    smallint depth
+  }
+  iam_user {
+    uuid id PK
+    uuid tenant_id
+    text username "租户内唯一（部分唯一索引）"
+    text password_hash "argon2id"
+    uuid department_id "可空"
+    text state
+    bigint authz_version "用户授权版本（令牌 uv）"
+  }
+  role {
+    uuid id PK
+    uuid tenant_id
+    text code "租户内唯一"
+    text template_code "内置角色的模板，可空"
+    text data_scope
+  }
+  role_binding {
+    uuid id PK
+    uuid tenant_id
+    text subject_type "user / app"
+    uuid subject_id
+    uuid role_id
+  }
+  role_permission {
+    uuid id PK
+    uuid tenant_id
+    uuid role_id
+    text permission "权限模式"
+  }
+  role_department {
+    uuid id PK
+    uuid tenant_id
+    uuid role_id
+    uuid department_id
+  }
+  session {
+    uuid id PK "即 sid"
+    uuid tenant_id
+    uuid user_id
+    bigint refresh_generation
+    bytea refresh_salt
+  }
+  app {
+    uuid id PK
+    uuid tenant_id
+    text display_name
+    text state
+  }
+  app_access_key {
+    uuid id PK
+    uuid tenant_id
+    uuid app_id
+    text access_key_id UK
+    bytea secret_cipher "信封加密"
+  }
+  tenant_data_key {
+    uuid id PK
+    uuid tenant_id
+    integer version
+    bytea wrapped
+  }
+  audit_log {
+    uuid id PK "与 created_at 组成主键"
+    timestamptz created_at PK "发生时间，月分区键"
+    uuid tenant_id
+    uuid source_id "跨租户副本指向原记录，可空"
+    uuid origin_tenant_id "副本的被操作租户，可空"
+  }
+  login_log {
+    uuid id PK
+    timestamptz created_at PK "月分区键"
+    uuid tenant_id
+    uuid user_id "可空"
+  }
+```
+
+### 8.2 PostgreSQL 表清单
+
+公共约定（每张表都满足，下文不再重复）：
+
+- 必备列 `id uuid`（UUIDv7，应用生成）、`created_at`、`updated_at`（`timestamptz NOT NULL DEFAULT now()`，写入值取自 `pkg/clock`）、`created_by`、`updated_by`（`text NOT NULL`，格式 `user:<uuid>` / `app:<应用 uuid>` / `system:<服务名>`（服务主体，与 PG-15 一致）/ `system:iam` / `system:iam-bootstrap` / `system:iam-seed` / `system:iam-cli`）；租户表另有 `tenant_id uuid NOT NULL`。应用一律以应用 UUID 标识（AK 只是凭据，轮换后不变），PG-15 示例中的 `app:<AK>` 随本设计修订为 `app:<应用 ID>`（遗留 N-8）。
+- 匿名操作（登录、刷新、过期改密）产生的写入，`created_by` / `updated_by` 取被认证的用户 `user:<uuid>`；无法确定用户时为 `system:iam`。
+- 状态类列为 `text` + `CHECK`（小写 snake_case）；文本列带长度 `CHECK`；允许为空的列在 COMMENT 写明空值含义；全部表与列有中文 COMMENT（PG-19）。
+- 租户表一律 `ENABLE` + `FORCE ROW LEVEL SECURITY`，策略 `rls_<表>_tenant`：`USING / WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid)`，与建表写在同一迁移文件（PG-53）。
+- 不建物理外键；逻辑外键列都有以 `tenant_id` 打头的索引（PG-18、PG-32、PG-34）。
+- 需要 etag 的表带 `revision bigint NOT NULL DEFAULT 1`。
+
+| 表 | 级别 | 主要列（除公共列） | 约束与索引 | 预计规模 |
+|---|---|---|---|---|
+| `tenant` | **平台级**（无 RLS、无 `tenant_id`，见 Q3） | `code text`（`^[a-z][a-z0-9-]{1,31}$`）、`display_name`、`state`（`active`/`disabled`）、`plan_code`、`storage_tier`（`d30`/`d90`/`d365`/`d1095`）、`feature_overrides jsonb`（功能编码 → bool，≤ 50 项）、`is_platform boolean`、`disabled_at`（可空）、`sessions_not_before timestamptz`（可空；停用时设置，早于它建立的会话不能刷新）、`revision` | `pk_tenant`；`uk_tenant_code`（租户行永不物理删除，编码不复用）；`uk_tenant_is_platform`（`WHERE is_platform`，保证只有一个平台租户）；`idx_tenant_created_at` | ≤ 1 万 |
+| `tenant_setting` | 租户 | `perm_version bigint NOT NULL DEFAULT 1`、`org_tree_version bigint NOT NULL DEFAULT 1`、`catalog_version integer NOT NULL`、`security_policy jsonb`（`SecurityPolicy` 的 protojson，≤ 16 KiB，应用校验）、`revision` | `uk_tenant_setting_tenant_id`（每租户一行） | = 租户数 |
+| `tenant_data_key` | 租户（+ 平台策略） | `version integer`（从 1 起）、`wrapped bytea`、`kek_version integer` | `uk_tenant_data_key_tenant_id_version`；`idx_tenant_data_key_kek_version`（`ListStale`）；平台策略 `rls_tenant_data_key_platform`（`TO <platform_role>`，`app.bypass_rls = 'on'` 时放行） ；DEKStore 使用**独立连接池**（`db_dek`），每个方法自开短事务，绝不加入业务事务（第 8.3 节） | 每租户数行 |
+| `department` | 租户 | `parent_id uuid`（可空=根）、`kind`（`department`/`customer`）、`display_name`、`sort_order integer`、`leader_user_id`（可空）、`path text COLLATE "C"`（`/<id32>/…/<自身 id32>/`）、`depth smallint`（1～10）、`revision` | `uk_department_tenant_id_parent_id_display_name`（`NULLS NOT DISTINCT`）；`idx_department_tenant_id_path`（普通 btree，`C` 排序规则；子树查询改写为区间条件 `path >= $p AND path < $p_upper`，`$p_upper` 为把末尾 `/` 换成 `0`，避免参数化 `LIKE` 在 generic plan 下用不上索引；改动记录附 5000 部门规模的 EXPLAIN，PG-37）；`idx_department_tenant_id_parent_id`；`idx_department_tenant_id_leader_user_id` | 每租户 ≤ 5000 |
+| `iam_user` | 租户 | `username text`（小写）、`display_name`、`email_cipher` / `phone_cipher bytea`（可空，信封加密）、`email_hmac` / `phone_hmac bytea`（可空，盲索引）、`pii_key_version integer`（可空，PII 密文的 DEK 版本）、`department_id`（可空）、`state`（`active`/`disabled`）、`password_hash text`、`password_updated_at`、`is_password_change_required boolean`、`locked_until timestamptz`（可空；有限时间）、`failed_login_count integer NOT NULL DEFAULT 0`、`failed_window_start timestamptz`（可空；库内兜底失败计数，Valkey 不可用时仍生效）、`password_history text[]`（最近 N 个 argon2id 哈希，N ≤ 24）、`authz_version bigint NOT NULL DEFAULT 1`、`last_login_at`、`last_login_ip inet`（可空）、`revision`、`deleted_at`（可空） | `uk_iam_user_tenant_id_username`（`WHERE deleted_at IS NULL`）；`idx_iam_user_tenant_id_department_id`（`WHERE deleted_at IS NULL`，「部门有成员」只统计未删除用户）；`idx_iam_user_tenant_id_created_at`（同）；`idx_iam_user_tenant_id_email_hmac`（`WHERE email_hmac IS NOT NULL AND deleted_at IS NULL`）；`idx_iam_user_tenant_id_phone_hmac`（同）。删除时清空 `department_id`、`email_cipher`、`phone_cipher`、`email_hmac`、`phone_hmac`（PIPL 最小化），并解除 `department.leader_user_id` 引用 | 平台合计 ≤ 100 万 |
+| `role` | 租户 | `code text`（`^[a-z][a-z0-9_]{1,63}$`）、`display_name`、`description`、`template_code text`（可空；非空为内置角色）、`data_scope`（`all`/`department_and_below`/`department`/`self`/`custom`）、`revision` | `uk_role_tenant_id_code`；`idx_role_tenant_id_template_code` | 每租户 ≤ 500 |
+| `role_permission` | 租户 | `role_id`、`permission text`（≤ 128，`authz.ParsePattern` 校验） | `uk_role_permission_tenant_id_role_id_permission` | 每角色 ≤ 500 |
+| `role_department` | 租户 | `role_id`、`department_id` | `uk_role_department_tenant_id_role_id_department_id`；`idx_role_department_tenant_id_department_id` | 每角色 ≤ 200 |
+| `role_binding` | 租户 | `subject_type`（`user`/`app`）、`subject_id`、`role_id` | `uk_role_binding_tenant_id_subject_type_subject_id_role_id`；`idx_role_binding_tenant_id_role_id`（删除角色时检查是否在用） | 每主体 ≤ 50 |
+| `session` | 租户 | `user_id`、`state`（`active`/`revoked`/`expired`）、`auth_methods text[]`、`client_ip inet`（可空）、`user_agent text`（≤ 256）、`refresh_salt bytea`（32 字节随机）、`refresh_generation bigint`、`refreshed_at`、`idle_expire_at`、`absolute_expire_at`、`revoked_at`（可空）、`revoke_reason`（可空）、`revision` | `idx_session_tenant_id_user_id_state`；`idx_session_tenant_id_absolute_expire_at`（清理） | 在线 ≤ 20 万 |
+| `app` | 租户 | `display_name`、`description`、`state`、`scopes text[]`（≤ 200）、`ip_allowlist cidr[]`（≤ 50）、`rate_limit_rps integer`（可空）、`rate_limit_burst integer`（可空）、`owner_user_id`（负责人，可移交；负责人被禁用 / 删除时应用自动禁用）、`revision` | `uk_app_tenant_id_display_name`；`idx_app_tenant_id_owner_user_id` | 每租户 ≤ 1000 |
+| `app_access_key` | 租户 | `app_id`、`access_key_id text`、`secret_cipher bytea`、`key_version integer`、`expire_at`（可空） | `uk_app_access_key_access_key_id`；`idx_app_access_key_tenant_id_app_id` | 每应用 ≤ 2 有效 |
+| `audit_log` | 租户，**按月分区** | `created_at` = 事件发生时间（分区键）、`received_at`、`source`、`actor_type`、`actor_id`、`actor_display_name`、`actor_tenant_id`（可空）、`session_id`（可空）、`method`、`permission`、`action`、`resource_type`、`resource_name`、`old_value` / `new_value jsonb`（可空，单值 ≤ 32 KiB）、`changed_fields text[]`、`is_truncated boolean`、`result`（`succeeded`/`failed`）、`error_reason`、`request_id`、`trace_id`、`client_ip inet`（可空）、`source_id uuid`（可空；跨租户副本指向原记录 ID）、`origin_tenant_id uuid`（可空；只有平台租户中的副本非空，值为被操作租户） | `pk_audit_log (id, created_at)`；`idx_audit_log_tenant_id_created_at_id`（降序，游标）；`idx_audit_log_tenant_id_origin_tenant_id_created_at`（`WHERE origin_tenant_id IS NOT NULL`，平台审计员按被操作租户过滤）；`idx_audit_log_tenant_id_resource_type_resource_name_created_at`；`idx_audit_log_tenant_id_actor_id_created_at` | 见第 12 节 |
+| `login_log` | 租户，**按月分区** | `created_at` = 发生时间、`user_id`（可空）、`username`、`event`（`login`/`logout`/`change_expired_password`/`refresh_token_reused`）、`result`、`failure_reason`、`client_ip inet`（可空）、`user_agent`、`session_id`（可空）、`attempted_tenant_code text`（可空；只在平台租户中记录不存在的租户编码，≤ 32） | `pk_login_log (id, created_at)`；`idx_login_log_tenant_id_created_at_id`；`idx_login_log_tenant_id_user_id_created_at`；`idx_login_log_tenant_id_username_created_at` | 见第 12 节 |
+| `mq_outbox` / `mq_inbox` | 基础设施（PG-21 例外） | `pkg/mq/outbox.SchemaUp` | — | — |
+
+**分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池、`WithLeaderCheck` 接 leader `partman.iam`；`iam migrate` 末尾也执行一次。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 与导出能力一起实现。
+
+**只追加**（SEC-120、T7）：迁移中对 `audit_log`、`login_log` 执行 `REVOKE UPDATE, DELETE, TRUNCATE … FROM <app_role>`，集成测试验证 `iam_app` 更新 / 删除被拒。已知缺口：partman 新建的分区经默认权限获得 DML，直接对分区表的 UPDATE 不受父表 REVOKE 约束（应用不直接访问分区），需要 `pkg/db.Partman` 增加分区创建后的权限钩子（登记为遗留 N-3）。
+
+**角色名参数化**：平台策略与 GRANT / REVOKE 中的角色名随环境不同（测试库为随机名），以 goose Go 迁移实现，角色名取自迁移配置 `migrate.app_role`（默认 `iam_app`）与 `migrate.platform_role`（默认 `iam_platform`）。
+
+### 8.3 平台级表、平台任务与平台账号（PG-27、PG-28、待决事项 2a）
+
+| 类别 | 清单 | 访问方式 |
+|---|---|---|
+| 平台级表（无 RLS） | 仅 `tenant` | `iam_app` 直接读写；写入只来自 `TenantService`（平台级接口，biz 校验调用方为平台租户的用户主体）、`iam bootstrap` 与 `CreateTenant` 的单事务 |
+| 平台级数据（不入库） | 菜单目录、角色模板、套餐 | 内嵌 YAML，只读 |
+| 平台任务（需 `iam_platform` + `db.AsPlatform`） | 仅 DEK 的 `ListStale` 与重新包装（KEK 轮换后，`iam dek rewrap` 子命令，L-25；顺带删除孤儿 DEK，第 6.6 节） | 独立连接池（`db_platform.allow_platform=true`），每次执行写一条平台级审计 |
+| 需要「指定租户」但不是跨租户扫描的操作 | 登录 / 刷新 / AK 解析（租户来自编码或令牌）；创建租户（新租户 ID 由 iam 生成）；平台管理员代租户操作（租户来自 apigw 改写后的主体 `tid`，iam 不读 `x-tenant-id`）；审计消费（租户来自消息体 `tenant_id`，与 `ce-tenant` 一致）与平台租户副本（`actor_tenant_id` 为平台租户时）；会话清理与目录同步（遍历 `tenant` 表后逐租户 `WithTenant`） | `iam_app` + `db.WithTenant`，不需要平台账号 |
+
+**DEK 与业务事务隔离**：DEKStore 使用独立的 `*db.DB`（配置 `db_dek`，同一账号 `iam_app`、独立的小连接池）。`pkg/db.InTx` 只加入「同一个 `*db.DB`」的外层事务，因此 DEKStore 的每个方法都自开 `WithTenant(tenantID)` 短事务，不会加入调用方事务。业务用例先在事务外完成 `Envelope.Encrypt`（行 ID 预先生成，AAD 可确定），再进入 `InTx` 写行：KMS 网络调用不在业务事务内（PG-43），业务事务回滚也不会让 Envelope 缓存一个已被回滚的 DEK（否则重启后密文永久无法解密）。`iam dek rewrap` 的 `ListStale` 用平台池 + `AsPlatform`，`UpdateWrapped` 用 `db_dek` 池逐租户 `WithTenant`。T1 的集成测试覆盖「外层事务回滚后再次加密、重启后解密均正常」。
+
+与待决事项 2a 的关系：`tenant_data_key` 的平台策略以「角色 + `app.bypass_rls`」写成（`db.EnableRLS` 的 `PlatformRole`），在 `iam_platform` 为 BYPASSRLS（现行 PG-03）时多余但无害，改为 NOBYPASSRLS（推荐方案）时正好生效。因此 **iam 的迁移不依赖 2a 的结论**，两种取值下都正确。
+
+### 8.4 数据范围的计算与对外契约
+
+**合成规则**（用户或应用的全部角色叠加，结果写入令牌 `ds` / `orgs`；应用的「本部门」类以负责人所在部门计算，`SELF` 以应用自身计算）：
+
+1. 任一角色为 `all` → `ds=ALL`，`orgs=[]`。
+2. 否则计算三个集合：`roots`（存在 `department_and_below` 角色时为 {本人部门}）、`exact`（存在 `department` 角色时为 {本人部门}）、`custom`（全部 `custom` 角色的部门并集）。
+3. `roots` 非空 → `ds=ORG_AND_BELOW`，`orgs=roots`；`exact ∪ custom` 中落在 `roots` 子树内的部门已被覆盖，子树外的部门**丢弃**（令牌不含展开结果，单一 `DataScope` 无法同时表达「子树 + 额外部门」；宁缺勿滥，记 WARN 与 `iot_iam_data_scope_truncated_total`）。管理界面在分配角色时提示该组合会被收窄。
+4. `roots` 为空且 `exact ∪ custom` 非空 → 只有 `exact` 时 `ds=ORG`，否则 `ds=CUSTOM`；`orgs=exact ∪ custom`，超过 50 个时按 ID 排序截取前 50 个并记 WARN 与指标（单个角色的自定义部门上限也是 50）。
+5. 只有 `self` 角色 → `ds=SELF`。`self` 与部门类同时存在时以部门类为准（与 `pkg/principal` 单一 `DataScope` 的表达能力一致）。
+6. 用户没有部门：`department` / `department_and_below` 角色不贡献任何部门；结果为空集时 `ds=ORG` 且 `orgs=[]`，`ScopeFilter.MatchesNothing()` 为真（fail closed）。
+
+令牌只依赖「角色定义 + 本人部门」，部门树的结构变化不会让令牌内容过期，因此部门结构变化只递增 `org_tree_version`、不使令牌失效（第 5.3 节）。
+
+**供其他服务的契约**（写入各服务设计时引用）：
+
+| 项 | 约定 |
+|---|---|
+| 资源列 | 受数据范围约束的资源保存 `org_id uuid`（可空，空表示只有 `ALL` 可见）与 `created_by`（PG-15 格式 `<类型>:<ID>`：`user:<uuid>` / `app:<应用 uuid>` / `system:<服务名>`；应用主体的 `Principal.ID` 即应用 UUID） |
+| 过滤 | `ALL` 不过滤；`ORG`、`CUSTOM`：`org_id = ANY(orgs)`；`ORG_AND_BELOW`：`org_id = ANY(ExpandDepartments(orgs))`；`SELF`：`created_by = authz.CreatedBy(p)`，即「主体类型前缀 + `:` + `p.ID`」（P-A1 新增辅助函数，`ScopeFilter.CreatorID` 同样改为带前缀的值，SQL 与 `Allows` 用同一个比较值） |
+| 展开 | `InternalService.ExpandDepartments`，经 `pkg/iamclient.OrgExpander`（P-A1）按 `(tenant, orgs)` 本地缓存并记录 `org_tree_version`；iam 以 `REPEATABLE READ` 只读事务在同一快照中读取部门树与 `org_tree_version`，缓存不会把旧展开结果记在新版本下；收到 `permission.changed` 中更大的 `org_tree_version`、或 NATS 重连时清缓存；兜底 TTL 5 分钟 |
+| 对象级校验 | `authz.ScopeFilter.Allows(Resource{OrgPath: [org_id]})`，传入前把 `IncludeSubOrgs` 的 `OrgIDs` 替换为展开结果；不可见返回 `*_NOT_FOUND` |
+| 调用身份 | 经 `pkg/iamclient` 调用，客户端用 `principal.WithToken(ctx, "")` 清除上游令牌后以本服务身份调用（第 9.2 节） |
+
+iam 自己的用户、部门、会话接口同样按此过滤（部门表直接用 `path` 区间查询，无需展开）。
+
+### 8.5 Valkey key
+
+| key 模式 | 写入方 | 内容 | TTL |
+|---|---|---|---|
+| `iot:iam:cap:{captcha_id}` | iam | `HMAC(captcha_key, 小写答案)`；`GETDEL` 一次性校验 | 120 秒 |
+| `iot:iam:lf:{tkey}:{uhash}` | iam | 登录名维度的失败计数（`INCR`，首次设置过期；写锁标记的同一步 `DEL`） | 锁定策略的统计窗口 |
+| `iot:iam:lfi:{iphash}` | iam | IP 维度的失败计数（只用于触发验证码） | 15 分钟 |
+| `iot:iam:lk:{tkey}:{uhash}` | iam | 锁定标记（值为解锁时间）；对不存在的登录名与不存在的租户编码同样写入 | 锁定时长（1 分钟～4 小时，与库内 `locked_until` 一致） |
+| `iot:rl:iam:{维度}:{键}` | iam（`pkg/ratelimit`，前缀 `iot:rl:iam:`） | GCRA 状态：`login:ip:*`、`login:user:*`、`captcha:ip:*`、`refresh:session:*` | 算法自动设置 |
+
+- `tkey`：租户存在时为租户 ID 的 32 位紧凑十六进制；编码不存在时为 `HMAC(key_hash_key, "tenant-code:" ‖ 编码)` 的前 32 位十六进制；在租户使用默认锁定与验证码策略时，验证码与锁定行为与租户存在时一致，不能借此枚举租户编码（租户自定义策略后可被区分，见第 6.1 节与第 14 节已知缺口）。`uhash`、`iphash` 为 `HMAC-SHA256(key_hash_key, 用途标签 ‖ 小写值)` 的前 32 位十六进制，Valkey 中不出现明文登录名与 IP。`key_hash_key` 与 PII 盲索引密钥、验证码密钥分别配置（一钥一用，轮换互不牵连，第 11 节）。
+- ACL：新增用户 `iam`，`~iot:iam:* ~iot:rl:iam:*` + 通用命令集 `APP_CMDS`（需要 EVAL / EVALSHA / GETDEL / INCR / EXPIRE / DEL），与设计 §5.5 的登记一致。iam 不使用 `iot:ib:*`（审计幂等靠主键）与 `iot:nonce:*`（属于 apigw）。
+- 会话吊销表与 perm_ver 检查缓存属于 apigw 的 Valkey 前缀，由 apigw 设计登记；iam 不写入（LAY-41）。
+- Valkey 不可用时：iam 内部限流降级为进程内限额的 1/5（`ratelimit.Fallback`）；锁标记与 Valkey 失败计数不可用，失败计数改用进程内计数（按 `tkey:uhash`，对称、LRU 上限），库内 `locked_until` 照常写入并在锁定期内一律返回 `LOGIN_FAILED`（不论口令对错，第 6.1 节）；`CaptchaPolicy` 为 `ALWAYS`、或为 `AFTER_FAILURES` 且进程内计数达到阈值时返回 `UNAVAILABLE`（fail closed），未达阈值照常处理；平台租户登录一律 `UNAVAILABLE`。删除用户时同时删除其 `lf` / `lk` 键，避免登录名复用后新用户继承锁定状态。
+- 解锁：`UnlockUser` 与 break-glass 子命令 `iam user unlock` 共用同一个 biz 端口，同时删除 `lk` / `lf` 键并清零库内 `locked_until` 与失败计数；只清库不清 Valkey 会让用户在锁标记 TTL 内仍被拒（`ACCOUNT_LOCKED`）。
+
+### 8.6 资源授权（P1 只冻结模型，P4 迁移）
+
+```mermaid
+erDiagram
+  role ||..o{ resource_grant : "subject（role）"
+  iam_user ||..o{ resource_grant : "subject（user）"
+  resource_grant {
+    uuid id PK
+    uuid tenant_id "RLS"
+    text subject_type "user / role"
+    uuid subject_id
+    text resource_type "如 device.iot/DeviceGroup"
+    text resource_name "如 deviceGroups/{id}"
+    text_array actions "read / update / control 等，≤ 10"
+    timestamptz expire_at "可空，限时授权"
+  }
+```
+
+语义：资源授权是数据范围之外的「白名单补充」，只放宽不收紧；资源所属服务在对象级校验时，数据范围不可见的资源再查一次授权（经 iam 内部 RPC，按主体缓存）。P4 再确定 API 与缓存协议。
+
+### 8.7 S3 对象
+
+P1 不使用。P4 的导入导出使用 `iot-exports/{tenantId}/iam/…`，分区归档使用 `iot-archive/iam/{表}/{分区}.parquet`。
+
+## 9. API
+
+### 9.1 proto 文件与服务
+
+proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），资源类型域名 `iam.iot`，`grpcx.ServerDeps.Domain = "iam.iot"`。全部 RPC 带 `(iot.common.v1.auth)`、protovalidate 规则与中文注释；变更类方法 `audit: true`；Create 与有副作用的自定义方法带 `request_id`；会被并发修改的资源带 `etag`。
+
+| 文件 | 服务 | 方法 | 资源 |
+|---|---|---|---|
+| `auth_service.proto` | `AuthService` | GenerateCaptcha、Login、RefreshToken、Logout、ChangeExpiredPassword | — |
+| `account_service.proto` | `AccountService` | GetAccount、UpdateAccount、ChangeAccountPassword、ListAccountSessions、RevokeAccountSession | `account`（单例） |
+| `tenant_service.proto` | `TenantService` | Get / List / Create / UpdateTenant、DisableTenant、EnableTenant、GetPlan、ListPlans | `tenants/{tenant}`、`plans/{plan}` |
+| `security_policy_service.proto` | `SecurityPolicyService` | GetSecurityPolicy、UpdateSecurityPolicy | `securityPolicy`（单例） |
+| `user_service.proto` | `UserService` | Get / List / BatchGet / Create / BatchCreate / Update / DeleteUser、Disable / EnableUser、ResetUserPassword、UnlockUser、ForceLogoutUser、AssignUserRoles | `users/{user}` |
+| `session_service.proto` | `SessionService` | GetSession、ListSessions（`users/-` 表示全部用户）、RevokeSession | `users/{user}/sessions/{session}` |
+| `department_service.proto` | `DepartmentService` | Get / List / Create / Update / DeleteDepartment、MoveDepartment | `departments/{department}` |
+| `role_service.proto` | `RoleService` | Get / List / Create / Update / DeleteRole | `roles/{role}` |
+| `menu_service.proto` | `MenuService` | GetMenu、ListMenus | `menus/{menu}`（ID 为目录编码） |
+| `app_service.proto` | `AppService` | Get / List / Create / Update / DeleteApp、Disable / EnableApp、Get / List / Create / DeleteAccessKey、RotateAccessKey | `apps/{app}`、`apps/{app}/accessKeys/{access_key}` |
+| `audit_service.proto` | `AuditService` | GetAuditLog、ListAuditLogs、GetLoginLog、ListLoginLogs | `auditLogs/{audit_log}`、`loginLogs/{login_log}` |
+| `internal_service.proto` | `InternalService`（仅内部） | ResolveRolePermissions、ExpandDepartments、ResolveAccessKey | — |
+| `types.proto` / `events.proto` / `errors.proto` | — | `DataScope`、`StorageTier`；领域事件载荷；`IamErrorReason` | — |
+| `api/proto/iot/event/v1/audit_record.proto` | — | `AuditRecord`（全平台共用的审计消息） | — |
+| `api/proto/iot/common/v1/annotations.proto` | — | 新增字段扩展 `(iot.common.v1.sensitivity)`（`SECRET` / `PII`） | — |
+
+列表约定：管理列表用 `page_size` / `page_token` / `skip` + `total_size`（`pkg/pagination`，HMAC 签名令牌，FilterHash 含租户与全部过滤条件）；审计与登录日志只用键集游标 `(created_at, id)`，必须带时间范围。过滤为 AIP-160 子集，可过滤字段在各方法注释中列出，`order_by` 只接受有索引支撑的字段。
+
+匿名方法（评审说明理由，均见 proto 注释）：`GenerateCaptcha`、`Login`、`RefreshToken`、`ChangeExpiredPassword`。只要求已认证用户、不需要权限码的方法：`Logout` 与 `AccountService` 全部方法（共 6 个）——**这是对 AGENTS.md §6 与 API-121「每个 RPC 声明权限码」的偏差**，已在改动记录 0024 登记：这些方法只作用于调用者本人（本人资料、本人口令、本人会话），任何已登录用户都必须能执行（没有角色的用户也必须能注销），用权限码表达会要求把它加进每个角色、漏配即无法注销；运行时由 `principal_types: [USER]` + biz 只取主体本人保证安全。规范修订（允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的自助形态）列为遗留 N-12。
+
+**校验与部分更新**：protovalidate 对 proto3 隐式字段的零值同样执行规则，而 grpcx 拦截器校验整个请求、不看 `update_mask`。因此资源消息中「Create 必填、Update 可选」的字段（`User.username`、`Role.code` / `display_name` / `data_scope`、`App.display_name` / `roles`、`Tenant.code` / `display_name` / `plan`、`Department.display_name`、`SecurityPolicy` 各子策略中下界大于 0 的数值、`App.RateLimit.requests_per_second`）一律带 `(buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE`，或去掉零值必然违规的规则（`min_len: 1`、`min_items: 1`、`not_in: [0]`）；Create 的必填语义由 biz 的创建校验判定（返回 `INVALID_ARGUMENT`，`field.*` 元数据），Update 时 `update_mask` 显式包含而值为零的字段同样由 biz 拒绝。service 单测覆盖「只带单个字段的 PATCH 通过校验」。`api-design.md` 的 Device 模板有同样隐患，修订列为遗留 N-12。
+
+**主体类型**（不依赖 grpcx「`principal_types` 为空即允许 USER / APP / SERVICE」的默认值，Q8）：每个对外方法都显式声明 `principal_types`。
+
+| 方法类别 | 允许的主体 | 理由 |
+|---|---|---|
+| 全部写方法（凭据签发、口令、角色与授权、安全策略、租户、部门、应用、会话吊销）与平台接口、菜单、应用与密钥的读取 | 只有 USER | 防止 AK 泄露升级为租户接管（应用不能给自己续发密钥、重置用户口令或改角色），也绕不开交互式登录的锁定、验证码与 IP 白名单 |
+| 用户、部门、角色的读取；审计与登录日志的读取 | USER、APP | 开放接口集成读取组织信息、SIEM 拉取审计；仍受角色权限、scopes 与数据范围约束 |
+| `InternalService` | 只有 SERVICE（`internal: true`）+ 调用方白名单（第 9.2 节） | — |
+
+**request_id**：Create、批量方法与全部有副作用的自定义方法（禁用 / 启用、解锁、强制下线、分配角色、移动部门、吊销会话、改密等）都带 OPTIONAL 的 `request_id`（API-80）；去重位置见 Q6。
+
+### 9.2 内部 API
+
+| RPC | 调用方白名单（`internal.callers`） | 超时 | 缓存要求 | 说明 |
+|---|---|---|---|---|
+| `ResolveRolePermissions(tenant_id, role)` | 全部登记的服务（P1：apigw、product、device、pki） | 1s（authz `LoadTimeout` 3s 内） | authz 内置：(租户, 角色, pv)，5 分钟 | 全部角色从 `role_permission` 读取；权限与版本同一快照 |
+| `ExpandDepartments(tenant_id, department_ids ≤ 100)` | 同上 | 1s | `pkg/iamclient.OrgExpander`：(租户, 部门集合) + `org_tree_version` | 结果 ≤ 5000 个 ID；展开结果与版本同一快照（`REPEATABLE READ`） |
+| `ResolveAccessKey(access_key_id)` | **只有 apigw** | 1s | ≤ 60s，`dom.iam.app.changed` 提前失效，不越过 `expire_time` | 含 SK 明文；不存在 / 过期 / 应用禁用 / 租户停用 / 租户未开通 `open_api` 统一 `ACCESS_KEY_NOT_FOUND`；biz 层再校验一次调用方 |
+| `ListTenantStates`（T3 兼容性新增，原 N-9） | apigw、data | 1s | 调用方全量对账，分页 ≤ 1000 | 只返回路由与封禁所需的字段（租户 ID、`state`、`storage_tier`、`aggregate_version` = `tenant.revision`），供 apigw 启动与封禁表丢失时重建、data 回源 |
+
+**调用身份**（ADR-0027）：
+
+- `pkg/authz.Authorizer` 加载角色时使用请求 ctx，而 grpcx 出站拦截器优先透传上游主体令牌（`pkg/grpcx/client.go` 的 `outgoing`），直接把 iam gRPC 客户端当作 `RoleProvider` 会以 USER 身份调用 internal 方法并被拒，authz 再把它映射为 `UNAVAILABLE`，导致全部业务请求 fail closed。因此其他服务一律经 `pkg/iamclient`（P-A1）调用 iam：客户端在调用前 `principal.WithToken(ctx, "")` 清除上游令牌，强制走 `authn.ServiceTokenSource`；单测覆盖「ctx 带用户令牌时仍以服务身份调用」。
+- 每个需要服务身份的组件持有**自己的**内部令牌私钥（独立 kid）；`PrincipalTokenVerifier` 按 kid 策略校验（P-A1，原遗留 N-4 前移）：每个 kid 登记允许的主体类型集合与服务名，P1 登记 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于其登记服务名的 SERVICE）。业务服务被攻破不能伪造用户、平台管理员或其他服务。
+- **iam 专用受众**：iam 的 `principal_token.audience` 为 `iot-internal-iam`，其他服务保持 `iot-internal`。apigw 按路由的目标服务签发内部令牌，发往 iam 的（用户、应用与 apigw 自身服务令牌）一律 `aud = iot-internal-iam`；`pkg/iamclient` 用独立的 `ServiceTokenSource`（受众 `iot-internal-iam`）。grpcx 会把收到的原始内部令牌存入 ctx 并在出站时优先透传（`principal.WithToken` / `outgoing()`），因此每个业务服务都会拿到 apigw 签发的用户令牌（含 `padm=true` 与代租户令牌），但这些令牌的受众是 `iot-internal`，被攻破的服务把它们重放到 iam 会因受众不符被拒，不能借此调用 iam 的写接口或伪造 `x-iot-client-ip`。
+- **剩余风险**（如实登记，ADR-0027、Q4）：① 业务服务之间仍会透传、可重放 apigw 签发的用户令牌（受众同为 `iot-internal`），被攻破的服务可以在 60 秒内以该用户身份调用其他业务服务；② `pkg/authz` 默认非严格模式下，没有 Scopes 的 SERVICE 主体对任意权限码放行、`CheckTenant` 对无租户的服务主体视为平台级，被攻破的服务以自身服务身份即可跨租户访问其他业务服务。两者都不影响 iam（iam 使用专用受众与调用方白名单），由各服务启用 `WithStrictServiceScopes` 并配置按调用方的服务白名单、apigw 按目标服务签发受众来收敛，列为遗留 N-13（P1 各业务服务设计须落实）。
+- iam 对服务主体不采用 `authz` 的「无 Scopes 即放行」：iam 的 grpcx `Authorizer` 是一个包装器，USER / APP 主体委托给 `authz.Authorizer`，SERVICE 主体按 `internal.callers`（服务名 → 允许的权限码）判定，不在白名单内返回 `PERMISSION_DENIED` 并计数（`iot_iam_internal_calls_total{caller,method,result}`，`caller` 取登记的服务名，有界）。服务主体令牌不带租户，因此 iam 的对外方法一律不接受 SERVICE 主体（第 9.1 节）；`BatchGetUsers` 不再供服务调用，P3 告警等需要用户显示名时在 `InternalService` 增加只返回非 PII 字段的方法。
+- iotctl 不再持有内部令牌私钥：iam 的种子数据改由 `iam seed demo` 子命令直连库完成（第 4 节）。
+
+iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 biz），不经 gRPC 回环（API-122）。
+
+### 9.3 apigw 契约（iam 侧提供的全部内容）
+
+| 契约 | 内容 |
+|---|---|
+| 用户令牌校验 | iam 在 HTTP 端口提供 `GET /.well-known/jwks.json`（`authn.JWKSHandler`，`Cache-Control: max-age=300`）；apigw 用 `authn.RemoteJWKS` 拉取，并在北向同路径公开 |
+| 吊销检查 | 消费 `dom.iam.token.revoked`（durable `apigw-dom-token`）：`session_ids` → 吊销 sid 集合；`min_user_version` → `(tenant, user)` 的 uv 下限（取最大值）；不比较 `iat`，不按 `aggregate_version` 丢弃（第 6.3、10 节）。`dom.iam.tenant.disabled` / `enabled` 维护租户封禁（durable `apigw-dom-tenant`）：每个租户存 `(state, aggregate_version)`，**必须**只接受 `aggregate_version` 更大的事件（多副本共用 durable 时 ack 丢失会让旧 `disabled` 在 `enabled` 之后重投，不比较版本会无限期封禁租户），封禁条目保持到收到版本更大的 `enabled`；启动、封禁表丢失或新环境部署时经 `InternalService.ListTenantStates` 全量重建（DOMAIN 只保留 7 天，不能只靠重放） |
+| perm_ver | 可选订阅 `dom.iam.permission.changed`（core）做早期拒绝；最终由各服务 authz 判定 |
+| AK/SK | `InternalService.ResolveAccessKey` 实现 `authn.SecretLookup`（只放行 apigw）；AK 缓存在每个 apigw 副本进程内（≤ 60 秒），`dom.iam.app.changed` 经 **core 订阅广播**逐副本失效（MQ-19 第二项受控例外，ADR-0026），NATS 重连与 slow consumer 时清空全部 AK 缓存，60 秒 TTL 兜底；`app_id` 为空的 `app.changed`（租户关闭 `open_api`）清空该租户的全部 AK 缓存。签发应用主体时 `ID` 取 `app_id`（不是 AK）、`PermVersion` 填 0：应用主体令牌每次请求重新签发，不存在客户端持有的旧令牌，`pv=0` 时 authz 不做版本比较，角色权限变化经各服务的缓存失效即时生效，避免每次 pv 递增后 AK 调用最长 60 秒持续 401 |
+| 主体令牌 | apigw 用自己的内部主体密钥（kid 绑定 apigw）签发 60 秒令牌（ADR-0027）：用户主体取自访问令牌声明（`uv` 只在 apigw 判定，不进入内部令牌）；应用主体取自 `ResolveAccessKey` 的响应。**受众按目标服务**：路由到 iam 的请求（含匿名的认证方法与 `ResolveAccessKey`）签发 `aud = iot-internal-iam`，其余服务 `aud = iot-internal` |
+| 代租户操作 | 只有 `padm=true` 的用户主体可以携带 `X-Tenant-Id`；apigw 校验后签发 `tid=目标租户`、`htid=平台租户`、`padm=true`、`roles=[]`、`pv=0`、`ds=ALL` 的内部主体；其他主体携带 `X-Tenant-Id` 直接返回 `TENANT_MISMATCH`（API-16）。现有 `authz.CheckTenant` 在 `p.TenantID == tenantID` 时放行、`NewScopeFilter` 对平台管理员按 `p.TenantID` 不限范围，因此改写后无需修改 pkg/authz。iam 与各服务只从主体取租户，不读 `x-tenant-id`；审计的 `actor_tenant_id` 取 `htid`；`AccountService`、`Logout` 对带 `htid` 的主体以 `htid` 为本人租户 |
+| 客户端信息 | **apigw 还原客户端 IP**：只根据 TCP 对端地址（RemoteAddr）与配置的可信代理 CIDR（入口 LB / Ingress 网段，或可信跳数），从 `X-Forwarded-For` **自右向左**剥离可信代理后取第一个不可信地址；对端不是可信代理时直接用对端地址；**绝不取最左值**。apigw 转发前删除 `x-forwarded-for`、`x-forwarded-host`、`forwarded`、`x-real-ip` 等 metadata（grpc-gateway 的 `AnnotateContext` 会把客户端自带的 XFF 拼上对端地址无条件转发），再设置内部 metadata `x-iot-client-ip`、`x-iot-user-agent`，丢弃客户端自带的同名头；对匿名方法也附带 apigw 的服务令牌（受众 `iot-internal-iam`）。**iam 侧**：只在请求携带 apigw kid 签发、受众为 `iot-internal-iam` 的有效令牌时采信这两个 metadata，从不读取 `x-forwarded-*`；来源不可信时，对端地址（服务网格中通常是 sidecar 的 127.0.0.1 或 Pod IP）**只用于「未知来源」限流**，不参与登录 IP 白名单判定——租户配置了登录白名单（平台租户必然配置）时一律 `LOGIN_IP_DENIED`（`pkg/grpcx.ClientInfo`，P-A1） |
+| 登录限流 | apigw 对 `AuthService` 方法按 IP 做第一层限流；iam 内部另有按 IP 与「租户键 + 登录名」的限流（纵深防御） |
+| 路由 | `AuthService`、`AccountService` 与全部对外服务按 proto 的 `google.api.http` 转码；`InternalService` 不注册 |
+
+### 9.4 权限码清单
+
+格式 `iam:<资源>:<动作>`，`read` 同时覆盖 Get 与 List（0004 §3.5.3 约定 5）。
+
+| 资源 | 动作 | 平台专用 |
+|---|---|---|
+| `tenant` | `read`、`create`、`update`、`disable`、`enable` | 是 |
+| `plan` | `read` | 是 |
+| `securityPolicy` | `read`、`update` | 否 |
+| `user` | `read`、`create`、`update`、`delete`、`disable`、`enable`、`resetPassword`、`unlock`、`forceLogout`、`assignRole` | 否 |
+| `session` | `read`、`revoke` | 否 |
+| `department` | `read`、`create`、`update`、`delete`、`move` | 否 |
+| `role` | `read`、`create`、`update`、`delete` | 否 |
+| `menu` | `read` | 否 |
+| `app` | `read`、`create`、`update`、`delete`、`disable`、`enable` | 否 |
+| `accessKey` | `read`、`create`、`delete`、`rotate` | 否 |
+| `auditLog` | `read` | 否 |
+| `loginLog` | `read` | 否 |
+| `rolePermission` | `resolve`（内部） | 内部 |
+| `department` | `expand`（内部） | 内部 |
+| `accessKey` | `resolve`（内部） | 内部 |
+
+**可授予性**（防越权提升，`PERMISSION_NOT_GRANTABLE`）：创建 / 修改自定义角色、给用户或应用分配角色、修改应用的角色与 scopes 时：
+
+1. 每个权限模式都必须被调用方自身的有效权限覆盖（「模式覆盖模式」：调用方的某个模式能匹配该模式的全部实例，需要 `authz.Pattern.Covers` / `Set.CoversPattern`，P-A1）。
+2. 不属于平台专用节点（普通租户）；不能是 `*`、`*:*:*` 这类全局通配（普通租户）。
+3. **数据范围不得宽于调用方**：按 `ALL` ⊃ `ORG_AND_BELOW` ⊃ `ORG` 的序比较，并要求角色涉及的部门（本人部门类按被授予者的部门、`custom_departments`）都在调用方的可见部门集合内；`SELF` 总是可授予。
+4. 内置角色 `platform_super_admin` 不能经任何 API 分配（只由 `iam bootstrap` 产生），对用户与应用都一样。
+
+平台超级管理员不受 ① ③ 约束（④ 仍适用）。错误的 metadata：`check`（`permission` / `data_scope` / `target`），以及对应的 `permission`、`department`、`user_id` / `app_id`。
+
+**目标可管理性**（P1 新增，防止对高权限账号或高权限应用动手）：
+
+1. **用户**：对用户执行 UpdateUser、DeleteUser、Disable / EnableUser、ResetUserPassword、AssignUserRoles（含移除角色）时，目标用户的有效权限必须被调用方的有效权限覆盖（与 ① 同一套判定），且目标在调用方数据范围内；否则返回 `PERMISSION_NOT_GRANTABLE`（目标不可见时 `USER_NOT_FOUND`）。UnlockUser、ForceLogoutUser 与 SessionService 的吊销只恢复或降低目标自身的访问能力、不会让调用方获得目标身份，只要求目标在调用方数据范围内（安全管理员可对系统管理员做应急下线与解锁）。
+2. **应用**：签发凭据或放宽应用配置等于把应用的全部权限交给调用方，因此对应用执行 CreateAccessKey、RotateAccessKey、DeleteAccessKey、UpdateApp（任何字段）、EnableApp、DeleteApp 时，应用的有效权限（角色权限 ∩ `scopes`）必须被调用方覆盖，且应用的数据范围（按负责人部门计算）不宽于调用方；否则 `PERMISSION_NOT_GRANTABLE`。应用不在调用方数据范围内（负责人部门不可见）时返回 `APP_NOT_FOUND`。DisableApp 只降低应用的能力，只要求数据范围（与 UnlockUser 同理）。
+3. 调用方不能经 `UserService` 修改自己的部门、角色与状态（自助操作走 `AccountService`）；不能禁用 / 删除自己、租户最后一个系统管理员与平台超级管理员（`USER_PROTECTED`）。
+4. UpdateUser 的目标部门、MoveDepartment 的源部门与新上级、角色的自定义部门都必须在调用方数据范围内，不能借移动或调部门扩大自己可见的子树。
+5. **平台超级管理员豁免**：`padm` 主体（含代租户）豁免第 1、2、4 条的覆盖与数据范围判定（代租户主体的 `roles` 为空、有效权限为空，不豁免就无法处置被攻破的租户管理员，也无法代租户开通三员）；第 3 条的 `USER_PROTECTED` 规则仍然适用。越权矩阵包含 padm 代租户的用例。
+
+由此，持有 `iam:user:*` 的系统管理员不能重置、禁用、改动安全管理员与审计管理员（其权限不被覆盖），三员分立在 P1 不会被绕过；三员账号在 P1 由平台超级管理员代租户开通（P4 提供租户内的三员开通流程与互斥绑定校验）。
+
+### 9.5 内置角色模板与菜单目录
+
+角色模板（`internal/data/catalog/role_templates.yaml`，内置角色的 `code` = 模板编码，随版本升级自动生效）：
+
+| 模板 | 适用 | 数据范围 | 权限（摘要） |
+|---|---|---|---|
+| `platform_super_admin` | 平台租户 | `all` | `*`（`padm=true`，authz 旁路） |
+| `platform_operator` | 平台租户 | `all` | `iam:tenant:*`、`iam:plan:read`、`iam:menu:read`（P1 不能代租户操作，代租户只限 `padm`） |
+| `platform_auditor` | 平台租户 | `all` | `iam:auditLog:read`、`iam:loginLog:read`、`iam:menu:read` |
+| `tenant_admin`（系统管理员） | 普通租户 | `all` | `iam:user:*`、`iam:department:*`、`iam:role:*`、`iam:app:*`、`iam:accessKey:*`、`iam:session:*`、`iam:menu:read`、`iam:securityPolicy:read`，以及业务模块 `product:*:*`、`device:*:*`、`pki:*:*`（随服务落地追加）；受目标可管理性约束，不能管理安全管理员与审计管理员 |
+| `tenant_security_admin`（安全管理员） | 普通租户 | `all` | `iam:securityPolicy:*`、`iam:session:*`、`iam:user:read`、`iam:user:unlock`、`iam:user:forceLogout`、`iam:loginLog:read`、`iam:menu:read` |
+| `tenant_auditor`（审计管理员） | 普通租户 | `all` | `iam:auditLog:read`、`iam:loginLog:read`、`iam:menu:read` |
+| `tenant_viewer` | 普通租户 | `department_and_below` | 逐模块列举（权限模式不支持排除，不得写 `*:*:read`）：`iam:user:read`、`iam:department:read`、`iam:role:read`、`iam:menu:read`，以及 `product:*:read`、`device:*:read`、`pki:*:read`（随服务落地追加）；不含 `iam:auditLog:read`、`iam:loginLog:read` 与任何平台专用权限 |
+
+目录单测（T1）：`tenant_admin` 的权限覆盖 `tenant_viewer`（否则系统管理员无法分配或管理查看者）；`tenant_admin` 不覆盖 `tenant_security_admin` 与 `tenant_auditor`；任何普通租户模板都不匹配平台专用权限码；任何模板都不含 `*:*:<动作>` 这类跨模块通配。
+
+三员的权限在模板中已互斥（系统管理员不含审计读取与安全策略修改，审计管理员只读日志），P1 由可授予性与目标可管理性保证系统管理员不能开通或接管另外两员，P4 再增加「同一用户不得同时绑定互斥角色」的校验。模板变化经平台目录同步写入各租户（第 5.3 节）。
+
+菜单目录（`internal/data/catalog/menus.yaml`）P1 的顶层结构：
+
+| 目录 | 页面（页面权限）→ 操作（权限码） | 平台专用 |
+|---|---|---|
+| 平台管理 `platform` | 租户管理（`iam:tenant:read`）→ 新建 / 编辑 / 停用 / 启用；套餐（`iam:plan:read`） | 是 |
+| 系统管理 `system` | 用户（`iam:user:read`）→ 新建 / 编辑 / 删除 / 禁用 / 启用 / 重置口令 / 解锁 / 强制下线 / 分配角色；部门（`iam:department:read`）→ 新建 / 编辑 / 删除 / 移动；角色（`iam:role:read`）→ 新建 / 编辑 / 删除；在线会话（`iam:session:read`）→ 吊销；应用（`iam:app:read`，功能 `open_api`）→ 新建 / 编辑 / 删除 / 禁用 / 启用，访问密钥（`iam:accessKey:read`，应用详情内的页签）→ 新建 / 删除 / 轮换；安全策略（`iam:securityPolicy:read`）→ 编辑 | 否 |
+| 日志审计 `audit` | 审计日志（`iam:auditLog:read`）；登录日志（`iam:loginLog:read`） | 否 |
+
+product、device、pki 等服务的菜单与权限码随各自的实现任务追加到同一目录文件（单独小提交）。目录一致性由单测保证：已链接的 proto 中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
+
+套餐目录（`plans.yaml`）：`basic`（默认档位 `d30`，功能 无）、`standard`（`d90`，`open_api`）、`enterprise`（`d365`，`open_api`）；平台租户使用内部套餐 `platform`（不含 `open_api`：平台租户内不能创建应用，MFA 补偿控制）。P1 定义的功能编码：`open_api`（应用与 AK/SK）；`totp`、`oidc`、`ldap`、`user_import`、`log_export` 为 P4 预留，默认关闭。
+
+### 9.6 错误原因
+
+`api/proto/iot/iam/v1/errors.proto` 的 `IamErrorReason`（默认类别 `FAILED_PRECONDITION`），完整说明见生成的 `docs/api/error-codes.md`：
+
+| reason | code | 场景 |
+|---|---|---|
+| `TENANT_NOT_FOUND` | NOT_FOUND | 租户不存在或不可见 |
+| `TENANT_CODE_DUPLICATED` | ALREADY_EXISTS | 租户编码已占用 |
+| `TENANT_DISABLED` | FAILED_PRECONDITION | 租户停用（只在凭据正确后返回） |
+| `PLATFORM_TENANT_PROTECTED` | FAILED_PRECONDITION | 平台租户不能停用 / 改套餐 |
+| `PLAN_NOT_FOUND` | NOT_FOUND | 套餐不存在 |
+| `FEATURE_NOT_ENABLED` | FAILED_PRECONDITION | 租户未开通功能 |
+| `SECURITY_POLICY_INVALID` | INVALID_ARGUMENT | 安全策略超出平台边界 |
+| `USER_NOT_FOUND` | NOT_FOUND | 用户不存在或不可见（BOLA） |
+| `USERNAME_DUPLICATED` | ALREADY_EXISTS | 登录名重复 |
+| `USER_DISABLED` | FAILED_PRECONDITION | 用户禁用（只在凭据正确后返回） |
+| `USER_PROTECTED` | FAILED_PRECONDITION | 禁用 / 删除自己、最后一个系统管理员、平台超级管理员 |
+| `LOGIN_FAILED` | UNAUTHENTICATED | 租户 / 登录名 / 口令错误（不区分） |
+| `ACCOUNT_LOCKED` | FAILED_PRECONDITION | 连续失败被锁定（自动到期；只由口令校验前的 Valkey 锁标记产生，库内锁定期间一律返回 `LOGIN_FAILED`） |
+| `CAPTCHA_REQUIRED` | FAILED_PRECONDITION | 需要验证码 |
+| `CAPTCHA_INVALID` | INVALID_ARGUMENT | 验证码错误 / 过期 / 已用 |
+| `PASSWORD_POLICY_VIOLATED` | INVALID_ARGUMENT | 新口令不合规 |
+| `PASSWORD_EXPIRED` | FAILED_PRECONDITION | 须先改密 |
+| `PASSWORD_MISMATCH` | INVALID_ARGUMENT | 原口令错误 |
+| `LOGIN_IP_DENIED` | PERMISSION_DENIED | 登录 IP 不在白名单 |
+| `REFRESH_TOKEN_INVALID` | UNAUTHENTICATED | refresh token 无效 / 过期 / 会话结束 |
+| `REFRESH_TOKEN_REUSED` | UNAUTHENTICATED | 重放，会话族已吊销 |
+| `USER_SESSION_NOT_FOUND` | NOT_FOUND | 会话不存在或不可见 |
+| `DEPARTMENT_NOT_FOUND` | NOT_FOUND | 部门不存在或不可见 |
+| `DEPARTMENT_NAME_DUPLICATED` | ALREADY_EXISTS | 同级重名 |
+| `DEPARTMENT_NOT_EMPTY` | FAILED_PRECONDITION | 有下级或成员 |
+| `DEPARTMENT_TREE_INVALID` | FAILED_PRECONDITION | 成环、超深、超量 |
+| `ROLE_NOT_FOUND` | NOT_FOUND | 角色不存在或不可见 |
+| `ROLE_CODE_DUPLICATED` | ALREADY_EXISTS | 角色编码重复 |
+| `ROLE_IN_USE` | FAILED_PRECONDITION | 角色仍被绑定 |
+| `ROLE_BUILTIN_IMMUTABLE` | FAILED_PRECONDITION | 内置角色不可改删 |
+| `PERMISSION_PATTERN_INVALID` | INVALID_ARGUMENT | 权限模式格式错误 |
+| `PERMISSION_NOT_GRANTABLE` | PERMISSION_DENIED | 越权授予（权限或数据范围超出调用方）、平台专用权限、目标用户或应用不可管理（metadata `check`） |
+| `APP_NOT_FOUND` | NOT_FOUND | 应用不存在或不可见 |
+| `APP_NAME_DUPLICATED` | ALREADY_EXISTS | 应用重名 |
+| `APP_DISABLED` | FAILED_PRECONDITION | 应用已禁用 |
+| `ACCESS_KEY_NOT_FOUND` | NOT_FOUND | AK 不存在 / 过期 / 禁用 |
+| `ACCESS_KEY_LIMIT_EXCEEDED` | FAILED_PRECONDITION | 有效密钥已达 2 个 |
+
+公共原因复用：etag 冲突 `CONFLICT`、限流 `RATE_LIMITED`（metadata `retry_after_ms`）、字段校验 `INVALID_ARGUMENT`（`field.*`）、`DeleteApp` 非强制删除仍有密钥 `PRECONDITION_FAILED`。biz 在 `internal/biz/errors.go` 用同名 reason 声明哨兵（biz 不引用生成代码），`internal/service/errors_test.go` 遍历 `IamErrorReason_name` 做一致性校验，并向 `errorx.Catalog` 注册中英文模板。
+
+**兼容性**：iam 为首次发布，无 `buf breaking` 基线；`annotations.proto` 只新增扩展与枚举，`buf breaking` 通过。
+
+## 10. 事件
+
+**生产**（全部经 outbox，与业务数据同事务；`ce-source=/iot/iam`；`Nats-Msg-Id` = outbox 记录 ID）
+
+| Stream | Subject | `ce-type` | 消息体 | `ce-tenant` | 主要消费者 |
+|---|---|---|---|---|---|
+| `DOMAIN` | `dom.iam.tenant.created` | `iot.iam.tenant.created.v1` | `DomainEvent` + `TenantCreatedPayload` | 新租户 | data（P2，`data-dom-tenant`） |
+| `DOMAIN` | `dom.iam.tenant.updated` | `iot.iam.tenant.updated.v1` | `DomainEvent` + `TenantUpdatedPayload` | 该租户 | data（P2）、apigw（功能开关） |
+| `DOMAIN` | `dom.iam.tenant.disabled` | `iot.iam.tenant.disabled.v1` | `DomainEvent` + `TenantStateChangedPayload` | 该租户 | apigw（durable `apigw-dom-tenant`）、connector（P2） |
+| `DOMAIN` | `dom.iam.tenant.enabled` | `iot.iam.tenant.enabled.v1` | `DomainEvent` + `TenantStateChangedPayload` | 该租户 | 同上 |
+| `DOMAIN` | `dom.iam.permission.changed` | `iot.iam.permission.changed.v1` | `DomainEvent` + `PermissionChangedPayload`（`perm_version`、`org_tree_version`） | 该租户 | **全部服务副本 core 订阅**（含 iam、apigw） |
+| `DOMAIN` | `dom.iam.token.revoked` | `iot.iam.token.revoked.v1` | `DomainEvent` + `TokenRevokedPayload` | 该租户 | apigw（`apigw-dom-token`） |
+| `DOMAIN` | `dom.iam.user.created` | `iot.iam.user.created.v1` | `DomainEvent` + `UserCreatedPayload` | 该租户 | P1 无必需消费者 |
+| `DOMAIN` | `dom.iam.user.deleted` | `iot.iam.user.deleted.v1` | `DomainEvent` + `UserDeletedPayload` | 该租户 | P1 无必需消费者 |
+| `DOMAIN` | `dom.iam.department.deleted` | `iot.iam.department.deleted.v1` | `DomainEvent` + `DepartmentDeletedPayload` | 该租户 | P1 无必需消费者 |
+| `DOMAIN` | `dom.iam.app.changed` | `iot.iam.app.changed.v1` | `DomainEvent` + `AppChangedPayload` | 该租户 | **apigw 每个副本 core 订阅**（AK 缓存失效，MQ-19 第二项受控例外） |
+| `AUDIT` | `audit.iam.{entity}.{action}`（entity：`tenant`、`security_policy`、`user`、`session`、`department`、`role`、`app`、`access_key`、`catalog`；action 为过去式） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 被操作租户（必填，与消息体 `tenant_id` 一致；不针对租户的平台运维填平台租户） | iam（`iam-audit`） |
+
+`DomainEvent` 公共字段：`actor` 取操作主体。幂等与顺序语义**逐事件定义**，不统一套用「丢弃不大于已处理版本的事件」——只有 `aggregate_version > 0` 的事件允许按版本去重：
+
+| 事件 | `aggregate_type` | `aggregate_version` | 消费者的合并方式 |
+|---|---|---|---|
+| `tenant.created` / `updated` / `disabled` / `enabled` | `tenant` | `tenant.revision`（四类事件共用此序列） | **必须**按版本合并：订阅方保存每个租户已应用的 `aggregate_version`，只接受更大的事件（apigw 的封禁表、data 的档位路由都适用；封禁条目没有 TTL，重投的旧 `disabled` 不比较版本会无限期封禁租户） |
+| `permission.changed` | `tenant_authz` | 0 | 对 `perm_version`、`org_tree_version` 分别取最大值，天然幂等 |
+| `token.revoked` | `user` | 0 | sid 取并集、`min_user_version` 取最大值，天然幂等，**不得**按版本丢弃 |
+| `app.changed` | `app` | 0 | 使列出的 AK 缓存失效（`app_id` 为空时使该租户全部 AK 失效），天然幂等 |
+| `user.created` / `user.deleted` | `user` | `iam_user.revision` | 可按版本去重 |
+| `department.deleted` | `department` | `department.revision` | 可按版本去重 |
+
+**对账**：DOMAIN 只保留 7 天，事件只用于增量。订阅方（P1 的 apigw 封禁表、P2 的 data 档位路由）必须能在启动时、本地状态丢失时与遇到未知租户时回源全量对账：T3 在 `InternalService` 兼容性新增只返回路由与封禁字段的租户列表方法（`ListTenantStates`，名称以 api-linter 为准，第 9.2 节；原遗留 N-9 前移到 P1）。
+
+**消费**
+
+| Stream | Subject 过滤 | 消费者 | 有无副作用 | 幂等方式 | MaxDeliver / DLQ |
+|---|---|---|---|---|---|
+| `AUDIT` | `audit.>` | durable `iam-audit`（已登记） | 有（写 PG，只追加） | 校验消息体 `id` 等于 `ce-id`（MQ-33）后以它为主键：`INSERT … ON CONFLICT (id, created_at) DO NOTHING`，`created_at` 取消息中的发生时间；属于 MQ-32 幂等手段表的「只追加写入」一行（本次登记），不使用 inbox（MQ-34 的 inbox 用于「副作用 + 去重标记」分离的场景，这里写入本身即去重标记） | 5 次后进入 `dlq.iam.iam-audit` |
+| core 订阅 | `dom.iam.permission.changed` | 每副本一个无队列组订阅（ADR-0026，`pkg/iamclient` 订阅器） | 只清进程内缓存 | `ObserveVersionBounded` 只增，天然幂等；无基准或跳变超过上限只清缓存 | 不适用（至多一次；重连与 slow consumer 时 Purge，缓存 TTL 兜底） |
+
+`iam-audit` 参数：AckWait 30s、处理超时 15s、BatchSize 64、Concurrency 4、MaxAckPending ≥ 实例数 × 并发 × BatchSize = 3 × 4 × 64 = 768，取 1024。
+
+**顺序与时间语义**：审计按 `occur_time` 入分区，不依赖顺序（`occur_time` 须在接收时间前 30 天到后 5 分钟之内，下限覆盖 DLQ 14 天重放窗口）；权限事件按两个版本分别单调判定；令牌吊销按 sid 集合与 `uv` 下限判定，不比较时间，重复与乱序都安全。
+
+**iam-audit 的校验**（ADR-0028）：`id` 必须等于 `ce-id`；`source` 必须等于 subject 第 2 段；`tenant_id` 必填且等于 `ce-tenant`（以消息体为准）；`actor_tenant_id` 只能为空、等于 `tenant_id` 或等于平台租户 ID；`occur_time` 越界、解码失败、必填字段缺失一律 `mq.Permanent` 进 DLQ 并告警。`actor_tenant_id` 为平台租户且 `tenant_id` 不是平台租户时，在平台租户另写一份副本（第 6.7 节）。发布侧由 NATS 授权保证只有 `{svc}` 能发布 `audit.{svc}.>`、只有 iam 能发布 `dom.iam.>`；**唯一例外**是 data-api 的 DLQ 重放（MQ-59 / MQ-60，只发布到原 subject，`ce-id` 与消息体保持原样，带 `Iot-Replay` 头，每次重放写审计）：它让 data-api 成为可发布 `dom.>` / `audit.>` 的受信组件，但授权中显式拒绝 `dom.iam.permission.changed` 与 `dom.iam.app.changed`（core 广播没有 durable 消费者、不会进 DLQ，无需重放）；重放的消息照常经过上述校验，data-api 被攻破的影响（伪造审计、伪造吊销或租户状态事件）登记为剩余风险（messaging-nats.md 第 13 节）。
+
+## 11. 配置
+
+`services/iam/conf.Config`（内嵌 `app.Config`；环境变量前缀 `IOT_IAM_`，层级用 `__`；密钥经 `*_FILE` 注入）：
+
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `app` | `app.Config` | `name=iam` | 进程级配置 |
+| `grpc` / `http` | `grpcx.ServerConfig` / `httpx.ServerConfig` | `:9000` / `:8080` | HTTP 端口只提供 JWKS |
+| `db` | `db.Config` | `iam_app` | 运行时连接（经 PgBouncer）；`password` 为 secret |
+| `db_dek` | `db.Config` | 账号 `iam_app`，`max_conns=4` | DEKStore 专用连接池，独立于业务事务（第 8.3 节） |
+| `db_platform` | `db.Config` | 未配置即不启用 | `iam_platform`，`allow_platform=true`；只供 `iam dek rewrap` |
+| `migrate` | `db.Config` + `app_role` / `platform_role` | `iam_migrator`、`iam_app`、`iam_platform` | 迁移直连主库；partman 也用此账号 |
+| `cache` | `cache.Config` | 用户 `iam` | `password` 生产必填 |
+| `nats` / `outbox` / `leader` | `mq.Config` / `outbox.RelayConfig` / `leader.Config` | pkg 默认 | — |
+| `kms` / `envelope` | `crypto.KMSConfig` / `crypto.EnvelopeConfig` | `local` / pkg 默认 | `Validate` 中显式调用 `kms.Validate(prod)` |
+| `password.hash` | `crypto.PasswordParams` | m=19456 KiB、t=2、p=1 | 不得低于 pkg 下限 |
+| `password.max_concurrency` | int | `2 × GOMAXPROCS` | argon2id 并发上限（内存 = 并发 × m） |
+| `jwt.active` / `jwt.keys` | string / `map[string]{id, private_key, public_key}` | — | 用户访问令牌密钥集；**用 map 而非切片**（切片元素无法经环境变量注入）；`private_key` 为 secret，iam 校验 active 私钥必填 |
+| `user_token` | `authn.UserTokenConfig` | 15m、leeway 30s | — |
+| `principal_token` | `authn.PrincipalTokenConfig` + `keys`（map：kid → `{public_key, principal_types, service}`，**只含公钥**，配置校验拒绝私钥） | 60s；`audience = iot-internal-iam`（配置校验强制为该值） | 校验 apigw / 服务签发的内部令牌；kid 策略：每个 kid 登记允许的主体类型集合与服务名，P1 为 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于 `service` 的 SERVICE 主体）（ADR-0027，P-A1） |
+| `internal.callers` | `map[string][]string`（服务名 → 允许的权限码） | `apigw: [iam:rolePermission:resolve, iam:department:expand, iam:accessKey:resolve]`；`product` / `device` / `pki`: 前两项 | 服务主体的调用方白名单（第 9.2 节）；`iam:accessKey:resolve` 只能出现在 `apigw` 下，配置校验强制；T3 新增 `ListTenantStates` 的权限码后为 apigw、data 登记 |
+| `refresh.active` / `refresh.keys` | string / `map[string]{id, key}` | — | refresh MAC 密钥，`secret:"min=32"`，支持多版本轮换 |
+| `refresh.reuse_grace` | duration | 5s（0～30s） | 并发刷新宽限 |
+| `captcha.key` | string | — | `secret:"min=32"`；验证码答案 HMAC |
+| `pii.hmac_key` | string | — | `secret:"min=32"`；只用于邮箱 / 手机号盲索引 |
+| `login.key_hash_key` | string | — | `secret:"min=32"`；只用于 Valkey 键中登录名、IP、未知租户编码的哈希（一钥一用，第 8.5 节） |
+| `pagination.key` / `pagination.previous_key` | string | — | `secret:"min=32"`；page token 签名 |
+| `login.default_tenant_code` | string | 空 | 私有化单租户部署时可省略租户编码 |
+| `login.ip_limit` / `login.user_limit` | `ratelimit.Limit` | 每 IP 30/分钟；每登录名 10/分钟 | iam 内部限流 |
+| `login.untrusted_limit` | `ratelimit.Limit` | 每对端地址 5/分钟 | 未携带 apigw 有效令牌的匿名请求（「未知来源」）的限额 |
+| `login.degraded_divisor` | int | 5 | Valkey 不可用时进程内限额 = 正常限额 ÷ 该值 |
+| `login.degraded_counter_size` | int | 100000 | Valkey 不可用时进程内失败计数的 LRU 上限（第 6.1 节） |
+| `platform.require_login_allowlist` | bool | 生产 true | 平台租户未配置登录 IP 白名单时拒绝平台租户登录（MFA 补偿控制） |
+| `broadcast.max_version_jump` | int | 1000 | 权限广播单次版本跳变上限，超出只清缓存（`pkg/iamclient` 订阅器参数） |
+| `policy_bounds` / `policy_bounds.platform` | 结构 | 见 `SecurityPolicy` 注释 | 平台对租户安全策略的上下界与默认值；`platform` 为平台租户更严的边界（MFA 补偿控制，第 14 节）；`allow_tenant_login_policy_override`（默认 true，需隐藏租户编码的私有化部署可设 false，第 6.1 节） |
+| `audit.retention` / `login_log.retention` | duration | 365d / 180d | 下限 180d |
+| `audit.consumer` | `mq.ConsumerSpec` 子集 | 见第 10 节 | — |
+| `audit.max_future_skew` / `audit.max_age` | duration | 5m / 30d（下限 15d，覆盖 DLQ 14 天重放窗口） | `occur_time` 相对接收时间的允许范围，超出进 DLQ |
+| `session.cleanup_interval` / `session.retention_after_end` | duration | 10m / 30d | 会话清理 |
+| `features` | `map[string]bool` | 全部 false | 平台级功能开关（`totp`、`oidc`、`ldap` 等 P4 能力） |
+
+生产检查：`conf.CheckSecrets` 覆盖全部 secret 字段；开发用 JWT 私钥、本地 KEK、开发 refresh / captcha / pii / key_hash 密钥与各开发内部令牌私钥的 SHA-256 指纹登记到 `SecretPolicy.DenySHA256`（L-16）；`staging` 环境同样执行 `CheckSecrets`。本地示例 `configs/iam.yaml`（不含口令）。
+
+## 12. 容量评估
+
+| 维度 | 估算值 | 依据 / 假设 | 压测实测 |
+|---|---|---|---|
+| 租户 / 用户 | 1000 租户、10 万用户（上限 100 万） | 设计基线 | — |
+| 登录 QPS | 峰值 50/s | 早高峰 10% 用户在 10 分钟内登录 | 待 P5 |
+| 刷新 QPS | 约 60/s | 5 万并发会话 ÷ 15 分钟 | — |
+| 内部 RPC | `ResolveRolePermissions` < 100/s；`ResolveAccessKey` < 200/s | authz 5 分钟缓存、apigw 60 秒缓存 | — |
+| argon2id CPU | 每次约 30～50ms·核 | m=19MiB、t=2 | 登录峰值约 2.5 核；每副本并发上限 8（内存约 152 MiB） |
+| 审计写入 | 平均 5/s、峰值 200/s | 全平台变更操作 | 批量 64 条一批 |
+| 审计存储 | 约 0.65 GB/天，365 天约 240 GB（含索引约 2 倍） | 平均 1.5 KB/条 | — |
+| 登录日志存储 | 约 0.2 GB/天，180 天约 36 GB | 每天 50 万条 × 0.4 KB | — |
+| PG 连接 | 3 副本 × (app 20 + DEK 专用 4 + migrator 2) ≈ 78，经 PgBouncer | PG-68 | — |
+| Valkey 内存 | < 50 MB | 验证码、计数、限流键均带短 TTL | — |
+| 实例 | 3 副本 × 2 核 / 1 GiB | 登录与审计消费为主要负载 | — |
+
+**瓶颈与扩展**：首个瓶颈是 argon2id 的 CPU 与内存，靠副本数与并发上限水平扩展；审计写入靠消费者并发与批量；审计查询依赖分区裁剪（时间范围必填）与 `(tenant_id, created_at, id)` 索引。
+
+## 13. 可靠性
+
+**失败模式与降级**
+
+| 故障场景 | 影响 | 检测 | 处置与降级 |
+|---|---|---|---|
+| PostgreSQL 不可用 | 登录、管理接口、内部 RPC 失败；已签发令牌在 apigw 继续有效（≤ 15 分钟） | `/readyz`、`iot_db_pool_*`、gRPC 5xx | 返回 `UNAVAILABLE`；各服务 authz 缓存（5 分钟）与 apigw AK 缓存（60 秒）吸收短时故障 |
+| NATS 不可用 | outbox 积压，吊销与权限广播延迟；审计落库延迟 | outbox lag 告警、`iot_mq_*` | 业务写入不受影响（outbox 已提交）；恢复后补发；relay 退避重试 |
+| Valkey 不可用 | 验证码、锁标记、Valkey 失败计数与分布式限流失效 | `/readyz`（非关键，只告警）、`iot_cache_*` | 进程内限额降为正常的 1/5；失败计数改用对称的进程内计数；库内 `locked_until` 照常写入，锁定期内不论口令对错一律 `LOGIN_FAILED`（无口令预言机，不 fail open）；需要验证码的登录与平台租户登录 fail closed（`UNAVAILABLE`）；故障注入测试覆盖 |
+| NATS 断线重连 / slow consumer | 断线期间的 `permission.changed` 丢失 | `iot_mq_conn_events_total` | 订阅器在重连与 slow consumer 时 `Authorizer.Purge()` 并清空展开缓存（`pkg/mq` 新增钩子，P-A1）；集成测试：断开重连后旧令牌重新被判为陈旧 |
+| KMS 不可用 | 无法解密 SK / PII（DEK 未缓存时） | Envelope 错误率 | 已解密的 DEK 缓存 5 分钟；超时返回 `UNAVAILABLE`；apigw AK 缓存吸收 |
+| 审计消息格式错误 / 分区缺失 / 操作者租户非法 | 单条审计进入 DLQ | `IotIamAuditDLQ` | runbook：修复后经 data-api 从 DLQ 重放（`occur_time` 下限 30 天覆盖 DLQ 14 天保留期）；操作者租户非法按安全事件处置，不重放 |
+| 实例被杀 / 滚动升级 | 在途请求 | — | `pkg/app` 摘流 → 等在途 → drain；outbox 与 partman 的 leader 由其他副本接管 |
+
+**超时与重试**
+
+| 调用 | 超时 | 重试 | 幂等保障 |
+|---|---|---|---|
+| 北向请求（经 apigw） | 5s | 不重试 | `request_id`（见 Q6）、etag |
+| 内部 RPC | 1s | 调用方仅对 `UNAVAILABLE` 重试（grpcx 默认 3 次） | 只读 |
+| KMS | 5s | Transit 客户端重试 | 只读 |
+| 审计消费 | AckWait 30s | 退避 Nak，5 次后 DLQ | 主键冲突忽略 |
+
+**提交点**：登录在会话事务提交后才返回令牌；变更类操作在业务 + outbox 事务提交后返回；审计在 `INSERT … ON CONFLICT DO NOTHING` 提交后 ack。
+
+**一致性**：吊销、权限变更、租户事件均经 outbox 最终一致（目标 P99 < 5 秒）；创建租户为单事务，整体成功或整体回滚（第 6.6 节）。
+
+## 14. 安全
+
+| 方面 | 设计 |
+|---|---|
+| 认证 | 北向：apigw 校验用户 JWT（iam 的 JWKS）与 AK/SK；iam 只接受内部主体令牌（`x-iot-principal`，kid 与主体类型 / 服务名绑定），登录类方法匿名（apigw 仍附带自己的服务令牌，用于判定客户端信息是否可信） |
+| 授权 | 每个 RPC 显式声明主体类型；权限码由 grpcx 拦截器 + 本地 RoleProvider 校验，服务主体按调用方白名单；`TenantService` 另校验调用方为平台租户的用户；授权管理有可授予性（权限 + 数据范围）与目标可管理性检查（第 9.4 节） |
+| 多租户 | 租户只来自主体（或登录编码、令牌、AK 中的路由信息）；代租户由 apigw 改写主体 `tid` 并记录 `htid`，iam 不读 `x-tenant-id`；全部租户表 RLS；本地缓存键含租户 |
+| BOLA | 用户、部门、会话、角色、应用、访问密钥按 ID 访问时校验租户与数据范围，不可见统一 `*_NOT_FOUND` |
+| 敏感字段 | `password_hash`（argon2id）；`secret_cipher`（AK secret）、`email_cipher` / `phone_cipher`（PII）经 `pkg/crypto` 信封加密，AAD 绑定 `{tenant_id, 表名, 列名, 行 ID}`；refresh token 不落库（只存盐与代数）；验证码答案只存 HMAC；proto 中敏感字段标 `(iot.common.v1.sensitivity)`，审计与日志据此脱敏 |
+| 出站请求 | P1 无（KMS Transit 经 `pkg/crypto` 的受控客户端，地址来自配置）；P4 的 OIDC / LDAP 必须经 `pkg/egress` |
+| 审计 | 全部变更类方法同事务写审计；跨租户操作记 `actor_tenant_id`（取 `htid`），平台人员的跨租户操作在平台租户另存一份副本（`origin_tenant_id` 标明被操作租户）；iam-audit 校验 ID、来源、租户、操作者租户与时间；审计表只追加，审计管理员只读 |
+
+**口令与哈希**
+
+- argon2id：默认 m=19456 KiB、t=2、p=1、盐 16 字节、输出 32 字节（`crypto.DefaultPasswordParams`，SEC-33 下限），P5 压测后按「单次 ≤ 100ms」上调；登录成功时 `NeedsRehash` 为真则重新哈希写回。
+- 口令长度 8～128 字符（protovalidate 上限 128，防止超长输入耗尽 CPU）；口令策略在 biz 校验：平台默认最小长度 12（ASVS 2.1.1）；总是拒绝内嵌常见弱口令表（top 10 万，随目录发布，来源与许可证在 T2 登记，ASVS 2.1.7）；不得与最近 `history_count`（默认 5）次相同（等保）；改密与重置时逐个比对历史哈希（≤ 24 次 argon2id，受并发信号量约束）。
+- 取舍：平台目标是等保三级，默认保留「字符类别 ≥ 3」与「90 天过期」；ASVS 2.1.9 / 2.1.10 不建议这两项，非等保租户可把 `min_character_classes` 设为 1、`max_age` 设为 0。
+- 并发上限：argon2id 计算经信号量（`password.max_concurrency`），排队超过 2 秒返回 `UNAVAILABLE`，防内存耗尽。
+
+**用户枚举与定时攻击**
+
+- 登录：租户编码不存在、登录名不存在、口令错误都返回 `LOGIN_FAILED`，且都执行一次 argon2id（不存在时对启动时生成的固定假哈希校验），响应时间一致。
+- 锁定、验证码、限流以「租户键 + HMAC(登录名)」与 IP 为键，不依赖账号或租户是否存在（租户编码不存在时租户键为编码的 HMAC）；口令校验之前的锁定判定只看对称的 Valkey 锁标记；库内锁定期内不论口令对错都返回与口令错误相同的 `LOGIN_FAILED`，不构成口令预言机。
+- 失败登录在存在 / 不存在的租户下都写一条登录日志（后者写平台租户），DB 写入量对齐。
+- 状态类错误（租户停用、用户禁用、IP 白名单、口令过期）只在口令正确后返回。
+- refresh、AK：MAC / SK 比较用常量时间（`crypto.Equal`）；AK 不存在与 SK 错误在 apigw 统一为 `SIGNATURE_INVALID`。
+- `CreateUser` 的 `USERNAME_DUPLICATED` 只对有 `iam:user:create` 的管理员可见，不构成枚举面。
+
+**密钥与轮换**
+
+| 密钥 | 持有 | 轮换方式 |
+|---|---|---|
+| 用户访问令牌签名密钥（Ed25519） | 仅 iam | `iotctl jwt rotate` 生成待用密钥 → 配置为验签公钥并发布到 JWKS → 切换 `jwt.active` → 15 分钟后移除旧密钥 |
+| 内部主体令牌密钥 | 每个签发方各一把（apigw；product、device、pki 等需要服务身份的服务）；iam 与 iotctl 不持有 | 同上，宽限 60 秒；新 kid 先连同「主体类型 / 服务名」策略发布到全部服务，再切换签发方（ADR-0027） |
+| refresh MAC 密钥 | 仅 iam | `refresh.keys` 多版本，令牌带 kid；新令牌用 active，旧 kid 保留到会话绝对超时（最长 30 天） |
+| captcha / pii / key_hash / pagination 密钥 | 仅 iam，各自独立 | pagination 支持 `previous_key`；pii 密钥轮换需重建盲索引（P4 工具）；key_hash 轮换只使 Valkey 中的短期计数失效 |
+| KEK / DEK | KMS / iam 库 | `iotctl kek rotate` → `iam dek rewrap`（平台任务）→ 字段重加密（P4，L-25） |
+
+**STRIDE 威胁分析**
+
+| 类别 | 威胁场景 | 对策 |
+|---|---|---|
+| S 伪装 | 撞库 / 暴力破解（含 Valkey 故障、锁标记丢失期间的口令预言机）；伪造访问令牌；伪造内部主体令牌（业务服务被攻破后冒充用户 / 平台管理员）；被攻破的服务重放 grpcx 透传给它的用户 / `padm` 令牌调用 iam；伪造 refresh token；伪造 `X-Forwarded-For` 或集群内直连 iam 伪造 `x-iot-client-ip` 绕过登录白名单 | 双维度限流 + 锁定 + 验证码 + 库内兜底计数，库内锁定期内响应与口令错误一致；EdDSA 签名与 kid、JWKS；内部令牌每签发方独立 kid 且绑定主体类型 / 服务名，60 秒寿命，iam 专用受众 `iot-internal-iam`（ADR-0027）；refresh MAC（定长输入）+ 服务端代数；apigw 按可信代理自右向左还原 IP，iam 只信任 apigw 令牌伴随的客户端信息，不可信来源不参与白名单判定 |
+| T 篡改 | 篡改令牌声明；伪造或篡改审计（冒充其他服务、写入他租户、借 `actor_tenant_id` 写入第三个租户、回填历史分区）；伪造 `dom.iam.*` 广播；篡改 AK 所在租户段 | 签名校验；NATS 发布授权（`audit.{svc}.>`、`dom.iam.>` 归属唯一，data-api 重放为登记的例外且不能发布 core 广播）+ iam-audit 校验 ID / source / 租户 / 操作者租户 / 时间；广播跳变上限；审计只追加（REVOKE）+ 主键幂等（表 owner 与 DBA 仍可改，见「已知缺口」）；AK 解析出的租户只用于定位，记录不匹配即 `ACCESS_KEY_NOT_FOUND` |
+| R 抵赖 | 否认执行过授权变更或代租户操作 | 全部变更审计（前后值、请求 ID、追踪 ID、会话 ID、代操作租户），平台人员的跨租户操作在被操作租户与平台租户各存一份，保留 ≥ 180 天；P4 加哈希链 |
+| I 信息泄露 | 用户 / 租户编码枚举；SK / 口令进入日志或事件；任意服务主体经 `ResolveAccessKey` 批量换取 SK；跨租户读取；PII 暴露 | 统一错误与恒定耗时、对称的锁定与计数；`sensitivity` 注解驱动脱敏，`log.Secret`；`ResolveAccessKey` 只放行 apigw（白名单 + biz 复核 + 按调用方计数告警；中长期评估 iam 侧验签或用 apigw 公钥加密下发，见 Q11）；RLS + BOLA；PII 加密存储、默认掩码返回 |
+| D 拒绝服务 | argon2id 耗尽内存；验证码 / 登录洪泛；匿名恶意锁定管理员；超大列表；审计洪泛；伪造超大 perm_version 使租户令牌持续失效 | 并发信号量 + 限流（未知来源最严）；锁定自动到期（≤ 4 小时）且过验证码阈值后只计验证码正确的尝试，break-glass 解锁子命令；分页上限 500、skip ≤ 10000、日志查询强制时间范围；审计消费背压（MaxAckPending）；广播发布授权 + 跳变上限 |
+| E 权限提升 | 租户管理员给自己授予平台权限、超出自身的权限或更宽的数据范围；系统管理员重置 / 禁用安全管理员或审计管理员；低权限的应用管理员为高权限应用签发或轮换密钥、放宽其白名单；AK 泄露后经应用主体管理凭据与角色；经 `ChangeExpiredPassword` 绕过登录闸门；refresh 重放劫持会话；普通租户调用平台接口 | 可授予性（权限 + 数据范围）与目标可管理性（用户与应用）；`ChangeExpiredPassword` 复用登录完整流水线；写方法只接受用户主体；平台专用权限不可授予普通租户；`TenantService` 校验平台租户；重放即吊销会话族；`platform_super_admin` 不能经任何 API 分配，只由 bootstrap 产生 |
+
+**管理员 MFA 偏差与补偿控制（SEC-43 偏差，已登记）**
+
+| 项 | 内容 |
+|---|---|
+| 偏差条目 | SEC-43「管理员账号必须启用多因素认证（等保三级要求）」 |
+| 决定 | 所有者已选 Q1 方案 b（2026-11-09）：P1 不实现 TOTP，平台超级管理员、平台运营 / 审计与租户三员在 P1 只凭口令登录 |
+| 理由 | 0004 §3.5.4 的 P1 清单未列 MFA；TOTP 涉及绑定 / 解绑 / 恢复码 / 重置流程与配套的安全评审，放进 P1 会推迟身份根与全部业务服务的开工；P1 环境不面向外部生产租户 |
+| 截止 | **P4**（与 OIDC / LDAP 同批）；P4 之前任何生产上线评审须复核本偏差 |
+| 改动记录 | 0024「与计划的偏差」与「遗留问题」 |
+
+P1 的补偿控制（均为 P1 实现任务的验收项）：
+
+| 控制 | 落实方式 | 任务 |
+|---|---|---|
+| 平台租户登录 IP 白名单强制 | 生产环境 `platform.require_login_allowlist=true`：平台租户未配置白名单时登录一律 `LOGIN_IP_DENIED`；`iam bootstrap` 在生产要求 `--platform-login-cidrs`；客户端 IP 只按第 9.3 节的可信代理规则还原，不可信来源一律不过白名单 | T3、T4（apigw 侧 N-7） |
+| 平台租户更严的锁定与会话 | 平台租户的 `LockoutPolicy` 由 `policy_bounds.platform` 收紧：`max_failures` ≤ 5、`lock_duration` ≥ 30 分钟、验证码 `ALWAYS`；`absolute_timeout` ≤ 8 小时、`idle_timeout` ≤ 30 分钟；Valkey 不可用时平台租户登录一律 `UNAVAILABLE` | T3、T4 |
+| 登录与失败告警 | `padm` 登录成功写告警级审计（`audit.iam.session.created`，`actor_tenant_id` = 平台租户）与指标 `iot_iam_platform_admin_logins_total`，告警 `IotIamPlatformAdminLogin`（info，送安全值班）；平台租户的登录失败与锁定另计 `iot_iam_login_attempts_total{platform="true"}`，告警 `IotIamPlatformLoginFailures`（任一锁定即 warning） | T4、T7 |
+| `padm` 操作全量审计 | `padm` 主体（含代租户）的全部变更都写审计，代租户操作在平台租户另存副本（第 6.7 节）；平台审计管理员每周复核（runbook） | P-A2、T6、T7 |
+| 不可经 API 扩散 | `platform_super_admin` 只由 bootstrap 产生，不能经 `AssignUserRoles` 分配；平台租户内不开放 `AppService`（应用主体不能代表平台人员） | T2、T5 |
+
+**已知缺口**
+
+- 审计防篡改：只追加依赖撤销应用账号的 UPDATE / DELETE / TRUNCATE，表 owner（`iam_migrator`）与 DBA 仍可静默修改，也没有篡改检测（等保三级审计保护、ASVS 7.3）。P4 按「租户 × 分区」做哈希链（每行存 `prev_hash`，或按批生成摘要写入 WORM 对象存储），P1 不实现。
+- `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
+- 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
+- 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
+- data-api 作为 DLQ 重放方可发布 `dom.>` / `audit.>`（不含 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件（messaging-nats.md 第 13 节）。
+
+## 15. 监控告警
+
+**指标**（注册到 `app.Metrics()`，标签有界，不含租户 / 用户）
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_iam_login_attempts_total` | Counter | `result`（`succeeded`、`failed`、`locked`、`captcha_required`、`captcha_invalid`、`rate_limited`、`password_expired`、`denied`、`unavailable`）、`platform`（`true` / `false`，是否平台租户） | 登录结果（`locked` 只计 Valkey 锁标记命中；库内锁定期内的尝试计入 `failed` 并另记 `iot_iam_login_db_locked_total`） |
+| `iot_iam_login_db_locked_total` | Counter | — | 库内锁定期内被拒的尝试（Valkey 锁标记缺失时的兜底，持续增长说明 Valkey 锁标记丢失） |
+| `iot_iam_login_duration_seconds` | Histogram | `result` | 含 argon2id，带 exemplar |
+| `iot_iam_password_hash_duration_seconds` | Histogram | `op`（`hash`、`verify`） | argon2id 耗时 |
+| `iot_iam_password_hash_inflight` | Gauge | — | 并发中的哈希数 |
+| `iot_iam_tokens_issued_total` | Counter | `kind`（`access`、`refresh`） | 签发量 |
+| `iot_iam_token_refresh_total` | Counter | `result`（`rotated`、`grace_reissued`、`reused`、`invalid`） | 刷新结果 |
+| `iot_iam_sessions_revoked_total` | Counter | `reason` | 会话吊销 |
+| `iot_iam_perm_version_bumps_total` | Counter | `reason`、`version`（`perm`、`org_tree`、`user`） | 三类版本递增 |
+| `iot_iam_access_key_resolves_total` | Counter | `result`（`found`、`not_found`、`denied`） | AK 解析 |
+| `iot_iam_internal_calls_total` | Counter | `caller`（登记的服务名或 `unknown`）、`method`、`result`（`allowed`、`denied`） | 内部接口按调用方计数 |
+| `iot_iam_platform_admin_logins_total` | Counter | — | 平台超级管理员登录 |
+| `iot_iam_catalog_syncs_total` | Counter | `result` | 平台目录同步（逐租户） |
+| `iot_iam_audit_mirrors_total` | Counter | — | 跨租户审计副本 |
+| `iot_iam_orphan_deks_deleted_total` | Counter | — | `iam dek rewrap` 删除的孤儿 DEK（第 6.6 节） |
+| `iot_iam_audit_records_total` | Counter | `result`（`inserted`、`duplicate`、`duplicate_tenant_mismatch`、`rejected`） | 审计落库 |
+| `iot_iam_data_scope_truncated_total` | Counter | — | 数据范围合成超限退化（第 8.4 节） |
+| pkg 提供 | — | — | `iot_grpc_*`、`iot_db_*`、`iot_db_partman_*`、`iot_mq_*`（含 outbox）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*` |
+
+新指标在 `docs/standards/observability.md` 的业务指标表登记（随实现任务 T7）。
+
+**日志与追踪**：span 名 `iam.<Usecase>`（如 `iam.Login`）；属性 `iot.tenant_id`；登录失败是预期内失败，不标 Error；口令、令牌、SK、refresh token 一律 `log.Secret`，登录名不进 msg；审计消费按批建 span 并 link 生产方 traceparent。
+
+**看板**：`deploy/observability/grafana/dashboards/iot-iam.json`（uid `iot-iam`）：RED、登录结果与耗时、argon2id 并发、刷新结果、吊销与权限版本、AK 解析、审计消费积压 / DLQ / outbox 延迟、分区余量、依赖（PG / Valkey / NATS / KMS）。
+
+**告警规则**（`deploy/observability/prometheus/rules/iam.rules.yaml`，runbook 在 `docs/ops/runbooks/iam/`）
+
+| 告警 | 表达式摘要 | 持续 | 级别 |
+|---|---|---|---|
+| `IotIamLoginFailureSpike` | 失败率 > 50% 且失败量 > 5/s | 10m | warning |
+| `IotIamRefreshReuseSpike` | `reused` > 0.5/s | 10m | warning（可能的令牌窃取） |
+| `IotIamPasswordHashSaturation` | `inflight` 接近并发上限 | 5m | warning |
+| `IotIamAuditConsumerLagHigh` | `iam-audit` 积压持续增长 | 10m | warning |
+| `IotIamAuditDLQ` | `dlq.iam.iam-audit` 有新消息 | 0m | critical |
+| `IotIamOutboxLagHigh` | outbox 最老未发布 > 60s | 5m | critical |
+| `IotIamOutboxQuarantined` | outbox 隔离记录 > 0 | 0m | critical |
+| `IotIamPartitionShortage` | `iot_db_partman_future_partitions` < 2 | 1h | critical |
+| `IotIamAccessKeyResolveDenied` | `iot_iam_access_key_resolves_total{result="denied"}` 或 `iot_iam_internal_calls_total{result="denied"}` 增长 | 0m | critical（可能的横向移动） |
+| `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info（送安全值班，MFA 补偿控制） |
+| `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed|locked"}` 增长 | 0m | warning（送安全值班，MFA 补偿控制） |
+| `IotIamAuditTenantMismatch` | `iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}` 增长 | 0m | warning |
+
+**SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中手写等价的多窗口燃烧率告警（1h/5m 与 6h/30m 两组）；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
+
+| SLI | 目标 | 窗口 |
+|---|---|---|
+| 登录可用性（非 5xx 占比） | 99.9% | 30d |
+| 登录延迟（P99 < 500ms 占比） | 99% | 30d |
+| 内部 RPC 可用性 | 99.95% | 30d |
+| 内部 RPC 延迟（P99 < 50ms 占比） | 99% | 30d |
+
+**健康检查**：`/healthz` 只反映进程存活；`/readyz` 包含 PostgreSQL（app 池）、NATS；Valkey 与 KMS 只告警不影响就绪（降级见第 13 节）。
+
+## 16. 包结构
+
+```text
+services/iam/
+├── go.mod                         `go 1.27.3`、不写 toolchain 行（ADR-0024）；replace api、pkg（及 protocol，若引用）
+├── cmd/iam/main.go                cli.Execute：serve / migrate / version / probe（pkg 内置，L-11）/ bootstrap / seed / user / dek（T1 写定后不再改动）
+├── server/                        公开：装配（供 allinone 复用）
+│   ├── server.go                  Serve、Migrate、Register
+│   ├── infra.go                   pools、cache、nats、kms/envelope、密钥集
+│   ├── wire.go                    data → biz → service 的公共装配，按子领域调用 register_<domain>.go 钩子（T1 写定，后续任务不改）
+│   ├── register_<domain>.go       各子领域的装配钩子：func(*wireCtx) ([]app.Component, error)，可注册 gRPC 服务并返回后台组件
+│   │                              （T1 提供返回 UNIMPLEMENTED 桩的版本，T2～T6 各自替换自己的文件）
+│   ├── http.go                    JWKS 端点（T1 用 authn.JWKSHandler 实现）与中间件链
+│   ├── components.go              汇总 T1 自有组件（outbox relay、权限广播订阅、partman、目录同步）与各钩子返回的组件，不写具体组件
+│   ├── cmd_bootstrap.go           bootstrap、seed demo、user unlock 子命令（T1 提供桩并在 main 注册，T3 替换）
+│   ├── cmd_dek.go                 dek rewrap 子命令（T1 提供桩并在 main 注册，T6 替换）
+│   ├── server_integration_test.go 模块内装配集成测试（T1 拥有；testcontainers 起依赖，真实执行 Serve / Migrate 与子命令入口）
+│   └── register_<domain>_integration_test.go  各任务对自己钩子的模块内集成用例（T2～T6 各自新增）
+├── conf/                          Config、DefaultConfig、Validate、LoadConfig
+└── internal/
+    ├── biz/                       按子领域分文件：tenant、policy、user、department、role、datascope、grant（可授予性与目标可管理性）、
+    │                              versions、auth、session、captcha、password、app、audit、catalog；errors.go；
+    │                              ports.go（T1：Transactor、Auditor、EventPublisher、Clock 等共享端口）+ <domain>_ports.go（各任务自有）；
+    │                              mock/mock_<domain>.go（按端口文件分别由 mockgen 生成）
+    ├── service/                   每个 gRPC 服务一个文件 + convert_<domain>.go、errors.go；T1 提供公共辅助 fieldmask.go、filter.go
+    │                              （AIP-160 子集 + fuzz）、paging.go、principal.go；internal.go（T1：InternalService 结构体嵌入
+    │                              Unimplemented 并实现 ResolveRolePermissions）+ internal_<method>.go（T2、T5、T3 各补一个方法）；
+    │                              audit_consumer.go、perm_subscriber.go
+    ├── data/                      data.go（Transactor）、各仓储、outbox / auditor、dek.go（DEKStore）、valkey.go、partman.go、
+    │   │                          crypto.go（PasswordHasher / SecretSealer / TokenSigner 适配器）
+    │   ├── catalog/               menus.yaml、role_templates.yaml（带 catalog_version）、plans.yaml + 加载与校验（T1）
+    │   ├── weakpw/                weak_passwords.txt.gz + 加载（T2；独立目录，不被 catalog 的 go:embed 引用）
+    │   ├── migrations/            goose SQL（Go 迁移在 migrations.go 注册）
+    │   ├── queries/               sqlc 查询，按子领域分文件
+    │   ├── sqlcgen/               sqlc 生成代码（emit_interface=false，避免并行任务冲突）
+    │   └── sqlc.yaml
+    └── testutil/                  集成测试辅助（迁移、建租户、签内部令牌）
+```
+
+- 服务主体判定：`server` 装配一个包装 `authz.Authorizer` 的 grpcx `Authorizer`（SERVICE 主体按 `internal.callers`），权限广播订阅使用 `pkg/iamclient` 的订阅器（与其他服务同一实现）。
+- biz 不引用 `pkg/crypto`、`pkg/authn`、`pkg/db`、`pkg/cache`、`pkg/mq`（LAY-22、depguard）：biz 定义 `Transactor`、各仓储、`PasswordHasher`、`SecretSealer`、`AccessTokenSigner`、`RefreshTokenCodec`、`CaptchaStore`、`FailureCounter`、`RateLimiter`、`Auditor`、`EventPublisher`、`Catalog` 等接口，由 data 实现。
+- 静态查询用 sqlc（`make sqlc`，`sqlc vet` 规则 no-select-star / no-returning-star）；列表的动态过滤用 squirrel（`sq.Dollar`，排序列白名单），新增依赖 `github.com/Masterminds/squirrel`（MIT）在 T1 登记（公共过滤辅助归 T1）。
+- 验证码图片用标准库 `image` + `golang.org/x/image/font/basicfont`（BSD-3-Clause），在 T4 登记。
+
+## 17. 测试策略
+
+| 层 | 内容 | 门禁 |
+|---|---|---|
+| biz 单测 | 表驱动；`clock.NewFake` 推进锁定窗口、令牌过期、宽限期、会话超时；mockgen 生成仓储 mock；数据范围合成、可授予性、目标可管理性（用户与应用、padm 豁免）、口令策略、refresh 代数判定、锁定状态机（写锁同步清零计数、锁定期内不计数）、perm_ver 递增时机全覆盖 | `services/iam/internal/biz` ≥ 70% |
+| service 单测 | `errors_test.go`（哨兵与 proto 一致）；update_mask 白名单；**只带单个字段的 PATCH 通过 protovalidate**（每个 Update 方法一例）；AIP-160 过滤解析（附 fuzz）；**每个 RPC 的鉴权结果**（bufconn + 内部令牌，覆盖未声明 / 匿名 / 内部 / 权限码 / 受众不符）；`audit: true` 方法成功调用恰好一条审计、幂等无操作不记审计 | 变更行 ≥ 80% |
+| 平台目录 | 菜单、模板、套餐 YAML 的结构校验；与 proto 注册表的权限码对账（`iam:menu:read` 显式豁免）；模板覆盖关系（第 9.5 节） | — |
+| 模块内装配集成测试 | `services/iam/server/server_integration_test.go`（T1）：testcontainers 起 PG / Valkey / NATS，真实执行 `Migrate`、`Serve`（就绪后走一遍 `/readyz`、JWKS 与一个 gRPC 调用）与各子命令入口；T2～T6 在各自的 `register_<domain>_integration_test.go` 追加本子领域的装配用例。`server/`、`cmd/` 的变更行由这些模块内测试覆盖，计入 `services/iam` 的 cover-diff | `make test-integration` + `make cover-diff` |
+| data 集成测试（testcontainers） | 迁移在空库成功；全部表 / 列有 COMMENT；**每张租户表的 RLS 隔离**与「省略 tenant 条件仍隔离」（TEST-49）；唯一约束翻译；乐观锁；DEKStore 哨兵错误与平台策略（以 NOBYPASSRLS 平台账号验证）；审计表 UPDATE / DELETE 被拒；分区维护；创建租户中途失败整体回滚（孤儿 DEK 由 rewrap 清理）；目录同步只前进不回退；部门子树区间查询走索引 | `make test-integration` |
+| 消息集成测试 | `iam-audit` 重复投递幂等、永久错误进 DLQ（`id` 与 `ce-id` 不符、source 不符、租户不一致、`actor_tenant_id` 为第三个租户、`occur_time` 越界）、副本只写平台租户且幂等、跨租户主键冲突计为 `duplicate_tenant_mismatch`、29 天前的重放消息正常落库、drain 不丢；outbox → token.revoked / permission.changed / app.changed 发布；core 订阅广播到多个订阅者 | 同上 |
+| 安全用例 | 用户枚举（错误一致、耗时差 < 10%，含租户编码存在 / 不存在，默认策略下）；锁定对不存在的登录名与租户编码生效；锁定 24 小时后存在 / 不存在登录名响应一致；**Valkey 故障时与 `lk` 丢失时，库内锁定期内正确口令与错误口令的响应一致**（均为 `LOGIN_FAILED`、不签发令牌）；锁定到期后计数已清零（不再「每次错误即重新加锁」）；break-glass 解锁后立即可登录；refresh 重放吊销族；宽限期重发；越权授予被拒（权限、数据范围、`platform_super_admin`）；系统管理员重置审计管理员口令被拒；**低权限的应用管理员为高权限应用签发 / 轮换密钥、放宽白名单、启用被拒**；padm 代租户可重置被攻破的租户管理员；APP 主体调用凭据管理接口被拒；非 apigw 服务调用 `ResolveAccessKey` 被拒；**受众为 `iot-internal` 的 apigw 用户 / padm 令牌重放到 iam 被拒**；非 padm 主体携带 `X-Tenant-Id` 被拒（apigw 侧）；伪造 `x-iot-client-ip`、**伪造 `X-Forwarded-For`（apigw 侧）、集群内直连且对端地址落在白名单内**都不能绕过登录 IP 白名单；**经 `ChangeExpiredPassword` 绕过 IP 白名单 / 锁定被拒，口令未过期时受理被拒**；跨租户 BOLA | — |
+| 并发用例（集成） | 并发移动部门不成环；并发禁用两个系统管理员不会失去全部管理员；`DeleteRole` 与 `AssignUserRoles` 交错不留下悬空绑定；`DeleteDepartment` 与调入用户交错不留下挂在已删部门上的用户；并发 `CreateAccessKey` 不超过 2 个；同一用户并发登录不超过会话上限；**登录与禁用 / 重置口令交错**不产生未被吊销的新会话；**`UpdateRole` 数据范围与登录交错**不签出「新 pv + 旧数据范围」；更新角色与 `ResolveRolePermissions`、**`MoveDepartment` 与 `ExpandDepartments`** 交错不产生「旧结果 + 新版本」；刷新与禁用、登录挤下线与刷新交错不发生死锁重试；同一用户连续吊销两个会话都生效 | `make test-integration` |
+| 故障注入 | Valkey 不可用时登录不 fail open（进程内计数、库内锁定、平台租户 `UNAVAILABLE`）；NATS 断开重连后旧令牌重新被判为陈旧、AK 缓存被清空；外层事务回滚后 DEK 仍可用 | 同上 |
+| 事件样例 | `api/testdata/events/` 存每种 iam ce-type 与 `iot.audit.record.created.v1` 的二进制样例，由 api 模块测试 `api/events_sample_test.go` 逐个解码（TEST-37；本设计 0024 已提交，后续新增事件类型时同步补样例） | `make test` |
+| 服务级集成场景 | `test/integration/iam`（T7）：进程内启动 iam + PG / Valkey / NATS 容器，用测试签发的内部令牌经 gRPC 走通 bootstrap → 建租户 → 管理员登录 → 建部门 / 角色 / 用户 → 数据范围 → AK/SK 解析 → 审计可查。**只用作场景验收**：它在 `test` 模块中，覆盖率不计入 `services/iam` 的 cover-diff | apigw 落地前的端到端替代 |
+| e2e | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量由 apigw 实现任务交付（遗留 N-14，前置条件 T7 完成；REST：登录、RBAC、数据权限、BOLA、AK/SK、限流）；清理方式为「停用租户 + 测试专用编码前缀」（Q5 已定）；T7 先在 `make e2e` 的就绪检查中加入 iam `/readyz` | `make e2e` |
+
+## 18. 发布与回滚
+
+- **迁移**：首次发布一次性建全部表（T1）；之后只做 expand / contract，兼容 N-1；`CONCURRENTLY` 索引单独成文件。
+- **发布顺序**：`iam migrate` → `iam bootstrap`（首次；已存在时不改动）→ `iam serve`（leader 执行平台目录同步）；新增内部令牌签发方时先发布其公钥与 kid 策略到全部服务，再启用签发；NATS 的 DOMAIN / AUDIT stream 必须先由部署流程创建（MQ-11、L-22），iam 启动时 `VerifyStreams` 校验。
+- **灰度**：iam 无状态，按副本滚动；令牌密钥轮换按第 14 节步骤，先发布公钥再切换。
+- **回滚**：回滚应用版本，不执行 down 迁移；refresh / JWT 的密钥配置保留新旧两版即可跨版本回滚。
+- **Helm（DoD §5.5 偏差，已登记）**：仓库尚无 Helm Chart（总体设计 §10 把「Helm 全量」放在 P5），P1 不为 iam 单独起草 Chart。iam 的 Helm 模板（Deployment、Service、探针、资源、PDB、HPA、NetworkPolicy、ServiceMonitor、迁移与 bootstrap 的 hook Job、ExternalSecrets）随 P5 的 `iot-platform` Chart 一并交付，截止 P5；P1 以 compose 为部署基线，本设计的探针、资源、副本数、密钥清单（第 11、12、15 节）作为 Chart 的输入。登记于改动记录 0024 与遗留 N-15。
+- **开关**：`features.*` 默认关闭；`login.default_tenant_code` 只用于私有化单租户部署；生产检测到默认密钥拒绝启动。
+
+## 19. 实现任务拆分
+
+本设计（改动记录 0024）之后，实现拆为 2 个 pkg 前置任务 + 7 个 iam 任务。改动记录编号**已由协调方确定**：P-A1 = 0025、P-A2 = 0026、T1 = 0027、T2 = 0028、T3 = 0029、T4 = 0030、T5 = 0031、T6 = 0032、T7 = 0033（第 3 轮复审没有新增任务，编号不变）；ADR 下一个可用编号为 0029。
+
+```mermaid
+flowchart LR
+  PA1["P-A1 0025 身份与鉴权 pkg 补强"] --> PA2["P-A2 0026 pkg/audit 与分区权限钩子"]
+  PA1 --> T1
+  PA2 --> T1["T1 0027 骨架、全部表结构、共享端口与机制"]
+  T1 --> T2["T2 0028 组织、角色、用户与数据权限"]
+  T1 --> T6["T6 0032 审计落库与查询、DEK 重新包装"]
+  T2 --> T3["T3 0029 租户、安全策略、引导与运维子命令"]
+  T2 --> T4["T4 0030 认证、会话与令牌"]
+  T2 --> T5["T5 0031 应用与 AK/SK"]
+  T3 --> T7["T7 0033 部署接入、可观测资产、集成场景"]
+  T4 --> T7
+  T5 --> T7
+  T6 --> T7
+```
+
+| 任务 | 编号 | 依赖 | 内容 | 文件归属（独占） | 迁移版本段 |
+|---|---|---|---|---|---|
+| P-A1 身份与鉴权 pkg 补强 | 0025 | 0024（iam proto 已提交） | `principal.Principal.HomeTenantID`（`htid`）；`authn`：用户令牌 `uv` 声明、`OrgIDs` 上限 50、`PrincipalTokenVerifier` 的 kid 策略（kid → 允许的主体类型集合 + 服务名，原 N-4）、配置拒绝私钥的校验辅助；`authz`：`Pattern.Covers` / `Set.CoversPattern`、`Authorizer.ObserveVersionBounded(tenantID, v, maxJump) (applied bool)`（**无基准时只 `Invalidate` 该租户、不提升版本**，由下一次加载从 `Grant.Version` 观测；跳变超过上限同样只清缓存）、`CreatedBy(p)` 辅助函数与 `ScopeFilter.CreatorID` 改为带类型前缀（第 8.4 节）；`grpcx.ClientInfo`（只在 apigw kid 令牌伴随时采信）与网关 metadata 注入 / 出站透传；`mq.Conn` 的重连与 slow consumer 钩子；新包 `pkg/iamclient`（RoleProvider、OrgExpander + 缓存、权限广播订阅器与 AK 缓存失效广播的通用订阅器：跳变上限、重连 Purge；调用前清除上游令牌；**独立的 `ServiceTokenSource`，受众 `iot-internal-iam`**）；PG-15 / principal 注释同步（N-8 的一部分） | `pkg/principal/**`、`pkg/authn/{user,principal,keys}*.go`、`pkg/authz/{permission,authorizer,scope}*.go`、`pkg/grpcx/{client,clientinfo}*.go`、`pkg/mq/conn*.go`、`pkg/iamclient/**` | 无 |
+| P-A2 pkg/audit 与分区权限钩子 | 0026 | **P-A1**（`HomeTenantID`） | `pkg/audit`：`Recorder.Record(ctx, tx, Entry)`，`Entry.Actor` 可显式传入（不传时从主体派生：`actor_tenant_id` 取 `htid`，否则 `tid`）；`system:*` 操作者映射为 `type = SERVICE`、`id = <iam-cli / iam-seed / iam-bootstrap / iam>`；认证类匿名方法（`ChangeExpiredPassword`）以被认证的用户为操作者；用同一次时钟读数生成 UUIDv7 与 `occur_time`；按 `sensitivity` 注解脱敏；级联变更（如禁用用户连带禁用应用）每个被改动的资源各记一条，幂等无操作不记；subject / ce-type、outbox 写入辅助；`pkg/db.Partman` 分区创建后的权限钩子（N-3） | `pkg/audit/**`、`pkg/db/partman*.go` | 无 |
+| T1 骨架、共享端口与机制 | 0027 | P-A1、P-A2 | 模块（`go 1.27.3`）与 go.work；`cmd/iam/main.go`（注册全部子命令，之后不再改）、`conf`（完整）、`server`（`wire.go`、各子领域 `register_<domain>.go` 与 `cmd_bootstrap.go` / `cmd_dek.go` 桩、服务主体白名单 Authorizer 包装、权限广播订阅、`components.go` 汇总、JWKS 端点）；**全部迁移**（第 8 节全部表、RLS、COMMENT、GRANT / REVOKE、分区父表）与迁移集成测试；**partman 装配**（`login_log` / `audit_log` 的 `PartitionSpec`、`Maintainer` + `WithLeaderCheck(partman.iam)`、`iam migrate` 末尾执行一次）；`sqlc.yaml`；`biz/errors.go` 全部哨兵 + `service/errors_test.go` + 中英文模板；平台目录（YAML + 加载 + 对账测试 + 模板覆盖测试 + `catalog_version` 摘要校验）与目录同步任务；Transactor、outbox、Auditor；三类版本递增与 `permission.changed` 写出；**共享只读端口**：tenant 只读仓储（按 ID / 编码查询、遍历租户）、`SecurityPolicy` 领域模型与默认值 / `policy_bounds` 合并的只读部分（读 `tenant_setting.security_policy`）、功能开关判定（套餐目录 + `feature_overrides`）；**共享写端口**：会话吊销（`UPDATE … RETURNING` + `token.revoked`）、用户授权版本递增、按负责人禁用应用（+ `app.changed`）、Valkey 登录状态（验证码、失败计数、锁标记、解锁）；service 公共辅助（fieldmask、AIP-160 过滤 + fuzz、分页、主体辅助）与 squirrel 依赖登记；`InternalService` 结构体 + `ResolveRolePermissions`；本地 RoleProvider；DEKStore（`db_dek` 池，L-13）与 Envelope 装配；模块内装配集成测试 `server_integration_test.go` | `services/iam/{go.mod,cmd,conf}/**`、`server/{server,infra,wire,http,components,authorizer}.go`、`server/register_*.go` 与 `server/cmd_{bootstrap,dek}.go`（桩，后续任务各自替换）、`server/server_integration_test.go`、`internal/data/{data,tx,outbox,auditor,dek,valkey,versions,revoker,catalog_sync,partman,tenant_read,policy_read,features}*.go`、`internal/data/{catalog,migrations}/**`、`internal/data/sqlc.yaml`、`internal/data/queries/{tenant_read,tenant_setting,role_resolve,dek,session_revoke,app_owner}.sql`、`internal/biz/{errors,ports,versions,catalog,tenant_read,policy_read,features}*.go`、`internal/biz/mock/mock_ports.go`、`internal/service/{errors,fieldmask,filter,paging,principal,internal,perm_subscriber}*.go`、`go.work` | `20261111010000`～`20261111019999` |
+| T2 组织、角色、用户与数据权限 | 0028 | T1 | `DepartmentService`、`RoleService`、`MenuService`、`UserService`（全部方法，含重置口令、解锁、强制下线、分配角色）；数据范围合成、`ExpandDepartments`（区间查询、`REPEATABLE READ`）、可授予性与目标可管理性（用户；应用部分的判定函数也在 `grant` 中，供 T5 调用）；第 5.3 节的锁顺序；口令策略（弱口令表、历史）与 argon2id 适配；弱口令表来源与许可证登记 | `internal/{biz,service,data}/{department,role,menu,user,datascope,grant,password}*.go`、`internal/biz/{department,role,user}_ports.go`、`internal/biz/mock/mock_{department,role,user}.go`、`internal/service/internal_expand_departments.go`、`server/register_{department,role,menu,user}*.go`、`internal/data/queries/{department,role,user}.sql`、`internal/data/weakpw/**` | `2026111102xxxx`（仅需补充时） |
+| T3 租户、安全策略、引导与运维子命令 | 0029 | T2 | `TenantService` 写路径（单事务创建、`sessions_not_before`、跨租户审计、关闭 `open_api` 时发布租户级 `app.changed`）、`SecurityPolicyService`（平台租户白名单 / 更严边界）、套餐接口；`InternalService.ListTenantStates`（兼容性新增）；`iam bootstrap`（只在不存在时创建、生产口令校验、`--platform-login-cidrs`）、`iam seed demo`、`iam user unlock`（调用 T1 的解锁端口）；租户事件 | `internal/{biz,service,data}/{tenant,policy,plan,bootstrap,seed}*.go`（不含 T1 的 `*_read` 文件）、`internal/biz/tenant_ports.go`、`internal/biz/mock/mock_tenant.go`、`internal/service/internal_list_tenant_states.go`、`server/register_{tenant,policy}*.go`、`server/cmd_bootstrap.go`、`internal/data/queries/tenant.sql` | `2026111103xxxx` |
+| T4 认证、会话与令牌 | 0030 | T2 | `AuthService`（含 `ChangeExpiredPassword` 复用登录流水线）、`AccountService`、`SessionService`；登录（对称计数与锁定、库内兜底与无预言机、Valkey 降级的进程内计数、锁内复核、未知租户日志、客户端信息可信判定、平台租户控制）、验证码图片、访问令牌签发（`uv`）、refresh 编解码（定长 MAC）、会话清理（含停用租户分批落库，返回 `app.Component`）、登录日志写入；`x/image` 依赖 | `internal/{biz,service,data}/{auth,account,session,captcha,token,loginlog_write}*.go`、`internal/biz/{auth,session}_ports.go`、`internal/biz/mock/mock_{auth,session}.go`、`server/register_{auth,account,session}*.go`、`internal/data/queries/{session,auth,login_log_write}.sql` | `2026111104xxxx` |
+| T5 应用与 AK/SK | 0031 | T2 | `AppService`（负责人移交、应用的目标可管理性、平台租户不开放）、`InternalService.ResolveAccessKey`（只放行 apigw、biz 复核、按调用方计数、`open_api` 判定）；SK 信封加密（事务外加密）；`app.changed`；`CreateAccessKey` 先锁应用行再计数；**过期访问密钥清理**（过期 30 天后删除，组件复用 leader `cleanup.iam`，由 `register_app.go` 返回） | `internal/{biz,service,data}/app*.go`、`internal/biz/app_ports.go`、`internal/biz/mock/mock_app.go`、`internal/service/internal_resolve_access_key.go`、`server/register_app*.go`、`internal/data/queries/app.sql` | `2026111105xxxx` |
+| T6 审计落库与查询、DEK 重新包装 | 0032 | T1、P-A2 | `iam-audit` 消费者（ID / 来源 / 租户 / 操作者租户 / 时间校验、平台租户副本、mismatch 判定）、`AuditService`（含按 `origin_tenant_id` 过滤、`GetAuditLog` ±1 天）、键集游标；保留期配置与分区不足告警的验证（partman 装配归 T1）；`iam dek rewrap`（平台任务，顺带清理孤儿 DEK） | `internal/{biz,service,data}/{audit,loginlog_query}*.go`、`internal/biz/audit_ports.go`、`internal/biz/mock/mock_audit.go`、`internal/service/audit_consumer.go`、`server/register_audit*.go`、`server/cmd_dek.go`、`internal/data/queries/{audit_log,login_log}.sql` | `2026111106xxxx` |
+| T7 部署接入与集成场景 | 0033 | T3～T6 | compose（`iam`、`iam-migrate`、`iam-bootstrap`、`iam-seed`、NATS stream 初始化）、`make up` / `make seed` 中 iam 的分段、`make e2e` 就绪检查加入 iam `/readyz`、Valkey ACL 用户 `iam`、NATS 用户授权（第 10 节、messaging-nats §13）、各服务内部令牌密钥与 kid 策略、`.env.example` 与 secret 文件、Prometheus DNS SD、看板、告警规则（含手写 SLO 燃烧率告警）+ runbook、Sloth 规格、`configs/iam.yaml`、iotctl（iam 地址、health、migrate；不持有内部私钥）、`test/integration/iam`、docs/ops 与 observability 规范登记 | **按文件或段落细化**（与 P1 其他服务任务按段合并）：`deploy/compose/` 中 iam 相关服务段、`deploy/valkey/start.sh` 的 iam 用户段、`deploy/nats/` 的 iam / apigw 授权段、`deploy/observability/grafana/dashboards/iot-iam.json`、`deploy/observability/prometheus/rules/iam.rules.yaml`、`deploy/observability/slo/iam.yaml`、Makefile 中 iam 的 seed / e2e 段、`configs/iam.yaml`、`.env.example` 的 iam 段、`apps/iotctl/` 中 iam 相关文件、`test/integration/iam/**`、`test/go.mod` 与 `test/go.sum`、`docs/ops/runbooks/iam/**`、`docs/standards/observability.md` 的 iam 指标段 | 无 |
+
+并行约束：
+
+- `cmd/iam/main.go`、`server/wire.go`、`server/components.go`、`conf` 只在 T1 修改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），并为 `cmd_bootstrap.go`、`cmd_dek.go` 提供已在 `main.go` 注册的桩，T2～T6 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。
+- **共享端口归 T1**：tenant 只读仓储、`SecurityPolicy` 读模型与边界合并、功能开关判定、会话吊销、用户授权版本、按负责人禁用应用、Valkey 登录状态、partman、service 公共辅助都由 T1 提供；T3 只做租户与安全策略的写路径和对外 RPC。T2 是 T3、T4、T5 的唯一业务前置（用户 / 角色 / 部门仓储、数据范围合成、可授予性与口令策略），T3、T4、T5 之间互不依赖，T2 也不反向依赖 T4 / T5。
+- **接口与 mock 按子领域分文件**：T1 的 `biz/ports.go` 只放共享端口，各任务在 `biz/<domain>_ports.go` 定义自己的仓储与端口，mockgen 按文件生成 `mock/mock_<domain>.go`，互不重写。
+- **InternalService**：T1 定义结构体（嵌入 `Unimplemented…`）并实现 `ResolveRolePermissions`；T2、T3、T5 分别在 `internal_expand_departments.go`、`internal_list_tenant_states.go`、`internal_resolve_access_key.go` 补方法。
+- JWKS 端点归 T1（`server/http.go`）；T4 只负责访问令牌签发。弱口令表放在 `internal/data/weakpw/`（T2），不被 T1 的 `catalog` 包 `go:embed` 引用。
+- `UserService` 全部方法归 T2；`SessionService` 全部归 T4。
+- sqlc：`emit_interface=false`，每个查询文件生成独立的 `*.sql.go`；`models.go` 由 T1 的完整 schema 决定，后续任务不应改变它（若补充迁移，按版本段新增并重新生成，合并时以重新生成为准）。
+- 迁移按段编号；若合并顺序与编号顺序不一致，已执行过较高版本的开发库需 `make clean-data` 重建（goose 拒绝缺失版本），生产首发一次性执行全部版本，不受影响。
+- **覆盖率落点**：`server/`、`cmd/` 的变更行由模块内的装配集成测试覆盖（T1 的 `server_integration_test.go` 与各任务的 `register_<domain>_integration_test.go`）；`test/integration/iam` 在 `test` 模块，不计入 `services/iam` 的 cover-diff，只用作场景验收。
+- 每个任务一份改动记录、一个本地提交，提交前 `make ci`；有 data 改动时先 `make test-integration` 再跑 `cover-diff`。
+- 跨服务配套（不在 iam 任务内）：apigw 设计须落实第 9.3 节全部契约（N-7）并交付 iam e2e（N-14）；product / device / pki 一律经 `pkg/iamclient` 调用 iam、订阅权限广播，并落实 N-13。
+
+## 20. 开放问题
+
+除 Q3、Q6、Q8、Q9 与 ADR-0025～0028 的评审外，其余均已由所有者决定（2026-11-09）。
+
+| 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
+|---|---|---|---|---|
+| Q1 | SEC-43「管理员必须 MFA」与 P1 不含 TOTP 的冲突 | 方案 b：P1 不做 TOTP，正式登记 SEC-43 偏差（理由、补偿控制、截止 P4，见第 14 节「管理员 MFA 偏差与补偿控制」） | **已定** | 仓库所有者 |
+| Q2 | 待决事项 2a（平台账号 BYPASSRLS / NOBYPASSRLS） | 沿用现行 PG-03；iam 迁移在两种取值下都正确（第 8.3 节），不阻塞 | **已定** | 仓库所有者 |
+| Q3 | 平台级表 `tenant` 不含 `tenant_id` 列，是否接受为 PG-12 / PG-27 的解释 | 建议接受；在 database-postgresql.md 的 PG-27 补一句「平台级表不含 tenant_id」 | 待架构组确认 | 架构组 |
+| Q4 | 内部主体令牌私钥由多个组件持有；令牌透传可被重放 | 按当前方案（每签发方一把密钥、kid 绑定、iam 专用受众）；剩余风险登记为已知风险：apigw 被攻破可签任意用户主体；业务服务之间的透传重放与服务主体默认放行（不影响 iam，由 N-13 收敛） | **已定（已知风险）** | 仓库所有者 |
+| Q5 | e2e 要求经注销 saga 清理（TEST-40），saga 在 P4 | P1 e2e 用「停用租户 + 测试专用租户编码前缀」过渡，登记 TEST-40 偏差；P4 改为 saga | **已定** | 仓库所有者 |
+| Q6 | `request_id` 去重位置（L-07） | 由 apigw 设计决定；在此之前 iam 接受字段但不去重，唯一约束与行锁兜住大部分重复（`CreateAccessKey` 先锁应用行，受上限 2 约束） | 待 apigw 设计 | apigw 设计者 |
+| Q7 | refresh token 采用「代数 + HMAC」而非「存哈希」，是否满足 SEC-41 | 接受「代数 + HMAC」；本次同步把 SEC-41 修订为「服务端不保存可直接使用的 refresh token（只存哈希或服务端 MAC 状态）」 | **已定（SEC-41 已修订）** | 仓库所有者 |
+| Q8 | `principal_types` 为空时代码允许 SERVICE，与 proto 注释、API-121 不一致 | iam 已对全部方法显式声明，不受默认值影响；建议另起改动把 grpcx 的默认值收紧为 USER + APP，并扫描已有 proto（N-8） | 待架构组 | 架构组 |
+| Q9 | 菜单目录集中在 iam，其他服务增加权限码时需要同时修改 iam 目录 | P1 接受（单独小提交，递增 `catalog_version`）；P4 评估服务启动时注册目录 | 待架构组 | 架构组 |
+| Q10 | 改动记录与 ADR 编号 | 本设计为 0024；实现任务 0025～0033（第 19 节）；ADR 0025～0028 | **已定** | 协调方 |
+| Q11 | `ResolveAccessKey` 以明文把 SK 交给 apigw | P1 按当前方案（只放行 apigw、mTLS、60 秒缓存、按调用方告警），登记为已知风险；中长期二选一：iam 提供 `VerifySignature`（SK 不出 iam），或用 apigw 公钥加密 SK 下发 | **已定（已知风险）** | 仓库所有者 |
+| Q12 | P1 租户内无法自助开通安全 / 审计管理员 | P1 三员账号由平台超级管理员代租户开通（`padm` 豁免目标可管理性，第 9.4 节）；租户内自助开通与互斥绑定校验放 P4 | **已定** | 仓库所有者 |
+
+## 21. 评审记录
+
+| 日期 | 评审人 | 结论 | 备注 |
+|---|---|---|---|
+| 2026-11-08 | — | 待评审 | 初稿（改动记录 0024，原编号 0023） |
+| 2026-11-08 | 安全、数据、API 三方评审 | 需修改后再评审 | 共 3 个 blocker、约 25 个 major；本轮全部处理（处理结果见改动记录 0024 第 2.2 节），主要变化：内部调用身份与 kid 绑定、主体类型显式声明、代租户改写与 `htid`、目标可管理性与数据范围可授予性、吊销改为按 sid / `uv`、三版本拆分、目录同步入库、单事务建租户、DEK 独立连接池、审计来源校验与跨租户副本、锁定自动到期与库内兜底计数、任务拆分重排 |
+| 2026-11-09 | 安全、数据、API、计划四方复审（第 2 轮） | 无 blocker，需修正 major 后提交 | 共 26 个 major、约 30 个 minor，全部处理（逐条结果见改动记录 0024 第 2.2 节）；主要变化：库内锁定不再构成口令预言机、iam 专用受众、客户端 IP 还原规则、应用的目标可管理性、全局锁顺序与签发读序、审计操作者租户校验与 30 天下限、DLQ 重放例外、`app.changed` 列为第二项广播例外、租户事件必须按版本合并、资源字段零值校验、任务拆分与共享端口重排、事件样例入库 |
+| 2026-11-09 | 仓库所有者 | 决定 Q1（方案 b）、Q2、Q4、Q5、Q7、Q10、Q11、Q12，其中 Q4 / Q11 登记为已知风险 | ADR-0025～0028 保持「提议」，待所有者后续评审 |
+
+## 附录 A 遗留事项（本设计新增，N-xx）
+
+| 编号 | 事项 | 落地 |
+|---|---|---|
+| N-1 | `pkg/audit`（脱敏、AuditRecord 构造、outbox 辅助）；失败操作审计的拦截器 | P-A2；拦截器 P4 |
+| N-2 | `pkg/iamclient`：RoleProvider、OrgExpander（+ 缓存）、权限 / AK 缓存失效广播订阅器、清除上游令牌、iam 专用受众的服务令牌 | P-A1 |
+| N-3 | `pkg/db.Partman` 分区创建后的权限钩子（REVOKE 应用账号的 UPDATE / DELETE） | P-A2 |
+| N-4 | `pkg/authn.PrincipalTokenVerifier` 按 kid 限定主体类型与服务名（原定 P4 前，现前移） | P-A1 |
+| N-5 | iotctl：NATS stream 初始化（L-22）；iam 种子改由 `iam seed demo`，iotctl 不持有内部私钥 | T7 |
+| N-6 | Sloth 生成工具链（引入后由规格生成 SLO 告警并删除 T7 手写的燃烧率告警） | P5（规格文件与手写告警在 T7） |
+| N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | P1 apigw |
+| N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | 规范修订（PG-15 / principal 注释并入 P-A1） |
+| N-9 | （已前移）`InternalService.ListTenantStates` | T3（P1） |
+| N-10 | 审计哈希链 / WORM 摘要（防篡改） | P4 |
+| N-11 | （已完成）SEC-41 条文已随 0024 修订 | — |
+| N-12 | 规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | 规范修订（另起改动，P1 内） |
+| N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | P1 各业务服务设计（product、device、pki 起） |
+| N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | P1 apigw 实现任务（前置 T7） |
+| N-15 | iam 的 Helm 模板（DoD §5.5 偏差，已登记） | P5（`iot-platform` Chart） |
+| N-16 | 安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | 规范修订（另起改动，随 apigw 设计） |

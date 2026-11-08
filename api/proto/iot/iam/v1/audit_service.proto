@@ -1,0 +1,283 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。
+// 两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip）。时间范围（occur_time）可选，
+// 缺省为最近 24 小时；单次范围不超过 31 天，超出返回 INVALID_ARGUMENT（field.filter）。
+// 平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：
+// 后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。
+// 导出能力在 P4 以导出任务提供。
+service AuditService {
+  // GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。
+  rpc GetAuditLog(GetAuditLogRequest) returns (AuditLog) {
+    option (google.api.http) = {get: "/api/v1/{name=auditLogs/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListAuditLogs 按发生时间倒序分页列出审计日志。
+  // 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、source、actor_id、resource_type、resource_name、
+  // action、result、tenant（被操作租户的资源名，只在平台租户中对副本有意义）。
+  rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse) {
+    option (google.api.http) = {get: "/api/v1/auditLogs"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetLoginLog 获取单条登录日志。
+  rpc GetLoginLog(GetLoginLogRequest) returns (LoginLog) {
+    option (google.api.http) = {get: "/api/v1/{name=loginLogs/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:loginLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListLoginLogs 按发生时间倒序分页列出登录日志。
+  // 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、user、username、event、result、client_ip。
+  rpc ListLoginLogs(ListLoginLogsRequest) returns (ListLoginLogsResponse) {
+    option (google.api.http) = {get: "/api/v1/loginLogs"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:loginLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// AuditLog 是一条业务审计日志（由 AUDIT 流的 iot.event.v1.AuditRecord 落库而来）。
+message AuditLog {
+  option (google.api.resource) = {
+    type: "iam.iot/AuditLog"
+    pattern: "auditLogs/{audit_log}"
+    singular: "auditLog"
+    plural: "auditLogs"
+  };
+
+  // Result 操作结果。
+  enum Result {
+    // 未指定。
+    RESULT_UNSPECIFIED = 0;
+    // 成功。
+    RESULT_SUCCEEDED = 1;
+    // 失败。
+    RESULT_FAILED = 2;
+  }
+
+  // 资源名，格式 auditLogs/{audit_log}，{audit_log} 为审计记录 ID（UUIDv7）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 产生审计的服务名。
+  string source = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作者类型。
+  iot.common.v1.PrincipalType actor_type = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作者 ID（用户 ID、应用 ID、服务名等；应用为应用 UUID，不是 AK）。
+  string actor_id = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作者显示名（记录时的快照）。
+  string actor_display_name = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作者所属租户的资源名；与 tenant 不同时表示跨租户操作（平台管理员代租户操作或平台运营管理该租户）。
+  string actor_tenant = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Tenant"
+  ];
+  // 操作者会话 ID。
+  string session_id = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // gRPC 方法全名。
+  string method = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 权限码。
+  string permission = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作，如 created、updated。
+  string action = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 资源类型，如 iam.iot/User。
+  string resource_type = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 资源名。
+  string resource_name = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更前的值（已脱敏）。
+  google.protobuf.Struct old_value = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更后的值（已脱敏）。
+  google.protobuf.Struct new_value = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 发生变化的字段路径。
+  repeated string changed_fields = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 前后值是否因超限被截断。
+  bool truncated = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作结果。
+  Result result = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时的错误 reason。
+  string error_reason = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 请求 ID。
+  // (-- api-linter: core::0155::request-id-format=disabled
+  //     aip.dev/not-precedent: 这里是网关请求 ID，不是 AIP-155 的幂等键。 --)
+  string request_id = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 追踪 ID。
+  string trace_id = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 客户端 IP。
+  string client_ip = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 发生时间。
+  google.protobuf.Timestamp occur_time = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // iam 落库时间。
+  google.protobuf.Timestamp receive_time = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 被操作数据所属租户的资源名：原记录为本租户；平台租户中的副本为被操作租户（取自 audit_log.origin_tenant_id）。
+  string tenant = 24 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Tenant"
+  ];
+  // 本记录为跨租户副本时，原记录的资源名（auditLogs/{id}，位于 tenant 所指租户）；原记录本身为空。
+  string source_audit_log = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LoginLog 是一条登录日志（登录、注销、改密登录、refresh token 重放检测），由 iam 在认证流程中直接写入。
+message LoginLog {
+  option (google.api.resource) = {
+    type: "iam.iot/LoginLog"
+    pattern: "loginLogs/{login_log}"
+    singular: "loginLog"
+    plural: "loginLogs"
+  };
+
+  // Event 登录事件类型。
+  enum Event {
+    // 未指定。
+    EVENT_UNSPECIFIED = 0;
+    // 口令登录。
+    EVENT_LOGIN = 1;
+    // 注销。
+    EVENT_LOGOUT = 2;
+    // 过期改密并登录。
+    EVENT_CHANGE_EXPIRED_PASSWORD = 3;
+    // 检测到 refresh token 重放，会话族被吊销。
+    EVENT_REFRESH_TOKEN_REUSED = 4;
+  }
+
+  // Result 结果。
+  enum Result {
+    // 未指定。
+    RESULT_UNSPECIFIED = 0;
+    // 成功。
+    RESULT_SUCCEEDED = 1;
+    // 失败。
+    RESULT_FAILED = 2;
+  }
+
+  // 资源名，格式 loginLogs/{login_log}，{login_log} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 用户资源名；登录名不存在时为空。
+  string user = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/User"
+  ];
+  // 提交的登录名（已转小写，截断到 64 字符）。
+  string username = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 事件类型。
+  Event event = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结果。
+  Result result = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因（错误 reason，如 LOGIN_FAILED、ACCOUNT_LOCKED、CAPTCHA_INVALID）；成功时为空。
+  string failure_reason = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 客户端 IP。
+  string client_ip = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // User-Agent（截断到 256 字符）。
+  string user_agent = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 关联的会话资源名（成功登录、注销、重放检测时）。
+  string session = 9 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Session"
+  ];
+  // 发生时间。
+  google.protobuf.Timestamp occur_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 提交的租户编码不存在时记录在平台租户的登录日志中，本字段保存提交的编码（截断到 32 字符）；其他情况为空。
+  string attempted_tenant_code = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetAuditLogRequest 获取审计日志的请求。
+message GetAuditLogRequest {
+  // 审计日志资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AuditLog",
+    (buf.validate.field).string.pattern = "^auditLogs/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListAuditLogsRequest 列出审计日志的请求。
+message ListAuditLogsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token（键集游标，与 filter 绑定）。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤条件（AIP-160），可用字段见方法注释，如 occur_time >= "2026-11-01T00:00:00Z" AND action = "deleted"。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListAuditLogsResponse 列出审计日志的响应（不返回总数）。
+message ListAuditLogsResponse {
+  // 当前页的审计日志。
+  repeated AuditLog audit_logs = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// GetLoginLogRequest 获取登录日志的请求。
+message GetLoginLogRequest {
+  // 登录日志资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/LoginLog",
+    (buf.validate.field).string.pattern = "^loginLogs/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListLoginLogsRequest 列出登录日志的请求。
+message ListLoginLogsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token（键集游标，与 filter 绑定）。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListLoginLogsResponse 列出登录日志的响应（不返回总数）。
+message ListLoginLogsResponse {
+  // 当前页的登录日志。
+  repeated LoginLog login_logs = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}

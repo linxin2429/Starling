@@ -1,0 +1,615 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/tenant_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "TenantService",
+      "description": "TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的主体调用（服务端另行校验调用方属于平台租户，\n租户内自定义角色即使配置了 iam:tenant:* 也无效；服务主体与应用主体一律拒绝）。tenant 表为平台级表，不受 RLS 约束（PG-27）。\n对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。\n租户删除（注销 saga）属于 P4，本版本不提供。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/plans": {
+      "get": {
+        "summary": "ListPlans 列出全部套餐（总数小于 50，page_size 达到上限时一次返回全部）。",
+        "operationId": "TenantService_ListPlans",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListPlansResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/tenants": {
+      "get": {
+        "summary": "ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。",
+        "operationId": "TenantService_ListTenants",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListTenantsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"create_time desc\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      },
+      "post": {
+        "summary": "CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），\n并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。",
+        "operationId": "TenantService_CreateTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "description": "要创建的租户（initial_admin 必填）。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/{name_1}": {
+      "get": {
+        "summary": "GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。",
+        "operationId": "TenantService_GetPlan",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Plan"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name_1",
+            "description": "套餐资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "plans/[^/]+"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetTenant 获取单个租户。",
+        "operationId": "TenantService_GetTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "租户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/{name}:disable": {
+      "post": {
+        "summary": "DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled\n（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。\n平台租户不能停用。已停用时幂等返回。",
+        "operationId": "TenantService_DisableTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "租户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantService.DisableTenantBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/{name}:enable": {
+      "post": {
+        "summary": "EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。",
+        "operationId": "TenantService_EnableTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "租户资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantService.EnableTenantBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/{tenant.name}": {
+      "patch": {
+        "summary": "UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。\nstorage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。",
+        "operationId": "TenantService_UpdateTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant.name",
+            "description": "资源名，格式 tenants/{tenant}，{tenant} 为 UUIDv7（即令牌中的 tid）；平台租户为固定 ID（见设计文档）。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "tenant",
+            "description": "要更新的租户，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "title": "租户编码，全平台唯一、创建后不可修改，用于登录时定位租户；platform 为平台租户保留。\n零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名。零值不做校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.iam.v1.Tenant.State",
+                  "title": "租户状态。",
+                  "readOnly": true
+                },
+                "plan": {
+                  "type": "string",
+                  "title": "套餐资源名 plans/{plan}。零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+                },
+                "storageTier": {
+                  "$ref": "#/definitions/iot.iam.v1.StorageTier",
+                  "title": "设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。"
+                },
+                "featureOverrides": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "功能开关覆盖：键为功能编码（如 open_api），值为是否开通；未出现的功能沿用套餐默认值。"
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "生效的功能编码列表（套餐默认值叠加覆盖后的结果）。",
+                  "readOnly": true
+                },
+                "platform": {
+                  "type": "boolean",
+                  "title": "是否为平台租户。",
+                  "readOnly": true
+                },
+                "initialAdmin": {
+                  "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+                  "title": "初始租户管理员，只写不回显，仅 CreateTenant 使用（必填）。管理员获得内置角色 tenant_admin，首次登录必须修改口令。"
+                },
+                "disableTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "停用时间；未停用时为空。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的租户，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "code",
+                "displayName",
+                "plan"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.ListPlansResponse": {
+      "type": "object",
+      "properties": {
+        "plans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Plan"
+          },
+          "title": "当前页的套餐。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListPlansResponse 列出套餐的响应。"
+    },
+    "iot.iam.v1.ListTenantsResponse": {
+      "type": "object",
+      "properties": {
+        "tenants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Tenant"
+          },
+          "title": "当前页的租户。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListTenantsResponse 列出租户的响应。"
+    },
+    "iot.iam.v1.Plan": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 plans/{plan}，{plan} 为套餐编码（平台目录定义，如 basic、standard、enterprise）。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。",
+          "readOnly": true
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。",
+          "readOnly": true
+        },
+        "defaultStorageTier": {
+          "$ref": "#/definitions/iot.iam.v1.StorageTier",
+          "title": "默认存储档位。",
+          "readOnly": true
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "默认开通的功能编码。",
+          "readOnly": true
+        }
+      },
+      "title": "Plan 是套餐：默认存储档位与默认开通的功能集合。"
+    },
+    "iot.iam.v1.StorageTier": {
+      "type": "string",
+      "enum": [
+        "STORAGE_TIER_UNSPECIFIED",
+        "STORAGE_TIER_D30",
+        "STORAGE_TIER_D90",
+        "STORAGE_TIER_D365",
+        "STORAGE_TIER_D1095"
+      ],
+      "default": "STORAGE_TIER_UNSPECIFIED",
+      "description": "- STORAGE_TIER_UNSPECIFIED: 未指定（创建租户时取套餐默认档位）。\n - STORAGE_TIER_D30: 保留 30 天（iot_d30）。\n - STORAGE_TIER_D90: 保留 90 天（iot_d90）。\n - STORAGE_TIER_D365: 保留 365 天（iot_d365）。\n - STORAGE_TIER_D1095: 保留 1095 天（iot_d1095）。",
+      "title": "StorageTier 是租户设备数据的保留档位，决定 TDengine 档位库（iot_d30 等）的路由，由 data 服务据此建立路由。"
+    },
+    "iot.iam.v1.Tenant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 tenants/{tenant}，{tenant} 为 UUIDv7（即令牌中的 tid）；平台租户为固定 ID（见设计文档）。"
+        },
+        "code": {
+          "type": "string",
+          "title": "租户编码，全平台唯一、创建后不可修改，用于登录时定位租户；platform 为平台租户保留。\n零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。零值不做校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.Tenant.State",
+          "title": "租户状态。",
+          "readOnly": true
+        },
+        "plan": {
+          "type": "string",
+          "title": "套餐资源名 plans/{plan}。零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。"
+        },
+        "storageTier": {
+          "$ref": "#/definitions/iot.iam.v1.StorageTier",
+          "title": "设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。"
+        },
+        "featureOverrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "功能开关覆盖：键为功能编码（如 open_api），值为是否开通；未出现的功能沿用套餐默认值。"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "生效的功能编码列表（套餐默认值叠加覆盖后的结果）。",
+          "readOnly": true
+        },
+        "platform": {
+          "type": "boolean",
+          "title": "是否为平台租户。",
+          "readOnly": true
+        },
+        "initialAdmin": {
+          "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+          "title": "初始租户管理员，只写不回显，仅 CreateTenant 使用（必填）。管理员获得内置角色 tenant_admin，首次登录必须修改口令。"
+        },
+        "disableTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "停用时间；未停用时为空。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "Tenant 是租户。",
+      "required": [
+        "code",
+        "displayName",
+        "plan"
+      ]
+    },
+    "iot.iam.v1.Tenant.InitialAdmin": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "title": "登录名。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "password": {
+          "type": "string",
+          "title": "初始口令（须满足平台默认口令策略）。"
+        },
+        "email": {
+          "type": "string",
+          "title": "邮箱。"
+        }
+      },
+      "title": "InitialAdmin 创建租户时一并创建的租户管理员。",
+      "required": [
+        "username",
+        "password"
+      ]
+    },
+    "iot.iam.v1.Tenant.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_DISABLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已停用。",
+      "title": "State 租户状态。注销中、已注销状态随 P4 注销 saga 增加。"
+    },
+    "iot.iam.v1.TenantService.DisableTenantBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableTenantRequest 停用租户的请求。"
+    },
+    "iot.iam.v1.TenantService.EnableTenantBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "EnableTenantRequest 启用租户的请求。"
+    }
+  }
+}

@@ -1,0 +1,370 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/role_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "RoleService",
+      "description": "RoleService 管理租户内的角色：权限模式集合 + 数据范围。\n内置角色由平台角色模板生成（编码、权限、数据范围随平台目录版本同步到库中，不可经 API 修改）；自定义角色由租户管理员维护。\n修改角色的权限、数据范围或删除角色会递增租户权限版本（perm_ver），旧令牌在下次鉴权时失效并需刷新。\n可授予性（设计文档第 9.4 节）：自定义角色的权限须被调用方有效权限覆盖，数据范围不得宽于调用方，\n自定义部门须都在调用方可见范围内；违反时返回 PERMISSION_NOT_GRANTABLE。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/roles": {
+      "get": {
+        "summary": "ListRoles 分页列出角色。可过滤字段：builtin、code（前缀）、display_name（前缀）。可排序字段：create_time、code。",
+        "operationId": "RoleService_ListRoles",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListRolesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"code\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RoleService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRole 创建自定义角色。permissions 中的每个模式都必须被调用方自身的权限覆盖，且不能是平台专用权限，\n否则返回 PERMISSION_NOT_GRANTABLE。",
+        "operationId": "RoleService_CreateRole",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Role"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "description": "要创建的角色。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Role"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RoleService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetRole 获取单个角色。",
+        "operationId": "RoleService_GetRole",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Role"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "角色资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "roles/[^/]+"
+          }
+        ],
+        "tags": [
+          "RoleService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteRole 删除自定义角色；仍被用户或应用使用时返回 ROLE_IN_USE。",
+        "operationId": "RoleService_DeleteRole",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "角色资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "roles/[^/]+"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RoleService"
+        ]
+      }
+    },
+    "/api/v1/{role.name}": {
+      "patch": {
+        "summary": "UpdateRole 按 update_mask 更新自定义角色。可更新字段：display_name、description、permissions、data_scope、custom_departments。\n内置角色返回 ROLE_BUILTIN_IMMUTABLE。",
+        "operationId": "RoleService_UpdateRole",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Role"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role.name",
+            "description": "资源名，格式 roles/{role}，{role} 为 UUIDv7。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "roles/[^/]+"
+          },
+          {
+            "name": "role",
+            "description": "要更新的角色，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "title": "角色编码，租户内唯一，创建后不可修改；写入访问令牌的 roles 声明，并作为 RoleProvider 的查询键。\n以 platform_ 与 tenant_ 开头的编码保留给内置角色。零值不做格式校验（部分更新时可省略），CreateRole 时必填由服务端判定。"
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名。零值不做校验（部分更新时可省略），CreateRole 时必填由服务端判定。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述。"
+                },
+                "builtin": {
+                  "type": "boolean",
+                  "title": "是否为内置角色。",
+                  "readOnly": true
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "权限模式列表，格式 {模块}:{资源}:{动作}，各段可为 *（如 device:*:read）。内置角色返回同步自模板的权限。"
+                },
+                "dataScope": {
+                  "$ref": "#/definitions/iot.iam.v1.DataScope",
+                  "title": "数据范围。DATA_SCOPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateRole 时必须指定，由服务端判定。"
+                },
+                "customDepartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "自定义数据范围的部门资源名列表（不自动包含下级）；仅 data_scope 为 DATA_SCOPE_CUSTOM 时有效。\n上限 50 个，与访问令牌中 orgs 的上限一致（令牌大小预算，设计文档第 5.2 节）。"
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的角色，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "code",
+                "displayName",
+                "dataScope"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "RoleService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.DataScope": {
+      "type": "string",
+      "enum": [
+        "DATA_SCOPE_UNSPECIFIED",
+        "DATA_SCOPE_ALL",
+        "DATA_SCOPE_DEPARTMENT_AND_BELOW",
+        "DATA_SCOPE_DEPARTMENT",
+        "DATA_SCOPE_SELF",
+        "DATA_SCOPE_CUSTOM"
+      ],
+      "default": "DATA_SCOPE_UNSPECIFIED",
+      "description": "- DATA_SCOPE_UNSPECIFIED: 未指定：什么数据都看不到（fail closed）。\n - DATA_SCOPE_ALL: 租户内全部数据。\n - DATA_SCOPE_DEPARTMENT_AND_BELOW: 本部门及全部下级部门。\n - DATA_SCOPE_DEPARTMENT: 仅本部门（不含下级）。\n - DATA_SCOPE_SELF: 仅本人创建的数据。\n - DATA_SCOPE_CUSTOM: 自定义部门集合（Role.custom_departments，不自动包含下级）。",
+      "title": "DataScope 是角色的数据权限范围，数值与 pkg/principal.DataScope、令牌声明 ds 一致。\n多个角色叠加时取「最宽」的范围，合成规则见 docs/design/iam.md 第 8.4 节。"
+    },
+    "iot.iam.v1.ListRolesResponse": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Role"
+          },
+          "title": "当前页的角色。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListRolesResponse 列出角色的响应。"
+    },
+    "iot.iam.v1.Role": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 roles/{role}，{role} 为 UUIDv7。"
+        },
+        "code": {
+          "type": "string",
+          "title": "角色编码，租户内唯一，创建后不可修改；写入访问令牌的 roles 声明，并作为 RoleProvider 的查询键。\n以 platform_ 与 tenant_ 开头的编码保留给内置角色。零值不做格式校验（部分更新时可省略），CreateRole 时必填由服务端判定。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。零值不做校验（部分更新时可省略），CreateRole 时必填由服务端判定。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "builtin": {
+          "type": "boolean",
+          "title": "是否为内置角色。",
+          "readOnly": true
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "权限模式列表，格式 {模块}:{资源}:{动作}，各段可为 *（如 device:*:read）。内置角色返回同步自模板的权限。"
+        },
+        "dataScope": {
+          "$ref": "#/definitions/iot.iam.v1.DataScope",
+          "title": "数据范围。DATA_SCOPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateRole 时必须指定，由服务端判定。"
+        },
+        "customDepartments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "自定义数据范围的部门资源名列表（不自动包含下级）；仅 data_scope 为 DATA_SCOPE_CUSTOM 时有效。\n上限 50 个，与访问令牌中 orgs 的上限一致（令牌大小预算，设计文档第 5.2 节）。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "Role 是租户内的角色。",
+      "required": [
+        "code",
+        "displayName",
+        "dataScope"
+      ]
+    }
+  }
+}

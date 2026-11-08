@@ -1,0 +1,181 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// SessionService 供管理员查看与吊销用户会话（在线用户管理）。
+// 用户管理自己的会话使用 AccountService。所有方法按调用方数据范围过滤目标用户，越权返回 USER_SESSION_NOT_FOUND。
+service SessionService {
+  // GetSession 获取单个会话。
+  rpc GetSession(GetSessionRequest) returns (Session) {
+    option (google.api.http) = {get: "/api/v1/{name=users/*/sessions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:session:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListSessions 分页列出会话，按创建时间倒序。parent 为 users/- 时列出租户内全部用户的会话（受数据范围约束）。
+  // 可过滤字段：state（默认只返回 ACTIVE）。
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=users/*}/sessions"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "iam:session:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RevokeSession 吊销指定会话（强制该会话下线）。已结束的会话幂等返回当前状态。
+  rpc RevokeSession(RevokeSessionRequest) returns (Session) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*/sessions/*}:revoke"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:session:revoke"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Session 是一次登录产生的会话；会话内的 refresh token 构成一个轮换族（ADR-0026）。
+message Session {
+  option (google.api.resource) = {
+    type: "iam.iot/Session"
+    pattern: "users/{user}/sessions/{session}"
+    singular: "session"
+    plural: "sessions"
+  };
+
+  // State 会话状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 有效。
+    STATE_ACTIVE = 1;
+    // 已吊销（注销、强制下线、改密、禁用、refresh token 重放等）。
+    STATE_REVOKED = 2;
+    // 已过期（空闲超时或绝对超时）。
+    STATE_EXPIRED = 3;
+  }
+
+  // RevokeReason 会话吊销原因。
+  enum RevokeReason {
+    // 未指定（会话未吊销）。
+    REVOKE_REASON_UNSPECIFIED = 0;
+    // 用户主动注销。
+    REVOKE_REASON_LOGOUT = 1;
+    // 管理员强制下线。
+    REVOKE_REASON_FORCE_LOGOUT = 2;
+    // 口令被修改或重置。
+    REVOKE_REASON_PASSWORD_CHANGED = 3;
+    // 用户被禁用或删除。
+    REVOKE_REASON_USER_DISABLED = 4;
+    // 租户被停用。
+    REVOKE_REASON_TENANT_DISABLED = 5;
+    // 检测到已轮换的 refresh token 被重复使用。
+    REVOKE_REASON_REFRESH_TOKEN_REUSED = 6;
+    // 超过单用户会话数上限，最早的会话被挤下线。
+    REVOKE_REASON_SESSION_LIMIT = 7;
+  }
+
+  // 资源名，格式 users/{user}/sessions/{session}，{session} 为 UUIDv7（即令牌中的 sid）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 会话状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 认证方式（与令牌 amr 一致），P1 只有 pwd。
+  repeated string auth_methods = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 登录时的客户端 IP。
+  string client_ip = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 登录时的 User-Agent（截断到 256 字符）。
+  string user_agent = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建（登录）时间。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次刷新令牌的时间。
+  google.protobuf.Timestamp last_refresh_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话过期时间（空闲超时与绝对超时中较早者）。
+  google.protobuf.Timestamp expire_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 吊销时间；未吊销时为空。
+  google.protobuf.Timestamp revoke_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 吊销原因。
+  RevokeReason revoke_reason = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetSessionRequest 获取会话的请求。
+message GetSessionRequest {
+  // 会话资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Session",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}/sessions/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListSessionsRequest 列出会话的请求。
+message ListSessionsRequest {
+  // 用户资源名 users/{user}；users/- 表示租户内全部用户。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/([0-9a-f-]{36}|-)$"
+  ];
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数，用于按页码跳转。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），只支持 state，如 state = "REVOKED"。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListSessionsResponse 列出会话的响应。
+message ListSessionsResponse {
+  // 当前页的会话。
+  repeated Session sessions = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// RevokeSessionRequest 吊销会话的请求。
+message RevokeSessionRequest {
+  // 会话资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Session",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}/sessions/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

@@ -23,6 +23,59 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Sensitivity 是字段的敏感级别。
+type Sensitivity int32
+
+const (
+	// 未指定，按普通字段处理。
+	Sensitivity_SENSITIVITY_UNSPECIFIED Sensitivity = 0
+	// 机密：口令、密钥、令牌、私钥等。任何审计、日志、事件中都只能输出固定掩码 "******"。
+	Sensitivity_SENSITIVITY_SECRET Sensitivity = 1
+	// 个人信息：手机号、邮箱等。审计与日志中做部分掩码（保留首尾少量字符）。
+	Sensitivity_SENSITIVITY_PII Sensitivity = 2
+)
+
+// Enum value maps for Sensitivity.
+var (
+	Sensitivity_name = map[int32]string{
+		0: "SENSITIVITY_UNSPECIFIED",
+		1: "SENSITIVITY_SECRET",
+		2: "SENSITIVITY_PII",
+	}
+	Sensitivity_value = map[string]int32{
+		"SENSITIVITY_UNSPECIFIED": 0,
+		"SENSITIVITY_SECRET":      1,
+		"SENSITIVITY_PII":         2,
+	}
+)
+
+func (x Sensitivity) Enum() *Sensitivity {
+	p := new(Sensitivity)
+	*p = x
+	return p
+}
+
+func (x Sensitivity) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Sensitivity) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_common_v1_annotations_proto_enumTypes[0].Descriptor()
+}
+
+func (Sensitivity) Type() protoreflect.EnumType {
+	return &file_iot_common_v1_annotations_proto_enumTypes[0]
+}
+
+func (x Sensitivity) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Sensitivity.Descriptor instead.
+func (Sensitivity) EnumDescriptor() ([]byte, []int) {
+	return file_iot_common_v1_annotations_proto_rawDescGZIP(), []int{0}
+}
+
 // PrincipalType 是调用主体类型。
 type PrincipalType int32
 
@@ -68,11 +121,11 @@ func (x PrincipalType) String() string {
 }
 
 func (PrincipalType) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_common_v1_annotations_proto_enumTypes[0].Descriptor()
+	return file_iot_common_v1_annotations_proto_enumTypes[1].Descriptor()
 }
 
 func (PrincipalType) Type() protoreflect.EnumType {
-	return &file_iot_common_v1_annotations_proto_enumTypes[0]
+	return &file_iot_common_v1_annotations_proto_enumTypes[1]
 }
 
 func (x PrincipalType) Number() protoreflect.EnumNumber {
@@ -81,7 +134,7 @@ func (x PrincipalType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PrincipalType.Descriptor instead.
 func (PrincipalType) EnumDescriptor() ([]byte, []int) {
-	return file_iot_common_v1_annotations_proto_rawDescGZIP(), []int{0}
+	return file_iot_common_v1_annotations_proto_rawDescGZIP(), []int{1}
 }
 
 // AuthRule 声明 RPC 方法的认证、鉴权与审计要求，由各服务的 gRPC 拦截器统一执行。
@@ -192,6 +245,14 @@ var file_iot_common_v1_annotations_proto_extTypes = []protoimpl.ExtensionInfo{
 		Tag:           "varint,51002,opt,name=error_code,enum=google.rpc.Code",
 		Filename:      "iot/common/v1/annotations.proto",
 	},
+	{
+		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
+		ExtensionType: (*Sensitivity)(nil),
+		Field:         51003,
+		Name:          "iot.common.v1.sensitivity",
+		Tag:           "varint,51003,opt,name=sensitivity,enum=iot.common.v1.Sensitivity",
+		Filename:      "iot/common/v1/annotations.proto",
+	},
 }
 
 // Extension fields to descriptorpb.MethodOptions.
@@ -218,6 +279,14 @@ var (
 	E_ErrorCode = &file_iot_common_v1_annotations_proto_extTypes[2]
 )
 
+// Extension fields to descriptorpb.FieldOptions.
+var (
+	// 字段的敏感级别，供审计记录脱敏、日志脱敏与默认响应裁剪使用（ADR-0028）。
+	//
+	// optional iot.common.v1.Sensitivity sensitivity = 51003;
+	E_Sensitivity = &file_iot_common_v1_annotations_proto_extTypes[3]
+)
+
 var File_iot_common_v1_annotations_proto protoreflect.FileDescriptor
 
 const file_iot_common_v1_annotations_proto_rawDesc = "" +
@@ -230,7 +299,11 @@ const file_iot_common_v1_annotations_proto_rawDesc = "" +
 	"\x0fallow_anonymous\x18\x02 \x01(\bR\x0eallowAnonymous\x12\x14\n" +
 	"\x05audit\x18\x03 \x01(\bR\x05audit\x12E\n" +
 	"\x0fprincipal_types\x18\x04 \x03(\x0e2\x1c.iot.common.v1.PrincipalTypeR\x0eprincipalTypes\x12\x1a\n" +
-	"\binternal\x18\x05 \x01(\bR\binternal*\x97\x01\n" +
+	"\binternal\x18\x05 \x01(\bR\binternal*W\n" +
+	"\vSensitivity\x12\x1b\n" +
+	"\x17SENSITIVITY_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12SENSITIVITY_SECRET\x10\x01\x12\x13\n" +
+	"\x0fSENSITIVITY_PII\x10\x02*\x97\x01\n" +
 	"\rPrincipalType\x12\x1e\n" +
 	"\x1aPRINCIPAL_TYPE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13PRINCIPAL_TYPE_USER\x10\x01\x12\x16\n" +
@@ -240,7 +313,8 @@ const file_iot_common_v1_annotations_proto_rawDesc = "" +
 	"\x04auth\x12\x1e.google.protobuf.MethodOptions\x18\xb8\x8e\x03 \x01(\v2\x17.iot.common.v1.AuthRuleR\x04auth:^\n" +
 	"\x12error_default_code\x12\x1c.google.protobuf.EnumOptions\x18\xb9\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\x10errorDefaultCode:T\n" +
 	"\n" +
-	"error_code\x12!.google.protobuf.EnumValueOptions\x18\xba\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\terrorCodeB\xc1\x01\n" +
+	"error_code\x12!.google.protobuf.EnumValueOptions\x18\xba\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\terrorCode:]\n" +
+	"\vsensitivity\x12\x1d.google.protobuf.FieldOptions\x18\xbb\x8e\x03 \x01(\x0e2\x1a.iot.common.v1.SensitivityR\vsensitivityB\xc1\x01\n" +
 	"\x11com.iot.common.v1B\x10AnnotationsProtoP\x01ZDgithub.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (
@@ -255,28 +329,32 @@ func file_iot_common_v1_annotations_proto_rawDescGZIP() []byte {
 	return file_iot_common_v1_annotations_proto_rawDescData
 }
 
-var file_iot_common_v1_annotations_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_common_v1_annotations_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_iot_common_v1_annotations_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_iot_common_v1_annotations_proto_goTypes = []any{
-	(PrincipalType)(0),                    // 0: iot.common.v1.PrincipalType
-	(*AuthRule)(nil),                      // 1: iot.common.v1.AuthRule
-	(*descriptorpb.MethodOptions)(nil),    // 2: google.protobuf.MethodOptions
-	(*descriptorpb.EnumOptions)(nil),      // 3: google.protobuf.EnumOptions
-	(*descriptorpb.EnumValueOptions)(nil), // 4: google.protobuf.EnumValueOptions
-	(code.Code)(0),                        // 5: google.rpc.Code
+	(Sensitivity)(0),                      // 0: iot.common.v1.Sensitivity
+	(PrincipalType)(0),                    // 1: iot.common.v1.PrincipalType
+	(*AuthRule)(nil),                      // 2: iot.common.v1.AuthRule
+	(*descriptorpb.MethodOptions)(nil),    // 3: google.protobuf.MethodOptions
+	(*descriptorpb.EnumOptions)(nil),      // 4: google.protobuf.EnumOptions
+	(*descriptorpb.EnumValueOptions)(nil), // 5: google.protobuf.EnumValueOptions
+	(*descriptorpb.FieldOptions)(nil),     // 6: google.protobuf.FieldOptions
+	(code.Code)(0),                        // 7: google.rpc.Code
 }
 var file_iot_common_v1_annotations_proto_depIdxs = []int32{
-	0, // 0: iot.common.v1.AuthRule.principal_types:type_name -> iot.common.v1.PrincipalType
-	2, // 1: iot.common.v1.auth:extendee -> google.protobuf.MethodOptions
-	3, // 2: iot.common.v1.error_default_code:extendee -> google.protobuf.EnumOptions
-	4, // 3: iot.common.v1.error_code:extendee -> google.protobuf.EnumValueOptions
-	1, // 4: iot.common.v1.auth:type_name -> iot.common.v1.AuthRule
-	5, // 5: iot.common.v1.error_default_code:type_name -> google.rpc.Code
-	5, // 6: iot.common.v1.error_code:type_name -> google.rpc.Code
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	4, // [4:7] is the sub-list for extension type_name
-	1, // [1:4] is the sub-list for extension extendee
+	1, // 0: iot.common.v1.AuthRule.principal_types:type_name -> iot.common.v1.PrincipalType
+	3, // 1: iot.common.v1.auth:extendee -> google.protobuf.MethodOptions
+	4, // 2: iot.common.v1.error_default_code:extendee -> google.protobuf.EnumOptions
+	5, // 3: iot.common.v1.error_code:extendee -> google.protobuf.EnumValueOptions
+	6, // 4: iot.common.v1.sensitivity:extendee -> google.protobuf.FieldOptions
+	2, // 5: iot.common.v1.auth:type_name -> iot.common.v1.AuthRule
+	7, // 6: iot.common.v1.error_default_code:type_name -> google.rpc.Code
+	7, // 7: iot.common.v1.error_code:type_name -> google.rpc.Code
+	0, // 8: iot.common.v1.sensitivity:type_name -> iot.common.v1.Sensitivity
+	9, // [9:9] is the sub-list for method output_type
+	9, // [9:9] is the sub-list for method input_type
+	5, // [5:9] is the sub-list for extension type_name
+	1, // [1:5] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
 }
 
@@ -290,9 +368,9 @@ func file_iot_common_v1_annotations_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_common_v1_annotations_proto_rawDesc), len(file_iot_common_v1_annotations_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   1,
-			NumExtensions: 3,
+			NumExtensions: 4,
 			NumServices:   0,
 		},
 		GoTypes:           file_iot_common_v1_annotations_proto_goTypes,

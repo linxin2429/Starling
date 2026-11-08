@@ -1,0 +1,244 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/types.proto";
+
+// RoleService 管理租户内的角色：权限模式集合 + 数据范围。
+// 内置角色由平台角色模板生成（编码、权限、数据范围随平台目录版本同步到库中，不可经 API 修改）；自定义角色由租户管理员维护。
+// 修改角色的权限、数据范围或删除角色会递增租户权限版本（perm_ver），旧令牌在下次鉴权时失效并需刷新。
+// 可授予性（设计文档第 9.4 节）：自定义角色的权限须被调用方有效权限覆盖，数据范围不得宽于调用方，
+// 自定义部门须都在调用方可见范围内；违反时返回 PERMISSION_NOT_GRANTABLE。
+service RoleService {
+  // GetRole 获取单个角色。
+  rpc GetRole(GetRoleRequest) returns (Role) {
+    option (google.api.http) = {get: "/api/v1/{name=roles/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:role:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListRoles 分页列出角色。可过滤字段：builtin、code（前缀）、display_name（前缀）。可排序字段：create_time、code。
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse) {
+    option (google.api.http) = {get: "/api/v1/roles"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:role:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateRole 创建自定义角色。permissions 中的每个模式都必须被调用方自身的权限覆盖，且不能是平台专用权限，
+  // 否则返回 PERMISSION_NOT_GRANTABLE。
+  rpc CreateRole(CreateRoleRequest) returns (Role) {
+    option (google.api.http) = {
+      post: "/api/v1/roles"
+      body: "role"
+    };
+    option (google.api.method_signature) = "role";
+    option (iot.common.v1.auth) = {
+      permission: "iam:role:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateRole 按 update_mask 更新自定义角色。可更新字段：display_name、description、permissions、data_scope、custom_departments。
+  // 内置角色返回 ROLE_BUILTIN_IMMUTABLE。
+  rpc UpdateRole(UpdateRoleRequest) returns (Role) {
+    option (google.api.http) = {
+      patch: "/api/v1/{role.name=roles/*}"
+      body: "role"
+    };
+    option (google.api.method_signature) = "role,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:role:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteRole 删除自定义角色；仍被用户或应用使用时返回 ROLE_IN_USE。
+  rpc DeleteRole(DeleteRoleRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=roles/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:role:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Role 是租户内的角色。
+message Role {
+  option (google.api.resource) = {
+    type: "iam.iot/Role"
+    pattern: "roles/{role}"
+    singular: "role"
+    plural: "roles"
+  };
+
+  // 资源名，格式 roles/{role}，{role} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 角色编码，租户内唯一，创建后不可修改；写入访问令牌的 roles 声明，并作为 RoleProvider 的查询键。
+  // 以 platform_ 与 tenant_ 开头的编码保留给内置角色。零值不做格式校验（部分更新时可省略），CreateRole 时必填由服务端判定。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{1,63}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名。零值不做校验（部分更新时可省略），CreateRole 时必填由服务端判定。
+  string display_name = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述。
+  string description = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 是否为内置角色。
+  bool builtin = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 权限模式列表，格式 {模块}:{资源}:{动作}，各段可为 *（如 device:*:read）。内置角色返回同步自模板的权限。
+  repeated string permissions = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^([A-Za-z0-9_-]+|\\*):([A-Za-z0-9_-]+|\\*):([A-Za-z0-9_-]+|\\*)$"}
+      }
+    }
+  ];
+  // 数据范围。DATA_SCOPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateRole 时必须指定，由服务端判定。
+  DataScope data_scope = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 自定义数据范围的部门资源名列表（不自动包含下级）；仅 data_scope 为 DATA_SCOPE_CUSTOM 时有效。
+  // 上限 50 个，与访问令牌中 orgs 的上限一致（令牌大小预算，设计文档第 5.2 节）。
+  repeated string custom_departments = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {pattern: "^departments/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 11 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetRoleRequest 获取角色的请求。
+message GetRoleRequest {
+  // 角色资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).string.pattern = "^roles/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRolesRequest 列出角色的请求。
+message ListRolesRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "code"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListRolesResponse 列出角色的响应。
+message ListRolesResponse {
+  // 当前页的角色。
+  repeated Role roles = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateRoleRequest 创建角色的请求。
+message CreateRoleRequest {
+  // 要创建的角色。
+  Role role = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateRoleRequest 更新角色的请求。
+message UpdateRoleRequest {
+  // 要更新的角色，name 标识目标资源，etag 用于乐观锁。
+  Role role = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteRoleRequest 删除角色的请求。
+message DeleteRoleRequest {
+  // 角色资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).string.pattern = "^roles/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}

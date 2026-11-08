@@ -1,0 +1,151 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/app_service.proto";
+import "iot/iam/v1/types.proto";
+
+// InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
+// apigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。
+// 调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌
+//（pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
+// iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
+// iam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。
+// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；iam 只按传入租户读取，不做跨租户扫描。
+service InternalService {
+  // ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
+  // 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
+  // 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
+  // 角色不存在返回 ROLE_NOT_FOUND（NOT_FOUND 类，authz 视为无权限）。调用方按 (租户, 角色, 令牌 pv) 缓存，默认 5 分钟。
+  // 调用方白名单：全部登记的服务。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveRolePermissions(ResolveRolePermissionsRequest) returns (ResolveRolePermissionsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:rolePermission:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ExpandDepartments 把部门展开为「自身 + 全部下级」的部门 ID 集合，供数据范围为「本部门及下级」时过滤资源。
+  // 不存在的部门被忽略。展开结果与 org_tree_version 在同一个只读快照（REPEATABLE READ，主库）中读出，
+  // 保证不会出现「旧展开结果 + 新版本」。调用方按 (租户, 部门集合) 缓存并记下响应中的 org_tree_version；收到
+  // dom.iam.permission.changed 且其中的 org_tree_version 更大时清除该租户的展开缓存（部门结构变化不递增 perm_version）。
+  // 调用方白名单：全部登记的服务。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ExpandDepartments(ExpandDepartmentsRequest) returns (ExpandDepartmentsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:expand"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveAccessKey 按 AK 解析应用授权信息与 SK 明文，供 apigw 实现 pkg/authn.SecretLookup 并签发应用主体令牌。
+  // AK 不存在、已过期、应用已禁用、租户已停用或租户未开通 open_api 时统一返回 ACCESS_KEY_NOT_FOUND（NOT_FOUND 类），
+  // apigw 映射为 SIGNATURE_INVALID。响应含 SK 明文：只能经服务网格 mTLS 传输，调用方不得记录日志，进程内缓存不超过 60 秒，
+  // 并经 dom.iam.app.changed 的 core 订阅广播在每个副本提前失效（app_id 为空时清该租户全部 AK），重连时清空。调用方白名单固定为 apigw（biz 层再校验一次，其他服务主体一律 PERMISSION_DENIED），
+  // 按调用方计数并对拒绝告警。apigw 签发应用主体令牌时：ID 取 app_id（不是 AK），PermVersion 填 0
+  //（应用主体令牌由 apigw 每次请求重新签发，不需要 pv 判陈旧；权限变化经各服务缓存失效即时生效）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveAccessKey(ResolveAccessKeyRequest) returns (ResolveAccessKeyResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// ResolveRolePermissionsRequest 查询角色权限的请求。
+message ResolveRolePermissionsRequest {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 角色编码（与 Principal.Roles、令牌 roles 一致）。
+  string role = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{1,63}$"
+  ];
+}
+
+// ResolveRolePermissionsResponse 查询角色权限的响应。
+message ResolveRolePermissionsResponse {
+  // 权限模式列表（可含通配，如 device:*:read）。
+  repeated string permissions = 1;
+  // 租户当前权限版本（与令牌 pv 同源，单调递增）。
+  int64 perm_version = 2;
+}
+
+// ExpandDepartmentsRequest 展开部门的请求。
+message ExpandDepartmentsRequest {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 要展开的部门 ID（通常取自主体的 OrgIDs）。
+  repeated string department_ids = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// ExpandDepartmentsResponse 展开部门的响应。
+message ExpandDepartmentsResponse {
+  // 展开后的部门 ID 集合（含请求中的部门自身，不超过 5000 个）。
+  repeated string department_ids = 1;
+  // 租户当前部门树版本（单调递增），用于判断展开缓存是否过期。
+  int64 org_tree_version = 2;
+}
+
+// ResolveAccessKeyRequest 查询访问密钥的请求。
+message ResolveAccessKeyRequest {
+  // AK 字符串（X-Iot-AccessKey 的值）。
+  string access_key_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_.-]{1,128}$"
+  ];
+}
+
+// ResolveAccessKeyResponse 查询访问密钥的响应：apigw 校验签名并签发应用主体令牌所需的全部信息。
+message ResolveAccessKeyResponse {
+  // 租户 ID。
+  string tenant_id = 1;
+  // 应用 ID（UUID）：应用主体的 ID、资源 created_by 中的 app:<app_id>；AK 只是凭据，不作为主体身份。
+  string app_id = 2;
+  // 应用显示名（主体 Name）。
+  string app_display_name = 3;
+  // SK 明文（HMAC 密钥为其 UTF-8 字节）。
+  string secret_access_key = 4 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 应用的角色编码（主体 Roles）。
+  repeated string role_codes = 5;
+  // 权限范围（主体 Scopes）；应用未收窄时为 ["*"]。
+  repeated string scopes = 6;
+  // 合成后的数据范围（主体 DataScope）。
+  DataScope data_scope = 7;
+  // 数据范围涉及的部门 ID（主体 OrgIDs，最多 50 个）；部门类范围按应用负责人所在部门计算。
+  repeated string department_ids = 8;
+  // 调用来源 IP 白名单（CIDR）；为空表示不限制。
+  repeated string ip_allowlist = 9;
+  // 限流参数；为空表示使用 apigw 默认值。
+  App.RateLimit rate_limit = 10;
+  // 访问密钥的过期时间；为空表示长期有效。apigw 缓存不得越过该时间。
+  google.protobuf.Timestamp expire_time = 11;
+}

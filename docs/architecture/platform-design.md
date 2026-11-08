@@ -379,13 +379,14 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 | `iot:cq:*` | command | 离线指令队列 |
 | `iot:rs:*` | rule | 规则状态 |
 | `iot:sch:*` | scheduler | 定时器 |
+| `iot:iam:*` | iam | 登录验证码答案（HMAC）、登录失败计数与锁定标记（键中登录名与 IP 只存 HMAC），见 `docs/design/iam.md` §8.5 |
 | `iot:rl:*` | 使用 `pkg/ratelimit` 的服务（apigw、connector 等） | 分布式限流状态（GCRA，ADR-0023） |
 | `iot:ib:*` | 有副作用的消费者（`pkg/mq/inbox`） | 消费去重记录 |
 | `iot:nonce:*` | apigw（`pkg/authn`） | AK/SK 签名防重放 nonce |
 
 其他服务通过 `pkg/session`、`pkg/latest` 只读访问。
 
-后三类前缀由多个服务共用：各服务的 ACL 用户按「服务名 + 前缀」细分（例如 `iot:ib:<consumer>:*`），随 P1 首批使用方落地时加入 `deploy/valkey/start.sh`。
+`iot:rl:*`、`iot:ib:*`、`iot:nonce:*` 三类前缀由多个服务共用：各服务的 ACL 用户按「服务名 + 前缀」细分（例如 `iot:ib:<consumer>:*`），随 P1 首批使用方落地时加入 `deploy/valkey/start.sh`。iam 的 ACL 用户只授权 `iot:iam:*` 与 `iot:rl:iam:*`（不使用 `iot:ib:*`）。
 
 **PostgreSQL**：last_seen 这类高频写不落主表；高频流水表按月分区，由自研 partman 预建分区、按期删除。
 

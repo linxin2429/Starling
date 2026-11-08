@@ -1,0 +1,591 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// UserService 管理租户内的控制台用户。
+// 租户取自调用方主体（API-16）；所有按 ID 访问的方法都按调用方数据范围校验目标用户的所属部门，
+// 不可见时返回 USER_NOT_FOUND（BOLA）。口令、状态、角色只能经专用方法修改，UpdateUser 不接受这些字段。
+// 目标可管理性（设计文档第 9.4 节）：UpdateUser、DeleteUser、DisableUser、EnableUser、ResetUserPassword、AssignUserRoles
+// 要求目标用户的有效权限被调用方的有效权限覆盖，且目标在调用方数据范围内，否则返回 PERMISSION_NOT_GRANTABLE；
+// UnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。
+// 平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。
+// 调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。
+// 写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。
+service UserService {
+  // GetUser 获取单个用户；不存在或无权访问统一返回 USER_NOT_FOUND。邮箱、手机号以掩码形式返回。
+  rpc GetUser(GetUserRequest) returns (User) {
+    option (google.api.http) = {get: "/api/v1/{name=users/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListUsers 分页列出调用方数据范围内的用户。
+  // 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）。
+  // 可排序字段：create_time（默认倒序）、username。
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
+    option (google.api.http) = {get: "/api/v1/users"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // BatchGetUsers 按资源名批量获取用户（单次最多 100 个），供控制台与开放接口解析用户显示名。
+  // 不供服务主体调用（服务主体没有租户）；其他服务需要时在 InternalService 中另增方法。
+  // 不存在或不可见的用户不报错，直接从结果中省略（AIP-231 的宽松变体，便于展示历史数据）。
+  // (-- api-linter: core::0231::response-resource-field=disabled
+  //     aip.dev/not-precedent: 宽松批量读取，结果可能少于请求数量，字段名仍为 users。 --)
+  rpc BatchGetUsers(BatchGetUsersRequest) returns (BatchGetUsersResponse) {
+    option (google.api.http) = {get: "/api/v1/users:batchGet"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateUser 创建用户。未提供口令时生成随机初始口令并要求首次登录修改（随机口令不回显，须由管理员重置后告知）。
+  rpc CreateUser(CreateUserRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/users"
+      body: "user"
+    };
+    option (google.api.method_signature) = "user";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // BatchCreateUsers 原子地批量创建用户（单次最多 100 个，任一失败则全部不创建）。大批量导入在 P4 以导入任务提供。
+  rpc BatchCreateUsers(BatchCreateUsersRequest) returns (BatchCreateUsersResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/users:batchCreate"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateUser 按 update_mask 更新用户。可更新字段：display_name、email、phone、department。
+  // 新部门必须在调用方数据范围内；修改 department 会递增用户授权版本，使其访问令牌需刷新（数据范围随部门变化），
+  // 并对其负责的应用发布 dom.iam.app.changed。
+  rpc UpdateUser(UpdateUserRequest) returns (User) {
+    option (google.api.http) = {
+      patch: "/api/v1/{user.name=users/*}"
+      body: "user"
+    };
+    option (google.api.method_signature) = "user,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteUser 删除用户（软删除）：吊销其全部会话，解除角色绑定，清空部门、部门负责人引用与邮箱 / 手机号密文，
+  // 禁用其负责的应用；登录名释放可复用。不能删除自己、租户最后一个系统管理员与平台超级管理员。
+  rpc DeleteUser(DeleteUserRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=users/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DisableUser 禁用用户：吊销其全部会话并拒绝后续登录，同时禁用其负责的应用。已禁用时幂等返回。
+  rpc DisableUser(DisableUserRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:disable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:disable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // EnableUser 启用已禁用的用户。已启用时幂等返回。
+  rpc EnableUser(EnableUserRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:enable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:enable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。
+  // 受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。
+  rpc ResetUserPassword(ResetUserPasswordRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:resetPassword"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,new_password";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:resetPassword"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UnlockUser 解除因连续登录失败造成的锁定（同时清除 Valkey 锁标记与库内锁定），并清零失败计数。未锁定时幂等返回。
+  // 只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。
+  rpc UnlockUser(UnlockUserRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:unlock"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:unlock"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ForceLogoutUser 强制用户下线：吊销其全部有效会话（用户仍可重新登录）。
+  // 只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 方法名为「强制下线 + 用户」，URI 后缀取动作部分 :forceLogout。 --)
+  rpc ForceLogoutUser(ForceLogoutUserRequest) returns (ForceLogoutUserResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:forceLogout"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:forceLogout"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // AssignUserRoles 以请求为准全量替换用户的角色集合，并递增该用户的授权版本（访问令牌需刷新）。
+  // 新增的角色须可授予（权限被调用方覆盖、数据范围不宽于调用方），移除角色同样要求目标可管理；
+  // 内置角色 platform_super_admin 不能经本方法分配（只由 iam bootstrap 产生）。违反时返回 PERMISSION_NOT_GRANTABLE。
+  rpc AssignUserRoles(AssignUserRolesRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:assignRoles"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,roles";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:assignRole"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// User 是租户内的控制台用户。
+message User {
+  option (google.api.resource) = {
+    type: "iam.iot/User"
+    pattern: "users/{user}"
+    singular: "user"
+    plural: "users"
+  };
+
+  // State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 正常。
+    STATE_ACTIVE = 1;
+    // 已禁用。
+    STATE_DISABLED = 2;
+  }
+
+  // 资源名，格式 users/{user}，{user} 为 UUIDv7（即令牌中的 sub）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 登录名，租户内唯一（不区分大小写，统一存小写），创建后不可修改。
+  // 零值不做格式校验（部分更新时可省略）；CreateUser 时必填由服务端判定。
+  string username = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9_.@-]{1,63}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名。
+  string display_name = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 邮箱。读取时返回掩码（如 z***@example.com），完整值只对本人（AccountService）可见。
+  string email = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+    (buf.validate.field).string = {
+      email: true
+      max_len: 254
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 手机号（E.164，如 +8613800000000）。读取时返回掩码。
+  string phone = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+    (buf.validate.field).string.pattern = "^\\+[1-9][0-9]{6,14}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 所属部门资源名 departments/{department}；为空表示未分配部门（部门类数据范围对其不生效）。
+  string department = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 角色资源名列表。仅 CreateUser 时可指定初始角色，之后经 AssignUserRoles 修改。
+  repeated string roles = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {pattern: "^roles/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 用户状态。
+  State state = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否因连续登录失败被锁定。
+  bool locked = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 锁定的自动解除时间（锁定一律自动到期）；未锁定时为空。
+  google.protobuf.Timestamp lock_expire_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 初始口令，只写不回显；仅 CreateUser 使用，之后经 ResetUserPassword 或 AccountService.ChangePassword 修改。
+  string password = 11 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 8
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 下次登录是否必须修改口令（管理员创建或重置口令后为 true）。
+  bool password_change_required = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次修改口令的时间。
+  google.protobuf.Timestamp password_update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次成功登录的时间。
+  google.protobuf.Timestamp last_login_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次成功登录的客户端 IP。
+  string last_login_ip = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否为平台超级管理员（仅平台租户内的用户可能为 true，令牌中的 padm 由此而来）。
+  bool platform_admin = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。
+  string etag = 19 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetUserRequest 获取用户的请求。
+message GetUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListUsersRequest 列出用户的请求。
+message ListUsersRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数，用于控制台按页码跳转。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "create_time desc"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListUsersResponse 列出用户的响应。
+message ListUsersResponse {
+  // 当前页的用户。
+  repeated User users = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// BatchGetUsersRequest 批量获取用户的请求。
+message BatchGetUsersRequest {
+  // 用户资源名列表。
+  repeated string names = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      items: {
+        string: {pattern: "^users/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+}
+
+// BatchGetUsersResponse 批量获取用户的响应。
+message BatchGetUsersResponse {
+  // 找到且可见的用户，顺序与请求一致（缺失的项被省略）。
+  repeated User users = 1;
+}
+
+// CreateUserRequest 创建用户的请求。
+message CreateUserRequest {
+  // 要创建的用户。
+  User user = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BatchCreateUsersRequest 批量创建用户的请求。
+message BatchCreateUsersRequest {
+  // 逐个用户的创建请求（其中的 request_id 忽略，以本请求的 request_id 为准）。
+  repeated CreateUserRequest requests = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BatchCreateUsersResponse 批量创建用户的响应。
+message BatchCreateUsersResponse {
+  // 创建成功的用户，顺序与请求一致。
+  repeated User users = 1;
+}
+
+// UpdateUserRequest 更新用户的请求。
+message UpdateUserRequest {
+  // 要更新的用户，name 标识目标资源，etag 用于乐观锁。
+  User user = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段（AIP-134）。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteUserRequest 删除用户的请求。
+message DeleteUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DisableUserRequest 禁用用户的请求。
+message DisableUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableUserRequest 启用用户的请求。
+message EnableUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetUserPasswordRequest 重置用户口令的请求。
+message ResetUserPasswordRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 新口令，须满足租户口令策略。
+  string new_password = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 8
+      max_len: 128
+    }
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UnlockUserRequest 解锁用户的请求。
+message UnlockUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ForceLogoutUserRequest 强制下线的请求。
+message ForceLogoutUserRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ForceLogoutUserResponse 强制下线的响应。
+message ForceLogoutUserResponse {
+  // 被吊销的会话数。
+  int32 revoked_session_count = 1;
+}
+
+// AssignUserRolesRequest 分配用户角色的请求。
+message AssignUserRolesRequest {
+  // 用户资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$"
+  ];
+  // 分配后的完整角色集合（空列表表示移除全部角色，因此为 OPTIONAL）。
+  repeated string roles = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {pattern: "^roles/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

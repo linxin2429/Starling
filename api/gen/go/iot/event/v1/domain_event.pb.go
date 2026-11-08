@@ -104,7 +104,8 @@ type DomainEvent struct {
 	AggregateType string `protobuf:"bytes,5,opt,name=aggregate_type,json=aggregateType,proto3" json:"aggregate_type,omitempty"`
 	// 聚合 ID。
 	AggregateId string `protobuf:"bytes,6,opt,name=aggregate_id,json=aggregateId,proto3" json:"aggregate_id,omitempty"`
-	// 聚合版本（乐观锁版本号），消费者据此丢弃乱序的旧事件。
+	// 聚合版本（乐观锁版本号）。大于 0 时消费者可（或按事件约定必须）据此丢弃乱序的旧事件；
+	// 为 0 表示该事件天然幂等、与顺序无关，消费者不得按版本丢弃。具体语义以各事件载荷的注释为准。
 	AggregateVersion int64 `protobuf:"varint,7,opt,name=aggregate_version,json=aggregateVersion,proto3" json:"aggregate_version,omitempty"`
 	// 事件发生时间。
 	OccurTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`

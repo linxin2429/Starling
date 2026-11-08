@@ -34,8 +34,12 @@
 | ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
 | ADR-0024 | [全仓 go 指令升级为 1.27.3，不再单独声明 toolchain](0024-go-directive-1-27-3.md) | 已接受 | 2026-11-08 | 取代 ADR-0003 |
+| ADR-0025 | [登录标识采用「租户编码 + 登录名」，refresh token 与 AK 自带租户路由，认证路径不使用平台账号](0025-iam-login-identity-and-tenant-routing.md) | 提议 | 2026-11-08 | — |
+| ADR-0026 | [会话即 refresh 令牌族（代数 + HMAC），令牌失效经 DOMAIN 事件交给 apigw，权限变更经 core 订阅广播到每个副本](0026-session-refresh-family-and-revocation-fanout.md) | 提议 | 2026-11-08 | — |
+| ADR-0027 | [用户访问令牌与内部主体令牌使用独立密钥集，内部令牌每个签发方一把密钥并按 kid 绑定主体，服务间调用 iam 一律使用自身服务身份](0027-internal-principal-token-keys.md) | 提议 | 2026-11-08 | — |
+| ADR-0028 | [业务审计由业务事务经 outbox 显式写入统一的 AuditRecord，按字段敏感级别注解脱敏，iam 幂等落库](0028-business-audit-pipeline.md) | 提议 | 2026-11-08 | — |
 
-下一个可用编号：**0025**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0029**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
@@ -47,6 +51,7 @@
 | 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit） |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
 | 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
+| 身份、权限与审计 | 0025 登录标识与租户路由、0026 会话 / refresh 令牌族与吊销分发、0027 内部主体令牌密钥与服务调用身份、0028 业务审计管道 |
 | 可观测性 | 0011 可观测性标准栈 |
 
 ## 状态含义
@@ -85,7 +90,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0025）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0029）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。

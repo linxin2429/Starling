@@ -1,0 +1,771 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/app_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "AppService",
+      "description": "AppService 管理开放平台应用及其访问密钥（AK/SK）。需要租户开通 open_api 功能，否则返回 FEATURE_NOT_ENABLED。\n应用主体的有效权限 = 应用角色的权限并集 ∩ scopes（pkg/authz）；角色与 scopes 都必须被调用方自身权限覆盖、\n角色的数据范围不得宽于调用方（防越权，设计文档第 9.4 节）。应用主体的 ID 为应用 UUID（不是 AK）。\n目标可管理性（设计文档第 9.4 节）：签发凭据或放宽配置等于把应用的全部权限交给调用方，因此 CreateAccessKey、RotateAccessKey、\nDeleteAccessKey、UpdateApp（任何字段）、EnableApp、DeleteApp 要求应用的有效权限（角色权限 ∩ scopes）被调用方覆盖、\n应用的数据范围（按负责人部门计算）不宽于调用方，否则返回 PERMISSION_NOT_GRANTABLE；DisableApp 只要求数据范围。\n应用不在调用方数据范围内（负责人部门不可见）时返回 APP_NOT_FOUND。平台超级管理员（含代租户）豁免覆盖与数据范围判定。\n平台租户不开通 open_api（不能创建应用）。\n全部方法只接受用户主体：应用不能管理应用与访问密钥（防止 AK 泄露升级为凭据自我续期）。\nSK 只在 CreateAccessKey / RotateAccessKey 的响应中返回一次明文，服务端以 pkg/crypto 信封加密保存（SEC-25、PG-63）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/apps": {
+      "get": {
+        "summary": "ListApps 分页列出应用。可过滤字段：state、display_name（前缀）。可排序字段：create_time、display_name。",
+        "operationId": "AppService_ListApps",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListAppsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"create_time desc\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "post": {
+        "summary": "CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。",
+        "operationId": "AppService_CreateApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "description": "要创建的应用。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{app.name}": {
+      "patch": {
+        "summary": "UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。\n变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。",
+        "operationId": "AppService_UpdateApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app.name",
+            "description": "资源名，格式 apps/{app}，{app} 为 UUIDv7。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "app",
+            "description": "要更新的应用，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateApp 时必填由服务端判定。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.iam.v1.App.State",
+                  "title": "应用状态。",
+                  "readOnly": true
+                },
+                "roles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "应用的角色资源名列表，决定其权限上限与数据范围（数据范围中「本部门」类以 owner 所在部门计算）。\n内置角色 platform_super_admin 不能授予应用。为空表示未提供（部分更新时可省略，不触发可授予性校验）；\nCreateApp 时至少 1 个、UpdateApp 的 update_mask 含 roles 时不得为空，均由服务端判定。"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "权限范围（权限模式），在角色权限之上进一步收窄；为空表示不收窄（签发主体时 Scopes 取 *）。"
+                },
+                "ipAllowlist": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在验签前校验。"
+                },
+                "rateLimit": {
+                  "$ref": "#/definitions/iot.iam.v1.App.RateLimit",
+                  "title": "限流参数；为空时使用 apigw 的应用默认限流。"
+                },
+                "owner": {
+                  "type": "string",
+                  "title": "应用负责人的用户资源名，创建时默认为创建者，可经 UpdateApp 移交（新负责人须为调用方数据范围内的有效用户）。\n数据范围中「本部门」类按负责人所在部门计算；SELF 按应用自身（资源 created_by = app:\u003c应用 ID\u003e）计算。\n负责人被禁用或删除时应用自动禁用，移交给有效负责人后才能重新启用。"
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的应用，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "displayName",
+                "roles"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{name_1}": {
+      "get": {
+        "summary": "GetAccessKey 获取访问密钥（不含 SK）。",
+        "operationId": "AppService_GetAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccessKey"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name_1",
+            "description": "访问密钥资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+/accessKeys/[^/]+"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteAccessKey 删除（吊销）访问密钥，立即失效。",
+        "operationId": "AppService_DeleteAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name_1",
+            "description": "访问密钥资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+/accessKeys/[^/]+"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetApp 获取单个应用。",
+        "operationId": "AppService_GetApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteApp 删除应用及其全部访问密钥（立即失效）。",
+        "operationId": "AppService_DeleteApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "force",
+            "description": "为 true 时连同全部访问密钥一并删除；为 false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（防止误删在用应用）。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{name}:disable": {
+      "post": {
+        "summary": "DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。",
+        "operationId": "AppService_DisableApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.DisableAppBody"
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{name}:enable": {
+      "post": {
+        "summary": "EnableApp 启用应用。已启用时幂等返回。",
+        "operationId": "AppService_EnableApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.EnableAppBody"
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{name}:rotate": {
+      "post": {
+        "summary": "RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。",
+        "operationId": "AppService_RotateAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RotateAccessKeyResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "要轮换的访问密钥资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+/accessKeys/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.RotateAccessKeyBody"
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/{parent}/accessKeys": {
+      "get": {
+        "summary": "ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。",
+        "operationId": "AppService_ListAccessKeys",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListAccessKeysResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "post": {
+        "summary": "CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。\n有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；\n应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。",
+        "operationId": "AppService_CreateAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccessKey"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "应用资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "apps/[^/]+"
+          },
+          {
+            "name": "accessKey",
+            "description": "要创建的访问密钥（只可指定 expire_time）。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccessKey"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复请求不会再次返回 SK 明文（返回 ALREADY_EXISTS 类结果需重新创建）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.AccessKey": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 apps/{app}/accessKeys/{access_key}，{access_key} 为 UUIDv7（不是 AK 字符串）。"
+        },
+        "accessKeyId": {
+          "type": "string",
+          "title": "AK 字符串（请求头 X-Iot-AccessKey 的值），格式 ak1-{租户 ID 紧凑形式}-{26 位随机}，见 ADR-0025。",
+          "readOnly": true
+        },
+        "secretAccessKey": {
+          "type": "string",
+          "title": "SK 明文，只在 CreateAccessKey / RotateAccessKey 的响应中出现一次，其余场景恒为空。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.AccessKey.State",
+          "title": "状态。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥被设置为宽限期结束时间。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "ttl": {
+          "type": "string",
+          "title": "有效期（只写），与 expire_time 二选一；服务端换算为 expire_time。"
+        }
+      },
+      "title": "AccessKey 是应用的访问密钥（AK/SK）。"
+    },
+    "iot.iam.v1.AccessKey.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 有效。\n - STATE_EXPIRED: 已过期（到达 expire_time，含轮换宽限期结束）。",
+      "title": "State 访问密钥状态。"
+    },
+    "iot.iam.v1.App": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 apps/{app}，{app} 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateApp 时必填由服务端判定。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.App.State",
+          "title": "应用状态。",
+          "readOnly": true
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "应用的角色资源名列表，决定其权限上限与数据范围（数据范围中「本部门」类以 owner 所在部门计算）。\n内置角色 platform_super_admin 不能授予应用。为空表示未提供（部分更新时可省略，不触发可授予性校验）；\nCreateApp 时至少 1 个、UpdateApp 的 update_mask 含 roles 时不得为空，均由服务端判定。"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "权限范围（权限模式），在角色权限之上进一步收窄；为空表示不收窄（签发主体时 Scopes 取 *）。"
+        },
+        "ipAllowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在验签前校验。"
+        },
+        "rateLimit": {
+          "$ref": "#/definitions/iot.iam.v1.App.RateLimit",
+          "title": "限流参数；为空时使用 apigw 的应用默认限流。"
+        },
+        "owner": {
+          "type": "string",
+          "title": "应用负责人的用户资源名，创建时默认为创建者，可经 UpdateApp 移交（新负责人须为调用方数据范围内的有效用户）。\n数据范围中「本部门」类按负责人所在部门计算；SELF 按应用自身（资源 created_by = app:\u003c应用 ID\u003e）计算。\n负责人被禁用或删除时应用自动禁用，移交给有效负责人后才能重新启用。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "App 是开放平台应用（API 调用主体，PrincipalType APP）。",
+      "required": [
+        "displayName",
+        "roles"
+      ]
+    },
+    "iot.iam.v1.App.RateLimit": {
+      "type": "object",
+      "properties": {
+        "requestsPerSecond": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每秒允许的请求数，1～10000。零值不做校验（部分更新时可省略）；设置 rate_limit 时必填由服务端判定。"
+        },
+        "burst": {
+          "type": "integer",
+          "format": "int32",
+          "title": "突发容量，1～20000；为 0 时取 requests_per_second。"
+        }
+      },
+      "title": "RateLimit 应用级限流参数，由 apigw 执行（GCRA，按应用计数）。",
+      "required": [
+        "requestsPerSecond"
+      ]
+    },
+    "iot.iam.v1.App.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_DISABLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用（全部访问密钥不可用）。",
+      "title": "State 应用状态。"
+    },
+    "iot.iam.v1.AppService.DisableAppBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableAppRequest 禁用应用的请求。"
+    },
+    "iot.iam.v1.AppService.EnableAppBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "EnableAppRequest 启用应用的请求。"
+    },
+    "iot.iam.v1.AppService.RotateAccessKeyBody": {
+      "type": "object",
+      "properties": {
+        "gracePeriod": {
+          "type": "string",
+          "title": "旧密钥的宽限期，0～7 天，默认 24 小时；0 表示旧密钥立即失效。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "RotateAccessKeyRequest 轮换访问密钥的请求。"
+    },
+    "iot.iam.v1.ListAccessKeysResponse": {
+      "type": "object",
+      "properties": {
+        "accessKeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.AccessKey"
+          },
+          "title": "当前页的访问密钥（secret_access_key 恒为空）。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListAccessKeysResponse 列出访问密钥的响应。"
+    },
+    "iot.iam.v1.ListAppsResponse": {
+      "type": "object",
+      "properties": {
+        "apps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.App"
+          },
+          "title": "当前页的应用。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListAppsResponse 列出应用的响应。"
+    },
+    "iot.iam.v1.RotateAccessKeyResponse": {
+      "type": "object",
+      "properties": {
+        "newAccessKey": {
+          "$ref": "#/definitions/iot.iam.v1.AccessKey",
+          "title": "新访问密钥（含一次性 SK 明文）。"
+        },
+        "oldAccessKey": {
+          "$ref": "#/definitions/iot.iam.v1.AccessKey",
+          "title": "旧访问密钥（expire_time 已设为宽限期结束时间）。"
+        }
+      },
+      "title": "RotateAccessKeyResponse 轮换访问密钥的响应。"
+    }
+  }
+}

@@ -1,0 +1,412 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/v1/department_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "DepartmentService",
+      "description": "DepartmentService 管理租户内的部门树（组织结构），部门是数据权限范围的基础。\n约束：每个租户最多 5000 个部门、最多 10 层。按 ID 访问时按调用方数据范围校验，不可见返回 DEPARTMENT_NOT_FOUND。\n结构性变更（创建、移动、删除）递增租户的部门树版本（不递增权限版本，已签发的令牌不受影响），\n并广播 dom.iam.permission.changed（org_tree_version），使各服务的部门展开缓存失效。\n结构性变更在租户内串行执行（先锁定 tenant_setting 行），防止并发移动成环。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/departments": {
+      "get": {
+        "summary": "ListDepartments 分页列出调用方数据范围内的部门，默认按 (depth, sort_order, display_name) 排序，便于客户端组装树。\n可过滤字段：parent（精确匹配，parent = \"\" 表示根部门）、display_name（前缀）、kind。",
+        "operationId": "DepartmentService_ListDepartments",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListDepartmentsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDepartment 创建部门。parent 为空表示创建根部门（需要 DATA_SCOPE_ALL）。",
+        "operationId": "DepartmentService_CreateDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "department",
+            "description": "要创建的部门。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      }
+    },
+    "/api/v1/{department.name}": {
+      "patch": {
+        "summary": "UpdateDepartment 按 update_mask 更新部门。可更新字段：display_name、sort_order、leader。",
+        "operationId": "DepartmentService_UpdateDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "department.name",
+            "description": "资源名，格式 departments/{department}，{department} 为 UUIDv7。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "departments/[^/]+"
+          },
+          {
+            "name": "department",
+            "description": "要更新的部门，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，同一上级下唯一。零值不做校验（部分更新时可省略），CreateDepartment 时必填由服务端判定。"
+                },
+                "parent": {
+                  "type": "string",
+                  "title": "上级部门资源名；为空表示根部门。创建后只能经 MoveDepartment 修改。"
+                },
+                "kind": {
+                  "$ref": "#/definitions/iot.iam.v1.Department.Kind",
+                  "title": "节点类型。"
+                },
+                "sortOrder": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "同级排序号，越小越靠前。"
+                },
+                "leader": {
+                  "type": "string",
+                  "title": "部门负责人的用户资源名；为空表示未指定。"
+                },
+                "ancestors": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "从根到直接上级的祖先部门资源名（不含自身）。",
+                  "readOnly": true
+                },
+                "depth": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "层级深度，根部门为 1。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的部门，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "displayName"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      }
+    },
+    "/api/v1/{name}": {
+      "get": {
+        "summary": "GetDepartment 获取单个部门。",
+        "operationId": "DepartmentService_GetDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "部门资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "departments/[^/]+"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDepartment 删除部门；仍有下级部门或成员时返回 DEPARTMENT_NOT_EMPTY。\n其他服务中归属该部门的资源此后只对 DATA_SCOPE_ALL 可见，由 dom.iam.department.deleted 通知各服务按需处理。",
+        "operationId": "DepartmentService_DeleteDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "部门资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "departments/[^/]+"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      }
+    },
+    "/api/v1/{name}:move": {
+      "post": {
+        "summary": "MoveDepartment 把部门（连同整棵子树）移动到新的上级部门之下。\n不能移动到自身或其下级之下，移动后层级不能超过 10；违反时返回 DEPARTMENT_TREE_INVALID。\n被移动的部门与新上级都必须在调用方数据范围内，否则返回 DEPARTMENT_NOT_FOUND（不能借移动扩大自己可见的子树）。",
+        "operationId": "DepartmentService_MoveDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "要移动的部门资源名。",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "departments/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.DepartmentService.MoveDepartmentBody"
+            }
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.Department": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 departments/{department}，{department} 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，同一上级下唯一。零值不做校验（部分更新时可省略），CreateDepartment 时必填由服务端判定。"
+        },
+        "parent": {
+          "type": "string",
+          "title": "上级部门资源名；为空表示根部门。创建后只能经 MoveDepartment 修改。"
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.iam.v1.Department.Kind",
+          "title": "节点类型。"
+        },
+        "sortOrder": {
+          "type": "integer",
+          "format": "int32",
+          "title": "同级排序号，越小越靠前。"
+        },
+        "leader": {
+          "type": "string",
+          "title": "部门负责人的用户资源名；为空表示未指定。"
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "从根到直接上级的祖先部门资源名（不含自身）。",
+          "readOnly": true
+        },
+        "depth": {
+          "type": "integer",
+          "format": "int32",
+          "title": "层级深度，根部门为 1。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "Department 是部门（组织结构树的节点）。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.iam.v1.Department.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_DEPARTMENT",
+        "KIND_CUSTOMER"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定（按 DEPARTMENT 处理）。\n - KIND_DEPARTMENT: 内部部门。\n - KIND_CUSTOMER: 客户（预留，P4 / P7 启用）。",
+      "title": "Kind 节点类型。CUSTOMER 为「客户」层级（B2B2C）预留，P1 只接受 DEPARTMENT。"
+    },
+    "iot.iam.v1.DepartmentService.MoveDepartmentBody": {
+      "type": "object",
+      "properties": {
+        "parent": {
+          "type": "string",
+          "title": "新的上级部门资源名；为空表示移为根部门。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "MoveDepartmentRequest 移动部门的请求。",
+      "required": [
+        "parent"
+      ]
+    },
+    "iot.iam.v1.ListDepartmentsResponse": {
+      "type": "object",
+      "properties": {
+        "departments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.Department"
+          },
+          "title": "当前页的部门。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListDepartmentsResponse 列出部门的响应。"
+    }
+  }
+}

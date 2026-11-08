@@ -1,0 +1,285 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// DepartmentService 管理租户内的部门树（组织结构），部门是数据权限范围的基础。
+// 约束：每个租户最多 5000 个部门、最多 10 层。按 ID 访问时按调用方数据范围校验，不可见返回 DEPARTMENT_NOT_FOUND。
+// 结构性变更（创建、移动、删除）递增租户的部门树版本（不递增权限版本，已签发的令牌不受影响），
+// 并广播 dom.iam.permission.changed（org_tree_version），使各服务的部门展开缓存失效。
+// 结构性变更在租户内串行执行（先锁定 tenant_setting 行），防止并发移动成环。
+service DepartmentService {
+  // GetDepartment 获取单个部门。
+  rpc GetDepartment(GetDepartmentRequest) returns (Department) {
+    option (google.api.http) = {get: "/api/v1/{name=departments/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDepartments 分页列出调用方数据范围内的部门，默认按 (depth, sort_order, display_name) 排序，便于客户端组装树。
+  // 可过滤字段：parent（精确匹配，parent = "" 表示根部门）、display_name（前缀）、kind。
+  rpc ListDepartments(ListDepartmentsRequest) returns (ListDepartmentsResponse) {
+    option (google.api.http) = {get: "/api/v1/departments"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateDepartment 创建部门。parent 为空表示创建根部门（需要 DATA_SCOPE_ALL）。
+  rpc CreateDepartment(CreateDepartmentRequest) returns (Department) {
+    option (google.api.http) = {
+      post: "/api/v1/departments"
+      body: "department"
+    };
+    option (google.api.method_signature) = "department";
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateDepartment 按 update_mask 更新部门。可更新字段：display_name、sort_order、leader。
+  rpc UpdateDepartment(UpdateDepartmentRequest) returns (Department) {
+    option (google.api.http) = {
+      patch: "/api/v1/{department.name=departments/*}"
+      body: "department"
+    };
+    option (google.api.method_signature) = "department,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteDepartment 删除部门；仍有下级部门或成员时返回 DEPARTMENT_NOT_EMPTY。
+  // 其他服务中归属该部门的资源此后只对 DATA_SCOPE_ALL 可见，由 dom.iam.department.deleted 通知各服务按需处理。
+  rpc DeleteDepartment(DeleteDepartmentRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=departments/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // MoveDepartment 把部门（连同整棵子树）移动到新的上级部门之下。
+  // 不能移动到自身或其下级之下，移动后层级不能超过 10；违反时返回 DEPARTMENT_TREE_INVALID。
+  // 被移动的部门与新上级都必须在调用方数据范围内，否则返回 DEPARTMENT_NOT_FOUND（不能借移动扩大自己可见的子树）。
+  rpc MoveDepartment(MoveDepartmentRequest) returns (Department) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=departments/*}:move"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,parent";
+    option (iot.common.v1.auth) = {
+      permission: "iam:department:move"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Department 是部门（组织结构树的节点）。
+message Department {
+  option (google.api.resource) = {
+    type: "iam.iot/Department"
+    pattern: "departments/{department}"
+    singular: "department"
+    plural: "departments"
+  };
+
+  // Kind 节点类型。CUSTOMER 为「客户」层级（B2B2C）预留，P1 只接受 DEPARTMENT。
+  enum Kind {
+    // 未指定（按 DEPARTMENT 处理）。
+    KIND_UNSPECIFIED = 0;
+    // 内部部门。
+    KIND_DEPARTMENT = 1;
+    // 客户（预留，P4 / P7 启用）。
+    KIND_CUSTOMER = 2;
+  }
+
+  // 资源名，格式 departments/{department}，{department} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名，同一上级下唯一。零值不做校验（部分更新时可省略），CreateDepartment 时必填由服务端判定。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 上级部门资源名；为空表示根部门。创建后只能经 MoveDepartment 修改。
+  // (-- api-linter: core::0121::no-mutable-cycles=disabled
+  //     aip.dev/not-precedent: 部门树天然自引用，成环由 MoveDepartment 在服务端校验（DEPARTMENT_TREE_INVALID）。 --)
+  string parent = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 节点类型。
+  Kind kind = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 同级排序号，越小越靠前。
+  int32 sort_order = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100000
+    }
+  ];
+  // 部门负责人的用户资源名；为空表示未指定。
+  // (-- api-linter: core::0121::no-mutable-cycles=disabled
+  //     aip.dev/not-precedent: 用户归属部门、部门指定负责人是双向业务关系，均为逻辑引用，删除时由服务端校验。 --)
+  string leader = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 从根到直接上级的祖先部门资源名（不含自身）。
+  repeated string ancestors = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Department"
+  ];
+  // 层级深度，根部门为 1。
+  int32 depth = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 11 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetDepartmentRequest 获取部门的请求。
+message GetDepartmentRequest {
+  // 部门资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDepartmentsRequest 列出部门的请求。
+message ListDepartmentsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListDepartmentsResponse 列出部门的响应。
+message ListDepartmentsResponse {
+  // 当前页的部门。
+  repeated Department departments = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateDepartmentRequest 创建部门的请求。
+message CreateDepartmentRequest {
+  // 要创建的部门。
+  Department department = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateDepartmentRequest 更新部门的请求。
+message UpdateDepartmentRequest {
+  // 要更新的部门，name 标识目标资源，etag 用于乐观锁。
+  Department department = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteDepartmentRequest 删除部门的请求。
+message DeleteDepartmentRequest {
+  // 部门资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// MoveDepartmentRequest 移动部门的请求。
+message MoveDepartmentRequest {
+  // 要移动的部门资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$"
+  ];
+  // 新的上级部门资源名；为空表示移为根部门。
+  string parent = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^(departments/[0-9a-f-]{36})?$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

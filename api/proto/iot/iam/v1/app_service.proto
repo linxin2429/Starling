@@ -1,0 +1,558 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// AppService 管理开放平台应用及其访问密钥（AK/SK）。需要租户开通 open_api 功能，否则返回 FEATURE_NOT_ENABLED。
+// 应用主体的有效权限 = 应用角色的权限并集 ∩ scopes（pkg/authz）；角色与 scopes 都必须被调用方自身权限覆盖、
+// 角色的数据范围不得宽于调用方（防越权，设计文档第 9.4 节）。应用主体的 ID 为应用 UUID（不是 AK）。
+// 目标可管理性（设计文档第 9.4 节）：签发凭据或放宽配置等于把应用的全部权限交给调用方，因此 CreateAccessKey、RotateAccessKey、
+// DeleteAccessKey、UpdateApp（任何字段）、EnableApp、DeleteApp 要求应用的有效权限（角色权限 ∩ scopes）被调用方覆盖、
+// 应用的数据范围（按负责人部门计算）不宽于调用方，否则返回 PERMISSION_NOT_GRANTABLE；DisableApp 只要求数据范围。
+// 应用不在调用方数据范围内（负责人部门不可见）时返回 APP_NOT_FOUND。平台超级管理员（含代租户）豁免覆盖与数据范围判定。
+// 平台租户不开通 open_api（不能创建应用）。
+// 全部方法只接受用户主体：应用不能管理应用与访问密钥（防止 AK 泄露升级为凭据自我续期）。
+// SK 只在 CreateAccessKey / RotateAccessKey 的响应中返回一次明文，服务端以 pkg/crypto 信封加密保存（SEC-25、PG-63）。
+service AppService {
+  // GetApp 获取单个应用。
+  rpc GetApp(GetAppRequest) returns (App) {
+    option (google.api.http) = {get: "/api/v1/{name=apps/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListApps 分页列出应用。可过滤字段：state、display_name（前缀）。可排序字段：create_time、display_name。
+  rpc ListApps(ListAppsRequest) returns (ListAppsResponse) {
+    option (google.api.http) = {get: "/api/v1/apps"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。
+  rpc CreateApp(CreateAppRequest) returns (App) {
+    option (google.api.http) = {
+      post: "/api/v1/apps"
+      body: "app"
+    };
+    option (google.api.method_signature) = "app";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。
+  // 变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。
+  rpc UpdateApp(UpdateAppRequest) returns (App) {
+    option (google.api.http) = {
+      patch: "/api/v1/{app.name=apps/*}"
+      body: "app"
+    };
+    option (google.api.method_signature) = "app,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteApp 删除应用及其全部访问密钥（立即失效）。
+  rpc DeleteApp(DeleteAppRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=apps/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。
+  rpc DisableApp(DisableAppRequest) returns (App) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=apps/*}:disable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:disable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // EnableApp 启用应用。已启用时幂等返回。
+  rpc EnableApp(EnableAppRequest) returns (App) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=apps/*}:enable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:app:enable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetAccessKey 获取访问密钥（不含 SK）。
+  rpc GetAccessKey(GetAccessKeyRequest) returns (AccessKey) {
+    option (google.api.http) = {get: "/api/v1/{name=apps/*/accessKeys/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。
+  rpc ListAccessKeys(ListAccessKeysRequest) returns (ListAccessKeysResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=apps/*}/accessKeys"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。
+  // 有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；
+  // 应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。
+  rpc CreateAccessKey(CreateAccessKeyRequest) returns (AccessKey) {
+    option (google.api.http) = {
+      post: "/api/v1/{parent=apps/*}/accessKeys"
+      body: "access_key"
+    };
+    option (google.api.method_signature) = "parent,access_key";
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteAccessKey 删除（吊销）访问密钥，立即失效。
+  rpc DeleteAccessKey(DeleteAccessKeyRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=apps/*/accessKeys/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。
+  rpc RotateAccessKey(RotateAccessKeyRequest) returns (RotateAccessKeyResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=apps/*/accessKeys/*}:rotate"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:accessKey:rotate"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// App 是开放平台应用（API 调用主体，PrincipalType APP）。
+message App {
+  option (google.api.resource) = {
+    type: "iam.iot/App"
+    pattern: "apps/{app}"
+    singular: "app"
+    plural: "apps"
+  };
+
+  // State 应用状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 正常。
+    STATE_ACTIVE = 1;
+    // 已禁用（全部访问密钥不可用）。
+    STATE_DISABLED = 2;
+  }
+
+  // RateLimit 应用级限流参数，由 apigw 执行（GCRA，按应用计数）。
+  message RateLimit {
+    // 每秒允许的请求数，1～10000。零值不做校验（部分更新时可省略）；设置 rate_limit 时必填由服务端判定。
+    int32 requests_per_second = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 10000
+      },
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 突发容量，1～20000；为 0 时取 requests_per_second。
+    int32 burst = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 0
+        lte: 20000
+      }
+    ];
+  }
+
+  // 资源名，格式 apps/{app}，{app} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateApp 时必填由服务端判定。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 应用状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 应用的角色资源名列表，决定其权限上限与数据范围（数据范围中「本部门」类以 owner 所在部门计算）。
+  // 内置角色 platform_super_admin 不能授予应用。为空表示未提供（部分更新时可省略，不触发可授予性校验）；
+  // CreateApp 时至少 1 个、UpdateApp 的 update_mask 含 roles 时不得为空，均由服务端判定。
+  repeated string roles = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).repeated = {
+      max_items: 20
+      unique: true
+      items: {
+        string: {pattern: "^roles/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 权限范围（权限模式），在角色权限之上进一步收窄；为空表示不收窄（签发主体时 Scopes 取 *）。
+  repeated string scopes = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 200
+      unique: true
+      items: {
+        string: {pattern: "^([A-Za-z0-9_-]+|\\*):([A-Za-z0-9_-]+|\\*):([A-Za-z0-9_-]+|\\*)$"}
+      }
+    }
+  ];
+  // 调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在验签前校验。
+  repeated string ip_allowlist = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 3
+          max_len: 43
+        }
+      }
+    }
+  ];
+  // 限流参数；为空时使用 apigw 的应用默认限流。
+  RateLimit rate_limit = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 应用负责人的用户资源名，创建时默认为创建者，可经 UpdateApp 移交（新负责人须为调用方数据范围内的有效用户）。
+  // 数据范围中「本部门」类按负责人所在部门计算；SELF 按应用自身（资源 created_by = app:<应用 ID>）计算。
+  // 负责人被禁用或删除时应用自动禁用，移交给有效负责人后才能重新启用。
+  string owner = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/User"
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 12 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AccessKey 是应用的访问密钥（AK/SK）。
+message AccessKey {
+  option (google.api.resource) = {
+    type: "iam.iot/AccessKey"
+    pattern: "apps/{app}/accessKeys/{access_key}"
+    singular: "accessKey"
+    plural: "accessKeys"
+  };
+
+  // State 访问密钥状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 有效。
+    STATE_ACTIVE = 1;
+    // 已过期（到达 expire_time，含轮换宽限期结束）。
+    STATE_EXPIRED = 2;
+  }
+
+  // 资源名，格式 apps/{app}/accessKeys/{access_key}，{access_key} 为 UUIDv7（不是 AK 字符串）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // AK 字符串（请求头 X-Iot-AccessKey 的值），格式 ak1-{租户 ID 紧凑形式}-{26 位随机}，见 ADR-0025。
+  string access_key_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // SK 明文，只在 CreateAccessKey / RotateAccessKey 的响应中出现一次，其余场景恒为空。
+  string secret_access_key = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥被设置为宽限期结束时间。
+  google.protobuf.Timestamp expire_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 有效期（只写），与 expire_time 二选一；服务端换算为 expire_time。
+  google.protobuf.Duration ttl = 7 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gt: {}
+      lte: {seconds: 94608000}
+    }
+  ];
+}
+
+// GetAppRequest 获取应用的请求。
+message GetAppRequest {
+  // 应用资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/App",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListAppsRequest 列出应用的请求。
+message ListAppsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "create_time desc"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListAppsResponse 列出应用的响应。
+message ListAppsResponse {
+  // 当前页的应用。
+  repeated App apps = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateAppRequest 创建应用的请求。
+message CreateAppRequest {
+  // 要创建的应用。
+  App app = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateAppRequest 更新应用的请求。
+message UpdateAppRequest {
+  // 要更新的应用，name 标识目标资源，etag 用于乐观锁。
+  App app = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteAppRequest 删除应用的请求。
+message DeleteAppRequest {
+  // 应用资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/App",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 为 true 时连同全部访问密钥一并删除；为 false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（防止误删在用应用）。
+  bool force = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DisableAppRequest 禁用应用的请求。
+message DisableAppRequest {
+  // 应用资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/App",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableAppRequest 启用应用的请求。
+message EnableAppRequest {
+  // 应用资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/App",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetAccessKeyRequest 获取访问密钥的请求。
+message GetAccessKeyRequest {
+  // 访问密钥资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AccessKey",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}/accessKeys/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListAccessKeysRequest 列出访问密钥的请求。
+message ListAccessKeysRequest {
+  // 应用资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type = "iam.iot/AccessKey",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListAccessKeysResponse 列出访问密钥的响应。
+message ListAccessKeysResponse {
+  // 当前页的访问密钥（secret_access_key 恒为空）。
+  repeated AccessKey access_keys = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// CreateAccessKeyRequest 创建访问密钥的请求。
+message CreateAccessKeyRequest {
+  // 应用资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type = "iam.iot/AccessKey",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
+  ];
+  // 要创建的访问密钥（只可指定 expire_time）。
+  AccessKey access_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复请求不会再次返回 SK 明文（返回 ALREADY_EXISTS 类结果需重新创建）。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DeleteAccessKeyRequest 删除访问密钥的请求。
+message DeleteAccessKeyRequest {
+  // 访问密钥资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AccessKey",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}/accessKeys/[0-9a-f-]{36}$"
+  ];
+}
+
+// RotateAccessKeyRequest 轮换访问密钥的请求。
+message RotateAccessKeyRequest {
+  // 要轮换的访问密钥资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AccessKey",
+    (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}/accessKeys/[0-9a-f-]{36}$"
+  ];
+  // 旧密钥的宽限期，0～7 天，默认 24 小时；0 表示旧密钥立即失效。
+  google.protobuf.Duration grace_period = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RotateAccessKeyResponse 轮换访问密钥的响应。
+message RotateAccessKeyResponse {
+  // 新访问密钥（含一次性 SK 明文）。
+  AccessKey new_access_key = 1;
+  // 旧访问密钥（expire_time 已设为宽限期结束时间）。
+  AccessKey old_access_key = 2;
+}

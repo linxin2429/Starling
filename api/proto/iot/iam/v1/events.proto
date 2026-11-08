@@ -1,0 +1,197 @@
+syntax = "proto3";
+
+// 本文件定义 iam 领域事件的载荷，装入 iot.event.v1.DomainEvent.payload（Any）发布到 DOMAIN 流。
+// 主题、ce-type 与 DomainEvent.type 使用同一组 token（MQ-29），登记见 docs/standards/messaging-nats.md 与 docs/design/iam.md 第 9 节。
+// 载荷不含口令、密钥、令牌与手机号 / 邮箱等个人信息（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为受影响的租户。
+// 幂等与顺序语义逐事件定义（见各消息注释与设计文档第 10 节），不统一套用「丢弃不大于已处理版本的事件」：
+// 只有 aggregate_version 大于 0 的事件才允许按版本去重；aggregate_version 为 0 的事件天然幂等、与顺序无关，消费者不得按版本丢弃。
+// 发布授权：dom.iam.> 只允许 iam 的 NATS 用户发布（messaging-nats.md 第 13 节）。
+
+package iot.iam.v1;
+
+import "google/protobuf/timestamp.proto";
+import "iot/iam/v1/types.proto";
+
+// TenantCreatedPayload 对应 dom.iam.tenant.created（iot.iam.tenant.created.v1）：租户已创建。
+// data 服务（P2）据此建立 TDengine 档位路由；aggregate 为 tenant，aggregate_version 为租户 revision（tenant.* 四类事件共用此序列，
+// 订阅方必须保存每个租户已应用的版本，只接受更大的事件）。
+// DOMAIN 只保留 7 天，订阅方必须能经 InternalService 的租户状态列表全量对账（启动时、本地状态丢失时与遇到未知租户时回源），事件只用于增量。
+message TenantCreatedPayload {
+  // 租户编码。
+  string code = 1;
+  // 显示名。
+  string display_name = 2;
+  // 套餐编码。
+  string plan = 3;
+  // 存储档位。
+  StorageTier storage_tier = 4;
+  // 生效的功能编码。
+  repeated string features = 5;
+}
+
+// TenantUpdatedPayload 对应 dom.iam.tenant.updated（iot.iam.tenant.updated.v1）：租户套餐、功能开关或显示名变更。
+// aggregate_version 为租户 revision，订阅方必须只接受版本更大的事件。关闭 open_api 时 iam 另发布 app_id 为空的 dom.iam.app.changed。
+message TenantUpdatedPayload {
+  // 套餐编码（变更后）。
+  string plan = 1;
+  // 生效的功能编码（变更后）。
+  repeated string features = 2;
+  // 发生变化的字段路径，如 plan、feature_overrides。
+  repeated string changed_fields = 3;
+}
+
+// TenantStateChangedPayload 对应 dom.iam.tenant.disabled 与 dom.iam.tenant.enabled
+//（iot.iam.tenant.disabled.v1 / iot.iam.tenant.enabled.v1）：租户停用或重新启用。
+// apigw 据此拒绝 / 放行该租户的全部请求，接入服务（P2 起）据此踢线 / 允许设备接入。aggregate 为 tenant，
+// aggregate_version 为租户 revision：订阅方必须保存每个租户的 (state, aggregate_version)，只接受版本更大的事件
+//（多副本共用 durable 时 ack 丢失会让旧的 disabled 在 enabled 之后重投；封禁条目没有 TTL，不比较版本会无限期封禁租户）。
+// 停用时 iam 不逐用户发 token.revoked：停用之前建立的会话在刷新时一律被拒（tenant.sessions_not_before），
+// apigw 的租户封禁条目保持到收到版本更大的 enabled 为止。
+message TenantStateChangedPayload {
+  // 是否已停用（disabled 事件为 true，enabled 事件为 false）。
+  bool disabled = 1;
+  // 状态变化的时间。
+  google.protobuf.Timestamp change_time = 2;
+}
+
+// PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限版本或部门树版本已递增。
+// 每个使用 pkg/authz 的服务副本都要收到（core 订阅广播，ADR-0026）：perm_version 变大时调用
+// Authorizer.ObserveVersion(tenant, perm_version)；org_tree_version 变大时清除该租户的部门展开缓存。
+// aggregate 为 tenant_authz，aggregate_version 为 0：两个版本各自单调，消费者对每个版本取最大值合并，重复与乱序都安全。
+// 单次跳变超过订阅端上限（默认 1000）时只清缓存、不提升版本，并记 WARN 与指标（防误发或伪造的超大版本造成持续拒绝）。
+message PermissionChangedPayload {
+  // Reason 递增版本的原因。
+  enum Reason {
+    // 未指定。
+    REASON_UNSPECIFIED = 0;
+    // 角色的权限集合变化（递增 perm_version）。
+    REASON_ROLE_PERMISSIONS_CHANGED = 1;
+    // 角色的数据范围（含自定义部门集合）变化（递增 perm_version）。
+    REASON_ROLE_DATA_SCOPE_CHANGED = 2;
+    // 角色被删除（递增 perm_version）。
+    REASON_ROLE_DELETED = 3;
+    // 部门树结构变化：创建、移动、删除部门（只递增 org_tree_version，不递增 perm_version）。
+    REASON_DEPARTMENT_TREE_CHANGED = 4;
+    // 平台目录升级使内置角色的权限变化（递增 perm_version）。
+    REASON_ROLE_TEMPLATE_CHANGED = 5;
+  }
+
+  // 租户当前权限版本（未变化时为当前值）。
+  int64 perm_version = 1;
+  // 原因。
+  Reason reason = 2;
+  // 受影响的角色编码（部门树变化时为空）。
+  repeated string role_codes = 3;
+  // 租户当前部门树版本（未变化时为当前值）。
+  int64 org_tree_version = 4;
+}
+
+// TokenRevokedPayload 对应 dom.iam.token.revoked（iot.iam.token.revoked.v1）：某用户的部分访问令牌失效。
+// apigw 消费（durable apigw-dom-token，写入 apigw 自有的吊销表），判定不比较时间（不依赖 iat 与时钟）：
+//   - refresh_allowed 为 false（注销、强制下线、改密、禁用、删除、重放、超额挤下线）：session_ids 列出全部被吊销的会话，
+//     apigw 拒绝 sid 属于这些会话的任何访问令牌；条目 TTL ≥ 访问令牌最长寿命 + 时钟偏差（取 20 分钟）。
+//     会话已在 iam 中吊销，刷新会失败，需要重新登录。
+//   - refresh_allowed 为 true（角色或部门变化）：apigw 拒绝该用户令牌声明 uv 小于 min_user_version 的访问令牌（返回需刷新），
+//     会话仍有效，客户端刷新即可拿到带新 uv 的令牌。
+// aggregate 为 user，aggregate_version 为 0：apigw 按 (租户, 会话) 取并集、按 (租户, 用户) 对 min_user_version 取最大值合并，
+// 重复与乱序都安全，不得按版本丢弃。
+message TokenRevokedPayload {
+  // Reason 令牌失效的原因。
+  enum Reason {
+    // 未指定。
+    REASON_UNSPECIFIED = 0;
+    // 用户主动注销。
+    REASON_LOGOUT = 1;
+    // 管理员强制下线或吊销会话。
+    REASON_FORCE_LOGOUT = 2;
+    // 口令被修改或重置。
+    REASON_PASSWORD_CHANGED = 3;
+    // 用户被禁用。
+    REASON_USER_DISABLED = 4;
+    // 用户被删除。
+    REASON_USER_DELETED = 5;
+    // refresh token 重放，会话族被吊销。
+    REASON_REFRESH_TOKEN_REUSED = 6;
+    // 超过会话数上限被挤下线。
+    REASON_SESSION_LIMIT = 7;
+    // 用户的角色变化（令牌中的 roles 过期，需刷新）。
+    REASON_USER_ROLES_CHANGED = 8;
+    // 用户的部门变化（令牌中的 orgs 过期，需刷新）。
+    REASON_USER_DEPARTMENT_CHANGED = 9;
+  }
+
+  // 用户 ID。
+  string user_id = 1;
+  // 被吊销的会话 ID（refresh_allowed 为 false 时非空）；单条最多 100 个，超出时 iam 拆成多条事件。
+  repeated string session_ids = 2;
+  // 原因。
+  Reason reason = 3;
+  // 会话是否仍可刷新。
+  bool refresh_allowed = 4;
+  // 用户授权版本下限（refresh_allowed 为 true 时有效）：令牌声明 uv 小于该值即需刷新。
+  int64 min_user_version = 5;
+}
+
+// UserCreatedPayload 对应 dom.iam.user.created（iot.iam.user.created.v1）：用户已创建。aggregate 为 user，aggregate_version 为用户 revision。
+message UserCreatedPayload {
+  // 用户 ID。
+  string user_id = 1;
+  // 登录名。
+  string username = 2;
+  // 显示名。
+  string display_name = 3;
+  // 所属部门 ID；未分配为空。
+  string department_id = 4;
+}
+
+// UserDeletedPayload 对应 dom.iam.user.deleted（iot.iam.user.deleted.v1）：用户已删除；
+// 其他服务可据此清理该用户的订阅、待办等引用（P1 无必需的消费者）。
+message UserDeletedPayload {
+  // 用户 ID。
+  string user_id = 1;
+  // 登录名（删除前）。
+  string username = 2;
+}
+
+// DepartmentDeletedPayload 对应 dom.iam.department.deleted（iot.iam.department.deleted.v1）：部门已删除；
+// 归属该部门的资源此后只对 DATA_SCOPE_ALL 可见，各服务可据此把资源改挂到上级部门（P1 无必需的消费者）。
+message DepartmentDeletedPayload {
+  // 部门 ID。
+  string department_id = 1;
+  // 原上级部门 ID；根部门为空。
+  string parent_department_id = 2;
+}
+
+// AppChangedPayload 对应 dom.iam.app.changed（iot.iam.app.changed.v1）：应用或其访问密钥变化。
+// apigw 每个副本经 core 订阅广播（MQ-19 第二项受控例外，ADR-0026）使进程内 ResolveAccessKey 缓存失效（列出的 AK 全部失效后重新查询），
+// NATS 重连与 slow consumer 时清空全部 AK 缓存。aggregate 为 app，aggregate_version 为 0（天然幂等，不得按版本丢弃）。
+// 应用负责人被禁用、删除或调整部门时同样发布（CHANGE_UPDATED 或 CHANGE_DISABLED）。
+// 租户关闭 open_api 时发布一条 app_id 与 access_key_ids 均为空、change 为 CHANGE_TENANT_APPS_DISABLED 的事件，表示该租户的全部 AK 失效。
+message AppChangedPayload {
+  // Change 变化类型。
+  enum Change {
+    // 未指定。
+    CHANGE_UNSPECIFIED = 0;
+    // 应用属性（角色、范围、白名单、限流）变化。
+    CHANGE_UPDATED = 1;
+    // 应用被禁用。
+    CHANGE_DISABLED = 2;
+    // 应用被重新启用。
+    CHANGE_ENABLED = 3;
+    // 应用被删除。
+    CHANGE_DELETED = 4;
+    // 访问密钥被删除。
+    CHANGE_ACCESS_KEY_DELETED = 5;
+    // 访问密钥被轮换（旧密钥的过期时间变化）。
+    CHANGE_ACCESS_KEY_ROTATED = 6;
+    // 租户关闭 open_api，该租户的全部应用不可用（app_id 与 access_key_ids 为空）。
+    CHANGE_TENANT_APPS_DISABLED = 7;
+  }
+
+  // 应用 ID；CHANGE_TENANT_APPS_DISABLED 时为空。
+  string app_id = 1;
+  // 受影响的 AK 字符串（应用级变化时为该应用的全部 AK）。
+  repeated string access_key_ids = 2;
+  // 变化类型。
+  Change change = 3;
+}

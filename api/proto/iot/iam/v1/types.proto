@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+// DataScope 是角色的数据权限范围，数值与 pkg/principal.DataScope、令牌声明 ds 一致。
+// 多个角色叠加时取「最宽」的范围，合成规则见 docs/design/iam.md 第 8.4 节。
+enum DataScope {
+  // 未指定：什么数据都看不到（fail closed）。
+  DATA_SCOPE_UNSPECIFIED = 0;
+  // 租户内全部数据。
+  DATA_SCOPE_ALL = 1;
+  // 本部门及全部下级部门。
+  DATA_SCOPE_DEPARTMENT_AND_BELOW = 2;
+  // 仅本部门（不含下级）。
+  DATA_SCOPE_DEPARTMENT = 3;
+  // 仅本人创建的数据。
+  DATA_SCOPE_SELF = 4;
+  // 自定义部门集合（Role.custom_departments，不自动包含下级）。
+  DATA_SCOPE_CUSTOM = 5;
+}
+
+// StorageTier 是租户设备数据的保留档位，决定 TDengine 档位库（iot_d30 等）的路由，由 data 服务据此建立路由。
+enum StorageTier {
+  // 未指定（创建租户时取套餐默认档位）。
+  STORAGE_TIER_UNSPECIFIED = 0;
+  // 保留 30 天（iot_d30）。
+  STORAGE_TIER_D30 = 1;
+  // 保留 90 天（iot_d90）。
+  STORAGE_TIER_D90 = 2;
+  // 保留 365 天（iot_d365）。
+  STORAGE_TIER_D365 = 3;
+  // 保留 1095 天（iot_d1095）。
+  STORAGE_TIER_D1095 = 4;
+}
