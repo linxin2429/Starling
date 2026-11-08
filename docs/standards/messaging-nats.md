@@ -50,7 +50,7 @@
 | `AUDIT` | `audit.>` | WorkQueue | 7d（建议） | new | 10m（建议） | 各服务 outbox relay → iam（审计落库） |
 | `SINK_{分组}` | 本组租户的 `sink.{tenant}.>` | WorkQueue | 按目标配置 | new（按 subject） | 2m | rule-eval → rule-sink |
 | `SUB` | `sub.>` | Limits | 按订阅配置 | old | 2m | rule-eval → 托管订阅（客户经 HTTP / WebSocket 拉取并 ack） |
-| `DLQ` | `dlq.>` | Limits | 14d | old | — | `pkg/mq` → data-api（查看、重放、丢弃） |
+| `DLQ` | `dlq.>` | Limits | 14d | old | 2m（吸收同一消费者对同一消息的重复转入，见 MQ-58） | `pkg/mq` → data-api（查看、重放、丢弃） |
 
 SINK 分组与租户的映射由 rule 服务管理，大租户可以独占一个分组。
 
@@ -221,7 +221,7 @@ func (r *notifyRepo) HandleOnce(ctx context.Context, mid uuid.UUID, fn func(ctx 
 - **MQ-39 必须**：每个服务运行一个 outbox relay：多实例经 NATS KV 租约选主（`pkg/leader`），只有持有租约的实例发布；租约 revision 作为 fencing token，每批发布前校验租约仍然有效，失去租约立即停止。
 - **MQ-40 必须**：relay 按记录 ID（UUIDv7，按时间有序）批量读取未发布的记录（`FOR UPDATE SKIP LOCKED`），发布时 `Nats-Msg-Id` 取记录 ID（即 mid），收到 PubAck 后标记已发布。新 leader 接手后从未标记的记录继续，重复发布由去重窗口与消费端幂等吸收。
 - **MQ-41 必须**：relay 采用短间隔轮询（默认 200ms，空闲时退避），不依赖 `LISTEN` / `NOTIFY`（PgBouncer 事务池模式下不可用）。
-- **MQ-42 必须**：已发布的记录保留 7 天后由 relay 分批清理；`iot_mq_outbox_lag_seconds`（最老未发布记录的年龄）超过 60 秒时告警。
+- **MQ-42 必须**：已发布的记录保留 7 天后由 relay 分批清理；`iot_mq_outbox_lag_seconds`（最老未发布记录的年龄）超过 60 秒时告警。发布失败的记录按失败次数指数退避（`next_attempt_at`，默认 1s 起、上限 30s），退避期内不参与拉取，不得阻塞后续记录；永久错误（消息非法、超过大小上限、消息头损坏）或失败次数达到 `max_attempts` 的记录被隔离（`dead_at`），`iot_mq_outbox_dead_records` 大于 0 时告警，排查根因后用 `outbox.Requeue` 放回。
 - **MQ-43 推荐**：outbox 事件只保证「同一服务内按记录 ID」尽力有序；消费者仍按 MQ-36 处理乱序。
 
 ```mermaid
@@ -303,7 +303,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 - **MQ-45 必须**：durable 名使用 kebab-case 的 `<svc>-<用途>`，并在下表登记；同名 durable 在每个分区 stream（`EVENTS_0` … `EVENTS_7`）上各建一个。
 - **MQ-46 必须**：WorkQueue 流中同一个 subject 只能被一个 consumer 消费（JetStream 要求各 consumer 的过滤 subject 互不重叠）；需要多方处理的数据放 Interest 或 Limits 流。
 - **MQ-47 必须**：批量拉取（按 `BatchSize`），handler 处理后逐条 ack、nak 或 term。
-- **MQ-48 必须**：`AckWait` 大于单批处理超时并留有余量（建议为处理超时的 2 倍）。处理超时由 handler ctx 的截止时间控制，必须小于 AckWait，否则消息会在处理过程中被重投；长耗时处理定期调用 `InProgress()` 延长确认期限。
+- **MQ-48 必须**：`AckWait` 大于单批处理超时并留有余量（建议为处理超时的 2 倍）。处理超时由 handler ctx 的截止时间控制，必须小于 AckWait，否则消息会在处理过程中被重投；长耗时处理定期调用 `InProgress()` 延长确认期限。已拉取、尚未开始处理的消息由 `pkg/mq` 每隔 (AckWait − 处理超时) / 2 调用一次 `InProgress()`，排队时间不计入 AckWait；因此 `pkg/mq` 要求处理超时不超过 AckWait 的 80%。
 - **MQ-49 必须**：按错误分类处理：handler 返回的普通错误视为暂时性错误，由 `pkg/mq` 按 `NumDelivered` 计算指数退避（带抖动，上限 5 分钟）后 `NakWithDelay`；用 `mq.Permanent(err)` 包装的错误（解码失败、校验失败、缺少必需字段）视为永久错误，不再重试，直接转入 DLQ 并 `Term`。不依赖 consumer 级的 `BackOff` 配置（它只作用于 ack 超时后的重投，并与 AckWait 联动，容易误用）。
 - **MQ-50 必须**：显式设置 `MaxDeliver`（数据链路默认 8，有副作用的消费者默认 5）；最后一次投递仍失败时由 `pkg/mq` 转入 DLQ。`pkg/mq` 同时订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>` 通告，把因进程崩溃等原因没能转入 DLQ 的消息按序号补转。
 - **MQ-51 必须**：收到不认识的 `ce-type`（例如新版本生产者先上线）时 ack 并计数（`result="skipped"`），不报错、不进 DLQ。
@@ -401,7 +401,7 @@ err := h.pub.Publish(ctx, mq.Event{
 
 ## 11. DLQ 与重放
 
-- **MQ-58 必须**：死信发布到 `dlq.{svc}.{consumer}`，保留原消息体与全部原始头，并追加 `Iot-Dlq-Stream`、`Iot-Dlq-Consumer`、`Iot-Dlq-Delivered`、`Iot-Dlq-Reason`、`Iot-Dlq-Time`。`Iot-Dlq-Reason` 只写错误分类与 reason，不得包含敏感数据。
+- **MQ-58 必须**：死信发布到 `dlq.{svc}.{consumer}`，保留原消息体与全部原始头，并追加 `Iot-Dlq-Stream`、`Iot-Dlq-Consumer`、`Iot-Dlq-Delivered`、`Iot-Dlq-Reason`、`Iot-Dlq-Time`。`Iot-Dlq-Reason` 只写错误分类与 reason，不得包含敏感数据。`pkg/mq` 另追加 `Iot-Dlq-Subject`（原 subject，供重放）与 `Iot-Dlq-Sequence`（原 stream 序号），并把 `Nats-Msg-Id` 改为 `dlq-<stream>-<seq>-<consumer>`：同一条消息被多个消费者转入 DLQ 时不会被去重窗口误判为重复，同一消费者的重复转入则被吸收（实现见 0009）。
 - **MQ-59 必须**：DLQ 由 data-api 提供查看、重放、丢弃；每次重放和丢弃都写业务审计。
 - **MQ-60 必须**：重放时把原消息重新发布到原 subject：`ce-id` 保持原 mid（消费端幂等仍然生效）；`Nats-Msg-Id` 改为 `<mid>-r<n>`（n 为重放次数），以绕过去重窗口；同时加 `Iot-Replay: <n>` 头。
 - **MQ-61 必须**：DLQ 出现新消息即告警（警告级）；单位时间内进入量突增时升级为严重级。
@@ -445,7 +445,7 @@ processor: {
 ## 15. 监控与告警
 
 - **MQ-72 必须**：`pkg/mq` 统一输出下表中的指标。标签只用 stream、consumer、结果等取值有限的维度，禁止使用租户、设备或完整 subject（见 [可观测性规范](observability.md)）。
-- **MQ-73 必须**：至少配置以下告警：积压持续增长超过 10 分钟；有积压但 10 分钟内没有任何 ack；DLQ 有新增；outbox 延迟超过 60 秒；有效缓冲时长低于运维窗口；发布错误率升高。
+- **MQ-73 必须**：至少配置以下告警：积压持续增长超过 10 分钟；有积压但 10 分钟内没有任何 ack；DLQ 有新增；outbox 延迟超过 60 秒；outbox 有被隔离的记录；有效缓冲时长低于运维窗口；发布错误率升高。
 - **MQ-74 必须**：processor、data-writer 等数据链路消费者配置 KEDA 的 NATS JetStream 扩缩器，按积压扩缩。
 - **MQ-75 必须**：NATS 服务端指标（JetStream 存储、stream 与 consumer 状态、慢消费者、集群路由）由 exporter 采集到 Prometheus，部署配置放在 `deploy/nats/`。
 
@@ -454,14 +454,20 @@ processor: {
 | `iot_mq_consumer_pending_messages` | gauge | `stream`、`consumer` | 尚未投递的积压（KEDA 扩缩依据） |
 | `iot_mq_consumer_ack_pending_messages` | gauge | `stream`、`consumer` | 已投递、未确认的消息数 |
 | `iot_mq_messages_handled_total` | counter | `consumer`、`result`（ack、nak、term、dlq、skipped） | 处理结果 |
-| `iot_mq_handler_duration_seconds` | histogram | `consumer` | 单批处理耗时 |
+| `iot_mq_handler_duration_seconds` | histogram | `consumer` | 单条消息处理耗时 |
 | `iot_mq_redelivered_messages_total` | counter | `consumer` | 重投次数（`NumDelivered` 大于 1） |
 | `iot_mq_dlq_messages_total` | counter | `svc`、`consumer`、`reason` | 转入 DLQ 的消息数 |
 | `iot_mq_publish_duration_seconds` | histogram | `stream` | 发布到收到 PubAck 的耗时 |
 | `iot_mq_publish_errors_total` | counter | `stream`、`kind` | 发布失败次数 |
-| `iot_mq_outbox_pending_records` | gauge | `svc` | 未发布的 outbox 记录数 |
-| `iot_mq_outbox_lag_seconds` | gauge | `svc` | 最老未发布记录的年龄 |
+| `iot_mq_outbox_pending_records` | gauge | `svc` | 未发布的 outbox 记录数（不含被隔离的记录） |
+| `iot_mq_outbox_lag_seconds` | gauge | `svc` | 最老未发布记录的年龄（不含被隔离的记录） |
+| `iot_mq_outbox_dead_records` | gauge | `svc` | 被隔离（`dead_at`）的 outbox 记录数（MQ-42） |
 | `iot_mq_stream_buffer_seconds` | gauge | `stream` | 有效缓冲时长估算（MQ-10） |
+| `iot_mq_connection_events_total` | counter | `event`（disconnected、reconnected、closed、error、slow_consumer） | NATS 连接事件 |
+| `iot_mq_connected` | gauge | 无 | 连接是否处于已连接状态 |
+| `iot_mq_outbox_relayed_total` | counter | `svc`、`result`（published、duplicate、failed、dead） | outbox relay 的发布结果 |
+| `iot_leader_is_leader` | gauge | `election` | 本实例是否为 leader（`pkg/leader`） |
+| `iot_leader_transitions_total` | counter | `election`、`event`（elected、lost、resigned） | leadership 变化次数 |
 
 ## 16. 评审速查
 

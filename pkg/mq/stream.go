@@ -1,0 +1,258 @@
+package mq
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/dengxinlin/iot-platform/pkg/idgen"
+)
+
+// 标准 stream 名称（分区流为 <前缀>_<p>，SINK 为 SINK_<分组>）。
+const (
+	StreamUplink = "UPLINK"
+	StreamEvents = "EVENTS"
+	StreamTrace  = "TRACE"
+	StreamDomain = "DOMAIN"
+	StreamTasks  = "TASKS"
+	StreamNotify = "NOTIFY"
+	StreamAudit  = "AUDIT"
+	StreamSink   = "SINK"
+	StreamSub    = "SUB"
+	StreamDLQ    = "DLQ"
+)
+
+// 标准 stream 参数（MQ-06 表）。
+const (
+	day                          = 24 * time.Hour
+	dataMaxAge                   = 24 * time.Hour
+	dataDuplicates               = 2 * time.Minute
+	internalDuplicates           = 10 * time.Minute
+	weekMaxAge                   = 7 * day
+	dlqMaxAge                    = 14 * day
+	DefaultSinkMaxMsgsPerSubject = 100_000
+	DefaultSubMaxAge             = 3 * day
+	DefaultSinkMaxAge            = 3 * day
+)
+
+// StreamOptions 是标准 stream 的部署相关参数。
+type StreamOptions struct {
+	// Replicas 为副本数：生产 3，开发 1（MQ-07）；0 视为 1。
+	Replicas int
+	// Storage 为存储类型，默认文件存储（MQ-07）。
+	Storage jetstream.StorageType
+	// MaxBytes 为容量上限（字节），按容量评估设置（MQ-10）；0 视为不限（-1）。
+	MaxBytes int64
+	// MaxAge 覆盖保留时长；0 使用该 stream 的标准值。
+	MaxAge time.Duration
+}
+
+func (o StreamOptions) apply(cfg jetstream.StreamConfig) jetstream.StreamConfig {
+	cfg.Replicas = max(o.Replicas, 1)
+	cfg.Storage = o.Storage
+	cfg.MaxBytes = -1
+	if o.MaxBytes > 0 {
+		cfg.MaxBytes = o.MaxBytes
+	}
+	if o.MaxAge > 0 {
+		cfg.MaxAge = o.MaxAge
+	}
+	return cfg
+}
+
+// PartitionStreamName 返回分区流名称，例如 EVENTS_3。
+func PartitionStreamName(prefix string, p int) string { return prefix + "_" + strconv.Itoa(p) }
+
+// partitionNames 返回 prefix_0 … prefix_{n-1}。
+func partitionNames(prefix string, partitions int) []string {
+	names := make([]string, 0, max(partitions, 1))
+	for p := range max(partitions, 1) {
+		names = append(names, PartitionStreamName(prefix, p))
+	}
+	return names
+}
+
+// UplinkStreamNames 返回全部 UPLINK 分区流名称。
+func UplinkStreamNames(partitions int) []string { return partitionNames(StreamUplink, partitions) }
+
+// EventsStreamNames 返回全部 EVENTS 分区流名称。
+func EventsStreamNames(partitions int) []string { return partitionNames(StreamEvents, partitions) }
+
+// TraceStreamNames 返回全部 TRACE 分区流名称。
+func TraceStreamNames(partitions int) []string { return partitionNames(StreamTrace, partitions) }
+
+// UplinkStream 返回 UPLINK_{p}：WorkQueue，24h + MaxBytes，满时拒绝新消息，去重窗口 2m。
+func UplinkStream(p int, o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: PartitionStreamName(StreamUplink, p), Description: "上行原始消息（connector → processor）",
+		Subjects: []string{UplinkSubject(p)}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: dataMaxAge, Discard: jetstream.DiscardNew, Duplicates: dataDuplicates,
+	})
+}
+
+// EventsStream 返回 EVENTS_{p}：Interest，24h + MaxBytes，满时拒绝新消息，去重窗口 2m。
+func EventsStream(p int, o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: PartitionStreamName(StreamEvents, p), Description: "标准化设备事件（processor → 各消费者）",
+		Subjects: []string{"iot.evt." + strconv.Itoa(p) + ".>"}, Retention: jetstream.InterestPolicy,
+		MaxAge: dataMaxAge, Discard: jetstream.DiscardNew, Duplicates: dataDuplicates,
+	})
+}
+
+// TraceStream 返回 TRACE_{p}：WorkQueue，24h，满时丢弃最旧消息（MQ-08），去重窗口 2m。
+func TraceStream(p int, o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: PartitionStreamName(StreamTrace, p), Description: "报文与连接追踪（→ data-writer）",
+		Subjects: []string{TraceSubject(p)}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: dataMaxAge, Discard: jetstream.DiscardOld, Duplicates: dataDuplicates,
+	})
+}
+
+// DomainStream 返回 DOMAIN：Limits 7d，满时丢弃最旧，去重窗口 10m。
+func DomainStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamDomain, Description: "领域事件（各服务 outbox relay）",
+		Subjects: []string{"dom.>"}, Retention: jetstream.LimitsPolicy,
+		MaxAge: weekMaxAge, Discard: jetstream.DiscardOld, Duplicates: internalDuplicates,
+	})
+}
+
+// TasksStream 返回 TASKS：WorkQueue 7d，满时拒绝新消息，去重窗口 10m。
+func TasksStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamTasks, Description: "服务内部任务",
+		Subjects: []string{"task.>"}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: weekMaxAge, Discard: jetstream.DiscardNew, Duplicates: internalDuplicates,
+	})
+}
+
+// NotifyStream 返回 NOTIFY：WorkQueue 24h，满时拒绝新消息，去重窗口 10m。
+func NotifyStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamNotify, Description: "通知请求（→ notify）",
+		Subjects: []string{"notify.>"}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: dataMaxAge, Discard: jetstream.DiscardNew, Duplicates: internalDuplicates,
+	})
+}
+
+// AuditStream 返回 AUDIT：WorkQueue 7d，满时拒绝新消息，去重窗口 10m。
+func AuditStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamAudit, Description: "业务审计（→ iam）",
+		Subjects: []string{"audit.>"}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: weekMaxAge, Discard: jetstream.DiscardNew, Duplicates: internalDuplicates,
+	})
+}
+
+// SinkStream 返回 SINK_{group}：WorkQueue，按「租户 × 目标」限制积压（MaxMsgsPerSubject + DiscardNewPerSubject，MQ-09），
+// 去重窗口 2m。tenants 为该分组包含的租户，为空表示承接全部租户（sink.>，仅用于单分组部署）。
+func SinkStream(group string, tenants []uuid.UUID, maxMsgsPerSubject int64, o StreamOptions) jetstream.StreamConfig {
+	subjects := []string{"sink.>"}
+	if len(tenants) > 0 {
+		subjects = make([]string, 0, len(tenants))
+		for _, t := range tenants {
+			subjects = append(subjects, "sink."+idgen.Compact(t)+".>")
+		}
+	}
+	if maxMsgsPerSubject <= 0 {
+		maxMsgsPerSubject = DefaultSinkMaxMsgsPerSubject
+	}
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamSink + "_" + group, Description: "外部转发队列（rule-eval → rule-sink）",
+		Subjects: subjects, Retention: jetstream.WorkQueuePolicy, MaxAge: DefaultSinkMaxAge,
+		Discard: jetstream.DiscardNew, DiscardNewPerSubject: true, MaxMsgsPerSubject: maxMsgsPerSubject,
+		Duplicates: dataDuplicates,
+	})
+}
+
+// SubStream 返回 SUB：Limits，满时丢弃最旧，去重窗口 2m；保留时长按订阅配置（默认 3 天）。
+func SubStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamSub, Description: "托管订阅队列",
+		Subjects: []string{"sub.>"}, Retention: jetstream.LimitsPolicy,
+		MaxAge: DefaultSubMaxAge, Discard: jetstream.DiscardOld, Duplicates: dataDuplicates,
+	})
+}
+
+// DLQStream 返回 DLQ：Limits 14d，满时丢弃最旧。去重窗口 2m 用于吸收「已转 DLQ 但 Term 失败」导致的重复死信。
+func DLQStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamDLQ, Description: "死信（超过 MaxDeliver 或永久错误）",
+		Subjects: []string{"dlq.>"}, Retention: jetstream.LimitsPolicy,
+		MaxAge: dlqMaxAge, Discard: jetstream.DiscardOld, Duplicates: dataDuplicates,
+	})
+}
+
+// StandardStreams 返回设计文档 §5.4 的全部标准 stream：UPLINK / EVENTS / TRACE 各 partitions 个分区，
+// 以及 DOMAIN、TASKS、NOTIFY、AUDIT、SUB、DLQ 和默认分组 SINK_default（sink.>）。
+// 按租户拆分 SINK 分组时，用 SinkStream 构造各分组并替换默认分组。
+func StandardStreams(partitions int, o StreamOptions) []jetstream.StreamConfig {
+	partitions = max(partitions, 1)
+	out := make([]jetstream.StreamConfig, 0, 3*partitions+7)
+	for p := range partitions {
+		out = append(out, UplinkStream(p, o), EventsStream(p, o), TraceStream(p, o))
+	}
+	return append(out,
+		DomainStream(o), TasksStream(o), NotifyStream(o), AuditStream(o),
+		SinkStream("default", nil, 0, o), SubStream(o), DLQStream(o),
+	)
+}
+
+// EnsureStreams 幂等地创建或更新 stream（供 iotctl / 部署流程使用，MQ-11）；汇总全部失败后返回。
+func EnsureStreams(ctx context.Context, js jetstream.JetStream, cfgs ...jetstream.StreamConfig) error {
+	var errs []error
+	for i := range cfgs {
+		cfg := &cfgs[i]
+		if _, err := js.CreateOrUpdateStream(ctx, *cfg); err != nil {
+			errs = append(errs, fmt.Errorf("mq: 创建或更新 stream %s: %w", cfg.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ErrStreamMismatch 表示 stream 不存在或关键参数与期望不一致。
+var ErrStreamMismatch = errors.New("mq: stream 与期望配置不一致")
+
+// VerifyStreams 校验 stream 存在且关键参数（subject、保留策略、Discard、存储、MaxAge、去重窗口）正确。
+// 服务启动时调用，不创建也不修改 stream（MQ-11）。
+func VerifyStreams(ctx context.Context, js jetstream.JetStream, cfgs ...jetstream.StreamConfig) error {
+	var errs []error
+	for i := range cfgs {
+		want := &cfgs[i]
+		s, err := js.Stream(ctx, want.Name)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%w: %s: %w", ErrStreamMismatch, want.Name, err))
+			continue
+		}
+		if diff := streamDiff(want, &s.CachedInfo().Config); diff != "" {
+			errs = append(errs, fmt.Errorf("%w: %s: %s", ErrStreamMismatch, want.Name, diff))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// streamDiff 返回关键参数的差异描述；无差异返回空串。
+func streamDiff(want, got *jetstream.StreamConfig) string {
+	switch {
+	case !slices.Equal(want.Subjects, got.Subjects):
+		return fmt.Sprintf("subjects 期望 %v，实际 %v", want.Subjects, got.Subjects)
+	case want.Retention != got.Retention:
+		return fmt.Sprintf("retention 期望 %s，实际 %s", want.Retention, got.Retention)
+	case want.Discard != got.Discard:
+		return fmt.Sprintf("discard 期望 %s，实际 %s", want.Discard, got.Discard)
+	case want.Storage != got.Storage:
+		return fmt.Sprintf("storage 期望 %s，实际 %s", want.Storage, got.Storage)
+	case want.MaxAge != got.MaxAge:
+		return fmt.Sprintf("max_age 期望 %s，实际 %s", want.MaxAge, got.MaxAge)
+	case want.Duplicates != got.Duplicates:
+		return fmt.Sprintf("duplicates 期望 %s，实际 %s", want.Duplicates, got.Duplicates)
+	default:
+		return ""
+	}
+}

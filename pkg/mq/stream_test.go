@@ -1,0 +1,98 @@
+package mq
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestStandardStreams(t *testing.T) {
+	t.Parallel()
+	cfgs := StandardStreams(2, StreamOptions{Replicas: 3, MaxBytes: 1 << 30})
+	byName := map[string]jetstream.StreamConfig{}
+	for _, c := range cfgs {
+		byName[c.Name] = c
+		assert.Equal(t, 3, c.Replicas)
+		assert.Equal(t, jetstream.FileStorage, c.Storage)
+		assert.Equal(t, int64(1<<30), c.MaxBytes)
+	}
+	require.Len(t, cfgs, 3*2+7)
+	tests := []struct {
+		name      string
+		subjects  []string
+		retention jetstream.RetentionPolicy
+		discard   jetstream.DiscardPolicy
+		maxAge    time.Duration
+		dup       time.Duration
+	}{
+		{"UPLINK_1", []string{"iot.up.1"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 24 * time.Hour, 2 * time.Minute},
+		{"EVENTS_0", []string{"iot.evt.0.>"}, jetstream.InterestPolicy, jetstream.DiscardNew, 24 * time.Hour, 2 * time.Minute},
+		{"TRACE_1", []string{"iot.trace.1"}, jetstream.WorkQueuePolicy, jetstream.DiscardOld, 24 * time.Hour, 2 * time.Minute},
+		{"DOMAIN", []string{"dom.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, 7 * 24 * time.Hour, 10 * time.Minute},
+		{"TASKS", []string{"task.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 7 * 24 * time.Hour, 10 * time.Minute},
+		{"NOTIFY", []string{"notify.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 24 * time.Hour, 10 * time.Minute},
+		{"AUDIT", []string{"audit.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 7 * 24 * time.Hour, 10 * time.Minute},
+		{"SINK_default", []string{"sink.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, DefaultSinkMaxAge, 2 * time.Minute},
+		{"SUB", []string{"sub.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, DefaultSubMaxAge, 2 * time.Minute},
+		{"DLQ", []string{"dlq.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, 14 * 24 * time.Hour, 2 * time.Minute},
+	}
+	for _, tt := range tests {
+		c, ok := byName[tt.name]
+		require.True(t, ok, tt.name)
+		assert.Equal(t, tt.subjects, c.Subjects, tt.name)
+		assert.Equal(t, tt.retention, c.Retention, tt.name)
+		assert.Equal(t, tt.discard, c.Discard, tt.name)
+		assert.Equal(t, tt.maxAge, c.MaxAge, tt.name)
+		assert.Equal(t, tt.dup, c.Duplicates, tt.name)
+	}
+	sink := byName["SINK_default"]
+	assert.True(t, sink.DiscardNewPerSubject)
+	assert.Equal(t, int64(DefaultSinkMaxMsgsPerSubject), sink.MaxMsgsPerSubject)
+
+	grp := SinkStream("big", []uuid.UUID{tenantA}, 10, StreamOptions{MaxAge: time.Hour})
+	assert.Equal(t, []string{"sink." + tenantHex + ".>"}, grp.Subjects)
+	assert.Equal(t, int64(10), grp.MaxMsgsPerSubject)
+	assert.Equal(t, time.Hour, grp.MaxAge)
+	assert.Equal(t, 1, grp.Replicas)
+	assert.Equal(t, int64(-1), grp.MaxBytes)
+
+	assert.Equal(t, []string{"UPLINK_0"}, UplinkStreamNames(0))
+	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1"}, EventsStreamNames(2))
+	assert.Equal(t, []string{"TRACE_0", "TRACE_1", "TRACE_2"}, TraceStreamNames(3))
+	assert.Len(t, StandardStreams(0, StreamOptions{}), 3+7)
+}
+
+func TestEnsureAndVerifyStreams(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	ctx := t.Context()
+	cfgs := StandardStreams(2, StreamOptions{})
+	require.ErrorIs(t, VerifyStreams(ctx, env.conn.js, cfgs...), ErrStreamMismatch, "stream 尚未创建")
+
+	require.NoError(t, EnsureStreams(ctx, env.conn.js, cfgs...))
+	require.NoError(t, EnsureStreams(ctx, env.conn.js, cfgs...), "重复执行必须幂等")
+	require.NoError(t, VerifyStreams(ctx, env.conn.js, cfgs...))
+
+	mutations := []func(*jetstream.StreamConfig){
+		func(c *jetstream.StreamConfig) { c.Subjects = []string{"dom.x.>"} },
+		func(c *jetstream.StreamConfig) { c.Retention = jetstream.WorkQueuePolicy },
+		func(c *jetstream.StreamConfig) { c.Discard = jetstream.DiscardNew },
+		func(c *jetstream.StreamConfig) { c.Storage = jetstream.MemoryStorage },
+		func(c *jetstream.StreamConfig) { c.MaxAge = time.Hour },
+		func(c *jetstream.StreamConfig) { c.Duplicates = time.Minute },
+	}
+	for i, mut := range mutations {
+		want := DomainStream(StreamOptions{})
+		mut(&want)
+		require.ErrorIs(t, VerifyStreams(ctx, env.conn.js, want), ErrStreamMismatch, "变更 %d", i)
+	}
+
+	// 不可更新的参数（保留策略）导致 EnsureStreams 失败并汇总报告。
+	bad := DomainStream(StreamOptions{})
+	bad.Retention = jetstream.WorkQueuePolicy
+	require.ErrorContains(t, EnsureStreams(ctx, env.conn.js, bad), "DOMAIN")
+}

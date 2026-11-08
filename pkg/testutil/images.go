@@ -6,6 +6,8 @@ const (
 	PostgresImage = "postgres:17.11"
 	// ValkeyImage 为 Valkey 镜像。
 	ValkeyImage = "valkey/valkey:8.1.11"
+	// NATSImage 为 NATS 镜像（JetStream 由启动参数 -js 开启）。
+	NATSImage = "nats:2.15.2"
 	// OpenBaoImage 为 OpenBao 镜像，集成测试以开发模式（-dev）运行，用于 Transit KMS。
 	OpenBaoImage = "openbao/openbao:2.7.2"
 )

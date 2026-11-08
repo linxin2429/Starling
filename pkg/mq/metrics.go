@@ -1,0 +1,151 @@
+package mq
+
+import (
+	"errors"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/dengxinlin/iot-platform/pkg/metrics"
+)
+
+// 指标子系统名，指标全名为 iot_mq_<名称>（MQ-72）。
+const metricsSubsystem = "mq"
+
+// 处理结果（iot_mq_messages_handled_total 的 result 标签）。
+const (
+	ResultAck     = "ack"
+	ResultNak     = "nak"
+	ResultTerm    = "term"
+	ResultDLQ     = "dlq"
+	ResultSkipped = "skipped"
+)
+
+// Metrics 汇总 pkg/mq 输出的全部指标。同一 Registry 只注册一次，重复创建时复用已有收集器。
+type Metrics struct {
+	connEvents     *prometheus.CounterVec
+	connected      prometheus.Gauge
+	pending        *prometheus.GaugeVec
+	ackPending     *prometheus.GaugeVec
+	handled        *prometheus.CounterVec
+	handlerSeconds *prometheus.HistogramVec
+	redelivered    *prometheus.CounterVec
+	dlq            *prometheus.CounterVec
+	publishSeconds *prometheus.HistogramVec
+	publishErrors  *prometheus.CounterVec
+	outboxPending  *prometheus.GaugeVec
+	outboxLag      *prometheus.GaugeVec
+	outboxDead     *prometheus.GaugeVec
+	outboxRelayed  *prometheus.CounterVec
+}
+
+// NewMetrics 创建并注册指标；reg 为 nil 时只创建不注册（测试或不需要导出时使用）。
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	ns, sub := metrics.Namespace, metricsSubsystem
+	m := &Metrics{
+		connEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "connection_events_total",
+			Help: "NATS 连接事件次数（disconnected / reconnected / closed / error / slow_consumer）。",
+		}, []string{"event"}),
+		connected: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "connected",
+			Help: "NATS 连接是否处于已连接状态（1 / 0）。",
+		}),
+		pending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "consumer_pending_messages",
+			Help: "consumer 尚未投递的积压消息数。",
+		}, []string{"stream", "consumer"}),
+		ackPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "consumer_ack_pending_messages",
+			Help: "consumer 已投递、未确认的消息数。",
+		}, []string{"stream", "consumer"}),
+		handled: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "messages_handled_total",
+			Help: "消息处理结果计数（ack / nak / term / dlq / skipped）。",
+		}, []string{"consumer", "result"}),
+		handlerSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: ns, Subsystem: sub, Name: "handler_duration_seconds",
+			Help: "单条消息处理耗时（秒）。", Buckets: metrics.DurationBuckets,
+		}, []string{"consumer"}),
+		redelivered: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "redelivered_messages_total",
+			Help: "重投消息数（投递次数大于 1）。",
+		}, []string{"consumer"}),
+		dlq: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "dlq_messages_total",
+			Help: "转入 DLQ 的消息数。",
+		}, []string{"svc", "consumer", "reason"}),
+		publishSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: ns, Subsystem: sub, Name: "publish_duration_seconds",
+			Help: "发布到收到 PubAck 的耗时（秒）。", Buckets: metrics.DurationBuckets,
+		}, []string{"stream"}),
+		publishErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "publish_errors_total",
+			Help: "发布失败次数。",
+		}, []string{"stream", "kind"}),
+		outboxPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "outbox_pending_records",
+			Help: "待发布的 outbox 记录数（不含被隔离的记录）。",
+		}, []string{"svc"}),
+		outboxLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "outbox_lag_seconds",
+			Help: "最老未发布 outbox 记录的年龄（秒），不含被隔离的记录。",
+		}, []string{"svc"}),
+		outboxDead: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "outbox_dead_records",
+			Help: "因无法发布而被隔离（dead_at）的 outbox 记录数。",
+		}, []string{"svc"}),
+		outboxRelayed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "outbox_relayed_total",
+			Help: "outbox relay 处理的记录数（published / duplicate / failed / dead）。",
+		}, []string{"svc", "result"}),
+	}
+	if reg == nil {
+		return m
+	}
+	m.connEvents = register(reg, m.connEvents)
+	m.connected = register(reg, m.connected)
+	m.pending = register(reg, m.pending)
+	m.ackPending = register(reg, m.ackPending)
+	m.handled = register(reg, m.handled)
+	m.handlerSeconds = register(reg, m.handlerSeconds)
+	m.redelivered = register(reg, m.redelivered)
+	m.dlq = register(reg, m.dlq)
+	m.publishSeconds = register(reg, m.publishSeconds)
+	m.publishErrors = register(reg, m.publishErrors)
+	m.outboxPending = register(reg, m.outboxPending)
+	m.outboxLag = register(reg, m.outboxLag)
+	m.outboxDead = register(reg, m.outboxDead)
+	m.outboxRelayed = register(reg, m.outboxRelayed)
+	return m
+}
+
+// register 注册收集器；已注册过同名收集器时返回已有实例（allinone 中多个服务共用一个 Registry）。
+func register[T prometheus.Collector](reg prometheus.Registerer, c T) T {
+	if err := reg.Register(c); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(T); ok {
+				return existing
+			}
+		}
+		// 同名但类型或标签不一致属于编程错误，与 MustRegister 行为保持一致。
+		panic(err)
+	}
+	return c
+}
+
+// OutboxPending 返回 outbox 积压记录数指标（供 mq/outbox 使用）。
+func (m *Metrics) OutboxPending(svc string) prometheus.Gauge {
+	return m.outboxPending.WithLabelValues(svc)
+}
+
+// OutboxLag 返回 outbox 最老未发布记录年龄指标（供 mq/outbox 使用）。
+func (m *Metrics) OutboxLag(svc string) prometheus.Gauge { return m.outboxLag.WithLabelValues(svc) }
+
+// OutboxDead 返回被隔离的 outbox 记录数指标（供 mq/outbox 使用）。
+func (m *Metrics) OutboxDead(svc string) prometheus.Gauge { return m.outboxDead.WithLabelValues(svc) }
+
+// OutboxRelayed 返回 outbox relay 处理结果计数（result 为 published / duplicate / failed / dead）。
+func (m *Metrics) OutboxRelayed(svc, result string) prometheus.Counter {
+	return m.outboxRelayed.WithLabelValues(svc, result)
+}

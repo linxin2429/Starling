@@ -1,0 +1,222 @@
+package mq
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+)
+
+func TestConnectAndCheck(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	assert.NotNil(t, env.conn.NATS())
+	assert.NotNil(t, env.conn.JetStream())
+	assert.Equal(t, 2, env.conn.Config().Partitions)
+	assert.NotNil(t, env.conn.Metrics())
+	assert.NotNil(t, env.conn.Logger())
+	assert.NotNil(t, env.conn.Clock())
+	chk := env.conn.Checker()
+	assert.Equal(t, "nats", chk.Name())
+	require.NoError(t, chk.Check(t.Context()))
+	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connected), 0)
+
+	require.NoError(t, env.conn.Close(t.Context()))
+	require.NoError(t, env.conn.Close(t.Context()), "重复关闭无副作用")
+	require.Error(t, chk.Check(t.Context()))
+	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventClosed)), 0)
+}
+
+func TestConnectErrors(t *testing.T) {
+	t.Parallel()
+	_, err := Connect(t.Context(), Config{})
+	require.ErrorContains(t, err, "配置非法")
+
+	cfg := DefaultConfig()
+	cfg.Servers = []string{"nats://127.0.0.1:1"}
+	cfg.ConnectTimeout = 200 * time.Millisecond
+	_, err = Connect(t.Context(), cfg, WithLogger(quietLogger()))
+	require.ErrorContains(t, err, "连接 NATS")
+
+	cfg.NKeySeed = "not-a-seed"
+	_, err = Connect(t.Context(), cfg)
+	require.ErrorContains(t, err, "nkey_seed")
+
+	cfg.NKeySeed = ""
+	cfg.TLS = TLSConfig{Enabled: true, CAPath: filepath.Join(t.TempDir(), "missing.pem")}
+	_, err = Connect(t.Context(), cfg)
+	require.ErrorContains(t, err, "CA 证书")
+}
+
+func TestConnectJetStreamCheckFails(t *testing.T) {
+	t.Parallel()
+	// ctx 已取消：建连成功，但启动时的 JetStream 可用性校验（AccountInfo）失败，连接被关闭。
+	url := mqtest.RunServer(t)
+	cfg := DefaultConfig()
+	cfg.Servers = []string{url}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := Connect(ctx, cfg, WithLogger(quietLogger()))
+	require.ErrorContains(t, err, "JetStream 不可用")
+}
+
+func TestConnOptionsAuthAndTLS(t *testing.T) {
+	t.Parallel()
+	kp, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	seed, err := kp.Seed()
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	caPath, certPath, keyPath := writeTestCert(t, dir)
+	creds := filepath.Join(dir, "x.creds")
+	credsBody := "-----BEGIN NATS USER JWT-----\neyJhbGciOiJlZDI1NTE5In0.e30.c2ln\n------END NATS USER JWT------\n\n" +
+		"-----BEGIN USER NKEY SEED-----\n" + string(seed) + "\n------END USER NKEY SEED------\n"
+	require.NoError(t, os.WriteFile(creds, []byte(credsBody), 0o600))
+	badCA := filepath.Join(dir, "bad.pem")
+	require.NoError(t, os.WriteFile(badCA, []byte("not a cert"), 0o600))
+
+	tests := []struct {
+		name    string
+		mut     func(*Config)
+		wantErr string
+		check   func(t *testing.T, o *nats.Options)
+	}{
+		{"nkey", func(c *Config) { c.NKeySeed = string(seed) }, "", func(t *testing.T, o *nats.Options) {
+			pub, _ := kp.PublicKey()
+			assert.Equal(t, pub, o.Nkey)
+			assert.NotNil(t, o.SignatureCB)
+		}},
+		{"creds", func(c *Config) { c.CredsPath = creds }, "", func(t *testing.T, o *nats.Options) {
+			assert.NotNil(t, o.UserJWT)
+		}},
+		{"token", func(c *Config) { c.Token = "t" }, "", func(t *testing.T, o *nats.Options) {
+			assert.Equal(t, "t", o.Token)
+		}},
+		{"user", func(c *Config) { c.User, c.Password = "u", "p" }, "", func(t *testing.T, o *nats.Options) {
+			assert.Equal(t, "u", o.User)
+			assert.Equal(t, "p", o.Password)
+		}},
+		{"tls", func(c *Config) {
+			c.TLS = TLSConfig{Enabled: true, CAPath: caPath, CertPath: certPath, KeyPath: keyPath, ServerName: "x"}
+		}, "", func(t *testing.T, o *nats.Options) {
+			assert.True(t, o.Secure)
+			assert.Equal(t, "x", o.TLSConfig.ServerName)
+			assert.Len(t, o.TLSConfig.Certificates, 1)
+			assert.NotNil(t, o.TLSConfig.RootCAs)
+		}},
+		{"tls 无效 CA", func(c *Config) { c.TLS = TLSConfig{Enabled: true, CAPath: badCA} }, "没有有效证书", nil},
+		{"tls 无效证书", func(c *Config) {
+			c.TLS = TLSConfig{Enabled: true, CertPath: caPath, KeyPath: badCA}
+		}, "客户端证书", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := DefaultConfig().withDefaults()
+			tt.mut(&cfg)
+			c := &Conn{cfg: cfg}
+			opts, err := c.natsOptions()
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			o := nats.GetDefaultOptions()
+			for _, opt := range opts {
+				require.NoError(t, opt(&o))
+			}
+			assert.Equal(t, cfg.ConnectTimeout, o.Timeout)
+			assert.Equal(t, -1, o.MaxReconnect)
+			tt.check(t, &o)
+		})
+	}
+}
+
+func TestConnectionEvents(t *testing.T) {
+	t.Parallel()
+	url := mqtest.RunServer(t)
+	proxy := mqtest.NewProxy(t, url[len("nats://"):])
+	env := newEnvAt(t, "nats://"+proxy.Addr())
+	proxy.Cut()
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventDisconnected)) >= 1
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Error(t, env.conn.Checker().Check(t.Context()))
+	proxy.Restore()
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventReconnected)) >= 1
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return env.conn.Checker().Check(t.Context()) == nil },
+		5*time.Second, 10*time.Millisecond)
+
+	env.conn.onAsyncError(nil, &nats.Subscription{Subject: "x"}, nats.ErrSlowConsumer)
+	env.conn.onAsyncError(nil, nil, errors.New("x"))
+	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventSlowConsumer)), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventError)), 0)
+}
+
+func TestCloseTimeout(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// ctx 已取消：可能来不及等待 drain 完成，必须强制关闭且不阻塞。
+	_ = env.conn.Close(ctx)
+	require.Eventually(t, env.conn.nc.IsClosed, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestMetricsRegisterShared(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	m1 := NewMetrics(reg)
+	m2 := NewMetrics(reg)
+	m1.OutboxPending("a").Set(3)
+	assert.InDelta(t, 3, testutil.ToFloat64(m2.OutboxPending("a")), 0, "重复创建时复用已注册的收集器")
+	m2.OutboxLag("a").Set(1)
+	m2.OutboxRelayed("a", "published").Inc()
+	assert.InDelta(t, 1, testutil.ToFloat64(m1.OutboxRelayed("a", "published")), 0)
+
+	conflict := prometheus.NewRegistry()
+	conflict.MustRegister(prometheus.NewGauge(prometheus.GaugeOpts{Name: "iot_mq_connected", Help: "x", ConstLabels: prometheus.Labels{"a": "b"}}))
+	assert.Panics(t, func() { NewMetrics(conflict) })
+}
+
+// writeTestCert 生成自签名证书与私钥，返回 CA、证书、私钥路径（CA 即证书本身）。
+func writeTestCert(t *testing.T, dir string) (caPath, certPath, keyPath string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "x"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, DNSNames: []string{"x"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	certPath = filepath.Join(dir, "cert.pem")
+	keyPath = filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return certPath, certPath, keyPath
+}
