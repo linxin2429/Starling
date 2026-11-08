@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # 构建服务 / 应用镜像（make docker、make docker SVC=<名称>；文档见 docs/ops/container-images.md）。
 #
-# 用法：scripts/docker-build.sh [名称或模块目录 ...]
-#   无参数        构建 services/* 与 apps/* 中全部带 cmd/<目录名> 入口的模块
-#   iotctl        按名称在 services/、apps/ 中查找
-#   apps/iotctl   直接指定模块目录
+# 用法：scripts/docker-build.sh [名称或目录 ...]
+#   无参数            构建 services/* 与 apps/* 中全部带 cmd/<目录名> 入口的模块，以及 test/cmd/* 中的示例服务
+#                     （PUSH=1 时默认不含示例服务，见 INCLUDE_DEMO）
+#   iotctl            按名称依次在 services/、apps/、test/cmd/ 中查找
+#   apps/iotctl       直接指定模块目录（入口为 cmd/<目录名>）
+#   test/cmd/obsdemo  直接指定入口 main 包目录（向上查找所属模块；镜像名取入口目录名）
 #
 # 构建上下文只包含目标模块及其 go.mod 中 replace 指向的本地模块（递归求闭包），以 tar 流传给 docker build，
 # Dockerfile 在 GOWORK=off 下编译——同时验证模块可以独立构建。文件清单取自 git ls-files（已跟踪 + 未被忽略的新文件），
@@ -16,6 +18,8 @@
 #   VERSION / COMMIT / BUILD_TIME  版本信息，默认与 Makefile 相同（git describe、短提交、UTC 时间）
 #   PLATFORMS    多架构构建，如 linux/amd64,linux/arm64（需 docker buildx，且必须 PUSH=1）
 #   PUSH         1 时推送到镜像仓库
+#   INCLUDE_DEMO 无参数构建时是否包含 test/cmd/* 示例服务：PUSH=1 时默认 0（避免把示例镜像推到仓库），
+#                否则默认 1；显式点名的目标（如 make docker SVC=obsdemo）不受影响
 #   VERIFY       默认 1：构建后以只读根文件系统、丢弃全部 capabilities 运行 version 校验（多架构推送时跳过）
 #   GOPROXY      传给构建阶段的模块代理，默认取本机 go env GOPROXY
 set -euo pipefail
@@ -31,6 +35,11 @@ IMAGE_REPO="${IMAGE_REPO:-iot-platform}"
 IMAGE_TAG="${IMAGE_TAG:-${VERSION//+/-}}"
 PLATFORMS="${PLATFORMS:-}"
 PUSH="${PUSH:-0}"
+if [[ "$PUSH" == 1 ]]; then
+  INCLUDE_DEMO="${INCLUDE_DEMO:-0}"
+else
+  INCLUDE_DEMO="${INCLUDE_DEMO:-1}"
+fi
 VERIFY="${VERIFY:-1}"
 GOPROXY="${GOPROXY:-$(go env GOPROXY 2>/dev/null || echo https://proxy.golang.org,direct)}"
 
@@ -39,7 +48,22 @@ die() {
   exit 1
 }
 
-# resolve_target 把名称或目录解析为模块目录（仓库相对路径），并检查入口 cmd/<目录名> 存在。
+# 构建目标以「模块目录|入口相对模块的路径|镜像名」表示，例如 apps/iotctl|./cmd/iotctl|iotctl、
+# test|./cmd/obsdemo|obsdemo。
+
+# main_target 由入口 main 包目录向上查找所属模块，输出构建目标。
+main_target() {
+  local main=${1%/} mod
+  [[ -d "$main" ]] || die "入口目录不存在：$main"
+  mod=$(dirname "$main")
+  while [[ "$mod" != . && ! -f "$mod/go.mod" ]]; do
+    mod=$(dirname "$mod")
+  done
+  [[ -f "$mod/go.mod" ]] || die "$main 不在任何模块中"
+  echo "${mod}|./${main#"$mod"/}|$(basename "$main")"
+}
+
+# resolve_target 把名称、模块目录或入口目录解析为构建目标，并检查入口存在。
 resolve_target() {
   local arg=${1%/} dir
   if [[ "$arg" == */* ]]; then
@@ -48,19 +72,30 @@ resolve_target() {
     dir="services/$arg"
   elif [[ -d "apps/$arg" ]]; then
     dir="apps/$arg"
+  elif [[ -d "test/cmd/$arg" ]]; then
+    main_target "test/cmd/$arg"
+    return
   else
-    die "找不到 $arg（应为 services/ 或 apps/ 下的目录名）"
+    die "找不到 $arg（应为 services/、apps/ 或 test/cmd/ 下的目录名）"
   fi
-  [[ -f "$dir/go.mod" && -d "$dir/cmd/$(basename "$dir")" ]] || die "$dir 不是带 cmd/$(basename "$dir") 入口的模块"
-  echo "$dir"
+  if [[ -f "$dir/go.mod" ]]; then
+    [[ -d "$dir/cmd/$(basename "$dir")" ]] || die "$dir 不是带 cmd/$(basename "$dir") 入口的模块"
+    echo "${dir}|./cmd/$(basename "$dir")|$(basename "$dir")"
+  else
+    main_target "$dir"
+  fi
 }
 
-# all_targets 列出全部可构建镜像的模块目录。
+# all_targets 列出全部可构建镜像的目标；INCLUDE_DEMO=0 时不含 test/cmd/* 示例服务。
 all_targets() {
   local d
   for d in services/*/ apps/*/; do
     d=${d%/}
-    [[ -f "$d/go.mod" && -d "$d/cmd/$(basename "$d")" ]] && echo "$d"
+    [[ -f "$d/go.mod" && -d "$d/cmd/$(basename "$d")" ]] && echo "${d}|./cmd/$(basename "$d")|$(basename "$d")"
+  done
+  [[ "$INCLUDE_DEMO" == 1 ]] || return 0
+  for d in test/cmd/*/; do
+    [[ -d "$d" ]] && main_target "${d%/}"
   done
   return 0
 }
@@ -98,16 +133,16 @@ context_files() {
 }
 
 build_one() {
-  local dir=$1 name image
+  local dir main name image
   local -a mods args
-  name=$(basename "$dir")
+  IFS='|' read -r dir main name <<<"$1"
   image="${IMAGE_REPO}/${name}:${IMAGE_TAG}"
   mapfile -t mods < <(module_closure "$dir" | sort)
-  echo ">> 构建 ${image}（上下文模块：${mods[*]}）"
+  echo ">> 构建 ${image}（入口 ${dir}/${main#./}，上下文模块：${mods[*]}）"
 
   args=(
     --file "$DOCKERFILE"
-    --build-arg "SVC=$dir" --build-arg "NAME=$name"
+    --build-arg "SVC=$dir" --build-arg "MAIN=$main" --build-arg "NAME=$name"
     --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$COMMIT" --build-arg "BUILD_TIME=$BUILD_TIME"
     --build-arg "GOPROXY=$GOPROXY"
     --tag "$image"
@@ -147,7 +182,7 @@ main() {
   for t in "${targets[@]}"; do
     build_one "$t"
   done
-  echo "✓ 镜像构建完成：${targets[*]}"
+  echo "✓ 镜像构建完成：$(printf '%s ' "${targets[@]##*|}")"
 }
 
 main "$@"

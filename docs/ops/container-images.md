@@ -4,14 +4,14 @@
 |---|---|
 | 构建文件 | `deploy/docker/Dockerfile`（全部服务与应用共用） |
 | 构建脚本 | `scripts/docker-build.sh`（`make docker`、`make docker SVC=<名称>`） |
-| 关联 | 设计文档 §9；[安全编码规范](../standards/security.md) SEC-100；[依赖管理规范](../standards/dependency-management.md) DEP-40；改动记录 [0018](../0018-docker-build-and-iotctl.md) |
+| 关联 | 设计文档 §9；[安全编码规范](../standards/security.md) SEC-100；[依赖管理规范](../standards/dependency-management.md) DEP-40；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0019](../0019-p0-acceptance.md)（`MAIN` 参数与 `test/cmd/*` 示例服务） |
 
 ## 1. 构建流程
 
 ```mermaid
 flowchart TB
   A["make docker SVC=iotctl"] --> B["scripts/docker-build.sh"]
-  B --> C["定位模块：services/&lt;名称&gt; 或 apps/&lt;名称&gt;<br/>要求存在 cmd/&lt;名称&gt;"]
+  B --> C["定位目标：services/&lt;名称&gt;、apps/&lt;名称&gt;（入口 cmd/&lt;名称&gt;）<br/>或 test/cmd/&lt;名称&gt;（向上查找所属模块 test）"]
   C --> D["解析 go.mod 的本地 replace（递归）<br/>apps/iotctl → pkg → api"]
   D --> E["tar 打包：Dockerfile + 闭包内模块中 git ls-files 列出的文件<br/>（已跟踪 + 未被忽略，不含 *_test.go）"]
   E --> F["build 阶段（golang:1.27.3-alpine3.24）<br/>GOWORK=off · CGO_ENABLED=0 · -trimpath<br/>交叉编译 TARGETOS/TARGETARCH"]
@@ -19,11 +19,14 @@ flowchart TB
   G --> H["校验：--read-only --cap-drop ALL<br/>运行 version，检查运行用户"]
 ```
 
+- **构建目标**：服务与应用的入口固定为 `<模块>/cmd/<模块目录名>`；`test` 模块中的示例服务（如 `test/cmd/obsdemo`）由脚本向上找到所属模块，以 `--build-arg MAIN=./cmd/<名称>` 指定入口，镜像名取入口目录名。Dockerfile 的 `MAIN` 参数默认为 `./cmd/<SVC 目录名>`。构建阶段不预先执行 `go mod download`，`go build` 只下载入口实际用到的模块（`test` 模块带有大量测试依赖）。
 - **最小上下文**：只把目标模块及其依赖的本地模块传给 Docker；文件清单取自 `git ls-files --cached --others --exclude-standard`，被 `.gitignore` 忽略的本地文件（`.env`、`*.local.yaml`、开发时生成的 `*.key` / `*.pem`、覆盖率文件等）不会进入构建上下文与 BuildKit 缓存，因此脚本必须在 git 工作区中执行。构建在 `GOWORK=off` 下进行，同时验证模块可以脱离工作区独立构建（AGENTS.md §3.1 的 replace 规则）。也可以直接以仓库根目录为上下文构建（`.dockerignore` 排除无关内容），结果相同：
 
   ```bash
   docker build -f deploy/docker/Dockerfile --build-arg SVC=apps/iotctl --build-arg NAME=iotctl -t iot-platform/iotctl:dev .
   ```
+
+  `.dockerignore` 排除了 `test/`，`test` 模块中的示例服务只能经 `scripts/docker-build.sh` 构建。
 
 - **基础镜像**按 tag + digest 固定，Dependabot（`docker` 生态，`/deploy/**`）每周检查升级：
 
@@ -66,12 +69,15 @@ OCI 标签（`docker image inspect` 可见）：
 | `VERSION` / `COMMIT` / `BUILD_TIME` | 与 Makefile 相同 | 版本信息 |
 | `PLATFORMS` | 空（本机架构，加载到本地镜像库） | 多架构构建，必须同时 `PUSH=1` |
 | `PUSH` | `0` | `1` 时推送 |
+| `INCLUDE_DEMO` | `PUSH=1` 时 `0`，否则 `1` | 不指定 `SVC` 时是否包含 `test/cmd/*` 示例服务；默认不把示例镜像推送到仓库，显式 `SVC=obsdemo` 不受影响 |
 | `VERIFY` | `1` | 构建后以只读根文件系统、丢弃全部 capabilities 运行 `version` 并检查运行用户 |
 | `GOPROXY` | 本机 `go env GOPROXY` | 构建阶段的模块代理 |
 
 ```bash
-make docker                          # 构建 services/*、apps/* 中全部带入口的模块
+make docker                          # 构建 services/*、apps/* 中全部带入口的模块，以及 test/cmd/* 中的示例服务
+PUSH=1 make docker                   # 推送时默认跳过 test/cmd/* 示例服务（INCLUDE_DEMO=0）
 make docker SVC=iotctl               # 只构建 iotctl
+make docker SVC=obsdemo              # 只构建示例服务（test/cmd/obsdemo）
 IMAGE_REPO=ghcr.io/dengxinlin/iot-platform PLATFORMS=linux/amd64,linux/arm64 PUSH=1 make docker SVC=iotctl
 ```
 

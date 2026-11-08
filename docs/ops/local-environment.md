@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 |---|---|
 | 适用范围 | 本机开发、联调、演示与技术验证；不得用于共享或生产环境 |
-| 入口 | `make up` / `make smoke`（`make help` 的「本地环境」分组） |
+| 入口 | `make up` / `make smoke` / `make verify-obs`（`make help` 的「本地环境」分组） |
 | 配置 | `deploy/compose/docker-compose.yaml`、`deploy/{postgres,valkey,nats,tdengine,seaweedfs,zlm,observability}/**` |
 | 口令与端口 | `deploy/compose/.env`（由 `.env.example` 生成，已被 git 忽略） |
-| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006 |
+| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006、0019（demo profile 与示例服务） |
 
 ## 1. 前置条件
 
@@ -15,13 +15,17 @@
 | Docker Engine | 24 及以上（本机验证 29.8） | Linux 或 WSL2 中的原生 Docker Engine。Docker Desktop 的容器日志目录不在宿主机上，需修改 `IOT_DOCKER_CONTAINERS_DIR` 或接受容器日志不进 Loki |
 | Docker Compose | v2.24 及以上（本机验证 v5.5） | 用到 `--wait --wait-timeout`、`dockerfile_inline`、healthcheck `start_interval` |
 | bash、curl | — | `make smoke` 在宿主机上执行；其余工具（psql、valkey-cli、nats、aws、telemetrygen）都在容器内运行 |
+| jq | 1.6 及以上 | `make verify-obs` 解析 Grafana / Prometheus / Tempo / Loki 的 JSON 响应 |
+| git | — | `make up` 构建示例服务镜像，构建上下文取自 `git ls-files`（见[容器镜像](container-images.md)） |
 | 资源 | 4 核 / 8GB 内存 / 30GB 磁盘以上 | 全部服务空载约占用 1.4GB 内存、镜像共约 8.7GB（0006 实测） |
 
 ## 2. 快速开始
 
 ```bash
-make up          # 生成 .env（首次）→ 启动 infra + observability → 等待全部 healthy → 执行初始化（TDengine 账号、S3 bucket）
+make up          # 生成 .env（首次）→ 构建示例服务镜像 → 启动 infra + observability + demo → 等待全部 healthy → 执行初始化（TDengine 账号、S3 bucket）
 make smoke       # 冒烟验证：账号权限、存储、追踪 / 日志 / 指标 / 告警链路
+make verify-obs  # 示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联验证（第 9 节）
+make e2e         # e2e 用例：依赖健康 + 示例服务 REST
 make ps          # 查看状态
 make logs S=nats # 跟踪某个服务的日志（S 可写多个，省略则跟踪全部）
 make down        # 停止并删除容器，保留数据卷
@@ -32,13 +36,15 @@ make clean-data CONFIRM=1   # 删除容器与全部数据卷（不可恢复）
 
 | 目标 | 作用 |
 |---|---|
-| `make env` | 由 `.env.example` 生成 `.env`（已存在则不覆盖），并检查 `.env` 是否缺少模板中新增的变量 |
-| `make up` | 启动 `infra` + `observability`，等待全部常驻服务 healthy，再逐个执行初始化服务（失败即中止） |
+| `make env` | 由 `.env.example` 生成 `.env`（已存在则不覆盖），检查 `.env` 是否缺少模板中新增的变量，并生成 compose secret 文件（`deploy/compose/data/secrets/`，已被 git 忽略） |
+| `make docker-demo` | 构建 demo profile 的镜像（`scripts/docker-build.sh obsdemo`），标签为 `.env` 中的 `COMPOSE_PROJECT_NAME` |
+| `make up` | 先执行 `docker-demo`，再启动 `infra` + `observability` + `demo`，等待全部常驻服务 healthy，再逐个执行初始化服务（失败即中止） |
 | `make up-infra` / `make up-obs` | 只启动对应 profile |
 | `make down` | `down --remove-orphans`，保留数据卷 |
 | `make ps` / `make logs` | 查看状态 / 日志 |
 | `make clean-data` | 需要 `CONFIRM=1`，执行 `down -v` 删除全部数据卷 |
 | `make smoke` | 执行 `deploy/compose/smoke.sh` |
+| `make verify-obs` | 执行 `scripts/verify-observability.sh`（第 9 节） |
 
 ## 3. 拓扑
 
@@ -108,7 +114,7 @@ sequenceDiagram
 | `infra` | postgres、valkey、nats、tdengine、tdengine-init、seaweedfs、s3-init、zlmediakit | `*-init` 为一次性初始化服务，幂等，可重复执行 |
 | `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `iot-platform-local/*` |
 | `tools` | nats-box、aws-cli、telemetrygen | 一次性工具：`docker compose ... run --rm <服务> <命令>`，smoke 也用它们 |
-| `demo`（预留） | 业务服务、模拟器 | 见第 9 节 |
+| `demo` | obsdemo（P0 示例服务）；后续的业务服务、模拟器 | 见第 9 节 |
 
 镜像版本全部固定：
 
@@ -150,9 +156,11 @@ sequenceDiagram
 | loki | 3100 | `IOT_LOKI_PORT` | 3100 | 固定 127.0.0.1 | API |
 | tempo | 3200 | `IOT_TEMPO_PORT` | 3200 | 固定 127.0.0.1 | API |
 | mailpit | 8025 / 1025 | `IOT_MAILPIT_UI_PORT` / `IOT_MAILPIT_SMTP_PORT` | 8025 / 1025 | 固定 127.0.0.1 | 邮件 UI / SMTP |
+| obsdemo | 18080 / 19000 / 19090 | `IOT_DEMO_HTTP_PORT` / `IOT_DEMO_GRPC_PORT` / `IOT_DEMO_ADMIN_PORT` | 8080 / 9000 / 9090 | 固定 127.0.0.1 | 示例服务 REST / gRPC / 管理端口（`/metrics`、`/readyz`） |
 
 - RTP 端口要求宿主端口与容器端口一致：设备按 SDP 中的端口推流，ZLMediaKit 只知道容器内的端口。修改这两个变量会同时作用于端口映射和 ZLMediaKit 配置。
 - exporter、Collector 自身指标（8888）、taosAdapter `/metrics` 不映射到宿主，只在 compose 网络内被 Prometheus 抓取。
+- 多套环境并存时，所有端口变量（含 ZLMediaKit 的 RTP 端口段）之间也不能重叠：Docker 对端口段中某个端口已被占用的情况可能只是不发布该容器的端口而不报错（容器仍为 healthy），`make smoke` 的 ZLMediaKit 检查会因此失败。
 - 宿主机的 9090 被 Prometheus 占用，与 `pkg/app` 管理端口的默认值 `:9090` 冲突：在宿主机上直接运行服务时，把 `app.admin.addr` 改为其他端口（如 `:19090`）。
 
 ## 6. 账号
@@ -346,15 +354,56 @@ bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`
    分区 1～7 的 subject 按同样方式展开，由生成脚本输出，不手写。
 6. **变更流程**：新增 subject 或 durable 时，同时修改 messaging-nats.md 的登记表与本授权方案（MQ-20），在测试环境用对应用户跑一遍集成测试确认没有 `Permissions Violation`（nats-server 日志与 `gnatsd_varz_*` 指标可见）后再发布。
 
-## 9. 预留：demo profile
+## 9. demo profile 与关联验证
 
-业务服务与模拟器落地后（任务 G 起）加入 `demo` profile，约定如下：
+`demo` profile 运行由本仓库构建的服务。目前只有 P0 验收用的可观测性示例服务 **obsdemo**（`test/cmd/obsdemo`、`test/obsdemo`，改动记录 0019）；P1 起的业务服务与模拟器按同样的约定加入。
 
-- 服务定义写在 `deploy/compose/docker-compose.yaml` 的 `demo` 段，`profiles: [demo]`，镜像由统一 Dockerfile 构建（`make docker SVC=<svc>`，即 `deploy/docker/Dockerfile` + `--build-arg SVC=services/<svc>`，见 [容器镜像](container-images.md)）。
-- 依赖用 `depends_on: {postgres: {condition: service_healthy}, ...}` 声明；迁移用同一镜像的 `migrate` 子命令作为一次性服务（`<svc>-migrate`），服务以 `service_completed_successfully` 依赖它，并加入 Makefile 的 `COMPOSE_INIT_SERVICES`。
-- 配置通过环境变量 `IOT_<SVC>_*` 注入，口令用 `_FILE` 形式（compose `secrets`，文件内容来自 `.env`），不使用明文环境变量（CFG-30）。
-- 日志输出 slog JSON 到 stdout 即可被 Collector 采集；`app.telemetry.endpoint=otel-collector:4317`；管理端口登记到 `file_sd`。
-- Makefile 增加 `make up-demo`，`COMPOSE_ALL` 加入 `--profile demo`；`make up` 是否包含 demo 由届时的改动记录决定。
+```mermaid
+flowchart LR
+  user["curl / e2e / verify-obs"] -->|"REST 18080"| demo["obsdemo<br/>httpx → grpc-gateway → grpcx<br/>EchoService"]
+  demo -->|"OTLP traces"| otel["OTel Collector"]
+  demo -->|"stdout slog JSON"| docker["Docker json-file"] -->|"filelog"| otel
+  otel --> tempo[("Tempo")]
+  otel --> loki[("Loki")]
+  prom["Prometheus<br/>job iot-demo（DNS SD）"] -->|"/metrics（OpenMetrics + exemplar）"| demo
+  tempo -->|"span-metrics / service-graph"| prom
+  graf["Grafana<br/>看板 iot-obsdemo"] --> prom & tempo & loki
+```
+
+**约定**
+
+- 服务定义写在 `deploy/compose/docker-compose.yaml` 的 `demo` 段（`profiles: [demo]`）。镜像由统一 Dockerfile 构建（`make docker-demo`，即 `scripts/docker-build.sh <名称>`，见[容器镜像](container-images.md)），标签为 compose 项目名、`pull_policy: never`，多套环境互不覆盖。新增服务时把名称加入 Makefile 的 `DEMO_IMAGES`。
+- 运行约束与生产 Pod 一致：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`。distroless 镜像没有 shell 与 wget，healthcheck 使用二进制自带的探测子命令（obsdemo 为 `probe`）。
+- 口令以 `_FILE` 形式注入（CFG-30）：compose `secrets` 的文件由 `make env` 根据 `.env` 生成到 `deploy/compose/data/secrets/`（只读根文件系统的服务只支持 `file` 来源的 secret）。
+- 追踪导出到 `otel-collector:4317`（`app.telemetry.sample_ratio=1`）；日志输出 slog JSON 到 stdout，由 Collector 采集；Prometheus 以 DNS 服务发现抓取管理端口（`iot-demo` 任务，`service` 标签取服务名），容器未运行时解析不到地址，不会产生 down 目标。
+- 依赖用 `depends_on` 声明；需要迁移的服务用同一镜像的 `migrate` 子命令作为一次性服务（`<svc>-migrate`），并加入 Makefile 的 `COMPOSE_INIT_SERVICES`。
+
+**obsdemo**
+
+| 项 | 内容 |
+|---|---|
+| REST | `GET /api/v1/testing/public-echo/{message}`（匿名）、`POST /api/v1/testing/echo`（需 `Authorization: Bearer $IOT_DEMO_API_TOKEN`）、`POST /api/v1/testing/fail`（按请求返回错误，如 `{"code":5,"reason":"DEVICE_NOT_FOUND"}`） |
+| 认证 | 模拟 apigw：Bearer 令牌校验通过后用进程内临时 Ed25519 密钥签发内部主体令牌，gRPC 服务端按 `(iot.common.v1.auth)` 注解鉴权 |
+| 指标 | `grpc_server_handling_seconds`、`iot_http_request_duration_seconds`、`iot_obsdemo_echo_duration_seconds`（均带 `trace_id` exemplar）、`iot_obsdemo_echo_requests_total` |
+| 看板 | Grafana「IoT 平台 / 示例服务 obsdemo」（UID `iot-obsdemo`）：RED 指标（延迟面板显示 exemplar）、最近的追踪、日志 |
+
+```bash
+curl -s http://127.0.0.1:18080/api/v1/testing/public-echo/hello
+set -a; . deploy/compose/.env; set +a   # 读取 IOT_DEMO_API_TOKEN
+curl -s -X POST -H "Authorization: Bearer ${IOT_DEMO_API_TOKEN}" -d '{"message":"hi"}' http://127.0.0.1:18080/api/v1/testing/echo
+```
+
+**关联验证 `make verify-obs`**（`scripts/verify-observability.sh`，依赖 jq）：向 obsdemo 发送带 `traceparent` 的请求，然后全部经 Grafana 的数据源代理（即在 Grafana 中点击跳转时实际走的路径）验证：
+
+1. Prometheus / Loki / Tempo 数据源 health 正常，关联配置齐全（exemplar → Tempo、Loki 派生字段 → Tempo、Tempo → Loki / Prometheus、serviceMap），示例服务看板已加载；
+2. gRPC、HTTP、业务三个延迟直方图都有 exemplar，且 `trace_id` 属于本次发出的请求；
+3. 该 trace 在 Tempo 中可查，包含 obsdemo 的 HTTP、gRPC 与业务 span；
+4. 用 Tempo 数据源 `tracesToLogsV2` 的查询模板，在 Loki 中按该 `trace_id` 查到 obsdemo 的日志，日志带 `trace_id` 字段（Loki 派生字段据此跳回 Tempo）；
+5. Tempo 的 span-metrics 与 service-graph 已写入 Prometheus。
+
+`VERIFY_TIMEOUT`（默认 180 秒）控制异步链路的最长等待时间，`VERIFY_REQUESTS`（默认 30）控制请求数。
+
+**在 Grafana 中手工跳转**：打开看板 `iot-obsdemo` → 在「HTTP P99 延迟」等面板上悬停 exemplar 菱形点 →「查看追踪」进入 Tempo → 在 span 上点击「Logs for this span」进入 Loki → 展开日志行，`trace_id` 派生字段「查看追踪」回到 Tempo。
 
 ## 10. 多套环境并存
 

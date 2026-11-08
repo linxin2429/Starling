@@ -14,6 +14,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 	"github.com/dengxinlin/iot-platform/pkg/idgen"
@@ -157,11 +159,22 @@ type routeHolder struct{ v atomic.Value }
 
 type routeKey struct{}
 
+// routeUnmatched 是未匹配到路由模板时的 route 取值。
+const routeUnmatched = "unmatched"
+
 // SetRoute 记录当前请求匹配到的路由模板（如 /api/v1/devices/{id}）。
 func SetRoute(ctx context.Context, route string) {
 	if h, ok := ctx.Value(routeKey{}).(*routeHolder); ok {
 		h.v.Store(route)
 	}
+}
+
+// withRouteHolder 确保请求 context 中有路由模板容器：Tracing 与 Metrics 共用同一个，先执行者创建。
+func withRouteHolder(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(routeKey{}).(*routeHolder); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, routeKey{}, &routeHolder{})
 }
 
 func routeOf(r *http.Request) string {
@@ -173,7 +186,7 @@ func routeOf(r *http.Request) string {
 			return v
 		}
 	}
-	return "unmatched"
+	return routeUnmatched
 }
 
 // Metrics 记录 RED 指标：iot_http_requests_total 与 iot_http_request_duration_seconds。
@@ -197,7 +210,7 @@ func Metrics(reg prometheus.Registerer, server string) (Middleware, error) {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			ctx := context.WithValue(r.Context(), routeKey{}, &routeHolder{})
+			ctx := withRouteHolder(r.Context())
 			r = r.WithContext(ctx)
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
@@ -208,11 +221,33 @@ func Metrics(reg prometheus.Registerer, server string) (Middleware, error) {
 	}, nil
 }
 
-// Tracing 为请求创建服务端 span（W3C TraceContext 透传）。
-func Tracing(operation string) Middleware {
+// Tracing 为请求创建服务端 span（W3C TraceContext 透传），span 名为「方法 + 路由模板」（OBS-40）。
+//
+// 路由模板由内层处理器匹配后经 SetRoute 回填，span 开始时尚未确定，因此在内层返回后更新
+// span 名称并设置 http.route 属性。目前只有 grpc-gateway（GatewayOptions）会自动回填；
+// 标准库 http.ServeMux 只把 r.Pattern 写到传给最内层处理器的请求副本上，外层中间件看不到，
+// 此时需由路由处理器自行调用 SetRoute(r.Context(), r.Pattern)，否则 span 名为「方法 unmatched」、
+// route 指标标签为 unmatched。Tracing 应位于 Metrics、AccessLog 之外，
+// 推荐顺序为 RequestID → Tracing → Metrics → AccessLog → Recover：这样 HTTP 指标能附带 trace_id exemplar，
+// 访问日志也带有 trace_id。
+//
+// opts 透传给 otelhttp（例如测试中用 otelhttp.WithTracerProvider 注入 TracerProvider）。
+func Tracing(operation string, opts ...otelhttp.Option) Middleware {
 	return func(next http.Handler) http.Handler {
-		return otelhttp.NewHandler(next, operation, otelhttp.WithSpanNameFormatter(
-			func(_ string, r *http.Request) string { return r.Method + " " + routeOf(r) }))
+		named := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			route := routeOf(r)
+			span := trace.SpanFromContext(r.Context())
+			span.SetName(r.Method + " " + route)
+			if route != routeUnmatched {
+				span.SetAttributes(semconv.HTTPRoute(route))
+			}
+		})
+		h := otelhttp.NewHandler(named, operation, append([]otelhttp.Option{otelhttp.WithSpanNameFormatter(
+			func(_ string, r *http.Request) string { return r.Method + " " + routeOf(r) })}, opts...)...)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(withRouteHolder(r.Context())))
+		})
 	}
 }
 

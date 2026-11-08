@@ -94,6 +94,7 @@ flowchart LR
 ### 2.4 exemplar
 
 - **OBS-20 必须**：延迟 histogram 与关键计数器通过 `metrics.ObserveCtx` / `metrics.AddCtx` 记录：当前 span 已采样时自动附带 `trace_id` exemplar；`metrics.Handler` 以 OpenMetrics 格式输出 `/metrics`（否则 exemplar 不会暴露）。
+- HTTP 入口的中间件顺序为 `RequestID → Tracing → Metrics → AccessLog → Recover`：`Tracing` 在外层先创建 span，`Metrics` 才能为 `iot_http_*` 附带 exemplar，访问日志才带 `trace_id`（`pkg/httpx` 的 `Tracing` 文档注释，示例见 `test/obsdemo`）。
 - Prometheus 开启 `exemplar-storage`，Grafana 的 Prometheus 数据源配置 exemplar 跳转到 Tempo。
 
 ## 3. 追踪

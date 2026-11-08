@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -68,11 +69,28 @@ func GatewayOptions(ew ErrorWriter) []runtime.ServeMuxOption {
 		}),
 		runtime.WithMiddlewares(func(next runtime.HandlerFunc) runtime.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request, params map[string]string) {
-				if pattern, ok := runtime.HTTPPathPattern(r.Context()); ok {
-					SetRoute(r.Context(), pattern)
+				if route := gatewayRoute(r.Context()); route != "" {
+					SetRoute(r.Context(), route)
 				}
 				next(w, r, params)
 			}
 		}),
 	}
+}
+
+// singleSegmentVar 匹配路由模板中的单段变量写法 {name=*}，规范化为 {name}（与 proto 中 google.api.http 的写法一致）。
+var singleSegmentVar = regexp.MustCompile(`\{([^=}]+)=\*\}`)
+
+// gatewayRoute 返回 grpc-gateway 匹配到的路由模板。
+//
+// ServeMux 在调用中间件前只把匹配到的 runtime.Pattern 放入 context（字符串形式的 HTTPPathPattern
+// 要到生成的 handler 内部才设置），因此优先取字符串形式，取不到时由 Pattern 还原。
+func gatewayRoute(ctx context.Context) string {
+	if pattern, ok := runtime.HTTPPathPattern(ctx); ok {
+		return pattern
+	}
+	if p, ok := runtime.HTTPPattern(ctx); ok {
+		return singleSegmentVar.ReplaceAllString(p.String(), "{$1}")
+	}
+	return ""
 }

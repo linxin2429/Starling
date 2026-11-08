@@ -5,7 +5,7 @@
 - **代码组织**：多模块工作区（`go.work`），模块路径为 `github.com/dengxinlin/iot-platform/<目录>`
 - **Go 版本**：1.27（`go 1.27.0`，`toolchain go1.27.3`，`GOTOOLCHAIN=auto` 时自动下载）
 - **容量基线**：100 万设备连接、峰值 10 万 msg/s，可水平扩展到千万级
-- **当前阶段**：P0 工程基座与技术验证（进行中）
+- **当前阶段**：P0 工程基座与技术验证已完成总验收（[0019](docs/0019-p0-acceptance.md)），待仓库所有者确认遗留事项后进入 P1
 
 > 仓库级工作约定见 [AGENTS.md](AGENTS.md)。它同时适用于人类贡献者和 AI 编码代理，优先级高于 `docs/standards/` 和其他文档。
 
@@ -173,15 +173,16 @@ make help    # 查看全部 make 目标
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
-| `make up` / `make smoke` / `make down` | 启动本地全栈并等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
+| `make up` / `make smoke` / `make down` | 构建示例服务镜像并启动本地全栈（infra + observability + demo），等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`docker-demo`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
+| `make verify-obs` | 可观测性关联验证：示例服务 obsdemo 的指标 exemplar → Tempo 追踪 → Loki 日志，以及 Grafana 数据源关联配置（需先 `make up`） |
 | `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（目前为 `iotctl`）/ 只构建 `bin/iotctl` |
-| `make docker` | 构建镜像（`SVC=iotctl` 只构建单个；多阶段、distroless nonroot、最小上下文，见 [容器镜像](docs/ops/container-images.md)） |
+| `make docker` | 构建镜像（`SVC=iotctl` / `SVC=obsdemo` 只构建单个；多阶段、distroless nonroot、最小上下文，见 [容器镜像](docs/ops/container-images.md)） |
 | `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
-| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`；需先 `make up`），当前为 compose 依赖健康冒烟用例 |
+| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`；需先 `make up`），当前为 compose 依赖健康冒烟用例与示例服务 REST 用例 |
 
 `make generate`（含 `proto`、`sqlc`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make check-generated` 检查生成代码与 proto 一致；目前还没有 sqlc 配置，`make sqlc` 会自动跳过。
 
-`services/` 下的服务尚未落地：`make build`、`make docker` 目前只产出 `iotctl`；种子步骤与 e2e 业务场景随 P1 起的服务逐步补充。
+`services/` 下的服务尚未落地：`make build` 目前只产出 `iotctl`，`make docker` 产出 `iotctl` 与 P0 示例服务 `obsdemo`（`test/cmd/obsdemo`，不属于发布物）；种子步骤与 e2e 业务场景随 P1 起的服务逐步补充。
 
 ## 文档导航
 
@@ -201,19 +202,20 @@ make help    # 查看全部 make 目标
 
 ## 当前阶段
 
-**P0 工程基座 + 技术验证（进行中）**。当前进度以 `docs/` 下编号最大的改动记录为准。
+**P0 工程基座 + 技术验证：已完成总验收**（2026-11-08，[0019 P0 总验收](docs/0019-p0-acceptance.md)）。当前进度以 `docs/` 下编号最大的改动记录为准。
 
-| 改动记录 | 内容 | 状态 |
-|---|---|---|
-| [0001 仓库初始化与开发规范](docs/0001-bootstrap-repo-and-standards.md) | AGENTS.md、多模块工程骨架、工具链与质量门禁、开发规范、首批 ADR、文档模板 | 进行中 |
-| [0002 pkg 核心基础库](docs/0002-pkg-foundation-core.md) | 应用骨架、配置、日志、错误、可观测性 | 已完成 |
-| [0003 API 契约与 RPC 基础](docs/0003-api-contracts-and-rpc-foundation.md) | buf 生成链、公共与事件 proto、protoc-gen-go-errors、`pkg/grpcx`、`pkg/httpx` | 已完成 |
-| [0007 数据访问基础库](docs/0007-pkg-data-access.md) | `pkg/db`（连接池、事务与租户上下文、RLS、迁移、分区）、`pkg/cache`（Valkey、本地缓存）、`pkg/pagination` | 已完成 |
-| [0012 CI 流水线与协作模板](docs/0012-ci-pipeline.md) | GitHub Actions（ci / release）、Dependabot、PR / Issue 模板、CODEOWNERS、actionlint、变更行覆盖率（diffcover）、git-cliff | 已完成 |
+| 改动记录 | 内容 |
+|---|---|
+| 0001～0005 | 仓库初始化与开发规范、pkg 核心库、API 契约与 RPC 基础、项目交接、worktree 与临时文件约定 |
+| 0006 | 本地全栈 compose 环境（依赖组件、可观测性栈、冒烟验证） |
+| 0007～0011 | pkg 基础库：db / cache / pagination、tdx、mq（outbox / inbox）/ leader、crypto / authn、authz / egress / ratelimit |
+| 0012、0013 | CI 流水线与协作模板、质量门禁加固 |
+| 0014 | 设备接入协议规范 v1 |
+| 0008、0015～0017 | 四项技术验证（ADR-0019～0022）：TDengine STMT2（与 pkg/tdx 同一记录）、LwM2M 与 Leshan 互通、GB28181 点播、mochi 延迟 PUBACK 与跨节点踢线 |
+| 0018 | 统一镜像构建与运维命令行 iotctl |
+| 0019 | P0 总验收：可观测性示例服务 obsdemo、`make verify-obs`、验收报告 |
 
-P0 其余工作：数据访问 / 消息 / 安全等 pkg 基础库，compose 依赖与可观测栈，iotctl 骨架，以及四项技术验证（mochi 延迟 PUBACK 与跨节点踢线、go-coap LwM2M 与 Leshan 互通、sipgo + ZLMediaKit GB28181 点播、TDengine STMT2 批写）。
-
-**P0 验收标准**：`make ci` 全绿；依赖全部 healthy；示例服务的指标、追踪、日志能在 Grafana 中关联跳转；四份技术验证报告写入 ADR。
+**P0 验收标准**（设计文档 §10）：`make ci` 全绿；依赖全部 healthy；示例服务的指标、追踪、日志能在 Grafana 中关联跳转；四份技术验证报告写入 ADR——均已满足，逐项证据见 0019 的验收报告。进入 P1 前需要仓库所有者确认的事项（LICENSE、安全邮箱、ADR-0019～0023 的接受等）同样列在 0019 中。
 
 ```mermaid
 gantt
@@ -221,7 +223,7 @@ gantt
   dateFormat YYYY-MM-DD
   axisFormat %Y-%m
   section 基座
-  P0 工程基座与技术验证 :active, p0, 2026-11-07, 21d
+  P0 工程基座与技术验证 :done, p0, 2026-11-07, 2d
   section 核心链路
   P1 身份与模型 :p1, after p0, 28d
   P2 核心数据链路 :p2, after p1, 42d

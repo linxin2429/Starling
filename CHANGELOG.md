@@ -69,9 +69,16 @@
   - 新模块 `apps/iotctl`（加入 `go.work`）：`kek`（本地 keyring 文件 / OpenBao Transit 的初始化、轮换、退役（检查 `dek-store.json` 中没有仍由该版本包裹的 DEK），`rewrap` 升级平台 CA 密钥库的 wrapped DEK）、`jwt`（Ed25519 签名密钥、JWKS 与清单，两阶段轮换 rotate → activate → retire）、`ca`（平台根 CA / 中间 CA，ECDSA P-256，私钥经 `pkg/crypto` Envelope 信封加密落盘，根 CA 不设路径长度限制以保证根轮换后只信任旧根的设备可经交叉证书验证终端证书，中间 CA 轮换、根 CA 轮换含交叉证书、按签发关系排序的退役，`verify` 校验 `ca-chain.pem` 与清单一致并用内存中的临时终端证书验证真实链，失败的操作自动回滚）、`tdengine`（TD-06～TD-09 的版本化库计划 v1，dev / prod profile，幂等建库并报告参数差异）、`seed`（可插拔步骤框架：依赖拓扑排序、`--only` / `--skip` / `--dry-run`）、`health`（服务 `/readyz` 与 PostgreSQL / Valkey / NATS / TDengine / HTTP 探测，`--wait`、`--json`，错误信息中的 URL 去掉 userinfo 与查询串）、`migrate`（本地 / 裸机部署时透传到服务二进制的 `migrate` 子命令）、`version`；秘密只写 0600 文件、原子写入、默认拒绝覆盖，绝不打印；配置示例 `configs/iotctl/dev.yaml`。
   - `make iotctl`、`make seed`（初始化本地全栈的 TDengine 库并执行种子步骤）、`make e2e`（`test/e2e` 骨架与 compose 依赖健康冒烟用例，连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`）；`make build` 产出 `bin/iotctl`。
   - 文档 `docs/ops/iotctl.md`、`docs/ops/container-images.md`；README、CONTRIBUTING、测试规范中的命令现状同步更新。
+- 改动记录 `docs/0019-p0-acceptance.md`：P0 总验收（设计文档 §10、0004 §3.5.1 / §3.5.2 逐项结论与证据，所有者待决事项与进入 P1 的前置条件）。
+  - 可观测性示例服务 `obsdemo`（`test/cmd/obsdemo`、`test/obsdemo`）：`pkg/app` + `pkg/grpcx` + `pkg/httpx` 实现 `iot.testing.v1.EchoService`，grpc-gateway 经回环 gRPC 连接转码 REST；演示认证用 `pkg/authn` 签发内部主体令牌、`pkg/authz` 鉴权；gRPC / HTTP / 业务延迟直方图带 `trace_id` exemplar，日志带 `trace_id`；`probe` 子命令供 distroless 镜像的 healthcheck 使用。
+  - compose `demo` profile 运行 obsdemo（只读根文件系统、丢弃 capabilities、`_FILE` secret），Prometheus 以 DNS 服务发现抓取（`iot-demo` 任务），Grafana 看板「IoT 平台 / 示例服务 obsdemo」（UID `iot-obsdemo`）；`make up` 先构建示例服务镜像并纳入 demo profile，新增 `make docker-demo`。
+  - `scripts/verify-observability.sh` 与 `make verify-obs`：经 Grafana 数据源代理验证 exemplar → Tempo 追踪 → Loki 日志关联、span-metrics / service-graph 与数据源关联配置。
+  - `deploy/docker/Dockerfile` 新增 `MAIN` 构建参数，`scripts/docker-build.sh` 支持 `test/cmd/<名称>` 目标；`make e2e` 新增示例服务 REST 用例。
 
 ### Fixed
 
+- `pkg/httpx`：grpc-gateway 中间件取不到路由模板（`runtime.HTTPPathPattern` 要到生成的 handler 内才设置），HTTP 指标与访问日志的 `route` 恒为 `unmatched`；改为在取不到时由 `runtime.HTTPPattern` 还原模板（0019）。
+- `pkg/httpx`：`Tracing` 的 span 名在路由匹配前就已确定，恒为「方法 unmatched」；改为在内层返回后按路由模板更新 span 名并设置 `http.route`，并与 `Metrics` 共用路由容器，使推荐顺序 RequestID → Tracing → Metrics 下 HTTP 指标带 exemplar；`Tracing` 新增可选的 otelhttp 选项参数（0019）。
 - `scripts/check-change-record.sh --staged` 在 `git commit --amend` 与同一分支的后续提交上误拦：当前分支相对 `merge-base(main)`（可用 `CHANGE_RECORD_BASE` 指定基线）已新增改动记录时放行（0013）。
 
 ### Security

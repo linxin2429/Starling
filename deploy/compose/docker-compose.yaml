@@ -4,7 +4,7 @@
 #   infra          数据与中间件：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS、ZLMediaKit
 #   observability  可观测性：OTel Collector、Prometheus、Alertmanager、Loki、Tempo、Grafana、Mailpit、exporter
 #   tools          一次性工具：nats-box、aws-cli、telemetrygen（docker compose run --rm 使用）
-#   demo           预留：业务服务与模拟器，由后续任务加入
+#   demo           示例服务 obsdemo（P0 验收，改动记录 0019）；后续的业务服务与模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
 # 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
@@ -444,6 +444,48 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7777/metrics"]
 
   # ======================================================================
+  # demo：示例服务（镜像由 make up 先行构建：scripts/docker-build.sh obsdemo，标签为 compose 项目名）
+  # ======================================================================
+
+  obsdemo:
+    # 本地构建的镜像，不从仓库拉取；标签取项目名，多套环境（多个 worktree）互不覆盖
+    image: iot-platform/obsdemo:${COMPOSE_PROJECT_NAME:-iot-platform}
+    pull_policy: never
+    profiles: [demo]
+    restart: unless-stopped
+    logging: *logging
+    command: ["serve"]
+    # 与生产 Pod 相同的运行约束（SEC-100）：只读根文件系统、丢弃全部 capabilities、禁止提权
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      IOT_OBSDEMO_APP__ENV: dev
+      IOT_OBSDEMO_APP__TELEMETRY__ENABLED: "true"
+      IOT_OBSDEMO_APP__TELEMETRY__ENDPOINT: otel-collector:4317
+      IOT_OBSDEMO_APP__TELEMETRY__INSECURE: "true"
+      IOT_OBSDEMO_APP__TELEMETRY__SAMPLE_RATIO: "1"
+      IOT_OBSDEMO_APP__SHUTDOWN__DRAIN_DELAY: 1s
+      # 口令以 _FILE 形式注入（CFG-30），文件内容来自 .env 的 IOT_DEMO_API_TOKEN
+      IOT_OBSDEMO_DEMO__API_TOKEN_FILE: /run/secrets/obsdemo_api_token
+    secrets:
+      - obsdemo_api_token
+    ports:
+      # 演示用途，全部只绑定 127.0.0.1；管理端口（/metrics 等）没有认证
+      - 127.0.0.1:${IOT_DEMO_HTTP_PORT:-18080}:8080
+      - 127.0.0.1:${IOT_DEMO_GRPC_PORT:-19000}:9000
+      - 127.0.0.1:${IOT_DEMO_ADMIN_PORT:-19090}:9090
+    depends_on:
+      # 只启动 demo profile 时 Collector 可以不存在（追踪导出失败只记录日志）
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      # distroless 镜像没有 shell / wget，使用二进制自带的 probe 子命令
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
+  # ======================================================================
   # tools：一次性工具（docker compose run --rm <服务> ...）
   # ======================================================================
 
@@ -476,6 +518,11 @@ services:
     image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0
     profiles: [tools]
     logging: *logging
+
+# secret 文件由 make env 根据 .env 生成（data/ 已被 git 忽略）。只读根文件系统的服务只支持 file 来源的 secret
+secrets:
+  obsdemo_api_token:
+    file: ./data/secrets/obsdemo_api_token
 
 volumes:
   pg-data:

@@ -47,9 +47,14 @@ RELEASE_NOTES   ?= $(CACHE_DIR)/RELEASE_NOTES.md
 # 本地全栈（deploy/compose）：口令与端口来自 $(COMPOSE_ENV)，首次使用时由 .env.example 生成
 COMPOSE_DIR := deploy/compose
 COMPOSE_ENV := $(COMPOSE_DIR)/.env
+# compose secret 文件（由 make env 根据 .env 生成；位于已被 git 忽略的 data/ 下）。文件以只读方式挂载进容器，
+# 容器内以非 root 用户（65532）读取，因此文件权限为 0644，所在目录为 0700
+COMPOSE_SECRETS := $(COMPOSE_DIR)/data/secrets
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
-# 覆盖全部 profile，用于 down / ps / logs / clean-data（demo profile 落地后加入）
-COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile tools
+# 覆盖全部 profile，用于 down / ps / logs / clean-data
+COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
+# demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
+DEMO_IMAGES := obsdemo
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 一次性初始化服务：docker compose up --wait 会把「已退出」视为失败，因此先等待常驻服务 healthy，再用 run 逐个执行
@@ -334,7 +339,7 @@ spike-mqtt: ## 技术验证①：mochi 同步提交 JetStream / 跨节点踢线 
 ##@ 构建
 
 .PHONY: build
-build: ## 构建全部服务与应用二进制到 bin/
+build: ## 构建全部服务与应用二进制到 bin/（发布物；test/cmd/* 的示例服务不在其中）
 	@mkdir -p $(BIN_DIR)
 	@for m in $$(find services apps -mindepth 3 -maxdepth 3 -path '*/cmd/*' -type d 2>/dev/null); do \
 		echo ">> build $$m"; CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/ ./$$m; done
@@ -355,14 +360,23 @@ $(COMPOSE_ENV):
 	@echo ">> 已由 .env.example 生成 $@（本地修改只改该文件，不要提交）"
 
 .PHONY: env
-env: $(COMPOSE_ENV) ## 生成本地环境变量文件 deploy/compose/.env，并检查是否缺少 .env.example 中的新变量
+env: $(COMPOSE_ENV) ## 生成 deploy/compose/.env（检查是否缺少 .env.example 中的新变量），并由它生成 compose secret 文件
 	@missing=$$(comm -23 <(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_DIR)/.env.example | sort -u) \
 		<(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_ENV) | sort -u) | tr -d '=' | tr '\n' ' '); \
 	if [ -n "$$missing" ]; then echo "✗ $(COMPOSE_ENV) 缺少变量：$$missing（参照 .env.example 补充）"; exit 1; fi
+	@umask 077; mkdir -p $(COMPOSE_SECRETS); set -a; . ./$(COMPOSE_ENV); set +a; \
+	printf '%s' "$${IOT_DEMO_API_TOKEN}" >$(COMPOSE_SECRETS)/obsdemo_api_token; \
+	chmod 0644 $(COMPOSE_SECRETS)/obsdemo_api_token
+
+.PHONY: docker-demo
+docker-demo: env ## 构建 demo profile 的镜像（标签为 .env 中的 COMPOSE_PROJECT_NAME，多套环境互不覆盖）
+	@set -a; . ./$(COMPOSE_ENV); set +a; \
+	IMAGE_TAG="$${COMPOSE_PROJECT_NAME:-iot-platform}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
+		./scripts/docker-build.sh $(DEMO_IMAGES)
 
 .PHONY: up
-up: env ## 启动本地全栈（infra + observability）、等待全部服务 healthy 并执行初始化
-	$(call compose_up,--profile infra --profile observability)
+up: env docker-demo ## 启动本地全栈（infra + observability + demo）、等待全部服务 healthy 并执行初始化
+	$(call compose_up,--profile infra --profile observability --profile demo)
 
 .PHONY: up-infra
 up-infra: env ## 只启动数据与中间件（infra profile）
@@ -393,6 +407,10 @@ clean-data: env ## 删除本地全栈容器与全部数据卷（需 CONFIRM=1）
 smoke: env ## 本地全栈冒烟验证（账号权限、存储、可观测性链路）
 	@COMPOSE="$(COMPOSE)" ENV_FILE="$(COMPOSE_ENV)" $(COMPOSE_DIR)/smoke.sh
 
+.PHONY: verify-obs
+verify-obs: env ## 验证示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联与 Grafana 数据源关联配置（需先 make up）
+	@ENV_FILE="$(COMPOSE_ENV)" ./scripts/verify-observability.sh
+
 # 本地全栈的连接参数：读取 $(COMPOSE_ENV)，宿主地址固定为 127.0.0.1（IOT_BIND_ADDR 为 0.0.0.0 时同样可达）
 LOCAL_HOST := 127.0.0.1
 # 拥有 PostgreSQL 库的服务（与 deploy/postgres/initdb/10-iot-databases.sh 一致）
@@ -419,7 +437,8 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_TDENGINE_PORT="$${IOT_TDENGINE_REST_PORT}" IOT_E2E_TDENGINE_USER=iot_reader \
 		IOT_E2E_TDENGINE_PASSWORD="$${IOT_TDENGINE_READER_PASSWORD}" \
 		IOT_E2E_ZLM_PORT="$${IOT_ZLM_HTTP_PORT}" IOT_E2E_ZLM_SECRET="$${IOT_ZLM_SECRET}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health"; \
+		IOT_E2E_DEMO_URL="http://$$h:$${IOT_DEMO_HTTP_PORT}" IOT_E2E_DEMO_TOKEN="$${IOT_DEMO_API_TOKEN}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录

@@ -5,7 +5,9 @@
 # 也可以直接以仓库根目录为上下文构建（上下文较大，结果相同）：
 #   docker build -f deploy/docker/Dockerfile --build-arg SVC=apps/iotctl .
 #
-# - SVC：目标模块目录（services/<svc> 或 apps/<app>），入口为 <SVC>/cmd/<目录名>；
+# - SVC：目标模块目录（services/<svc>、apps/<app> 或 test），入口默认为 <SVC>/cmd/<目录名>；
+# - MAIN：可选，入口 main 包相对模块目录的路径（如 test 模块中示例服务的 ./cmd/obsdemo），默认 ./cmd/<SVC 目录名>；
+# - 构建阶段不预先 go mod download：go build 只下载入口实际用到的模块（test 模块带有大量测试依赖）；
 # - 构建阶段在 GOWORK=off 下编译（模块独立构建，依赖 replace 指向的本地模块），CGO_ENABLED=0 静态链接，
 #   以 $BUILDPLATFORM 交叉编译到 $TARGETPLATFORM，支持多架构；
 # - 运行阶段为 distroless static nonroot：只含一个静态二进制，以 65532 用户运行，不写任何文件，
@@ -17,6 +19,7 @@ ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:25ac8f0c3b233
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 ARG SVC
+ARG MAIN
 ARG VERSION=dev
 ARG COMMIT=none
 ARG BUILD_TIME=unknown
@@ -34,16 +37,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
     test -n "${SVC}" || { echo "缺少 --build-arg SVC=<services/xxx|apps/xxx>" >&2; exit 1; }; \
-    name="$(basename "${SVC}")"; \
-    test -f "${SVC}/go.mod" -a -d "${SVC}/cmd/${name}" || { echo "${SVC} 不是带 cmd/${name} 的模块" >&2; exit 1; }; \
+    main="${MAIN:-./cmd/$(basename "${SVC}")}"; \
+    test -f "${SVC}/go.mod" -a -d "${SVC}/${main}" || { echo "${SVC} 不是带入口 ${main} 的模块" >&2; exit 1; }; \
     cd "${SVC}"; \
-    go mod download; \
     GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -buildvcs=false \
       -ldflags "-s -w \
         -X github.com/dengxinlin/iot-platform/pkg/buildinfo.Version=${VERSION} \
         -X github.com/dengxinlin/iot-platform/pkg/buildinfo.Commit=${COMMIT} \
         -X github.com/dengxinlin/iot-platform/pkg/buildinfo.BuildTime=${BUILD_TIME}" \
-      -o /out/app "./cmd/${name}"
+      -o /out/app "${main}"
 
 FROM ${RUNTIME_IMAGE}
 ARG SVC

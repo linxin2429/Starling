@@ -78,3 +78,15 @@ scrape_configs:
       - files:
           - /etc/prometheus/file_sd/*.yaml
         refresh_interval: 30s
+
+  # ---- demo profile 的示例服务（DNS 服务发现：容器未运行时解析不到地址，不产生 down 目标） ----
+  - job_name: iot-demo
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [obsdemo]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
