@@ -206,6 +206,7 @@ make help    # 查看全部 make 目标
 | [0001 仓库初始化与开发规范](docs/0001-bootstrap-repo-and-standards.md) | AGENTS.md、多模块工程骨架、工具链与质量门禁、开发规范、首批 ADR、文档模板 | 进行中 |
 | [0002 pkg 核心基础库](docs/0002-pkg-foundation-core.md) | 应用骨架、配置、日志、错误、可观测性 | 已完成 |
 | [0003 API 契约与 RPC 基础](docs/0003-api-contracts-and-rpc-foundation.md) | buf 生成链、公共与事件 proto、protoc-gen-go-errors、`pkg/grpcx`、`pkg/httpx` | 已完成 |
+| [0007 数据访问基础库](docs/0007-pkg-data-access.md) | `pkg/db`（连接池、事务与租户上下文、RLS、迁移、分区）、`pkg/cache`（Valkey、本地缓存）、`pkg/pagination` | 已完成 |
 
 P0 其余工作：数据访问 / 消息 / 安全等 pkg 基础库，compose 依赖与可观测栈，GitHub Actions（含 docs-lint），iotctl 骨架，以及四项技术验证（mochi 延迟 PUBACK 与跨节点踢线、go-coap LwM2M 与 Leshan 互通、sipgo + ZLMediaKit GB28181 点播、TDengine STMT2 批写）。
 

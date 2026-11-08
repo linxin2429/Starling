@@ -18,26 +18,28 @@ import (
 	"github.com/dengxinlin/iot-platform/pkg/testutil"
 )
 
-// valkeyURL 由 TestMain 启动的容器提供，全部测试共用；每个测试使用独立的 key 前缀（TEST-26）。
-var valkeyURL string
+// vk 由 TestMain 启动的容器提供，全部测试共用；每个测试使用独立的 key 前缀（TEST-26）。
+var vk *testutil.Valkey
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
-	url, terminate, err := testutil.StartValkey(ctx)
+	var err error
+	vk, err = testutil.StartValkey(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动 Valkey 容器失败: %v\n", err)
 		os.Exit(1)
 	}
-	valkeyURL = url
 	code := m.Run()
-	terminate()
+	if err := vk.Terminate(); err != nil {
+		fmt.Fprintf(os.Stderr, "停止 Valkey 容器失败: %v\n", err)
+	}
 	os.Exit(code)
 }
 
 func newValkey(t *testing.T) (*Valkey, string) {
 	t.Helper()
 	prefix := "test:" + strings.ReplaceAll(t.Name(), "/", "_") + ":"
-	return NewValkey(testutil.NewValkeyClient(t, valkeyURL), WithKeyPrefix(prefix)), prefix
+	return NewValkey(vk.NewClient(t), WithKeyPrefix(prefix)), prefix
 }
 
 // hourly 的发射间隔为 6 分钟，测试执行期间的真实时间流逝可以忽略。
@@ -136,7 +138,7 @@ func TestValkeyDistributed(t *testing.T) {
 	var allowed, total atomic.Int64
 	var wg sync.WaitGroup
 	for range 4 {
-		inst := NewValkey(testutil.NewValkeyClient(t, valkeyURL), WithKeyPrefix(prefix))
+		inst := NewValkey(vk.NewClient(t), WithKeyPrefix(prefix))
 		wg.Go(func() {
 			for range 40 {
 				res, err := Allow(context.Background(), inst, "shared", l)
