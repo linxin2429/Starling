@@ -310,6 +310,27 @@ spike-lwm2m: ## 技术验证②：LwM2M 服务端原型与 Leshan 互通（依�
 spike-gb28181: ## 技术验证③：GB28181 信令 + ZLMediaKit 点播端到端（Docker，结束后清理；KEEP=1 保留环境，RUN= 过滤用例）
 	@./test/spike/gb28181/run.sh
 
+# 技术验证①：mochi-mqtt v2.7.9 在 JetStream PubAck 之后回 PUBACK、跨节点踢线与 QoS1 下行回执（ADR-0020）。
+# 容器（nats:2.15.2、valkey/valkey:8.1.11）带 project 标签 iot-spike-mqtt，由 testcontainers 删除，退出时再按标签兜底清理。
+# 先以 -race 运行全部验证用例，再以非 -race 单独运行基准矩阵（-race 会扭曲吞吐）；结果表汇总到 tmp/ 后输出并删除。
+SPIKE_MQTT_DIR   := $(ROOT)/tmp/spike-mqtt
+SPIKE_MQTT_PROJ  := iot-spike-mqtt
+SPIKE_MQTT_BENCH_SECONDS ?= 2
+
+.PHONY: spike-mqtt
+spike-mqtt: ## 技术验证①：mochi 同步提交 JetStream / 跨节点踢线 / 下行回执与基准（依赖 Docker；SPIKE_FLAGS=-v 输出详细日志）
+	@mkdir -p $(SPIKE_MQTT_DIR)
+	@trap 'rm -rf $(SPIKE_MQTT_DIR); \
+		docker ps -aq --filter label=com.docker.compose.project=$(SPIKE_MQTT_PROJ) | xargs -r docker rm -f >/dev/null' EXIT; \
+	report=$(SPIKE_MQTT_DIR)/report.md; \
+	cd test; \
+	echo ">> 技术验证用例（-race）"; \
+	IOT_SPIKE_MQTT_REPORT="$$report" $(GO) test -race -count=1 -tags spike $(SPIKE_FLAGS) ./spike/mqtt/...; \
+	echo ">> 基准矩阵（每格 $(SPIKE_MQTT_BENCH_SECONDS) 秒，非 -race）"; \
+	IOT_SPIKE_MQTT_REPORT="$$report" IOT_SPIKE_MQTT_BENCH=1 IOT_SPIKE_MQTT_BENCH_SECONDS=$(SPIKE_MQTT_BENCH_SECONDS) \
+		$(GO) test -count=1 -tags spike -run '^TestSpikeBenchmark$$' $(SPIKE_FLAGS) ./spike/mqtt/...; \
+	echo ">> 结果汇总"; cat "$$report"
+
 ##@ 构建
 
 .PHONY: build

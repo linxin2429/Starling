@@ -436,8 +436,16 @@ sequenceDiagram
 - **mochi 适配层**：
   - 位置：`internal/connector/mqtt/engine`。
   - 只暴露认证、ACL、上下行、QoS 完成、断开这几个能力。
-  - 关闭 $SYS 发布和 retained 过期清理。
+  - 关闭 $SYS 发布和 retained 过期清理（v2.7.9 无法关闭 $SYS 发布，只能把间隔设为极大值）。
+  - mochi fork 到 `third_party/mochi-mqtt`（基于 v2.7.9），补丁只修复入站 / 出站报文标识符共用 inflight 表、发送配额耗尽时暂存的下行延迟写出后被删出 inflight 等问题，范围见 ADR-0020。
 - **会话语义**：会话不跨节点保持（clean start）。离线下发统一走 command 队列，并写入文档。
+- **会话登记与接管**（ADR-0020 实测）：
+  - CONNECT 时依次：INCR 生成 epoch → 本地登记（待定状态）→ Lua CAS 写入注册表 → 踢掉旧会话（本节点直接断开；跨节点经 `iot.node.{node}.ctl` 请求-应答，超时不阻塞上线）→ CONNACK。
+  - Lua CAS 失败（并发上线中较旧的连接）时回 CONNACK 0x88（3.1.1 为 0x03）。
+  - mochi 内部客户端 ID 改写为连接级唯一的 `{clientId}#{epoch}`，同一 ClientId 的接管只由注册表决定，不使用 mochi 的本地会话接管。
+  - CONNACK 之后复核注册表；周期对账兜底踢线指令丢失，以及 mochi 未回调 OnDisconnect 的连接；断开时用 Lua CAS 只删除自己的 epoch。
+  - 已被取代、尚未断开的旧连接：上行不提交也不确认（设备在新连接上重发），下行扇出与新订阅由 ACL 读检查拒绝；踢线指令到达之前旧连接已提交的上行保留（信封带 epoch，只用于排障）。
+- **下行回执**：OnQosPublish 记录报文标识符，OnQosComplete 产生「已送达」回执（需区分入站 QoS1 的完成）；connector 自行限制单设备下行在途数不超过设备的 Receive Maximum（超出回执 `RATE_LIMITED`），不依赖 mochi 的发送配额（mochi 暂存的下行会在配额恢复后写出并删出 inflight，确认被忽略）；回 `RATE_LIMITED` / `ERROR` 的下行保证不会被写出。
 - **防重连风暴**：
   - accept 令牌桶，按 IP 和租户分别限制连接速率。
   - TLS 使用 ECDSA 并开启会话恢复。
@@ -450,8 +458,11 @@ sequenceDiagram
 
 ### 5.8 可靠性语义
 
+- **上行提交点**（ADR-0008、ADR-0020）：
+  - QoS1 采用批量异步提交：OnPublish 钩子异步发布到 UPLINK，收到 PubAck 后按接收顺序写出 PUBACK，单连接在途上限 256；QoS2 在钩子内同步等待 PubAck。不采用「不等 PubAck 即回 PUBACK」。
+  - 提交超时内以同一 `Nats-Msg-Id` 重试；仍失败时 MQTT 5 回 PUBACK / PUBREC 0x83，MQTT 3.1.1 断开，设备在应用层重发（协议规范 4.8 节）。不采用「不回 PUBACK、等设备重发」：clean start 下协议层不会重发。
 - **至少一次 + 幂等**：
-  - mid 作为 `Nats-Msg-Id`。
+  - mid 作为 `Nats-Msg-Id`：JetStream 去重吸收接入节点自身的重试（PubAck 丢失）；设备重发得到新的 mid，由 processor 按（设备、报文 id、摘要）去重（协议规范 4.9 节）。
   - 消费端用 inbox 去重；API 使用 `Idempotency-Key`。
   - TDengine 按 (ts) 或 (ts, mid) 覆盖写入。
   - 外部 sink 带 `X-Iot-Message-Id`。

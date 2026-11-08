@@ -440,6 +440,7 @@ sequenceDiagram
 | 准入限速（按 IP、租户、单设备） | 0x9F | 0x03 | 429 / 4.29 | 退避重试 |
 | 租户连接数配额已满、租户停用 | 0x97 | 0x03 | 429 / 4.29 | 长退避 |
 | 认证依赖不可用、节点摘流中 | 0x88 或 0x89 | 0x03 | 503 / 5.03 | 退避重试 |
+| 同一设备的并发连接中较旧的连接（会话注册表中已有更大的 epoch，11.7 节） | 0x88 | 0x03 | — | 退避重试；频繁出现时检查是否有重复设备 |
 
 认证失败的原因只记录在平台的连接日志（`conn_log`）中。设备不存在（含已删除）与签名错误返回相同的原因码；设备状态（禁用等）与节点类型只在签名校验通过后才检查和返回，避免枚举设备。
 
@@ -782,10 +783,10 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | ACL 拒绝（3.4 节） | PUBACK 0x87 | PUBREC 0x87 | 断开连接（`reason=protocol_error`） | 丢弃 | 403 / 4.03 |
 
 - MQTT 5 的 PUBACK / PUBREC 只使用规范允许的原因码（0x00、0x10、0x80、0x83、0x87、0x90、0x91、0x97、0x99）；0x96（Message rate too high）只用于 DISCONNECT（11.6 节、11.7 节）。原因码 ≥ 0x80 的 PUBREC 直接结束该 QoS2 流程，设备不再发送 PUBREL。
-- connector 实现要点（mochi v2.7.9）：在 `OnPublish` 钩子中同步写入 JetStream；MQTT 5 下 QoS1 失败时返回带上述原因码的 `packets.Code`（如 `packets.ErrQuotaExceeded`，或 Code 为 0x83 的自定义 `packets.Code`；**不得**返回 `packets.ErrRejectPacket`，它会被静默丢弃而不回 PUBACK），由 mochi 回带原因码的 PUBACK。mochi 在该路径上对 QoS2 也只会回 PUBACK，因此 QoS2 失败时由钩子自行写出带原因码的 PUBREC 后返回 `packets.ErrRejectPacket`。MQTT 3.1.1 下钩子调用 `DisconnectClient` 断开连接后返回 `packets.ErrRejectPacket`。
+- connector 实现要点（mochi v2.7.9，实测见 ADR-0020）：QoS1 采用批量异步提交——`OnPublish` 钩子异步写入 JetStream 后返回 `packets.ErrRejectPacket`（mochi 不回确认），收到 PubAck 后由 connector 按接收顺序写出 PUBACK；提交失败时 MQTT 5 写出原因码为 0x83 的 PUBACK。QoS2 在钩子中同步写入 JetStream，成功时返回 `packets.CodeSuccessIgnore` 由 mochi 回 PUBREC；失败时 mochi 在错误码路径上只会回 PUBACK，因此由钩子自行写出带原因码的 PUBREC 后返回 `packets.ErrRejectPacket`（同步路径的 QoS1 失败可直接返回 Code 为 0x83 的 `packets.Code`，**不得**返回 `packets.ErrRejectPacket` 而不写确认，否则报文被静默丢弃）。MQTT 3.1.1 下 connector 关闭连接后返回 `packets.ErrRejectPacket`。
 - 断开连接的目的是让 3.1.1 设备感知失败（3.1.1 无法表达否定确认）：设备重连（11.8 节退避）后在应用层重发未确认的报文。3.1.1 设备因此类原因被断开时同样计入 11.6 节的连接频率限制，避免形成重连风暴。
-- **单连接吞吐约束**：mochi 在每个客户端的读循环中串行执行 `processPublish`（含 `OnPublish` 钩子），同步提交意味着同一连接上的 QoS1 / QoS2 上行一条接一条地等待 JetStream PubAck，单连接吞吐上限约为 `1 / PubAck 往返时延`。例如三副本流的 PubAck 往返为 2～5 ms 时，单连接约为 200～500 条/秒（推算值，未经实测）。QoS0 不需要提交点，connector **可以**异步发布（不等待 PubAck，失败只计入指标），不受此约束。
-- 因此 11.6 节网关 500 条/秒的默认上限在 QoS1 下不一定可达。网关**应**用 `thing/pack/post`（9.6 节，每报文最多 50 个子设备、500 个数据点）或 `thing/batch/post`（5.6 节）合并上报，以降低报文条数，而不是每个子设备每个数据点发一条。单连接同步提交的实际吞吐在 P2 压测中专项验证（网关场景，三副本流），结果写入附录 A，必要时调整默认值或提交方式。
+- **单连接吞吐**：mochi 在每个客户端的读循环中串行执行 `processPublish`（含 `OnPublish` 钩子）。若在钩子内同步等待 PubAck，同一连接上的 QoS1 / QoS2 上行一条接一条地等待，单连接吞吐上限约为 `1 / PubAck 往返时延`：单副本、本机实测约 2000 条/秒，三副本流的 PubAck 往返为 2～5 ms 时约 200～500 条/秒（推算）。QoS1 因此采用批量异步提交（上一条）：单连接最多 256 条在途（不超过服务端 Receive Maximum 1024），实测单连接约 2.5 万条/秒，PUBACK 仍在持久化之后、按接收顺序发出。QoS2 仍受同步提交的上限约束。QoS0 不需要提交点，connector **可以**异步发布（不等待 PubAck，失败只计入指标）。
+- 网关**应**用 `thing/pack/post`（9.6 节，每报文最多 50 个子设备、500 个数据点）或 `thing/batch/post`（5.6 节）合并上报，以降低报文条数，而不是每个子设备每个数据点发一条；网关上报**不应**使用 QoS2。三副本流下的实际吞吐在 P2 压测中专项验证（网关场景），结果写入附录 A，必要时调整默认值。
 
 **下行**
 
@@ -2051,6 +2052,10 @@ sequenceDiagram
   B-->>D2: CONNACK 0x00
 ```
 
+- 旧会话在同一节点时直接断开，不经 NATS。踢线在写出新连接的 CONNACK 之前完成；踢线请求超时（默认 2 秒）不阻塞上线，由旧节点的周期对账兜底断开旧连接。
+- 同一设备的多个连接并发上线时，epoch 由 INCR 决定、写入由 Lua CAS 决定：写入失败的较旧连接收到 CONNACK 0x88（3.1.1 为 0x03，2.10 节）；写入成功但随后被更大 epoch 取代的连接收到 DISCONNECT 0x8E。最终只保留 epoch 最大的连接（ADR-0020 实测）。
+- 旧连接被标记为已取代之后、断开之前，平台不确认它上面的 QoS1 / QoS2 上行（也不写入），也不再向它投递下行。设备**应**把这些未确认的报文在新连接上按 4.8 节重发。
+
 ### 11.8 重连与退避（设备侧要求）
 
 - 退避算法：全抖动指数退避，第 n 次重试前等待 `random(0, min(120, 1 × 2^n))` 秒。
@@ -2400,9 +2405,12 @@ sequenceDiagram
 | 预签名 URL 有效期 | 1 小时（配置、上传）；OTA 按任务配置 | — | 7.1、7.5、8.2 |
 | 证书轮换宽限期 | 7 天 | — | 7.6 |
 | 透传脚本单次执行 | 50 ms、输出 256 KB | — | 10.3 |
+| 服务端 Receive Maximum（MQTT 5） | 1024 | — | 4.8 |
+| 单连接在途上行（QoS1 批量异步提交） | 256 条 | ≤ 服务端 Receive Maximum | 4.8 |
 
 ## 附录 B 修订记录
 
 | 版本 | 日期 | 改动记录 | 说明 |
 |---|---|---|---|
 | 1.0 | 2026-11-08 | [0014](../0014-device-protocol-spec.md) | 首次发布 |
+| 1.0 | 2026-11-08 | [0017](../0017-spike-mochi-jetstream-puback.md) | 技术验证①（ADR-0020）：2.10 节补充并发连接中较旧连接的拒绝；4.8 节按实测改写 connector 实现要点与单连接吞吐（QoS1 批量异步提交）；11.7 节补充接管的竞态处理与被取代连接上的报文处理；附录 A 补充 Receive Maximum 与在途上限。不改变报文格式 |
