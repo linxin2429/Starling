@@ -30,9 +30,10 @@
 | ADR-0018 | [grpc-gateway 与 Google AIP](0018-grpc-gateway-and-google-aip.md) | 已接受 | 2026-11-07 | — |
 | ADR-0019 | [TDengine STMT2 技术验证④：写入、schema 演进与故障切换的实测结论](0019-tdengine-stmt2-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0021 | [LwM2M 服务端基于 go-coap v3 + pion/dtls v3 自研（技术验证②结论）](0021-lwm2m-go-coap-verification.md) | 提议 | 2026-11-08 | — |
+| ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
 
-下一个可用编号：**0024**（0020、0022 已预留给 P0 的技术验证①（mochi-mqtt）、③（GB28181），见 [0004 项目交接](../0004-project-handoff.md) §3.5.1）。
+下一个可用编号：**0024**（0020 已预留给 P0 的技术验证①（mochi-mqtt），见 [0004 项目交接](../0004-project-handoff.md) §3.5.1）。
 
 ### 按主题浏览
 
@@ -41,7 +42,7 @@
 | 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链、0009 手动依赖注入、0015 文档与改动记录 |
 | 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等 |
 | 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
-| 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0021 LwM2M 基于 go-coap 自研 |
+| 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit） |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
 | 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
 | 可观测性 | 0011 可观测性标准栈 |

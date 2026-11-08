@@ -1,0 +1,95 @@
+# 技术验证③（GB28181 + ZLMediaKit）专用 compose，由 make spike-gb28181 启动并在结束后清理。
+# - 项目名固定为 iot-spike-gb28181，与本地全栈（iot-platform）互不干扰；
+# - 两个 ZLM 的 HTTP 端口只映射到 127.0.0.1 的随机端口，RTP 只在 compose 网络内流动，不占用宿主机固定端口；
+# - ZLM API secret 由运行脚本随机生成并通过 IOT_SPIKE_ZLM_SECRET 注入，不入库。
+name: iot-spike-gb28181
+
+x-zlm: &zlm
+  # 与交接文档（docs/0004 §3.5.1 A）固定的 digest 一致
+  image: zlmediakit/zlmediakit@sha256:96182a1d07cea1ed9ec6d8bdd9df5a0524b7dc3281f17ec7bf71967117806e94
+  entrypoint: ["/bin/sh", "-c"]
+  command:
+    - |
+      set -eu
+      { printf '[api]\napiDebug=0\nsecret=%s\n[general]\nmediaServerId=%s\n\n' "$$ZLM_SECRET" "$$ZLM_SERVER_ID"
+        cat /spike/zlm.ini; } > /opt/media/conf/config.ini
+      exec ./MediaServer -s default.pem -c ../conf/config.ini -l 0
+  volumes:
+    - ./zlm.ini:/spike/zlm.ini:ro
+  ports:
+    - "127.0.0.1::80"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS -o /dev/null \"http://127.0.0.1/index/api/version?secret=$${ZLM_SECRET}\""]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  # 主 ZLM：平台侧收流节点（openRtpServer）
+  zlm-main:
+    <<: *zlm
+    environment:
+      ZLM_SECRET: ${IOT_SPIKE_ZLM_SECRET:?由 make spike-gb28181 生成}
+      ZLM_SERVER_ID: spike-main
+
+  # ZLM-2：模拟摄像头的媒体输出（startSendRtp 推送 PS 流）
+  zlm-cam:
+    <<: *zlm
+    environment:
+      ZLM_SECRET: ${IOT_SPIKE_ZLM_SECRET:?由 make spike-gb28181 生成}
+      ZLM_SERVER_ID: spike-cam
+
+  # 测试视频源：ffmpeg 现场生成 H.264 测试图 + G.711A 正弦音，以 RTSP 推到 zlm-cam 的 live/camera
+  camsrc:
+    image: zlmediakit/zlmediakit@sha256:96182a1d07cea1ed9ec6d8bdd9df5a0524b7dc3281f17ec7bf71967117806e94
+    entrypoint: ["ffmpeg"]
+    command:
+      - -hide_banner
+      - -loglevel
+      - warning
+      - -re
+      - -f
+      - lavfi
+      - -i
+      - testsrc2=size=640x360:rate=25
+      - -f
+      - lavfi
+      - -i
+      - sine=frequency=1000:sample_rate=8000
+      - -c:v
+      - libx264
+      - -preset
+      - ultrafast
+      - -tune
+      - zerolatency
+      - -g
+      - "25"
+      - -pix_fmt
+      - yuv420p
+      - -c:a
+      - pcm_alaw
+      - -ar
+      - "8000"
+      - -ac
+      - "1"
+      - -f
+      - rtsp
+      - -rtsp_transport
+      - tcp
+      - rtsp://zlm-cam:554/live/camera
+    environment:
+      ZLM_SECRET: ${IOT_SPIKE_ZLM_SECRET:?由 make spike-gb28181 生成}
+    restart: on-failure
+    depends_on:
+      zlm-cam:
+        condition: service_healthy
+    healthcheck:
+      # 源流在 zlm-cam 上线后才算就绪
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS "http://zlm-cam/index/api/isMediaOnline?secret=$${ZLM_SECRET}&schema=rtsp&vhost=__defaultVhost__&app=live&stream=camera"
+          | grep -q '"online" : true'
+      interval: 2s
+      timeout: 2s
+      retries: 30

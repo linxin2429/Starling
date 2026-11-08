@@ -62,6 +62,7 @@
 - 改动记录 `docs/0015-spike-lwm2m-leshan.md`：技术验证②——`test/spike/lwm2m` 基于 go-coap v3 + pion/dtls v3 的 LwM2M 服务端原型（注册 / 更新 / 注销与 lifetime 过期、Read / Write / Execute / Discover / Write-Attributes / Observe（随注册或连接失效自动结束）、TLV / SenML JSON / SenML CBOR / Text / Opaque 编解码、DTLS-PSK 与 CID、PSK 身份与 endpoint 绑定校验），与 Leshan demo client 2.0.0-M18 互通测试（build tag `spike`，`make spike-lwm2m`）；结论写入 ADR-0021；`.golangci.yml` 与测试规范登记 build tag `spike`。
 - 改动记录 `docs/0009-pkg-messaging.md`。
 - 消息基础库（0009）：`pkg/mq`（连接与重连指标、§5.4 全部标准 stream 与 `EnsureStreams` / `VerifyStreams`、subject 构造与 fnv-1a 分区、带 CloudEvents 头 / `Nats-Msg-Id` / traceparent 的发布器（同步、异步批量、core、Request/Reply）、实现结果语义表与 DLQ / MAX_DELIVERIES 通告补转 / 追踪续接 / 指标 / drain、按批拉取并为排队消息续期的消费者组件）、`pkg/mq/outbox`（嵌入 DDL、事务内写入、选主 relay、失败记录指数退避与隔离 / `Requeue`）、`pkg/mq/inbox`（区分处理中与已完成的 Valkey / 内存去重，PostgreSQL 事务内去重）、`pkg/leader`（NATS KV 选主、续约、fencing、让出）；测试辅助 `pkg/testutil/mqtest`；规范 MQ-06 / MQ-42 / MQ-48 / MQ-58 / MQ-73 与指标表补充。
+- 改动记录 `docs/0016-spike-gb28181-zlm.md`：P0 技术验证③。`test/spike/gb28181/` 用 sipgo v1.7.2 实现 GB28181 平台与模拟设备（REGISTER 摘要认证、心跳、GB2312 MANSCDP 目录、INVITE 点播；nonce 绑定信令源且一次性使用以防重放，MESSAGE / BYE 校验注册源地址），两个 ZLMediaKit 实例收发 PS 流，验证 UDP、TCP 被动、TCP 主动三种媒体模式的在线与 HTTP-FLV 播放；`make spike-gb28181`（独立 compose 项目 `iot-spike-gb28181`，结束后清理）；测试规范 TEST-47 补充 `make spike-gb28181`；结论写入 ADR-0022 `docs/adr/0022-gb28181-sipgo-zlm-verification.md`（状态：提议）。
 
 ### Fixed
 

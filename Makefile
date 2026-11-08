@@ -306,6 +306,10 @@ spike-lwm2m: ## 技术验证②：LwM2M 服务端原型与 Leshan 互通（依�
 	echo "$(LESHAN_SHA256)  $$jar" | sha256sum -c --quiet -; \
 	cd test && IOT_SPIKE_LWM2M_JAR="$$jar" $(GO) test -race -count=1 -tags spike $(SPIKE_FLAGS) ./spike/lwm2m/...
 
+.PHONY: spike-gb28181
+spike-gb28181: ## 技术验证③：GB28181 信令 + ZLMediaKit 点播端到端（Docker，结束后清理；KEEP=1 保留环境，RUN= 过滤用例）
+	@./test/spike/gb28181/run.sh
+
 ##@ 构建
 
 .PHONY: build
