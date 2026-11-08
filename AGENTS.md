@@ -14,7 +14,7 @@
 |---|---|
 | 名称 | IoT 云平台后端（Go 微服务） |
 | 代码组织 | **多模块工作区**（`go.work`）。每个组件都是独立的 Go module，模块路径为 `github.com/dengxinlin/iot-platform/<目录>` |
-| Go 版本 | 1.27（`go 1.27.0`，`toolchain go1.27.3`，GOTOOLCHAIN=auto 时自动下载） |
+| Go 版本 | 1.27（全仓 `go 1.27.3`，不写 toolchain 行；本机版本较低时 GOTOOLCHAIN=auto 自动下载，ADR-0024） |
 | 目标 | 功能完备、可生产运行、符合大公司开发规范的 IoT 云平台**后端**（不含前端） |
 | 架构 | 19 个微服务 + `edge-agent` / `simulator` / `iotctl` / `allinone`。服务间用 gRPC；北向 REST 由 `apigw` 转码 |
 | 数据与中间件 | NATS JetStream（事件总线）、PostgreSQL 17（元数据，按服务分库）、TDengine 3.4（时序）、Valkey 8（缓存/会话/状态）、S3 兼容对象存储 |

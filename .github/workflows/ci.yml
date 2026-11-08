@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # 使用 go.work 中的 toolchain 指令（go1.27.3），本地与 CI 一致
+  # 使用 go.work 中的 go 指令（go1.27.3），本地与 CI 一致
   GOTOOLCHAIN: auto
 
 jobs:

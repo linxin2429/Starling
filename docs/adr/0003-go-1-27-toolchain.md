@@ -1,6 +1,6 @@
 ---
-status: 已接受
-date: 2026-11-07
+status: 已被 ADR-0024 取代
+date: 2026-11-08
 decision-makers: 仓库所有者 + 架构组
 ---
 

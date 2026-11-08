@@ -25,7 +25,7 @@
 | 文档 | **所有图使用 Mermaid** |
 | 扩展模块 | 全选：资产与空间、LwM2M/NB-IoT、边缘网关（含 edge-agent）、GB28181 视频 |
 | 容量基线 | **百万级在线**：100 万连接、峰值 10 万 msg/s，可水平扩展到千万级 |
-| module | 多模块工作区，模块路径前缀 `github.com/dengxinlin/iot-platform/`（ADR-0002）；Go 1.27（ADR-0003） |
+| module | 多模块工作区，模块路径前缀 `github.com/dengxinlin/iot-platform/`（ADR-0002）；Go 1.27.3（ADR-0024，取代 ADR-0003） |
 | CI | GitHub Actions |
 | 提交 | 每阶段验收后按 Conventional Commits 本地提交（不推送）；首次提交前把分支改名为 `main` |
 
@@ -1011,7 +1011,7 @@ iot-platform/
 **模块规则**
 
 - 本地模块依赖用 `replace` 指向相对路径；依赖矩阵由 `make lint-arch`（archcheck）校验，矩阵见 AGENTS.md §3.1。
-- `go`/`toolchain` 版本全仓统一（`go 1.27.0` / `toolchain go1.27.3`）。
+- `go` 版本全仓统一为 `go 1.27.3`，不写 `toolchain` 行（ADR-0024）。
 - 开发工具统一编译到 `.cache/tools/bin`（`make tools`），不污染业务模块依赖图。
 - 所有服务共用一个 Dockerfile（多阶段、`CGO_ENABLED=0`、distroless nonroot、只读根文件系统）。构建时按服务只拷贝其依赖的模块，在 `GOWORK=off` 下构建。
 

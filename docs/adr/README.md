@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | ADR-0001 | [记录架构决策（MADR）](0001-record-architecture-decisions.md) | 已接受 | 2026-11-07 | — |
 | ADR-0002 | [微服务架构与多模块工作区](0002-microservices-in-multi-module-workspace.md) | 已接受 | 2026-11-07 | — |
-| ADR-0003 | [Go 1.27 与自动工具链](0003-go-1-27-toolchain.md) | 已接受 | 2026-11-07 | — |
+| ADR-0003 | [Go 1.27 与自动工具链](0003-go-1-27-toolchain.md) | 已被 ADR-0024 取代 | 2026-11-08 | — |
 | ADR-0004 | [NATS JetStream 作为事件总线](0004-nats-jetstream-event-bus.md) | 已接受 | 2026-11-07 | — |
 | ADR-0005 | [TDengine 作为时序存储](0005-tdengine-time-series-storage.md) | 已接受 | 2026-11-07 | — |
 | ADR-0006 | [PostgreSQL 按服务分库并启用 RLS](0006-postgresql-per-service-with-rls.md) | 已接受 | 2026-11-07 | — |
@@ -33,14 +33,15 @@
 | ADR-0021 | [LwM2M 服务端基于 go-coap v3 + pion/dtls v3 自研（技术验证②结论）](0021-lwm2m-go-coap-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
+| ADR-0024 | [全仓 go 指令升级为 1.27.3，不再单独声明 toolchain](0024-go-directive-1-27-3.md) | 已接受 | 2026-11-08 | 取代 ADR-0003 |
 
-下一个可用编号：**0024**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0025**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
 | 主题 | ADR |
 |---|---|
-| 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链、0009 手动依赖注入、0015 文档与改动记录 |
+| 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链（已被 0024 取代）、0024 go 指令 1.27.3、0009 手动依赖注入、0015 文档与改动记录 |
 | 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等 |
 | 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
 | 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit） |
@@ -84,7 +85,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0024）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0025）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。

@@ -75,6 +75,11 @@
   - `scripts/verify-observability.sh` 与 `make verify-obs`：经 Grafana 数据源代理验证 exemplar → Tempo 追踪 → Loki 日志关联、span-metrics / service-graph 与数据源关联配置。
   - `deploy/docker/Dockerfile` 新增 `MAIN` 构建参数，`scripts/docker-build.sh` 支持 `test/cmd/<名称>` 目标；`make e2e` 新增示例服务 REST 用例。
 - 改动记录 `docs/0021-p0-completion-handoff.md`：P0 完成后的项目交接（完成情况、所有者待决事项、遗留问题汇总 L-xx、P1 起步方式、环境与踩坑记录），取代 0004 的进度与待办部分。
+- 改动记录 `docs/0022-bump-go-directive-1-27-3.md` 与 ADR-0024。
+
+### Changed
+
+- 全仓 `go` 指令由 `go 1.27.0` + `toolchain go1.27.3` 改为 `go 1.27.3`，删除多余的 `toolchain` 行；ADR-0024 取代 ADR-0003（0022）。`sdk/device-go` 外部使用者的最低 Go 版本相应提高到 1.27.3。
 
 ### Fixed
 

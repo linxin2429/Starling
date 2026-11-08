@@ -1,8 +1,6 @@
 module github.com/dengxinlin/iot-platform/apps/iotctl
 
-go 1.27.0
-
-toolchain go1.27.3
+go 1.27.3
 
 replace (
 	github.com/dengxinlin/iot-platform/api => ../../api

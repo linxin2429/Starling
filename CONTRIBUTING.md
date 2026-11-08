@@ -28,7 +28,7 @@ flowchart LR
 
 | 依赖 | 版本要求 | 说明 |
 |---|---|---|
-| Go | 本机安装 ≥ 1.21 的任意版本 | 仓库固定 `go 1.27.0` + `toolchain go1.27.3`。`GOTOOLCHAIN=auto`（默认值）时，go 命令会按 `go.work` 自动下载 go1.27.3；不要把 `GOTOOLCHAIN` 设为 `local` |
+| Go | 本机安装 ≥ 1.21 的任意版本 | 仓库固定 `go 1.27.3`（ADR-0024）。本机版本较低且 `GOTOOLCHAIN=auto`（默认值）时，go 命令会按 `go.work` 自动下载 go1.27.3；不要把 `GOTOOLCHAIN` 设为 `local` |
 | Docker | Docker Engine + Compose v2 | `make docs-lint` 用镜像 `minlag/mermaid-cli:12.0.1` 渲染 Mermaid；集成测试用 testcontainers；本地全栈用 `docker compose` |
 | Node.js | ≥ 20 | `npx` 运行 `markdownlint-cli2@0.24.0`；没有 Docker 时 Mermaid 校验回退到 `npx @mermaid-js/mermaid-cli@12.0.1` |
 | git | 近期版本 | 提交钩子由 lefthook 管理 |
@@ -42,7 +42,7 @@ flowchart LR
 
 ```bash
 go env GOTOOLCHAIN   # 应输出 auto（或 local+auto）
-go version           # 在仓库根目录执行，首次会自动下载 go1.27.3，随后输出 go1.27.3
+go version           # 在仓库根目录执行，输出 go1.27.3 或更高版本（本机版本较低时首次会自动下载 go1.27.3）
 make tools           # 编译全部开发工具到 .cache/tools/bin（go.mod 或自研工具变化时自动重编）
 make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg）
 make ci              # 跑一遍完整门禁，确认环境可用

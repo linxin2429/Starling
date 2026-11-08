@@ -1,8 +1,6 @@
 module github.com/dengxinlin/iot-platform/tools
 
-go 1.27.0
-
-toolchain go1.27.3
+go 1.27.3
 
 tool (
 	github.com/bufbuild/buf/cmd/buf

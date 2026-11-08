@@ -70,7 +70,7 @@ flowchart BT
 |---|---|
 | 模块间依赖符合依赖矩阵 | `services/command（services 类）: 不允许依赖本地模块 services/device` |
 | 每个本地依赖都有指向正确相对路径的 `replace` | `services/device: 本地依赖 github.com/dengxinlin/iot-platform/pkg 缺少 replace 或路径错误（应指向 pkg）` |
-| 所有模块的 `go`、`toolchain` 与 `go.work` 一致，模块路径等于 `<module root>/<目录>` | `pkg: toolchain 须与 go.work 一致（go1.27.3）` |
+| 所有模块的 `go`（以及 `go.work` 声明了 `toolchain` 时的 `toolchain`）与 `go.work` 一致，模块路径等于 `<module root>/<目录>` | `pkg: go 指令须与 go.work 一致（1.27.3）` |
 | `tools` 模块没有加入 `go.work` | `tools 模块不得加入 go.work` |
 
 未登记的新模块类别会报 `未在依赖矩阵中登记`，按第 9 节步骤登记后再提交。
@@ -78,7 +78,7 @@ flowchart BT
 ### 2.2 模块级约束
 
 - **LAY-01 必须**：每个本地依赖（包括 `go mod tidy` 写入的 `// indirect` 依赖）都在 go.mod 中用 `replace` 指向相对路径。例如服务只直接依赖 `pkg`，也必须为 `api` 写 replace，因为 `pkg` 依赖 `api`。这样 `GOWORK=off` 时模块可以独立 tidy 和构建，Docker 构建也只需拷贝相关模块。
-- **LAY-02 必须**：所有模块的 `go 1.27.0`、`toolchain go1.27.3` 与 `go.work` 一致（[ADR-0003](../adr/0003-go-1-27-toolchain.md)）。
+- **LAY-02 必须**：所有模块的 `go` 指令（当前为 `go 1.27.3`，不写 `toolchain` 行）与 `go.work` 一致（[ADR-0024](../adr/0024-go-directive-1-27-3.md)）。
 - **LAY-03 必须**：依赖整理只用 `make tidy`（逐模块 `GOWORK=off go mod tidy`，再 `go work sync`）。
 - **LAY-04 禁止**：在仓库根目录执行 `go ... ./...`；根目录不是模块。
 - **LAY-05 禁止**：把 `tools` 加入 `go.work`：工具的依赖会经最小版本选择（MVS）抬升业务模块的依赖版本。
@@ -306,9 +306,7 @@ flowchart LR
 ```text
 module github.com/dengxinlin/iot-platform/services/device
 
-go 1.27.0
-
-toolchain go1.27.3
+go 1.27.3
 
 require (
     github.com/dengxinlin/iot-platform/api v0.0.0-00010101000000-000000000000

@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 适用范围 | 各模块的 Go 依赖、本地模块之间的依赖、`tools` 模块中的开发工具、非 Go 工具与容器镜像的版本 |
-| 依据 | AGENTS.md §3.1、§5、§8；设计文档 §3、§4；[ADR-0002 微服务架构与多模块工作区](../adr/0002-microservices-in-multi-module-workspace.md)、[ADR-0003 Go 1.27 与自动工具链](../adr/0003-go-1-27-toolchain.md) |
+| 依据 | AGENTS.md §3.1、§5、§8；设计文档 §3、§4；[ADR-0002 微服务架构与多模块工作区](../adr/0002-microservices-in-multi-module-workspace.md)、[ADR-0024 全仓 go 指令升级为 1.27.3](../adr/0024-go-directive-1-27-3.md)（取代 ADR-0003） |
 | 门禁 | `make tidy`、`make lint-arch`（archcheck）、depguard（`deprecated-and-archived`）、`make vuln`（govulncheck）、`make license-check`（go-licenses）、代码评审 |
 | 相关 | [分层规范](layering.md)、[安全规范](security.md)、[Go 编码规范](go-coding.md) |
 
@@ -115,7 +115,7 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
   - 安全修复：按 [安全规范](security.md) SEC-91 的时限处理；
   - 例行升级：每月检查一次（`go list -m -u all`，逐模块），以独立的改动记录批量升级；
   - 主版本升级、基础设施组件升级（PostgreSQL、TDengine、NATS、Valkey）：单独的改动记录，必要时写 ADR，并在 compose 环境完成回归。
-- **DEP-44 必须**：Go 版本升级同时修改 `go.work` 与全部模块的 `go`、`toolchain` 指令（archcheck 校验一致性），并在改动记录中说明原因（参考 [ADR-0003](../adr/0003-go-1-27-toolchain.md)）。
+- **DEP-44 必须**：Go 版本升级同时修改 `go.work` 与全部模块（含 tools）的 `go` 指令以及构建镜像 `deploy/docker/Dockerfile`（archcheck 校验一致性），并在改动记录中说明原因（参考 [ADR-0024](../adr/0024-go-directive-1-27-3.md)）。
 - **DEP-45 必须**：GitHub Actions 工作流中的第三方 action 一律按完整的 commit SHA 固定，行尾注释对应的版本号（`uses: actions/checkout@<40 位 SHA> # v7.0.1`）；SHA 必须实际查询（`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'` 或 `gh api`），附注 tag 取解引用后的提交。action 安装的工具（trivy、syft、cosign 等）同样显式指定版本。
 - **DEP-46 必须**：依赖升级 PR 由 Dependabot 每周一生成（`.github/dependabot.yml`）：覆盖全部 Go 模块目录（业务模块与 tools 模块分开分组）、GitHub Actions、Dockerfile 与 compose 镜像；提交信息前缀为 `build(deps)` / `ci(deps)`。tools 模块的工具以 `tool` 指令声明，在 `go.mod` 中全部标记为 `// indirect`，而 Dependabot 默认只升级直接依赖，所以 tools 那一组必须配置 `allow: [{dependency-type: all}]`；本地复合 action（`.github/actions/*`）的目录要单独列入 github-actions 一组。Dependabot PR 同样要通过 CI 全部门禁，并由负责人在该分支上追加改动记录后合并（处理流程见 [Git 工作流](git-workflow.md) 第 5 节）。
 
