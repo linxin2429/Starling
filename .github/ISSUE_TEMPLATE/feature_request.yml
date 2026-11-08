@@ -1,0 +1,48 @@
+name: 功能需求
+description: 提出新功能或对现有功能的改进
+title: "[feature] "
+labels: [enhancement, triage]
+body:
+  - type: input
+    id: component
+    attributes:
+      label: 涉及的服务或模块
+      description: 例如 rule、ota、device，或「新服务」
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 背景与要解决的问题
+      description: 遇到了什么问题、哪些场景下需要这个能力
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案
+      description: API、事件、配置或行为上的期望；可附 Mermaid 图
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: 可能的影响面
+      options:
+        - label: 北向 API（REST / gRPC）
+        - label: 设备协议
+        - label: 数据库结构或迁移
+        - label: 事件契约（NATS subject / protobuf）
+        - label: 配置或部署
+        - label: 多租户、权限或安全
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 如何判断该需求已完成
+    validations:
+      required: true

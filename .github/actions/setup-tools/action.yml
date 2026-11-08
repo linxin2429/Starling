@@ -1,0 +1,23 @@
+# 恢复 / 保存开发工具缓存（.cache/tools/bin）后执行 make tools。
+# 调用前须已执行 actions/checkout 与 actions/setup-go。
+# 缓存键覆盖全部影响工具产物的输入：工具模块的 go.mod / go.sum、自研工具源码、git-cliff 安装脚本、
+# Makefile（工具清单）与 go.work（toolchain 版本）。
+# 检出后源文件的 mtime 晚于缓存中的产物，命中缓存时先刷新产物时间戳，避免 make 判定过期而全部重编。
+name: setup-tools
+description: 恢复开发工具缓存并执行 make tools
+runs:
+  using: composite
+  steps:
+    - name: 恢复开发工具缓存
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/tools/bin
+        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.work', 'Makefile', 'scripts/install-git-cliff.sh', 'tools/**/go.mod', 'tools/**/go.sum', 'tools/cmd/**/*.go') }}
+    - name: 刷新缓存产物的时间戳
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: find .cache/tools/bin -type f -exec touch {} +
+    - name: 编译开发工具
+      shell: bash
+      run: make tools

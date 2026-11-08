@@ -98,9 +98,9 @@ v1.0.0 发布之后的计划（发布时最终确认）：
 |---|---|---|
 | 密钥扫描 | gitleaks | 已接入提交钩子与 `make ci` |
 | 静态安全检查 | golangci-lint 中的 gosec | 已启用（`make lint`） |
-| 依赖漏洞 | govulncheck | `make vuln` 可用；CI 工作流后续落地 |
-| 依赖许可证 | go-licenses | `make license-check` 可用 |
-| 镜像漏洞 | trivy（HIGH / CRITICAL 阻断） | 规划中，随 CI 工作流落地 |
-| 软件物料清单 | syft 生成 SBOM | 规划中 |
-| 制品签名 | cosign | 规划中 |
+| 依赖漏洞 | govulncheck、trivy（文件系统扫描） | `make vuln` 可用；CI security job 执行 govulncheck 与 trivy |
+| 依赖许可证 | go-licenses | `make license-check` 可用；CI security job 执行 |
+| 镜像漏洞 | trivy（HIGH / CRITICAL 阻断） | 文件系统扫描已接入 CI；镜像扫描随镜像构建落地 |
+| 软件物料清单 | syft 生成 SBOM | 已接入发布工作流 `release.yml` |
+| 制品签名 | cosign | 发布物校验和已无密钥签名（`release.yml`）；镜像签名随镜像构建落地 |
 | 动态测试 | ZAP、越权矩阵 | 规划中（P4 起） |

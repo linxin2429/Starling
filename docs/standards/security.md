@@ -4,7 +4,7 @@
 |---|---|
 | 适用范围 | 全部代码、配置、依赖与部署清单；设计评审与代码评审中的安全要求 |
 | 依据 | AGENTS.md §6、§8；设计文档 §5.1、§5.10、§5.11、§9、§11；等保 2.0 三级（GB/T 22239-2019）、OWASP ASVS L2、《个人信息保护法》（PIPL） |
-| 门禁 | gitleaks（pre-commit、`make secrets`）、gosec（`make lint`）、govulncheck（`make vuln`）、go-licenses（`make license-check`）、trivy / SBOM / cosign（CI 规划）、启动时默认密钥检查（待实现）、代码评审、越权矩阵与 ZAP（P1、P4 验收） |
+| 门禁 | gitleaks（pre-commit、`make secrets`）、gosec（`make lint`）、govulncheck（`make vuln`）、go-licenses（`make license-check`）、trivy 文件系统扫描（CI security job）、SBOM（syft）与 cosign 签名（`release.yml`）、启动时默认密钥检查（待实现）、代码评审、越权矩阵与 ZAP（P1、P4 验收） |
 | 相关 | [配置规范](configuration.md)、[API 设计规范](api-design.md)、[PostgreSQL 规范](database-postgresql.md)、[依赖管理规范](dependency-management.md)、[ADR-0012 脚本执行隔离](../adr/0012-script-runner-isolation.md)、仓库根目录 `SECURITY.md` |
 
 ## 1. 安全红线
@@ -175,8 +175,8 @@ resp, err := uc.egress.Do(ctx, egress.Request{
 ## 10. 依赖与供应链
 
 - **SEC-90 必须**：新增依赖按 [依赖管理规范](dependency-management.md) 评审；警惕 AGPL、SSPL、BSL 许可证；TDengine、Grafana、Loki、Tempo 等 AGPL 组件只以独立服务形式使用、不修改源码，并登记在许可证清单中。
-- **SEC-91 必须**：`make vuln`（govulncheck）发现可达漏洞时，按与 `SECURITY.md` 相同的时限修复：严重 7 天内、高危 30 天内、中危 90 天内、低危随下一个计划版本；CI 中 trivy 扫描到镜像 HIGH / CRITICAL 漏洞即阻断。
-- **SEC-92 必须**：发布物生成 SBOM（syft）并用 cosign 签名（随 CI 改动记录落地）。
+- **SEC-91 必须**：`make vuln`（govulncheck）发现可达漏洞时，按与 `SECURITY.md` 相同的时限修复：严重 7 天内、高危 30 天内、中危 90 天内、低危随下一个计划版本；CI security job 中 trivy 文件系统扫描（依赖、密钥、错误配置）发现已有修复版本的 HIGH / CRITICAL 问题即阻断，镜像扫描随镜像构建（任务 G）接入，规则相同。
+- **SEC-92 必须**：发布物生成 SBOM（syft）并用 cosign 签名：`release.yml` 在 tag 发布时只对发布的二进制（`bin/`）生成 SPDX SBOM（不扫描仓库根目录，避免开发工具与 tools、test 模块的依赖混入），并以 Sigstore 无密钥方式签名 `checksums.txt`（签名包 `checksums.txt.sigstore.json`）；镜像签名随镜像构建（任务 G）补齐。
 
 ## 11. 容器与运行时
 

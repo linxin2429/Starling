@@ -1,0 +1,9 @@
+# Issue 入口配置：禁止空白 issue；安全漏洞必须走私下报告渠道（SECURITY.md）
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/dengxinlin/iot-platform/security/policy
+    about: 请不要在公开 issue 中报告安全漏洞，按 SECURITY.md 私下报告。
+  - name: 开发规范与贡献指南
+    url: https://github.com/dengxinlin/iot-platform/blob/main/CONTRIBUTING.md
+    about: 提交 issue 或 PR 之前，请先阅读贡献指南与 docs/standards/。

@@ -107,7 +107,7 @@ services/<svc>/             [模块] 19 个微服务，每个一个模块：
                               internal/    service（传输层）/ biz（领域层）/ data（数据层，含 migrations）
 apps/<app>/                 [模块] edge-agent / simulator / iotctl / allinone
 test/                       [模块] e2e / integration / load / interop / chaos / spike
-tools/                      [独立模块，不加入工作区] 第三方开发工具 + 自研工具（archcheck / covercheck / protoc-gen-go-errors）
+tools/                      [独立模块，不加入工作区] 第三方开发工具 + 自研工具（archcheck / covercheck / diffcover / protoc-gen-go-errors）
 deploy/                     docker / compose / helm / 组件配置 / 可观测性配置
 configs/  docs/  scripts/
 ```
@@ -149,10 +149,11 @@ configs/  docs/  scripts/
 | `make tidy` | 逐模块 tidy + `go work sync` |
 | `make generate` | 生成 proto / sqlc / mock 代码 |
 | `make fmt` | gofumpt + goimports |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 |
+| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
 | `make test` | 单元测试（-race -shuffle，逐模块）+ 覆盖率输出 |
-| `make test-integration` | 集成测试（`-tags integration`，依赖 Docker） |
+| `make cover-diff` | 变更行覆盖率门禁（≥ 80%，相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
+| `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） |
 | `make ci` | 本地等价于 CI 门禁，**提交前必跑** |
 | `make up` / `make down` | 启动 / 停止本地全栈（deploy/compose） |
 | `make build` | 构建全部服务与应用二进制到 `bin/` |

@@ -1,0 +1,76 @@
+name: 缺陷报告
+description: 报告平台后端的功能缺陷或异常行为（安全漏洞请按 SECURITY.md 私下报告）
+title: "[bug] "
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请不要在 issue 中粘贴密钥、口令、令牌、证书私钥或设备密钥，日志中的敏感字段请先脱敏。
+  - type: input
+    id: component
+    attributes:
+      label: 涉及的服务或模块
+      description: 例如 device、connector、apigw、pkg/grpcx、protocol
+      placeholder: device
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 版本号或提交（`<服务> version` 子命令或 /buildinfo 的输出）
+      placeholder: v0.1.0 / 0123abc
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 运行环境
+      options:
+        - 本地 compose（make up）
+        - allinone
+        - Kubernetes（Helm）
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 请求示例、设备报文、命令等，尽量最小化
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志、trace_id 与 requestId
+      description: 相关日志片段（已脱敏）、trace_id、错误响应体中的 reason 与 requestId
+      render: text
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 影响程度
+      options:
+        - 严重：数据丢失、服务不可用、越权
+        - 高：核心功能不可用，没有绕过办法
+        - 中：功能异常，有绕过办法
+        - 低：体验或文档问题
+    validations:
+      required: true

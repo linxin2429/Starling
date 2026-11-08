@@ -15,8 +15,8 @@
 |---|---|---|
 | 单元测试（`-race -shuffle=on`） | `make test`（属于 `make ci`） | 已启用 |
 | 覆盖率：`pkg/`、`protocol/` ≥ 80%，biz ≥ 70% | `make cover-check`（covercheck，属于 `make ci`） | 已启用 |
-| 变更行覆盖率 ≥ 80% | CI 计算 | CI 工作流后续落地 |
-| 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker） | 目标已提供 |
+| 变更行覆盖率 ≥ 80% | `make cover-diff BASE=<基线>`（diffcover，属于 `make ci`，默认基线 `main`；合并单元与集成测试覆盖率；CI cover-diff job 对 PR 以目标分支为基线执行） | 已启用 |
+| 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
 | e2e、互通、压测、混沌 | `test` 模块，`-tags e2e` | 后续阶段提供 make 目标 |
 | 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
@@ -40,10 +40,10 @@
 flowchart LR
   DEV["本地开发"] -->|"make test"| UT["单元测试 + fuzz 种子语料"]
   DEV -->|"make test-integration"| IT["集成测试（testcontainers）"]
-  UT --> CI["make ci<br/>lint · docs-lint · test · cover-check · secrets"]
+  UT --> CI["make ci<br/>lint · docs-lint · test · cover-check<br/>cover-diff · secrets"]
   IT --> CI
   CI --> COMMIT["本地提交"]
-  COMMIT --> PIPE["CI（规划）<br/>单元 · 集成 · 契约 · 变更行覆盖率"]
+  COMMIT --> PIPE["CI（GitHub Actions）<br/>单元 · 集成 · 契约 · 变更行覆盖率 · 安全扫描"]
   PIPE --> NIGHT["主干合并后与夜间<br/>e2e · 长时 fuzz · ZAP"]
   NIGHT --> STAGE["阶段验收<br/>互通 · 压测 · 混沌 · 越权矩阵"]
 ```
@@ -93,7 +93,7 @@ type DeviceRepo interface {
 
 ## 6. 集成测试
 
-- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾；用 `make test-integration` 运行（逐模块执行 `go test -race -count=1 -tags integration ./...`）。
+- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾；用 `make test-integration` 运行（逐模块执行 `go test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... ./...`，覆盖率输出到 `.cache/cover-integration/<模块目录>.out`，供变更行覆盖率合并，见 TEST-57）。
 - **TEST-25 必须**：真实依赖用 testcontainers-go 启动，镜像版本与生产一致：PostgreSQL 17、Valkey 8、NATS 2.15、`tdengine/tsdb:3.4.3.9`、SeaweedFS。镜像 tag 集中定义在 `testutil` 中，禁止使用 `latest`。
 - **TEST-26 必须**：每个测试包用 `TestMain` 启动一次容器并复用；每个测试使用独立的命名空间：PostgreSQL 独立 database、TDengine 独立库、NATS 独立的 stream 名与 subject 前缀、Valkey 独立的 key 前缀；用 `t.Cleanup` 清理。
 - **TEST-27 必须**：PostgreSQL 相关的集成测试覆盖：全部迁移能在空库上执行成功；注释完整性检查（[PostgreSQL 规范](database-postgresql.md) 12.3 节的查询结果为空）；每张租户表的 RLS 隔离（PG-29）；仓储的增删改查，以及乐观锁冲突、唯一约束冲突到领域错误的翻译。
@@ -148,13 +148,21 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 ## 11. 覆盖率门禁
 
 - **TEST-52 必须**：覆盖率门禁与 Makefile 保持一致：
-  - `make test` 逐模块运行单元测试，覆盖率文件输出到 `.cache/cover/<模块目录>.out`（目录中的 `/` 替换为 `_`，如 `services_device.out`），同时运行 tools 模块中自研工具的测试（不计覆盖率）；
+  - `make test` 逐模块运行单元测试，覆盖率文件输出到 `.cache/cover/<模块目录>.out`（目录中的 `/` 替换为 `_`，如 `services_device.out`），同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
   - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%、路径包含 `/internal/biz/` 的代码 ≥ 70%；
-  - 变更行覆盖率 ≥ 80% 由 CI 计算（CI 工作流后续落地）。
+  - `make cover-diff BASE=<基线>` 用 diffcover 校验变更行覆盖率 ≥ 80%（`COVER_DIFF_MIN`），见 TEST-57。
 - **TEST-53 必须**：生成代码与测试辅助代码不计入统计：`*.pb.go`、`*.pb.gw.go`、`*.sql.go`、`mock_` 开头的文件，以及 `/gen/`、`/testutil/` 路径下的文件。
 - **TEST-54 必须**：covercheck 对所有模块按规则合并统计（例如全部服务的 biz 合计）。评审时还要求每个服务的 biz 各自不低于 70%，用 `go tool cover -func` 查看单个模块的覆盖率。
-- **TEST-55 禁止**：下调 `COVER_PKG_MIN`、`COVER_BIZ_MIN`；确需调整时写改动记录说明理由并经评审。
+- **TEST-55 禁止**：下调 `COVER_PKG_MIN`、`COVER_BIZ_MIN`、`COVER_DIFF_MIN`；确需调整时写改动记录说明理由并经评审。
 - **TEST-56 禁止**：为凑覆盖率编写没有断言的测试。覆盖率是底线，不是目标。
+- **TEST-57 必须**：变更行覆盖率 ≥ 80%，由 `tools/cmd/diffcover` 计算：
+  - 变更行：相对 `BASE` 与 `HEAD` 的 merge-base 新增或修改的行（`git diff -U0`，含工作区未提交的改动），未跟踪的 Go 文件按整文件新增计算；本地默认 `BASE=main`，CI 对 PR 使用 `origin/<目标分支>`；
+  - 统计范围：只统计非测试、非生成的 Go 文件，排除 `_test.go`、`testdata/`、`testutil/`，以及带 `// Code generated ... DO NOT EDIT.` 文件头的生成代码（含 mockgen、sqlc、protoc 的产物）；
+  - 判定：变更行落在任一已执行的语句块内为已覆盖，只落在未执行的语句块内为未覆盖，不在任何语句块行范围内的行（函数签名、块外的注释与空行、类型与变量声明）不计入，语句块范围内的注释行随语句块统计；没有可统计的变更语句时直接通过；
+  - 覆盖率来源：合并 `.cache/cover`（`make test`）与 `.cache/cover-integration`（`make test-integration`，存在时）两个目录，同一语句块任一来源执行过即为已覆盖。Go 1.22 起，没有测试的包也会以执行次数 0 写入覆盖率文件，因此**只由集成测试覆盖的代码（data 层仓储、消息消费者等）不会被豁免**：本地改动这类代码时，先执行 `make test-integration` 再执行 `make cover-diff`（否则这些行计为未覆盖）；CI 的 cover-diff job 总是合并两份覆盖率。集成测试的 `-coverpkg=./...` 只统计本模块，`test/integration` 中跨模块的测试不计入被测模块的覆盖率；
+  - `.cache/cover-integration` 由最近一次 `make test-integration` 生成、不会自动失效：之后又修改了代码时，其中的行号可能已经过时，以 CI 结果为准，或重新执行 `make test-integration`；
+  - 有变更但不在任何覆盖率文件中的文件（例如所在模块未参与测试、被构建约束排除）会单独列出、不计入分母，评审时逐一确认；
+  - CI 中把报告追加到 GitHub Step Summary（`SUMMARY=$GITHUB_STEP_SUMMARY`），按文件列出未覆盖的行号。
 
 ```bash
 make test          # 单元测试，生成 .cache/cover/*.out

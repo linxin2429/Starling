@@ -1,0 +1,115 @@
+# Dependabot 依赖升级（docs/standards/dependency-management.md §7）。
+# - 覆盖全部 Go 模块目录（含独立的 tools 模块与其中隔离依赖的子模块）、GitHub Actions、Dockerfile 与 compose 镜像；
+# - 提交信息前缀 build(deps) / ci(deps)，满足 commitlint 与 scope 必填的约定；
+# - Dependabot 的 PR 同样受改动记录检查约束：合并前由负责人在该分支上追加改动记录提交（见 git-workflow.md §5）。
+version: 2
+
+updates:
+  # 业务模块：多目录分组升级，保证各模块的同一依赖版本一致
+  - package-ecosystem: gomod
+    directories:
+      - "/api"
+      - "/pkg"
+      - "/protocol"
+      - "/sdk/*"
+      - "/services/*"
+      - "/apps/*"
+      - "/test"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: build
+      include: scope
+    labels: [dependencies, go]
+    groups:
+      opentelemetry:
+        patterns:
+          - "go.opentelemetry.io/*"
+      grpc-protobuf:
+        patterns:
+          - "google.golang.org/grpc*"
+          - "google.golang.org/protobuf"
+          - "google.golang.org/genproto*"
+          - "github.com/grpc-ecosystem/*"
+          - "buf.build/*"
+      golang-x:
+        patterns:
+          - "golang.org/x/*"
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # 开发工具模块：不加入工作区，单独分组，避免与业务依赖混在一个 PR。
+  # 工具以 go.mod 的 tool 指令声明，require 中全部标记为 // indirect；Dependabot 默认只升级直接依赖，
+  # 因此显式放开到全部依赖，否则工具本身永远不会被升级
+  - package-ecosystem: gomod
+    directories:
+      - "/tools"
+      - "/tools/actionlint"
+    allow:
+      - dependency-type: all
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    labels: [dependencies, tools]
+    groups:
+      tools:
+        update-types: [minor, patch]
+
+  # "/" 覆盖 .github/workflows；本地复合 action 的 action.yml 需要单独列出目录
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+      include: scope
+    labels: [dependencies, github-actions]
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - "/deploy/**"
+      - "/services/*"
+      - "/apps/*"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker-compose
+    directories:
+      - "/deploy/compose"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    labels: [dependencies, docker]

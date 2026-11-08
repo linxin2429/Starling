@@ -1,0 +1,99 @@
+# 发布工作流骨架（设计文档 §7.8、docs/standards/git-workflow.md §9）。
+# 推送 vX.Y.Z tag 后：先复用 ci.yml 的完整门禁，再构建二进制、生成 SBOM（syft）与发布说明（git-cliff），
+# 用 cosign 无密钥签名校验和文件，最后创建 GitHub Release。
+# 多架构镜像的构建、推送与 cosign 镜像签名依赖任务 G（Dockerfile 与 scripts/docker-build.sh），届时在本文件补齐 images job。
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  ci:
+    name: ci
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    name: release
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # 创建 GitHub Release 并上传发布物
+      contents: write
+      # cosign 无密钥签名需要向 Sigstore 申请 OIDC 身份令牌
+      id-token: write
+    env:
+      DIST: dist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git-cliff 需要完整历史与 tag
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+      - name: 编译开发工具（带缓存）
+        uses: ./.github/actions/setup-tools
+      - name: 构建二进制（ldflags 注入版本）
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: make build VERSION="${VERSION}"
+      - name: 打包二进制
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p "${DIST}"
+          if compgen -G "bin/*" >/dev/null; then
+            tar -C bin -czf "${DIST}/iot-platform_${VERSION}_linux_amd64.tar.gz" .
+          else
+            echo "::notice::bin/ 下没有可发布的二进制（服务尚未落地），跳过打包"
+          fi
+      # 只扫描发布物 bin/（syft 读取 Go 二进制内嵌的构建信息）；不扫描仓库根目录，
+      # 否则 .cache/tools/bin 中的开发工具、tools 与 test 模块的依赖都会混入 SBOM
+      - name: 生成 SBOM（syft，SPDX JSON，只含发布的二进制）
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: v1.57.0
+          path: bin
+          format: spdx-json
+          output-file: ${{ env.DIST }}/iot-platform_${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: 生成校验和
+        run: |
+          cd "${DIST}"
+          sha256sum -- * > checksums.txt
+          cat checksums.txt
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: cosign 无密钥签名校验和文件
+        run: cosign sign-blob --yes --bundle "${DIST}/checksums.txt.sigstore.json" "${DIST}/checksums.txt"
+      - name: 生成发布说明（git-cliff）
+        run: make release-notes RELEASE_NOTES=.cache/RELEASE_NOTES.md
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=(--verify-tag --title "${TAG}" --notes-file .cache/RELEASE_NOTES.md)
+          # 带预发布后缀的版本（例如 v1.0.0-rc.1）标记为预发布
+          if [[ "${TAG}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${TAG}" "${flags[@]}" "${DIST}"/*

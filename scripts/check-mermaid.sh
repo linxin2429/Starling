@@ -11,7 +11,8 @@ readonly MMDC_NPM="@mermaid-js/mermaid-cli@12.0.1"
 # 收集包含行首 ```mermaid 围栏的 Markdown 文件
 mapfile -t files < <(grep -rlE '^\s*```mermaid' --include='*.md' . \
   --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.cache \
-  --exclude-dir=gen --exclude-dir=third_party --exclude-dir=bin | sed 's|^\./||' | sort)
+  --exclude-dir=gen --exclude-dir=third_party --exclude-dir=bin \
+  --exclude-dir=.worktree --exclude-dir=tmp --exclude-dir=.claude | sed 's|^\./||' | sort)
 
 if ((${#files[@]} == 0)); then
   echo "✓ 未发现 Mermaid 图"

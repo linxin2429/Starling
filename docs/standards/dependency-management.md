@@ -96,7 +96,9 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
 
 ## 6. tools 模块
 
-- **DEP-30 必须**：所有用 Go 编写的开发工具（buf、protoc 插件、sqlc、goose、mockgen、gofumpt、goimports、golangci-lint、govulncheck、api-linter、gitleaks、lefthook、commitlint、go-licenses 等）通过 `tools/go.mod` 的 `tool` 指令固定版本；自研工具放在 `tools/cmd/<名称>`（archcheck、covercheck、protoc-gen-go-errors）。
+- **DEP-30 必须**：所有用 Go 编写的开发工具（buf、protoc 插件、sqlc、goose、mockgen、gofumpt、goimports、golangci-lint、govulncheck、api-linter、gitleaks、lefthook、commitlint、go-licenses、actionlint 等）通过 `tools/go.mod` 的 `tool` 指令固定版本；自研工具放在 `tools/cmd/<名称>`（archcheck、covercheck、diffcover、protoc-gen-go-errors）。
+  - 与主模块依赖冲突、无法共用一个 `go.mod` 的工具，放到 `tools/<名称>/` 子模块中单独固定（同样用 `tool` 指令，`go` / `toolchain` 与工作区一致），并登记到 Makefile 的 `ISOLATED_TOOL_DIRS`。目前只有 actionlint：它依赖 `go.yaml.in/yaml/v4` rc.3，与 golangci-lint（gosec）要求的 rc.6 不兼容。
+  - 非 Go 编写的工具（如 Rust 实现的 git-cliff）由 `scripts/install-<名称>.sh` 从官方发布页下载固定版本，并校验写死在脚本中的各平台 SHA-256，安装到 `.cache/tools/bin`，同样由 `make tools` 触发。
 - **DEP-31 必须**：工具由 `make tools` 编译到 `.cache/tools/bin`，Makefile 与 lefthook 只调用这里的二进制；禁止要求开发者用 `go install` 全局安装工具。
 - **DEP-32 禁止**：把 `tools` 加入 `go.work`（archcheck 会报错）；业务模块依赖 `tools` 模块。原因：工具的大量依赖经 MVS 会抬升业务模块的依赖版本。
 - 新增第三方工具的步骤：
@@ -114,6 +116,8 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
   - 例行升级：每月检查一次（`go list -m -u all`，逐模块），以独立的改动记录批量升级；
   - 主版本升级、基础设施组件升级（PostgreSQL、TDengine、NATS、Valkey）：单独的改动记录，必要时写 ADR，并在 compose 环境完成回归。
 - **DEP-44 必须**：Go 版本升级同时修改 `go.work` 与全部模块的 `go`、`toolchain` 指令（archcheck 校验一致性），并在改动记录中说明原因（参考 [ADR-0003](../adr/0003-go-1-27-toolchain.md)）。
+- **DEP-45 必须**：GitHub Actions 工作流中的第三方 action 一律按完整的 commit SHA 固定，行尾注释对应的版本号（`uses: actions/checkout@<40 位 SHA> # v7.0.1`）；SHA 必须实际查询（`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'` 或 `gh api`），附注 tag 取解引用后的提交。action 安装的工具（trivy、syft、cosign 等）同样显式指定版本。
+- **DEP-46 必须**：依赖升级 PR 由 Dependabot 每周一生成（`.github/dependabot.yml`）：覆盖全部 Go 模块目录（业务模块与 tools 模块分开分组）、GitHub Actions、Dockerfile 与 compose 镜像；提交信息前缀为 `build(deps)` / `ci(deps)`。tools 模块的工具以 `tool` 指令声明，在 `go.mod` 中全部标记为 `// indirect`，而 Dependabot 默认只升级直接依赖，所以 tools 那一组必须配置 `allow: [{dependency-type: all}]`；本地复合 action（`.github/actions/*`）的目录要单独列入 github-actions 一组。Dependabot PR 同样要通过 CI 全部门禁，并由负责人在该分支上追加改动记录后合并（处理流程见 [Git 工作流](git-workflow.md) 第 5 节）。
 
 ## 8. fork 与 vendor
 
@@ -132,4 +136,4 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
 - [ ] 依赖加在正确的模块中，`protocol`、`sdk`、`api` 没有引入重型依赖
 - [ ] 执行过 `make tidy`、`make lint-arch`、`make vuln`、`make license-check`
 - [ ] 本地模块依赖有正确的 replace；没有 replace 到绝对路径或个人 fork
-- [ ] 工具类依赖只在 `tools` 模块中，并已加入 `TOOL_PKGS`
+- [ ] 工具类依赖只在 `tools` 模块中，并已加入 `TOOL_PKGS`（或 `ISOLATED_TOOL_DIRS`）

@@ -49,18 +49,19 @@
 flowchart LR
   dev["编码"] --> hook["pre-commit<br/>gofumpt · buf format<br/>gitleaks · 改动记录检查"]
   hook --> msg["commit-msg<br/>commitlint"]
-  dev --> ci["make ci<br/>lint · docs-lint · test<br/>cover-check · secrets"]
+  dev --> ci["make ci<br/>lint（含 actionlint）· docs-lint · test<br/>cover-check · cover-diff · secrets"]
   ci --> commit["本地提交"]
   msg --> commit
-  commit -.->|"CI 工作流（后续落地）"| gh["GitHub Actions<br/>breaking · 漂移检查 · vuln · license<br/>trivy · 集成测试 · e2e"]
+  commit -.->|"推送后（远端启用时）"| gh["GitHub Actions ci.yml<br/>lint · docs · test · integration<br/>security · build"]
 ```
 
 | 时机 | 内容 | 命令 |
 |---|---|---|
 | 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、commitlint | `make hooks` 安装 lefthook |
-| 提交前（必跑） | golangci-lint、buf lint/format、api-linter、archcheck、markdownlint、Mermaid 渲染、单测（-race）、覆盖率、密钥扫描 | `make ci` |
-| 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make vuln`、`make license-check` |
-| CI（规划） | 以上全部，加变更行覆盖率、squawk、sqlc vet、hadolint、helm lint、trivy、SBOM、e2e | 随 CI 工作流的改动记录落地 |
+| 提交前（必跑） | golangci-lint、buf lint/format、api-linter、archcheck、actionlint、markdownlint、Mermaid 渲染、单测（-race）、覆盖率、变更行覆盖率、密钥扫描 | `make ci` |
+| 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
+| CI（`.github/workflows/ci.yml`） | 以上全部，加 PR 改动记录检查、trivy 文件系统扫描（HIGH / CRITICAL 阻断）；发布时（`release.yml`）生成 SBOM 并 cosign 签名 | push main、PR 自动触发 |
+| CI（规划） | squawk、sqlc vet、hadolint、helm lint、镜像构建与扫描、e2e | 随对应产物的改动记录落地 |
 
 ## 5. 待补齐的自动化
 
@@ -81,7 +82,6 @@ flowchart LR
 | service 不得直接依赖 data、biz 不得依赖基础设施类 `pkg` 包（LAY-22、LAY-23） | 无检查 | 扩展 depguard 或 archcheck |
 | 只有 script-runner 与 edge-agent 可以引用脚本引擎（SEC-03） | 无检查 | depguard 规则 |
 | 出站请求必须经过 `pkg/egress`（SEC-02） | 无检查 | 评估自定义 lint 或 depguard |
-| 变更行覆盖率 ≥ 80% | `make cover-check` 只检查 pkg、protocol、biz | 在 CI 中计算 |
 | lefthook 的 gofumpt 规则与 `.golangci.yml` 一致 | 钩子使用 `-extra`（开启全部 extra 规则） | 改为 `-extra=group_params,clothe_returns` |
 | ADR 文件命名与编号 | `check-change-record.sh` 只检查 `docs/` 顶层 | 扩展脚本覆盖 `docs/adr/` |
 

@@ -1,0 +1,47 @@
+# git-cliff 配置：依据 Conventional Commits 生成 Keep a Changelog 格式的 CHANGELOG 草稿。
+# 用法见 docs/standards/git-workflow.md §9.4：make changelog（[Unreleased] 草稿）、make release-notes（最新 tag 的发布说明）。
+# type 与小节的对应关系与 git-workflow.md 一致：
+#   feat → Added；fix → Fixed（scope 为 security、或正文 / 脚注含 CVE 编号与「安全」字样时记入 Security）；
+#   perf → Changed；破坏性变更（type!）一律标注「破坏性变更」前缀，其中 feat! → Added、fix! → Fixed
+#   （安全修复仍 → Security），其余 type!（perf! / refactor! 等）→ Changed（commit_parsers 按顺序匹配）；
+#   docs / test / build / ci / chore / style / refactor / revert（不带 !）默认不记录，
+#   用户可感知的 refactor、Deprecated、Removed 由人工校对时补充。
+# 小节标题前的 HTML 注释只用于排序，渲染时由 striptags 去掉。
+
+[changelog]
+header = ""
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## [Unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.breaking %}**破坏性变更** {% endif %}{% if commit.scope %}`{{ commit.scope }}`：{% endif %}\
+{{ commit.message | split(pat="\n") | first | trim }}（{{ commit.id | truncate(length=7, end="") }}）\
+{% endfor %}
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+.*$"
+topo_order = false
+sort_commits = "oldest"
+commit_parsers = [
+  { message = "^fix\\(security\\)", group = "<!-- 5 -->Security" },
+  { message = "^fix", body = "(?i)(CVE-[0-9]{4}-[0-9]+|GHSA-|安全)", group = "<!-- 5 -->Security" },
+  { message = "^feat", group = "<!-- 0 -->Added" },
+  { message = "^fix", group = "<!-- 4 -->Fixed" },
+  { message = "^perf", group = "<!-- 1 -->Changed" },
+  { message = "^[a-z]+(\\([^)]*\\))?!:", group = "<!-- 1 -->Changed" },
+  { message = "^(docs|test|build|ci|chore|style|refactor|revert)", skip = true },
+]

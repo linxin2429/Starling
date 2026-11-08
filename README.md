@@ -125,11 +125,12 @@ iot-platform/
 │   └── internal/        service（传输层）/ biz（领域层）/ data（数据层，含 migrations）
 ├── apps/<app>/          [模块] edge-agent / simulator / iotctl / allinone（规划中）
 ├── test/                [模块] e2e / integration / load / interop / chaos / spike
-├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / protoc-gen-go-errors
+├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / protoc-gen-go-errors
 ├── deploy/              compose 本地全栈、组件与可观测性配置（docker / helm 规划中）
 ├── configs/             配置样例（规划中）
 ├── docs/                总体设计、开发规范、ADR、模板、改动记录
-├── scripts/             文档校验与改动记录脚本
+├── scripts/             文档校验、改动记录、提交信息检查与工具安装脚本
+├── .github/             GitHub Actions 工作流（ci / release）、Dependabot、PR / Issue 模板、CODEOWNERS
 └── Makefile             本地开发与 CI 的统一入口（make help）
 ```
 
@@ -162,11 +163,14 @@ make help    # 查看全部 make 目标
 | 命令 | 作用 |
 |---|---|
 | `make fmt` | gofumpt + goimports 格式化 |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 |
+| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint |
 | `make test` | 单元测试（`-race -shuffle=on`，逐模块）并输出覆盖率 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，biz ≥ 70% |
+| `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
-| `make ci` | 本地等价 CI 门禁（lint、docs-lint、test、cover-check、secrets），**提交前必跑** |
+| `make ci` | 本地等价 CI 门禁（lint、docs-lint、test、cover-check、cover-diff、secrets），**提交前必跑** |
+| `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
+| `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
 | `make up` / `make smoke` / `make down` | 启动本地全栈并等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
@@ -207,8 +211,9 @@ make help    # 查看全部 make 目标
 | [0002 pkg 核心基础库](docs/0002-pkg-foundation-core.md) | 应用骨架、配置、日志、错误、可观测性 | 已完成 |
 | [0003 API 契约与 RPC 基础](docs/0003-api-contracts-and-rpc-foundation.md) | buf 生成链、公共与事件 proto、protoc-gen-go-errors、`pkg/grpcx`、`pkg/httpx` | 已完成 |
 | [0007 数据访问基础库](docs/0007-pkg-data-access.md) | `pkg/db`（连接池、事务与租户上下文、RLS、迁移、分区）、`pkg/cache`（Valkey、本地缓存）、`pkg/pagination` | 已完成 |
+| [0012 CI 流水线与协作模板](docs/0012-ci-pipeline.md) | GitHub Actions（ci / release）、Dependabot、PR / Issue 模板、CODEOWNERS、actionlint、变更行覆盖率（diffcover）、git-cliff | 已完成 |
 
-P0 其余工作：数据访问 / 消息 / 安全等 pkg 基础库，compose 依赖与可观测栈，GitHub Actions（含 docs-lint），iotctl 骨架，以及四项技术验证（mochi 延迟 PUBACK 与跨节点踢线、go-coap LwM2M 与 Leshan 互通、sipgo + ZLMediaKit GB28181 点播、TDengine STMT2 批写）。
+P0 其余工作：数据访问 / 消息 / 安全等 pkg 基础库，compose 依赖与可观测栈，iotctl 骨架，以及四项技术验证（mochi 延迟 PUBACK 与跨节点踢线、go-coap LwM2M 与 Leshan 互通、sipgo + ZLMediaKit GB28181 点播、TDengine STMT2 批写）。
 
 **P0 验收标准**：`make ci` 全绿；依赖全部 healthy；示例服务的指标、追踪、日志能在 Grafana 中关联跳转；四份技术验证报告写入 ADR。
 

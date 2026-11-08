@@ -1,6 +1,6 @@
 # Git 工作流与提交规范
 
-本规范定义分支模型、提交信息、改动记录与提交的关系、提交钩子，以及合并与发布约定。依据为 [AGENTS.md](../../AGENTS.md) §2（优先级最高）、[总体设计](../architecture/platform-design.md) §7.7，以及配置文件 [.commitlint.yaml](../../.commitlint.yaml)、[lefthook.yml](../../lefthook.yml) 和脚本 [check-change-record.sh](../../scripts/check-change-record.sh)。
+本规范定义分支模型、提交信息、改动记录与提交的关系、提交钩子，以及合并与发布约定。依据为 [AGENTS.md](../../AGENTS.md) §2（优先级最高）、[总体设计](../architecture/platform-design.md) §7.7、§7.8，以及配置文件 [.commitlint.yaml](../../.commitlint.yaml)、[lefthook.yml](../../lefthook.yml)、[cliff.toml](../../cliff.toml)、[CI 工作流](../../.github/workflows/ci.yml) 和脚本 [check-change-record.sh](../../scripts/check-change-record.sh)、[check-commits.sh](../../scripts/check-commits.sh)。
 
 ## 1. 规则速览
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 每次修改新增一份改动记录 `docs/NNNN-*.md` | 必须 | pre-commit `change-record`；CI 用 `--range` 检查提交区间 |
 | 提交前本地通过 `make ci` | 必须 | 人工执行；CI 执行同等门禁 |
-| 提交信息遵循 Conventional Commits，描述用中文 | 必须 | commit-msg `commitlint` |
+| 提交信息遵循 Conventional Commits，描述用中文 | 必须 | commit-msg `commitlint`；CI 对 PR 中每个提交执行 `make lint-commits` |
 | 不提交密钥、二进制和本地配置 | 必须 | pre-commit `gitleaks`、`.gitignore`、`make secrets` |
 | Go 文件用 gofumpt 格式化 | 必须 | pre-commit `gofumpt`、`make lint` |
 | proto 文件用 buf format 格式化 | 必须 | pre-commit `buf-format`、`make lint-proto` |
@@ -196,6 +196,7 @@ revert: feat(device): 支持批量导入设备
   只允许用于修正刚刚产生、且本身已包含新增改动记录的提交。只修改提交信息的 amend 不受影响。
 - **分支上的多个提交**：同一修改在短期分支上分多次提交时，第一个提交新增改动记录，后续提交按上面的方式跳过 `change-record`；合并回 `main` 时 squash 成一个提交，该提交会重新经过全部钩子。
 - **撤销提交**：执行 `git revert --no-commit <提交>`，新建一份改动记录说明撤销原因和影响，再以 `revert: <原 header>` 提交。
+- **Dependabot 的依赖升级 PR**：机器人无法编写改动记录，CI 的改动记录检查会失败。合并前由负责人检出该分支，追加一个只新增改动记录的提交（说明升级内容、许可证与兼容性评估），CI 通过后再 squash 合并；Dependabot 此后不再自动 rebase 该分支，需要时手工处理冲突。机器人生成的提交正文（升级明细与链接）常超过 commitlint 的行长限制，且无法靠追加提交修正，因此 `scripts/check-commits.sh` 对作者为 `dependabot[bot]` 的提交只校验 header；squash 合并时由负责人把提交信息改写为符合第 4 节的格式。
 
 ## 6. 提交钩子
 
@@ -239,7 +240,7 @@ sequenceDiagram
 ## 7. 提交前检查清单
 
 - [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过（lint、docs-lint、test、cover-check、secrets）
+- [ ] `make ci` 通过（lint、docs-lint、test、cover-check、cover-diff、secrets）
 - [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
 - [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
@@ -265,14 +266,27 @@ sequenceDiagram
 **PR 要求**（远端启用后生效）
 
 - 标题使用 Conventional Commits header。
-- PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`，随 CI 工作流的改动记录落地）包含：
+- PR 模板（[.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md)）包含：
   - **变更说明**：做了什么、为什么做。
   - **关联**：改动记录 `docs/NNNN-*.md`、ADR、设计文档。
   - **测试证据**：实际执行的命令（`make ci`、`make test-integration`、e2e 等）和结果摘要。
   - **风险与回滚**：影响面、回滚步骤、数据库迁移是否满足只前滚和 N-1 兼容。
   - **检查清单**：本文第 7 节和[完成定义](definition-of-done.md)。
-- 评审：由 CODEOWNERS 指定的负责人批准，评审要点见[代码评审清单](code-review-checklist.md)。
-- CI：lint、docs-lint、test、integration、security、build 等门禁全部通过（总体设计 §7.8）。
+- 评审：由 [CODEOWNERS](../../.github/CODEOWNERS) 指定的负责人批准，评审要点见[代码评审清单](code-review-checklist.md)。
+- Issue：使用 `.github/ISSUE_TEMPLATE/` 中的缺陷报告与功能需求表单；不开放空白 issue，安全漏洞按 [SECURITY.md](../../SECURITY.md) 私下报告。
+- CI：[ci.yml](../../.github/workflows/ci.yml) 的全部 job 通过（总体设计 §7.8），分支保护只需把汇总 job `ci-ok` 设为必需检查。各 job 只调用 make 目标，本地可逐项复现：
+
+  | job | 内容 | PR 上额外执行 |
+  |---|---|---|
+  | lint | `make lint check-generated`（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
+  | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
+  | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
+  | integration | `make test-integration`，上传覆盖率产物 `coverage-integration` | — |
+  | cover-diff | 仅 PR：依赖 test 与 integration，下载两份覆盖率产物 | `make cover-diff BASE=origin/<目标分支>`（合并单元与集成测试覆盖率），报告写入 Step Summary |
+  | security | trivy 文件系统扫描（HIGH / CRITICAL 阻断）；`make security`（govulncheck、gitleaks、go-licenses） | — |
+  | build | `make build` | — |
+
+- 工作流约定：汇总 job `ci-ok` 把 `skipped` 视为通过（cover-diff 只在 PR 上运行）；开发工具由本地复合 action `.github/actions/setup-tools` 按工具模块、自研工具源码、Makefile 与 go.work 的哈希缓存 `.cache/tools/bin`，只需单个工具的步骤（`make lint-commits`、`make cover-diff`）由 make 单独编译该工具；默认只读权限（`contents: read`），需要更多权限的 job 单独声明；PR 上新的推送会取消同一 PR 的旧运行；第三方 action 按 commit SHA 固定（[依赖管理规范](dependency-management.md) DEP-45）；修改工作流后执行 `make lint-ci`（actionlint）。
 - 规模：建议单个 PR 不超过约 400 行有效改动（不含生成代码），过大时拆分。
 
 ## 9. 版本与发布
@@ -316,13 +330,23 @@ flowchart LR
 ### 9.4 CHANGELOG
 
 - [CHANGELOG.md](../../CHANGELOG.md) 采用 Keep a Changelog 1.1.0 格式，未发布的变更记在 `[Unreleased]` 下。
-- 发布时由 git-cliff 依据 Conventional Commits 生成草稿，人工校对后写入对应版本小节（总体设计 §7.7）。git-cliff 尚未纳入 tools 模块，引入时需走改动记录；在此之前由提交者在 `[Unreleased]` 下手工维护。
-- type 与小节的对应关系：
+- 日常由提交者在 `[Unreleased]` 下手工追加条目（改动记录要求同步 CHANGELOG）。
+- 发布时由 git-cliff 依据 Conventional Commits 生成草稿，人工校对后写入对应版本小节（总体设计 §7.7）：
+
+  ```bash
+  make changelog                 # [Unreleased] 草稿 → .cache/CHANGELOG.draft.md
+  make changelog TAG=v0.2.0      # 把未发布的提交按 v0.2.0 命名，用于发布前整理版本小节
+  make release-notes             # 最新 tag 的发布说明（release 工作流使用）
+  ```
+
+  - git-cliff 由 `make tools` 安装（`scripts/install-git-cliff.sh`，固定版本并校验 SHA-256），配置见仓库根目录的 `cliff.toml`。
+  - 草稿只包含可由提交类型推断的条目；用户可感知的 `refactor`、`Deprecated`、`Removed` 等由人工补充，并与 `[Unreleased]` 中手工维护的条目合并去重。
+- type 与小节的对应关系（`cliff.toml` 按此配置）。破坏性变更 `type!` 一律在条目前标注「破坏性变更」，所在小节按 type 决定：`feat!` 记入 `Added`，`fix!` 记入 `Fixed`（安全修复仍记入 `Security`），其余 type 的 `type!`（如 `perf!`、`refactor!`、`build!`）记入 `Changed`：
 
 | type | CHANGELOG 小节 |
 |---|---|
 | `feat` | `Added` |
-| `fix` | `Fixed`；安全修复记入 `Security` |
+| `fix` | `Fixed`；安全修复（scope 为 `security`，或正文含 CVE / GHSA 编号、「安全」字样）记入 `Security` |
 | `perf`、`refactor`（仅当用户可感知行为变化时） | `Changed` |
 | 删除功能 / 标记废弃 | `Removed` / `Deprecated` |
 | `docs`、`test`、`build`、`ci`、`chore` | 默认不记录 |
@@ -330,6 +354,20 @@ flowchart LR
 ### 9.5 发布物
 
 自 P10 起，每个正式版本的发布物包括：多架构镜像（amd64 / arm64）、Helm Chart、SBOM（syft）、cosign 签名和 CHANGELOG。发布前必须 `make ci`、`make test-integration` 与 e2e 全部通过。
+
+推送 `vX.Y.Z` tag 后由 [release.yml](../../.github/workflows/release.yml) 自动发布：
+
+```mermaid
+flowchart LR
+  T["推送 tag vX.Y.Z"] --> C["复用 ci.yml<br/>全部门禁"]
+  C --> B["make build<br/>ldflags 注入版本"]
+  B --> S["syft 生成 SPDX SBOM"]
+  S --> K["sha256 校验和<br/>cosign 无密钥签名"]
+  K --> N["git-cliff 发布说明"]
+  N --> R["gh release create<br/>预发布版本自动标记"]
+```
+
+镜像构建、推送与镜像签名在镜像构建脚本落地后补入该工作流。
 
 ## 10. 推送约定
 
@@ -361,3 +399,6 @@ flowchart LR
 | `type-enum` 报错 | type 用小写，并且在允许的列表内 |
 | 修正最后一个提交时被 `change-record` 拒绝 | 执行 `LEFTHOOK_EXCLUDE=change-record git commit --amend`（见第 5 节） |
 | gitleaks 报警 | 移除并轮换密钥；确认是误报时登记到 `.gitleaksignore`，并在改动记录中说明 |
+| `make cover-diff` 报变更行覆盖率不足 | 按输出中的「未覆盖行」补测试；只由集成测试覆盖的代码（data 层等）需要先执行 `make test-integration` 生成 `.cache/cover-integration`，cover-diff 会自动合并；不在任何覆盖率文件中的文件单独列出、不计入统计 |
+| CI 的 docs job 报「本次改动未新增改动记录」 | PR 的提交区间内没有新增 `docs/NNNN-*.md`，补充改动记录（Dependabot PR 见第 5 节） |
+| `make lint-ci` 报错 | 按 actionlint 的提示修改工作流；本机安装 shellcheck 后可同时检查 `run` 脚本 |

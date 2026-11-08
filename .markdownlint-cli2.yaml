@@ -28,3 +28,7 @@ ignores:
   - "deploy/compose/data/**"
   - ".cache/**"
   - "tools/**"
+  # 本地 git worktree、临时文件与 Claude Code 子代理目录（AGENTS.md §2.5），不属于本检出的内容
+  - ".worktree/**"
+  - "tmp/**"
+  - ".claude/**"

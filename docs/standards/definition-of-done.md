@@ -30,7 +30,7 @@ flowchart LR
 ## 2. 修改级（每次提交）
 
 - [ ] 开工前新建了改动记录并写完「计划」；完成后补全「实际改动」（变更文件、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过：lint（golangci-lint、buf、archcheck）、docs-lint、单测（`-race -shuffle=on`）、覆盖率门禁、密钥扫描
+- [ ] `make ci` 通过：lint（golangci-lint、buf、archcheck、actionlint）、docs-lint、单测（`-race -shuffle=on`）、覆盖率门禁、变更行覆盖率 ≥ 80%（`make cover-diff`）、密钥扫描
 - [ ] 改动了数据访问代码、`pkg` 基础设施包或消息处理时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更；`make generate` 后的生成代码一并提交
 - [ ] 新增或修改的代码有测试；缺陷修复附带回归测试（TEST-04）
@@ -131,5 +131,5 @@ P0 正在建设工程基座与共享库，部分条目所依赖的组件尚未�
 |---|---|
 | 修改级、共享库级 | 全部适用 |
 | 服务级的 Helm、看板、告警、SLO、e2e | 待 `deploy/`、compose 与首批服务（P1 起）落地后适用；P0 的示例服务只要求指标、追踪、日志可以在 Grafana 中关联跳转 |
-| 变更行覆盖率、squawk、sqlc vet | 随 CI 工作流的改动记录落地后适用；api-linter（`make lint-proto`）与生成代码漂移检查（`make check-generated`）已可在本地执行 |
+| squawk、sqlc vet | 随对应产物（迁移脚本、sqlc 配置）的改动记录落地后适用；变更行覆盖率（`make cover-diff`）、api-linter（`make lint-proto`）与生成代码漂移检查（`make check-generated`）已启用，CI 见 `.github/workflows/ci.yml`（0012） |
 | 权限注解 | 已由 `pkg/grpcx` 在运行时强制（未声明即拒绝）；错误码目录文档的自动生成为规划项，暂不要求 |

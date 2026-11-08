@@ -14,6 +14,8 @@ MODULE_ROOT := github.com/dengxinlin/iot-platform
 CACHE_DIR   := $(ROOT)/.cache
 TOOLS_BIN   := $(CACHE_DIR)/tools/bin
 COVER_DIR   := $(CACHE_DIR)/cover
+# 集成测试的覆盖率（make test-integration 生成），只参与变更行覆盖率，不参与 covercheck
+COVER_IT_DIR := $(CACHE_DIR)/cover-integration
 BIN_DIR     := $(ROOT)/bin
 export PATH := $(TOOLS_BIN):$(PATH)
 
@@ -29,8 +31,18 @@ LDFLAGS    := -s -w \
 	-X $(MODULE_ROOT)/pkg/buildinfo.BuildTime=$(BUILD_TIME)
 
 # 覆盖率门禁（百分比）
-COVER_PKG_MIN ?= 80
-COVER_BIZ_MIN ?= 70
+COVER_PKG_MIN  ?= 80
+COVER_BIZ_MIN  ?= 70
+COVER_DIFF_MIN ?= 80
+
+# 变更行覆盖率、提交信息检查的对比基线：默认本地 main（不存在时用 origin/main），CI 中为 origin/<目标分支>；
+# BREAKING_BRANCH 为 buf breaking 对比的本地分支
+BASE            ?= $(shell git rev-parse -q --verify refs/heads/main >/dev/null 2>&1 && echo main || echo origin/main)
+BREAKING_BRANCH ?= main
+
+# git-cliff 输出位置
+CHANGELOG_DRAFT ?= $(CACHE_DIR)/CHANGELOG.draft.md
+RELEASE_NOTES   ?= $(CACHE_DIR)/RELEASE_NOTES.md
 
 # 本地全栈（deploy/compose）：口令与端口来自 $(COMPOSE_ENV)，首次使用时由 .env.example 生成
 COMPOSE_DIR := deploy/compose
@@ -73,6 +85,9 @@ TOOL_PKGS := \
 	mvdan.cc/gofumpt
 # 项目自研的开发工具（位于 tools/cmd/*）
 OWN_TOOL_PKGS := ./cmd/...
+# 与 tools 主模块依赖冲突、需要独立 go.mod 隔离的工具：子模块目录（tools/<目录>）→ 其 go.mod 中声明的 tool
+#   actionlint 依赖 go.yaml.in/yaml/v4 rc.3，与 gosec（golangci-lint）要求的 rc.6 不兼容
+ISOLATED_TOOL_DIRS := actionlint
 
 ##@ 帮助
 
@@ -84,15 +99,31 @@ help: ## 显示全部目标
 
 ##@ 工具
 
-$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd -name '*.go' 2>/dev/null)
+$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd -name '*.go' 2>/dev/null) \
+		$(foreach d,$(ISOLATED_TOOL_DIRS),tools/$(d)/go.mod tools/$(d)/go.sum)
 	@mkdir -p $(TOOLS_BIN)
 	@echo ">> 编译开发工具 -> $(TOOLS_BIN)"
 	@cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(TOOL_PKGS)
 	@if [ -d tools/cmd ]; then cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(OWN_TOOL_PKGS); fi
+	@for d in $(ISOLATED_TOOL_DIRS); do (cd tools/$$d && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ tool); done
+	@touch $@
+
+# 只需要单个工具的目标（lint-commits、cover-diff）单独编译该工具，CI 中无需编译全部工具
+$(TOOLS_BIN)/commitlint: tools/go.mod tools/go.sum
+	@mkdir -p $(TOOLS_BIN)
+	@cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ github.com/conventionalcommit/commitlint
+
+$(TOOLS_BIN)/diffcover: tools/go.mod tools/go.sum $(wildcard tools/cmd/diffcover/*.go)
+	@mkdir -p $(TOOLS_BIN)
+	@cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ ./cmd/diffcover
+
+# git-cliff 为 Rust 实现，按固定版本与 SHA-256 下载官方发布包（版本见脚本）
+$(TOOLS_BIN)/git-cliff: scripts/install-git-cliff.sh
+	@./scripts/install-git-cliff.sh $(TOOLS_BIN)
 	@touch $@
 
 .PHONY: tools
-tools: $(TOOLS_BIN)/.stamp ## 编译全部开发工具到 .cache/tools/bin
+tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff ## 编译 / 安装全部开发工具到 .cache/tools/bin
 
 .PHONY: hooks
 hooks: tools ## 安装 git 提交钩子（lefthook）
@@ -134,7 +165,7 @@ fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done
 
 .PHONY: lint
-lint: lint-go lint-proto lint-arch ## 全部静态检查
+lint: lint-go lint-proto lint-arch lint-ci ## 全部静态检查
 
 .PHONY: lint-go
 lint-go: tools ## golangci-lint（逐模块，含 tools 模块中的自研工具）
@@ -157,9 +188,18 @@ check-generated: proto ## 检查生成代码与 proto 一致（CI 使用）
 	@echo "✓ 生成代码与 proto 一致"
 
 .PHONY: lint-breaking
-lint-breaking: tools ## buf breaking（对比 main 分支）
-	@if git rev-parse -q --verify main >/dev/null && compgen -G "api/proto/iot/*" >/dev/null; then \
-		cd api && buf breaking --against '../.git#branch=main,subdir=api'; else echo ">> 无基线，跳过"; fi
+lint-breaking: tools ## buf breaking（对比本地分支 BREAKING_BRANCH，默认 main）
+	@if git rev-parse -q --verify 'refs/heads/$(BREAKING_BRANCH)' >/dev/null && compgen -G "api/proto/iot/*" >/dev/null; then \
+		cd api && buf breaking --against '../.git#branch=$(BREAKING_BRANCH),subdir=api'; else echo ">> 无基线，跳过"; fi
+
+.PHONY: lint-ci
+lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellcheck 时同时检查 run 脚本）
+	@actionlint
+	@echo "✓ actionlint 通过"
+
+.PHONY: lint-commits
+lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交的提交信息（commitlint）
+	@./scripts/check-commits.sh '$(BASE)..HEAD'
 
 .PHONY: lint-arch
 lint-arch: tools ## 模块依赖与分层规则检查
@@ -176,13 +216,17 @@ secrets: tools ## 密钥泄露扫描（gitleaks）
 	@gitleaks dir . --no-banner --redact
 
 .PHONY: vuln
-vuln: tools ## 漏洞扫描（govulncheck，逐模块）
-	@for d in $(MODULE_DIRS); do (cd $$d && govulncheck ./...); done
+vuln: tools ## 漏洞扫描（govulncheck，逐模块；VULN_DB=<地址> 指定漏洞库镜像，默认 vuln.go.dev）
+	@for d in $(MODULE_DIRS); do echo ">> govulncheck $${d#$(ROOT)/}"; \
+		(cd $$d && govulncheck $(if $(VULN_DB),-db '$(VULN_DB)') ./...); done
 
 .PHONY: license-check
 license-check: tools ## 依赖许可证检查
 	@for d in $(MODULE_DIRS); do (cd $$d && go-licenses check ./... \
 		--disallowed_types=forbidden,restricted --ignore $(MODULE_ROOT)); done
+
+.PHONY: security
+security: vuln secrets license-check ## 安全检查合集（CI security job 使用；trivy 仅在 CI 执行）
 
 ##@ 测试
 
@@ -193,19 +237,33 @@ test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
 		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
-	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -count=1 ./cmd/...
+	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+		-coverprofile=$(COVER_DIR)/tools.out ./cmd/...
 
 .PHONY: cover-check
 cover-check: tools ## 覆盖率门禁（pkg ≥ COVER_PKG_MIN，biz ≥ COVER_BIZ_MIN）
 	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
 		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule '/internal/biz/=$(COVER_BIZ_MIN)'
 
+# 同时读取单元测试与集成测试（存在时）的覆盖率，只由集成测试覆盖的 data 层代码也能计入
+.PHONY: cover-diff
+cover-diff: $(TOOLS_BIN)/diffcover ## 变更行覆盖率门禁（相对 BASE 的 merge-base，≥ COVER_DIFF_MIN；合并单元与集成测试覆盖率；SUMMARY=文件 追加 Markdown 报告）
+	@test -z "$$(find $(COVER_IT_DIR) -name '*.out' 2>/dev/null)" || \
+		echo ">> 合并集成测试覆盖率 $(COVER_IT_DIR)（由最近一次 make test-integration 生成）"
+	@diffcover -base '$(BASE)' -dir $(COVER_DIR) -dir $(COVER_IT_DIR) -module-root $(MODULE_ROOT) \
+		-min $(COVER_DIFF_MIN) $(if $(SUMMARY),-summary '$(SUMMARY)')
+
+# -coverpkg=./... 让集成测试的覆盖率记到被测的整个模块（例如 data 层仓储），供 cover-diff 合并
 .PHONY: test-integration
-test-integration: ## 集成测试（-tags integration，依赖 Docker）
-	@for d in $(MODULE_DIRS); do (cd $$d && $(GO) test -race -count=1 -tags integration ./...); done
+test-integration: ## 集成测试（-tags integration，依赖 Docker；覆盖率输出到 .cache/cover-integration）
+	@rm -rf $(COVER_IT_DIR) && mkdir -p $(COVER_IT_DIR)
+	@for d in $(MODULE_DIRS); do \
+		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test-integration $${d#$(ROOT)/}"; \
+		(cd $$d && $(GO) test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... \
+			-coverprofile=$(COVER_IT_DIR)/$$name.out ./...); done
 
 .PHONY: ci
-ci: lint docs-lint test cover-check secrets ## 本地等价 CI 门禁（提交前必跑）
+ci: lint docs-lint test cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
 ##@ 构建
 
@@ -273,3 +331,17 @@ next-change-id: ## 输出下一个改动记录编号
 .PHONY: changes
 changes: ## 列出全部改动记录
 	@ls -1 docs/[0-9][0-9][0-9][0-9]-*.md
+
+##@ 变更日志
+
+.PHONY: changelog
+changelog: tools ## 用 git-cliff 生成 [Unreleased] 草稿（TAG=vX.Y.Z 时按该版本命名），人工校对后写入 CHANGELOG.md
+	@RUST_LOG=warn git-cliff --config cliff.toml --unreleased $(if $(TAG),--tag '$(TAG)') --output $(CHANGELOG_DRAFT)
+	@cat $(CHANGELOG_DRAFT)
+	@echo ">> 草稿已写入 $(CHANGELOG_DRAFT)，校对后按 Keep a Changelog 格式合并到 CHANGELOG.md"
+
+.PHONY: release-notes
+release-notes: tools ## 用 git-cliff 生成最新 tag 的发布说明到 RELEASE_NOTES（release 工作流使用）
+	@mkdir -p $(dir $(RELEASE_NOTES))
+	@RUST_LOG=warn git-cliff --config cliff.toml --latest --strip all --output $(RELEASE_NOTES)
+	@echo ">> 发布说明已写入 $(RELEASE_NOTES)"

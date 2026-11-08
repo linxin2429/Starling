@@ -4,7 +4,7 @@
 
 - 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)，版本号遵循 [语义化版本 2.0.0](https://semver.org/spec/v2.0.0.html)；v1.0.0 之前不承诺向后兼容。
 - 小节使用 Keep a Changelog 的标准名称：`Added`（新增）、`Changed`（变更）、`Deprecated`（废弃）、`Removed`（移除）、`Fixed`（修复）、`Security`（安全）。
-- 发布时由 git-cliff 依据 Conventional Commits 生成草稿并人工校对（总体设计 §7.7）。git-cliff 目前尚未纳入 tools 模块，引入时需走改动记录；在此之前，由提交者在 `[Unreleased]` 下手工维护条目。type 与小节的对应关系见 [Git 工作流与提交规范](docs/standards/git-workflow.md)。
+- 日常由提交者在 `[Unreleased]` 下手工维护条目；发布时用 `make changelog`（git-cliff，配置见 `cliff.toml`）依据 Conventional Commits 生成草稿，人工校对后写入对应版本小节（总体设计 §7.7）。type 与小节的对应关系见 [Git 工作流与提交规范](docs/standards/git-workflow.md)。
 
 ## [Unreleased]
 
@@ -46,3 +46,10 @@
   - 可观测性：OTel Collector（OTLP + filelog 采集容器日志并解析 slog JSON，尾部采样）、Prometheus（exemplar、remote-write、OTLP 接收端、file_sd、基础告警规则）、Alertmanager → Mailpit、Loki（OTLP + structured metadata）、Tempo（metrics_generator）、Grafana（数据源三向关联、基础设施看板 `iot-infra`），以及 postgres / redis / nats exporter。
   - Makefile 本地环境目标 `env` / `up` / `up-infra` / `up-obs` / `down` / `ps` / `logs` / `clean-data`（`CONFIRM=1`）/ `smoke`；`deploy/compose/.env.example`；冒烟脚本 `deploy/compose/smoke.sh`（21 项检查）；无认证端口（SeaweedFS master / filer、NATS 监控、OTLP、Prometheus、Alertmanager、Loki、Tempo、Mailpit）固定只绑定 `127.0.0.1`。
   - 文档 `docs/ops/local-environment.md`（拓扑、端口、账号、NATS 生产 subject 授权方案、排障）与 5 份基础设施告警 runbook `docs/ops/runbooks/infra/`。
+- 改动记录 `docs/0012-ci-pipeline.md`：GitHub Actions CI 工作流 `.github/workflows/ci.yml`（lint / docs / test / integration / cover-diff / security / build，汇总 job `ci-ok`；开发工具经复合 action `setup-tools` 缓存；PR 上执行 buf breaking、改动记录与逐提交 commitlint 检查、合并单元与集成测试覆盖率的变更行覆盖率门禁）与发布工作流骨架 `release.yml`（复用 CI、只针对发布二进制的 syft SBOM、cosign 无密钥签名、git-cliff 发布说明）；第三方 action 全部按 commit SHA 固定。
+- 协作配置（0012）：`.github/dependabot.yml`（全部 Go 模块、tools、GitHub Actions、docker、docker-compose）、PR 模板、Issue 表单（缺陷、功能需求、入口配置）、`CODEOWNERS`。
+- 开发工具（0012）：actionlint v1.7.12（独立子模块 `tools/actionlint`）与 `make lint-ci`（纳入 `make lint`）；自研 `tools/cmd/diffcover` 与 `make cover-diff`（变更行覆盖率 ≥ 80%，纳入 `make ci`，合并 `make test-integration` 以 `-coverpkg` 输出到 `.cache/cover-integration` 的覆盖率）；git-cliff 2.14.2（`scripts/install-git-cliff.sh` 校验 SHA-256 安装）、`cliff.toml`、`make changelog` / `make release-notes`；`scripts/check-commits.sh` 与 `make lint-commits`；`make security`（vuln + secrets + license-check）；`make vuln` 支持 `VULN_DB` 指定漏洞库镜像；`make lint-breaking` 支持 `BREAKING_BRANCH`；`make test` 同时输出 tools 模块的覆盖率文件。
+
+### Security
+
+- 将 `api`、`pkg`、`tools` 模块的 `golang.org/x/net` 从 v0.61.0 升级到 v0.62.0，修复 trivy 报告的 CVE-2026-78661（`x/net/html` 拒绝服务，HIGH；govulncheck 判定当前代码不可达）（0012）。

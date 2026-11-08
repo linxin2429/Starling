@@ -48,7 +48,7 @@ make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg�
 make ci              # 跑一遍完整门禁，确认环境可用
 ```
 
-开发工具（buf、golangci-lint、gofumpt、goimports、sqlc、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件，以及自研的 archcheck、covercheck、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本，Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+开发工具（buf、golangci-lint、gofumpt、goimports、sqlc、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff 由 `scripts/install-git-cliff.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
 
 ## 4. 常用命令
 
@@ -56,23 +56,27 @@ make ci              # 跑一遍完整门禁，确认环境可用
 
 | 命令 | 作用 | 当前可用性 |
 |---|---|---|
-| `make tools` | 编译全部开发工具到 `.cache/tools/bin` | 可用 |
+| `make tools` | 编译 / 安装全部开发工具到 `.cache/tools/bin` | 可用 |
 | `make hooks` | 安装 lefthook 提交钩子 | 可用 |
 | `make modules` | 列出工作区内全部模块 | 可用 |
 | `make tidy` | 逐模块 `GOWORK=off go mod tidy`，再执行 `go work sync` | 可用 |
 | `make generate` | 生成全部代码（`proto` + `sqlc` + `gogen`） | 可用；暂无 sqlc 配置时 `sqlc` 自动跳过 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
 | `make fmt` | gofumpt + goimports 格式化（逐模块） | 可用 |
-| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck） | 可用 |
-| `make lint-breaking` | `buf breaking`，与 `main` 分支对比 | 可用；没有基线或 proto 时跳过 |
+| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-ci`（actionlint） | 可用 |
+| `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
+| `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
+| `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 | 可用 |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
-| `make vuln` | govulncheck 漏洞扫描（逐模块） | 可用 |
+| `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |
+| `make security` | `vuln` + `secrets` + `license-check`（CI security job 使用） | 可用 |
 | `make test` | 单元测试（`-race -shuffle=on`，逐模块，另含 tools 模块中自研工具的测试），覆盖率输出到 `.cache/cover` | 可用 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
-| `make test-integration` | 集成测试（`-tags integration`，依赖 Docker） | 可用 |
-| `make ci` | lint + docs-lint + test + cover-check + secrets，**提交前必跑** | 可用 |
+| `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
+| `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
+| `make ci` | lint + docs-lint + test + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可执行；`services/`、`apps/` 落地后才有产物 |
 | `make docker` | 构建服务镜像（`SVC=xxx` 只构建单个） | 后续阶段：`scripts/docker-build.sh` 尚未建立 |
 | `make up` / `make down` | 启动本地全栈并等待全部 healthy / 停止（保留数据卷）；`make up-infra`、`make up-obs` 只启动对应 profile | 可用，见 [本地全栈环境](docs/ops/local-environment.md) |
@@ -80,6 +84,8 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make smoke` / `make clean-data` | 本地全栈冒烟验证 / 删除全部数据卷（需 `CONFIRM=1`） | 可用 |
 | `make next-change-id` | 输出下一个改动记录编号 | 可用 |
 | `make changes` | 列出全部改动记录 | 可用 |
+| `make changelog` | git-cliff 生成 `[Unreleased]` 草稿到 `.cache/CHANGELOG.draft.md`（`TAG=vX.Y.Z` 时按该版本命名） | 可用 |
+| `make release-notes` | git-cliff 生成最新 tag 的发布说明（`release.yml` 使用） | 可用 |
 
 注意：仓库根目录不是 Go 模块，不要在根目录执行 `go test ./...` 或 `go mod tidy`，请使用上表中逐模块执行的 make 目标。
 

@@ -388,7 +388,7 @@ markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.ya
 ### 10.2 提交钩子与 CI
 
 - `make hooks` 安装 lefthook 钩子。pre-commit 中的 `change-record` 执行 `--staged` 检查；`docs-lint` 耗时较长，不在 pre-commit 中执行，提交前通过 `make ci` 运行。
-- CI（GitHub Actions 工作流由后续改动记录建立）的 docs-lint 门禁与 `make docs-lint` 一致，并用 `--range` 检查提交区间内是否新增了改动记录。
+- CI（`.github/workflows/ci.yml` 的 docs job）执行与本地一致的 `make docs-lint`；在 PR 上另用 `--range origin/<目标分支>...HEAD` 检查提交区间内是否新增了改动记录。
 
 ### 10.3 本地排错
 
