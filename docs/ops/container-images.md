@@ -1,0 +1,89 @@
+# 容器镜像构建
+
+| 项目 | 内容 |
+|---|---|
+| 构建文件 | `deploy/docker/Dockerfile`（全部服务与应用共用） |
+| 构建脚本 | `scripts/docker-build.sh`（`make docker`、`make docker SVC=<名称>`） |
+| 关联 | 设计文档 §9；[安全编码规范](../standards/security.md) SEC-100；[依赖管理规范](../standards/dependency-management.md) DEP-40；改动记录 [0018](../0018-docker-build-and-iotctl.md) |
+
+## 1. 构建流程
+
+```mermaid
+flowchart TB
+  A["make docker SVC=iotctl"] --> B["scripts/docker-build.sh"]
+  B --> C["定位模块：services/&lt;名称&gt; 或 apps/&lt;名称&gt;<br/>要求存在 cmd/&lt;名称&gt;"]
+  C --> D["解析 go.mod 的本地 replace（递归）<br/>apps/iotctl → pkg → api"]
+  D --> E["tar 打包：Dockerfile + 闭包内模块中 git ls-files 列出的文件<br/>（已跟踪 + 未被忽略，不含 *_test.go）"]
+  E --> F["build 阶段（golang:1.27.3-alpine3.24）<br/>GOWORK=off · CGO_ENABLED=0 · -trimpath<br/>交叉编译 TARGETOS/TARGETARCH"]
+  F --> G["运行阶段（distroless static-debian13:nonroot）<br/>/usr/local/bin/app · USER 65532:65532"]
+  G --> H["校验：--read-only --cap-drop ALL<br/>运行 version，检查运行用户"]
+```
+
+- **最小上下文**：只把目标模块及其依赖的本地模块传给 Docker；文件清单取自 `git ls-files --cached --others --exclude-standard`，被 `.gitignore` 忽略的本地文件（`.env`、`*.local.yaml`、开发时生成的 `*.key` / `*.pem`、覆盖率文件等）不会进入构建上下文与 BuildKit 缓存，因此脚本必须在 git 工作区中执行。构建在 `GOWORK=off` 下进行，同时验证模块可以脱离工作区独立构建（AGENTS.md §3.1 的 replace 规则）。也可以直接以仓库根目录为上下文构建（`.dockerignore` 排除无关内容），结果相同：
+
+  ```bash
+  docker build -f deploy/docker/Dockerfile --build-arg SVC=apps/iotctl --build-arg NAME=iotctl -t iot-platform/iotctl:dev .
+  ```
+
+- **基础镜像**按 tag + digest 固定，Dependabot（`docker` 生态，`/deploy/**`）每周检查升级：
+
+  | 阶段 | 镜像 |
+  |---|---|
+  | build | `golang:1.27.3-alpine3.24@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18` |
+  | 运行 | `gcr.io/distroless/static-debian13:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329` |
+
+- **缓存**：Go 模块与编译缓存使用 BuildKit cache mount，重复构建只编译变更的包。
+- **多架构**：build 阶段以 `$BUILDPLATFORM` 运行并交叉编译，`PLATFORMS=linux/amd64,linux/arm64 PUSH=1 make docker` 用 buildx 构建并推送多架构清单。
+
+## 2. 镜像内容与运行约束
+
+| 项 | 取值 |
+|---|---|
+| 入口 | `ENTRYPOINT ["/usr/local/bin/app"]`，子命令作为参数传入（服务为 `serve`、`migrate …`，iotctl 为各运维子命令） |
+| 用户 | `65532:65532`（distroless nonroot），满足 `runAsNonRoot` |
+| 文件系统 | 二进制不写任何文件，支持 `readOnlyRootFilesystem: true`；时区数据库编译进二进制（GO-83） |
+| 权限 | 不需要任何 capability：`capabilities.drop: [ALL]`、`allowPrivilegeEscalation: false`、`seccompProfile: RuntimeDefault`（SEC-100） |
+| 配置 | 默认读取 `/etc/iot/<名称>.yaml`（ConfigMap 挂载），口令经 `*_FILE` 指向 Secret 挂载的文件（CFG-04：禁止写入镜像） |
+| 版本 | ldflags 注入 `pkg/buildinfo`：`<名称> version` 与管理端口 `/buildinfo` 输出 |
+
+OCI 标签（`docker image inspect` 可见）：
+
+| 标签 | 值 |
+|---|---|
+| `org.opencontainers.image.title` | 镜像名，如 `iotctl` |
+| `org.opencontainers.image.version` | `VERSION`（默认 `git describe --tags --always --dirty`） |
+| `org.opencontainers.image.revision` | 提交短哈希 |
+| `org.opencontainers.image.created` | 构建时间（UTC，RFC 3339） |
+| `org.opencontainers.image.source` / `url` | 仓库地址 |
+| `org.opencontainers.image.base.name` | 运行阶段基础镜像 |
+
+## 3. 构建参数
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `IMAGE_REPO` | `iot-platform` | 镜像名为 `<IMAGE_REPO>/<名称>:<IMAGE_TAG>`，推送时设为仓库地址，如 `ghcr.io/dengxinlin/iot-platform` |
+| `IMAGE_TAG` | `VERSION`（`+` 替换为 `-`） | 镜像标签 |
+| `VERSION` / `COMMIT` / `BUILD_TIME` | 与 Makefile 相同 | 版本信息 |
+| `PLATFORMS` | 空（本机架构，加载到本地镜像库） | 多架构构建，必须同时 `PUSH=1` |
+| `PUSH` | `0` | `1` 时推送 |
+| `VERIFY` | `1` | 构建后以只读根文件系统、丢弃全部 capabilities 运行 `version` 并检查运行用户 |
+| `GOPROXY` | 本机 `go env GOPROXY` | 构建阶段的模块代理 |
+
+```bash
+make docker                          # 构建 services/*、apps/* 中全部带入口的模块
+make docker SVC=iotctl               # 只构建 iotctl
+IMAGE_REPO=ghcr.io/dengxinlin/iot-platform PLATFORMS=linux/amd64,linux/arm64 PUSH=1 make docker SVC=iotctl
+```
+
+CI 的 build job 在每次提交时执行 `make docker`（不推送），保证统一 Dockerfile 对全部模块可用。
+
+## 4. 在容器中运行 iotctl
+
+```bash
+docker run --rm --read-only --cap-drop ALL --network host \
+  -e IOT_IOTCTL_TDENGINE__ENDPOINTS=127.0.0.1:6041 -e IOT_IOTCTL_TDENGINE__USER=root \
+  -e IOT_IOTCTL_TDENGINE__PASSWORD_FILE=/run/secrets/td-root -v "$PWD/secrets/td-root:/run/secrets/td-root:ro" \
+  iot-platform/iotctl:dev tdengine status
+```
+
+写密钥文件的子命令（`kek init`、`jwt init`、`ca init` 等）需要把输出目录挂载为可写卷（如 `-v "$PWD/secrets:/work" --dir /work/pki`），并确保卷对 65532 用户可写；生产环境以 k8s Job 运行，输出目录使用 `emptyDir`，完成后由流水线写入 Secret 管理系统并清理。

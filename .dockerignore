@@ -1,0 +1,18 @@
+# 以仓库根目录为上下文直接 docker build 时排除的内容（scripts/docker-build.sh 自行组装最小上下文，不受本文件影响）。
+.git
+.github
+.cache
+.worktree
+.claude
+bin
+dist
+tmp
+node_modules
+docs
+deploy/compose
+tools
+test
+**/*_test.go
+**/.env
+**/*.pem
+**/*.key

@@ -18,7 +18,7 @@
 | 变更行覆盖率 ≥ 80% | `make cover-diff BASE=<基线>`（diffcover，属于 `make ci`，默认基线 `main`；合并单元与集成测试覆盖率；CI cover-diff job 对 PR 以目标分支为基线执行） | 已启用 |
 | 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
-| e2e、互通、压测、混沌 | `test` 模块，`-tags e2e` | 后续阶段提供 make 目标 |
+| e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`；e2e 由 `make e2e` 运行（需先 `make up`） | e2e 目标已提供（[0018](../0018-docker-build-and-iotctl.md)），其余后续阶段提供 |
 | 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
 
 ## 2. 测试分层
@@ -29,7 +29,7 @@
 | fuzz | 被测包内的 `FuzzXxx` | 无 | 无 | 种子语料随 `make test` 运行；长时运行见第 7 节 | 每次提交；长时 fuzz 定时运行（CI 规划） |
 | 集成 | 包内的 `*_integration_test.go`；跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动 data 层或 `pkg` 基础设施包时提交前必跑；CI |
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
-| e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（后续阶段提供） | 主干合并后与夜间（CI 规划）；阶段验收 |
+| e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | 主干合并后与夜间（CI 规划）；阶段验收 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |
 | 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | 场景脚本（后续阶段提供） | P2、P5 验收；发布前 |
 | 混沌 | `test/chaos` | `e2e` | compose 全栈 + toxiproxy | 场景脚本（后续阶段提供） | P5 演练；重大变更前 |
@@ -122,7 +122,7 @@ cd protocol && go test -run='^$' -fuzz='^FuzzParseTopic$' -fuzztime=5m ./topic
 
 ## 9. e2e、互通、压测与混沌
 
-- **TEST-39 必须**：e2e 放在 `test/e2e`，文件首行为 `//go:build e2e`，针对 compose 全栈运行（`make up`，后续阶段提供），用 simulator 模拟设备、用 REST 客户端调用北向 API；连接参数从 `IOT_E2E_` 前缀的环境变量读取。
+- **TEST-39 必须**：e2e 放在 `test/e2e`，文件首行为 `//go:build e2e`，针对 compose 全栈运行（`make up`），用 simulator 模拟设备、用 REST 客户端调用北向 API；连接参数从 `IOT_E2E_` 前缀的环境变量读取。
 - **TEST-40 必须**：e2e 每次运行都创建独立的租户（名称带运行 ID），结束时通过租户注销 saga 清理（同时验证 saga）；用例之间不共享可变数据。
 - **TEST-41 必须**：e2e 主线覆盖设计文档 §11 的 8 个场景：建租户、产品 / 物模型、设备；模拟器以四种认证方式和子设备上线并上报；历史、聚合、状态窗口、最新值、事件查询与按 mid 的全链路排查；实时推送、属性设置、同步调用；离线补发、场景告警、通知送达；Job 与 OTA；断网补传；LwM2M、GB28181、边缘互通。
 - **TEST-42 必须**：互通测试放在 `test/interop`，覆盖 Leshan、Anjay（LwM2M）、GB28181、paho（MQTT 3.1.1 / 5.0），对端用容器启动。

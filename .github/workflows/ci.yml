@@ -215,6 +215,9 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: 构建全部服务与应用
         run: make build
+      # 统一 Dockerfile 的回归：最小上下文 + GOWORK=off 独立构建，并以只读根文件系统运行 version（不推送）
+      - name: 构建全部镜像并校验
+        run: make docker
 
   # 汇总 job：分支保护只需要把它设为必需检查。
   # skipped 视为通过：cover-diff 只在 PR 上运行；其依赖失败时被跳过，失败已由依赖 job 本身的结果体现

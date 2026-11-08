@@ -1,0 +1,66 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
+)
+
+func TestLoad(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "iotctl.yaml")
+	yaml := "env: staging\ntdengine:\n  endpoints: [td:6041]\n  user: root\n" +
+		"health:\n  timeout: 3s\n  services:\n    - name: device\n      url: http://device:9090/readyz\n" +
+		"migrate:\n  bin_dir: /usr/local/bin\n  services: [iam, device]\n"
+	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
+	secret := filepath.Join(dir, "td-password")
+	require.NoError(t, os.WriteFile(secret, []byte("s3cret-Value-2026\n"), 0o600))
+
+	environ := func() []string {
+		return []string{"IOT_IOTCTL_TDENGINE__PASSWORD_FILE=" + secret, "IOT_IOTCTL_KMS__PROVIDER=transit"}
+	}
+	cfg, err := config.Load(path, true, environ)
+	require.NoError(t, err)
+	assert.Equal(t, config.EnvStaging, cfg.Env)
+	assert.False(t, cfg.IsProd())
+	assert.Equal(t, []string{"td:6041"}, cfg.TDengine.Endpoints)
+	assert.Equal(t, "s3cret-Value-2026", cfg.TDengine.Password)
+	assert.Equal(t, "transit", cfg.KMS.Provider)
+	assert.Equal(t, 3*time.Second, cfg.Health.Timeout)
+	assert.Equal(t, "device", cfg.Health.Services[0].Name)
+	assert.Equal(t, []string{"iam", "device"}, cfg.Migrate.Services)
+
+	cfg, err = config.Load(filepath.Join(dir, "missing.yaml"), false, func() []string { return nil })
+	require.NoError(t, err, "默认文件可以不存在")
+	assert.Equal(t, config.EnvDev, cfg.Env)
+	assert.Equal(t, "local", cfg.KMS.Provider)
+
+	_, err = config.Load(filepath.Join(dir, "missing.yaml"), true, nil)
+	require.Error(t, err, "显式指定的文件必须存在")
+
+	_, err = config.Load(path, true, func() []string { return []string{"IOT_IOTCTL_ENV=qa"} })
+	require.Error(t, err, "env 非法")
+
+	cfg, err = config.Load(path, true, func() []string { return []string{"IOT_IOTCTL_ENV=prod"} })
+	require.NoError(t, err)
+	assert.True(t, cfg.IsProd())
+}
+
+func TestValidate(t *testing.T) {
+	t.Parallel()
+	for _, env := range []string{config.EnvDev, config.EnvTest, config.EnvStaging, config.EnvProd} {
+		c := config.Default()
+		c.Env = env
+		require.NoError(t, c.Validate())
+	}
+	c := config.Default()
+	c.Env = "x"
+	require.Error(t, c.Validate())
+}

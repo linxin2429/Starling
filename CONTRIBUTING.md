@@ -77,8 +77,11 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
 | `make ci` | lint + docs-lint + test + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
-| `make build` | 构建全部服务与应用二进制到 `bin/` | 可执行；`services/`、`apps/` 落地后才有产物 |
-| `make docker` | 构建服务镜像（`SVC=xxx` 只构建单个） | 后续阶段：`scripts/docker-build.sh` 尚未建立 |
+| `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
+| `make iotctl` | 只构建 `bin/iotctl` | 可用 |
+| `make docker` | 构建镜像（`SVC=xxx` 只构建单个；`PLATFORMS`、`PUSH`、`IMAGE_REPO` 见 [容器镜像](docs/ops/container-images.md)） | 可用 |
+| `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（`SEED_FLAGS` 透传） | 可用；需先 `make up` |
+| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`，`E2E_FLAGS` 透传） | 可用；需先 `make up` |
 | `make up` / `make down` | 启动本地全栈并等待全部 healthy / 停止（保留数据卷）；`make up-infra`、`make up-obs` 只启动对应 profile | 可用，见 [本地全栈环境](docs/ops/local-environment.md) |
 | `make ps` / `make logs` | 查看本地全栈状态 / 跟踪日志（`S=服务名`） | 可用 |
 | `make smoke` / `make clean-data` | 本地全栈冒烟验证 / 删除全部数据卷（需 `CONFIRM=1`） | 可用 |

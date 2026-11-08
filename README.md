@@ -123,10 +123,10 @@ iot-platform/
 │   ├── cmd/<svc>/       main 入口（serve / migrate / version 子命令）
 │   ├── server/ conf/    公开：装配入口与配置结构（供 allinone 复用）
 │   └── internal/        service（传输层）/ biz（领域层）/ data（数据层，含 migrations）
-├── apps/<app>/          [模块] edge-agent / simulator / iotctl / allinone（规划中）
+├── apps/<app>/          [模块] iotctl（运维命令行，已落地）/ edge-agent / simulator / allinone（规划中）
 ├── test/                [模块] e2e / integration / load / interop / chaos / spike
 ├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / protoc-gen-go-errors
-├── deploy/              compose 本地全栈、组件与可观测性配置（docker / helm 规划中）
+├── deploy/              docker 统一镜像构建、compose 本地全栈、组件与可观测性配置（helm 规划中）
 ├── configs/             配置样例（规划中）
 ├── docs/                总体设计、开发规范、ADR、模板、改动记录
 ├── scripts/             文档校验、改动记录、提交信息检查与工具安装脚本
@@ -174,16 +174,14 @@ make help    # 查看全部 make 目标
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
 | `make up` / `make smoke` / `make down` | 启动本地全栈并等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
+| `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（目前为 `iotctl`）/ 只构建 `bin/iotctl` |
+| `make docker` | 构建镜像（`SVC=iotctl` 只构建单个；多阶段、distroless nonroot、最小上下文，见 [容器镜像](docs/ops/container-images.md)） |
+| `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
+| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`；需先 `make up`），当前为 compose 依赖健康冒烟用例 |
 
 `make generate`（含 `proto`、`sqlc`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make check-generated` 检查生成代码与 proto 一致；目前还没有 sqlc 配置，`make sqlc` 会自动跳过。
 
-### 后续阶段可用的命令
-
-| 命令 | 现状 | 原因 |
-|---|---|---|
-| `make build` | 可执行但无产物 | `services/`、`apps/` 模块尚未落地，没有可构建的二进制 |
-| `make docker` | 暂不可用 | `scripts/docker-build.sh` 与统一 Dockerfile 尚未建立 |
-| `make e2e` / `make seed` | 尚未定义 | 随 e2e 测试与 iotctl 落地后加入 Makefile |
+`services/` 下的服务尚未落地：`make build`、`make docker` 目前只产出 `iotctl`；种子步骤与 e2e 业务场景随 P1 起的服务逐步补充。
 
 ## 文档导航
 

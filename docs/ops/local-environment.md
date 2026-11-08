@@ -350,7 +350,7 @@ bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`
 
 业务服务与模拟器落地后（任务 G 起）加入 `demo` profile，约定如下：
 
-- 服务定义写在 `deploy/compose/docker-compose.yaml` 的 `demo` 段，`profiles: [demo]`，镜像由统一 Dockerfile 构建（`deploy/docker/Dockerfile`，`--build-arg SVC=<svc>`）。
+- 服务定义写在 `deploy/compose/docker-compose.yaml` 的 `demo` 段，`profiles: [demo]`，镜像由统一 Dockerfile 构建（`make docker SVC=<svc>`，即 `deploy/docker/Dockerfile` + `--build-arg SVC=services/<svc>`，见 [容器镜像](container-images.md)）。
 - 依赖用 `depends_on: {postgres: {condition: service_healthy}, ...}` 声明；迁移用同一镜像的 `migrate` 子命令作为一次性服务（`<svc>-migrate`），服务以 `service_completed_successfully` 依赖它，并加入 Makefile 的 `COMPOSE_INIT_SERVICES`。
 - 配置通过环境变量 `IOT_<SVC>_*` 注入，口令用 `_FILE` 形式（compose `secrets`，文件内容来自 `.env`），不使用明文环境变量（CFG-30）。
 - 日志输出 slog JSON 到 stdout 即可被 Collector 采集；`app.telemetry.endpoint=otel-collector:4317`；管理端口登记到 `file_sd`。

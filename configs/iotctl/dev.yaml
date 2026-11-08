@@ -1,0 +1,45 @@
+# iotctl 本地开发配置（docs/ops/iotctl.md），对应 deploy/compose 的默认端口。
+#
+# - 本文件不含任何口令：口令经环境变量注入（make seed 自动从 deploy/compose/.env 映射），例如
+#     IOT_IOTCTL_TDENGINE__PASSWORD、IOT_IOTCTL_KMS__LOCAL__KEYS_FILE；
+# - 需要带口令的健康检查目标（PostgreSQL、Valkey、NATS、TDengine）时，复制为 configs/iotctl/dev.local.yaml
+#   （*.local.yaml 已被 .gitignore 忽略）后补充，再用 iotctl -c configs/iotctl/dev.local.yaml health 运行。
+env: dev
+
+kms:
+  # 本地 KEK：先执行 iotctl kek init --dir <目录>，再设置
+  #   IOT_IOTCTL_KMS__LOCAL__KEYS_FILE=<目录>/kek.keys、IOT_IOTCTL_KMS__LOCAL__PRIMARY_FILE=<目录>/kek.primary
+  provider: local
+
+tdengine:
+  # 管理连接使用 root 账号（TD-52），口令经 IOT_IOTCTL_TDENGINE__PASSWORD 注入
+  endpoints: ["127.0.0.1:6041"]
+  user: root
+
+health:
+  timeout: 5s
+  # 服务的 /readyz 在服务落地后加入，例如：
+  # services:
+  #   - name: device
+  #     url: http://127.0.0.1:9091/readyz
+  http:
+    - name: s3
+      url: http://127.0.0.1:8333/healthz
+    - name: nats-jetstream
+      url: http://127.0.0.1:8222/healthz?js-enabled-only=true
+    - name: prometheus
+      url: http://127.0.0.1:9090/-/ready
+    - name: alertmanager
+      url: http://127.0.0.1:9093/-/ready
+    - name: loki
+      url: http://127.0.0.1:3100/ready
+    - name: tempo
+      url: http://127.0.0.1:3200/ready
+    - name: grafana
+      url: http://127.0.0.1:3000/api/health
+
+migrate:
+  # make build 的输出目录；服务配置目录为空时使用服务自身的默认值
+  bin_dir: bin
+  # migrate all 的执行顺序（服务落地后补充）
+  services: []

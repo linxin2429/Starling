@@ -4,6 +4,7 @@ toolchain go1.27.3
 
 use (
 	./api
+	./apps/iotctl
 	./pkg
 	./protocol
 	./sdk/device-go

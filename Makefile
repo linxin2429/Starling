@@ -319,8 +319,13 @@ build: ## 构建全部服务与应用二进制到 bin/
 		echo ">> build $$m"; CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/ ./$$m; done
 
 .PHONY: docker
-docker: ## 构建全部服务镜像（SVC=xxx 只构建单个）
-	@./scripts/docker-build.sh $(SVC)
+docker: ## 构建服务 / 应用镜像（SVC=xxx 只构建单个；PLATFORMS、PUSH、IMAGE_REPO 见 scripts/docker-build.sh）
+	@VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' ./scripts/docker-build.sh $(SVC)
+
+.PHONY: iotctl
+iotctl: ## 只构建 bin/iotctl
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/iotctl ./apps/iotctl/cmd/iotctl
 
 ##@ 本地环境
 
@@ -366,6 +371,35 @@ clean-data: env ## 删除本地全栈容器与全部数据卷（需 CONFIRM=1）
 .PHONY: smoke
 smoke: env ## 本地全栈冒烟验证（账号权限、存储、可观测性链路）
 	@COMPOSE="$(COMPOSE)" ENV_FILE="$(COMPOSE_ENV)" $(COMPOSE_DIR)/smoke.sh
+
+# 本地全栈的连接参数：读取 $(COMPOSE_ENV)，宿主地址固定为 127.0.0.1（IOT_BIND_ADDR 为 0.0.0.0 时同样可达）
+LOCAL_HOST := 127.0.0.1
+# 拥有 PostgreSQL 库的服务（与 deploy/postgres/initdb/10-iot-databases.sh 一致）
+PG_SERVICES := iam,product,device,pki,command,scheduler,rule,alarm,notify,ota,data,asset,edge,video
+IOTCTL_CONFIG ?= configs/iotctl/dev.yaml
+SEED_FLAGS ?=
+E2E_FLAGS ?=
+
+.PHONY: seed
+seed: env iotctl ## 初始化本地全栈的 TDengine 库并执行种子步骤（iotctl；需先 make up；SEED_FLAGS 透传给 seed run）
+	@set -a; . ./$(COMPOSE_ENV); set +a; \
+	export IOT_IOTCTL_TDENGINE__ENDPOINTS="$(LOCAL_HOST):$${IOT_TDENGINE_REST_PORT}" \
+		IOT_IOTCTL_TDENGINE__PASSWORD="$${IOT_TDENGINE_ROOT_PASSWORD}"; \
+	$(BIN_DIR)/iotctl -c $(IOTCTL_CONFIG) tdengine init && \
+	$(BIN_DIR)/iotctl -c $(IOTCTL_CONFIG) seed run $(SEED_FLAGS)
+
+.PHONY: e2e
+e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由 deploy/compose/.env 映射为 IOT_E2E_*）
+	@set -a; . ./$(COMPOSE_ENV); set +a; h=$(LOCAL_HOST); \
+	export IOT_E2E_HOST="$$h" IOT_E2E_PG_PORT="$${IOT_PG_PORT}" IOT_E2E_PG_APP_PASSWORD="$${IOT_PG_APP_PASSWORD}" \
+		IOT_E2E_PG_SERVICES="$(PG_SERVICES)" \
+		IOT_E2E_VALKEY_PORT="$${IOT_VALKEY_PORT}" IOT_E2E_VALKEY_PASSWORD="$${IOT_VALKEY_PASSWORD}" \
+		IOT_E2E_NATS_PORT="$${IOT_NATS_PORT}" IOT_E2E_NATS_USER=iotctl IOT_E2E_NATS_PASSWORD="$${IOT_NATS_IOTCTL_PASSWORD}" \
+		IOT_E2E_TDENGINE_PORT="$${IOT_TDENGINE_REST_PORT}" IOT_E2E_TDENGINE_USER=iot_reader \
+		IOT_E2E_TDENGINE_PASSWORD="$${IOT_TDENGINE_READER_PASSWORD}" \
+		IOT_E2E_ZLM_PORT="$${IOT_ZLM_HTTP_PORT}" IOT_E2E_ZLM_SECRET="$${IOT_ZLM_SECRET}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health"; \
+	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录
 
