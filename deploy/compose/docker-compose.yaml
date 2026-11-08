@@ -1,0 +1,494 @@
+# IoT 平台本地全栈（开发 / 演示），说明见 docs/ops/local-environment.md。
+#
+# profiles：
+#   infra          数据与中间件：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS、ZLMediaKit
+#   observability  可观测性：OTel Collector、Prometheus、Alertmanager、Loki、Tempo、Grafana、Mailpit、exporter
+#   tools          一次性工具：nats-box、aws-cli、telemetrygen（docker compose run --rm 使用）
+#   demo           预留：业务服务与模拟器，由后续任务加入
+#
+# 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
+# 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
+# 所有宿主端口默认只绑定 127.0.0.1，可通过 IOT_BIND_ADDR 与各端口变量覆盖。
+# 没有认证的端口（SeaweedFS master / filer、NATS 监控、OTLP、Prometheus、Alertmanager、Loki、Tempo、Mailpit）
+# 固定绑定 127.0.0.1，不受 IOT_BIND_ADDR 影响：例如 filer 可绕过 S3 身份直接读写全部 bucket。
+
+name: iot-platform
+
+# 日志：json-file 驱动并附带 compose 标签，OTel Collector 据此只采集本项目容器并识别服务名
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+    labels: com.docker.compose.service,com.docker.compose.project
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 30s
+  start_interval: 2s
+
+x-aws-cli: &aws-cli
+  image: amazon/aws-cli:2.39.6
+  logging: *logging
+  environment:
+    AWS_ENDPOINT_URL: http://seaweedfs:8333
+    AWS_ACCESS_KEY_ID: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY，请先执行 make env}
+    AWS_SECRET_ACCESS_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
+    AWS_REGION: us-east-1
+    AWS_PAGER: ""
+    # SeaweedFS 不要求 CRC 校验和，按需计算即可（0004 §3.6 踩坑记录 11）
+    AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+    AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+
+services:
+  # ======================================================================
+  # infra：数据与中间件
+  # ======================================================================
+
+  postgres:
+    image: postgres:17.11
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    shm_size: 256m
+    command:
+      - postgres
+      - -c
+      - max_connections=400
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_min_duration_statement=500ms
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_connections=off
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${IOT_PG_SUPERUSER_PASSWORD:?缺少 IOT_PG_SUPERUSER_PASSWORD}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --data-checksums
+      IOT_PG_MIGRATOR_PASSWORD: ${IOT_PG_MIGRATOR_PASSWORD:?缺少 IOT_PG_MIGRATOR_PASSWORD}
+      IOT_PG_APP_PASSWORD: ${IOT_PG_APP_PASSWORD:?缺少 IOT_PG_APP_PASSWORD}
+      IOT_PG_PLATFORM_PASSWORD: ${IOT_PG_PLATFORM_PASSWORD:?缺少 IOT_PG_PLATFORM_PASSWORD}
+      IOT_PG_RO_PASSWORD: ${IOT_PG_RO_PASSWORD:?缺少 IOT_PG_RO_PASSWORD}
+      IOT_PG_MONITOR_PASSWORD: ${IOT_PG_MONITOR_PASSWORD:?缺少 IOT_PG_MONITOR_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ../postgres/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_PG_PORT:-5432}:5432
+    healthcheck:
+      <<: *healthcheck-defaults
+      # 走 TCP 并确认最后一个业务库已建好：初始化阶段临时实例只监听 unix socket，不会误判为就绪
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U postgres -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname = 'iot_video'\" | grep -q 1"]
+
+  valkey:
+    image: valkey/valkey:8.1.11
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    command: ["sh", "/etc/valkey/start.sh"]
+    environment:
+      IOT_VALKEY_PASSWORD: ${IOT_VALKEY_PASSWORD:?缺少 IOT_VALKEY_PASSWORD}
+      IOT_VALKEY_CONNECTOR_PASSWORD: ${IOT_VALKEY_CONNECTOR_PASSWORD:?缺少 IOT_VALKEY_CONNECTOR_PASSWORD}
+      IOT_VALKEY_DATA_WRITER_PASSWORD: ${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}
+      IOT_VALKEY_COMMAND_PASSWORD: ${IOT_VALKEY_COMMAND_PASSWORD:?缺少 IOT_VALKEY_COMMAND_PASSWORD}
+      IOT_VALKEY_RULE_PASSWORD: ${IOT_VALKEY_RULE_PASSWORD:?缺少 IOT_VALKEY_RULE_PASSWORD}
+      IOT_VALKEY_SCHEDULER_PASSWORD: ${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}
+      IOT_VALKEY_READER_PASSWORD: ${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}
+      IOT_VALKEY_MONITOR_PASSWORD: ${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}
+    volumes:
+      - valkey-data:/data
+      - ../valkey:/etc/valkey:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_VALKEY_PORT:-6379}:6379
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a \"$$IOT_VALKEY_PASSWORD\" ping | grep -q PONG"]
+
+  nats:
+    # 使用同版本的 alpine 变体：默认镜像基于 scratch，没有可用于 healthcheck 的命令
+    image: nats:2.15.2-alpine
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    command: ["nats-server", "--config", "/etc/nats/nats-server.conf"]
+    environment:
+      IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
+      IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
+      IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
+    volumes:
+      - nats-data:/data
+      - ../nats:/etc/nats:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_NATS_PORT:-4222}:4222
+      # 监控端口没有认证，固定绑定 127.0.0.1
+      - 127.0.0.1:${IOT_NATS_MONITOR_PORT:-8222}:8222
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+
+  tdengine:
+    image: tdengine/tsdb:3.4.3.9
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    hostname: tdengine
+    environment:
+      TAOS_FQDN: tdengine
+      TAOS_ROOT_PASSWORD: ${IOT_TDENGINE_ROOT_PASSWORD:?缺少 IOT_TDENGINE_ROOT_PASSWORD}
+      # 只运行 taosd + taosAdapter（REST / WebSocket 6041）；监控经 taosAdapter /metrics
+      TAOS_DISABLE_KEEPER: "1"
+      TAOS_DISABLE_EXPLORER: "1"
+      TAOS_DISABLE_TAOSX: "1"
+      TZ: UTC
+    volumes:
+      - tdengine-data:/var/lib/taos
+      - tdengine-log:/var/log/taos
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_TDENGINE_PORT:-6030}:6030
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_TDENGINE_REST_PORT:-6041}:6041
+    healthcheck:
+      <<: *healthcheck-defaults
+      start_period: 60s
+      test: ["CMD-SHELL", "curl -sf --max-time 4 -u \"root:$$TAOS_ROOT_PASSWORD\" -d 'SELECT SERVER_STATUS()' http://127.0.0.1:6041/rest/sql | grep -q '\"code\":0'"]
+
+  tdengine-init:
+    image: tdengine/tsdb:3.4.3.9
+    profiles: [infra]
+    restart: "no"
+    logging: *logging
+    entrypoint: ["/usr/bin/env", "bash", "/etc/iot/tdengine/init-users.sh"]
+    environment:
+      TDENGINE_REST_URL: http://tdengine:6041
+      TAOS_ROOT_PASSWORD: ${IOT_TDENGINE_ROOT_PASSWORD:?缺少 IOT_TDENGINE_ROOT_PASSWORD}
+      IOT_TDENGINE_WRITER_PASSWORD: ${IOT_TDENGINE_WRITER_PASSWORD:?缺少 IOT_TDENGINE_WRITER_PASSWORD}
+      IOT_TDENGINE_READER_PASSWORD: ${IOT_TDENGINE_READER_PASSWORD:?缺少 IOT_TDENGINE_READER_PASSWORD}
+    volumes:
+      - ../tdengine:/etc/iot/tdengine:ro
+    depends_on:
+      tdengine:
+        condition: service_healthy
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.52
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: ["/bin/sh", "/etc/iot/seaweedfs/start.sh"]
+    environment:
+      IOT_S3_ADMIN_ACCESS_KEY: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
+      IOT_S3_ADMIN_SECRET_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
+      IOT_S3_APP_ACCESS_KEY: ${IOT_S3_APP_ACCESS_KEY:?缺少 IOT_S3_APP_ACCESS_KEY}
+      IOT_S3_APP_SECRET_KEY: ${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}
+    volumes:
+      - seaweedfs-data:/data
+      - ../seaweedfs:/etc/iot/seaweedfs:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_S3_PORT:-8333}:8333
+      # master / filer 没有认证（filer 可绕过 S3 身份读写全部 bucket），只供本机调试，固定绑定 127.0.0.1
+      - 127.0.0.1:${IOT_SEAWEEDFS_MASTER_PORT:-9333}:9333
+      - 127.0.0.1:${IOT_SEAWEEDFS_FILER_PORT:-8888}:8888
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/healthz && wget -q -O /dev/null http://127.0.0.1:8888/healthz && wget -q -O /dev/null http://127.0.0.1:8333/healthz"]
+
+  s3-init:
+    <<: *aws-cli
+    profiles: [infra]
+    restart: "no"
+    entrypoint: ["/bin/sh", "/etc/iot/seaweedfs/init-buckets.sh"]
+    volumes:
+      - ../seaweedfs:/etc/iot/seaweedfs:ro
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+
+  zlmediakit:
+    # 上游只发布滚动标签，按 digest 固定（0004 §3.5.1）
+    image: zlmediakit/zlmediakit@sha256:96182a1d07cea1ed9ec6d8bdd9df5a0524b7dc3281f17ec7bf71967117806e94
+    profiles: [infra]
+    restart: unless-stopped
+    logging: *logging
+    entrypoint: ["/bin/sh", "/etc/iot/zlm/start.sh"]
+    environment:
+      IOT_ZLM_SECRET: ${IOT_ZLM_SECRET:?缺少 IOT_ZLM_SECRET}
+      IOT_ZLM_RTP_PORT: ${IOT_ZLM_RTP_PORT:-10000}
+      IOT_ZLM_RTP_PORT_RANGE: ${IOT_ZLM_RTP_PORT_RANGE:-30000-30019}
+      TZ: UTC
+    volumes:
+      - zlm-www:/opt/media/bin/www
+      - ../zlm:/etc/iot/zlm:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_HTTP_PORT:-8080}:80
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTSP_PORT:-8554}:554
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTMP_PORT:-1935}:1935
+      # RTP：宿主端口必须与容器端口一致（设备按 SDP 中的端口推流）
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTP_PORT:-10000}:${IOT_ZLM_RTP_PORT:-10000}/tcp
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTP_PORT:-10000}:${IOT_ZLM_RTP_PORT:-10000}/udp
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTP_PORT_RANGE:-30000-30019}:${IOT_ZLM_RTP_PORT_RANGE:-30000-30019}/tcp
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_ZLM_RTP_PORT_RANGE:-30000-30019}:${IOT_ZLM_RTP_PORT_RANGE:-30000-30019}/udp
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "curl -sf --max-time 4 \"http://127.0.0.1/index/api/getServerConfig?secret=$$IOT_ZLM_SECRET\" | grep -Eq '\"code\" *: *0'"]
+
+  # ======================================================================
+  # observability：可观测性栈
+  # ======================================================================
+
+  otel-collector:
+    image: iot-platform-local/otel-collector-contrib:0.165.0
+    # 官方镜像没有 shell 与 wget：叠加静态链接的 busybox 用于 healthcheck
+    build:
+      dockerfile_inline: |
+        FROM busybox:1.38.0-musl AS probe
+        FROM otel/opentelemetry-collector-contrib:0.165.0
+        COPY --from=probe /bin/busybox /usr/local/bin/busybox
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    # 读取宿主 Docker 日志目录需要 root（仅限本地开发；生产由 DaemonSet 采集节点日志）
+    user: "0:0"
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      IOT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-iot-platform}
+      IOT_TAIL_SAMPLING_PERCENT: ${IOT_TAIL_SAMPLING_PERCENT:-100}
+      IOT_TAIL_SAMPLING_SLOW_MS: ${IOT_TAIL_SAMPLING_SLOW_MS:-1000}
+    volumes:
+      - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      - ${IOT_DOCKER_CONTAINERS_DIR:-/var/lib/docker/containers}:/var/lib/docker/containers:ro
+      - otelcol-data:/var/lib/otelcol
+    ports:
+      - 127.0.0.1:${IOT_OTLP_GRPC_PORT:-4317}:4317
+      - 127.0.0.1:${IOT_OTLP_HTTP_PORT:-4318}:4318
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/"]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --enable-feature=exemplar-storage
+      - --web.enable-remote-write-receiver
+      - --web.enable-otlp-receiver
+      - --web.enable-lifecycle
+      - --log.format=json
+    extra_hosts:
+      # 抓取宿主机上直接运行的服务（file_sd 中写 host.docker.internal:<端口>）
+      - host.docker.internal:host-gateway
+    volumes:
+      - prometheus-data:/prometheus
+      - ../observability/prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ../observability/prometheus/rules:/etc/prometheus/rules:ro
+      - ../observability/prometheus/file_sd:/etc/prometheus/file_sd:ro
+    ports:
+      - 127.0.0.1:${IOT_PROMETHEUS_PORT:-9090}:9090
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.2
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yaml
+      - --storage.path=/alertmanager
+      - --log.format=json
+    volumes:
+      - alertmanager-data:/alertmanager
+      - ../observability/alertmanager/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml:ro
+    ports:
+      - 127.0.0.1:${IOT_ALERTMANAGER_PORT:-9093}:9093
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+
+  loki:
+    image: iot-platform-local/loki:3.6.20
+    build:
+      dockerfile_inline: |
+        FROM busybox:1.38.0-musl AS probe
+        FROM grafana/loki:3.6.20
+        COPY --from=probe /bin/busybox /usr/local/bin/busybox
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - loki-data:/loki
+      - ../observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+    ports:
+      - 127.0.0.1:${IOT_LOKI_PORT:-3100}:3100
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/ready"]
+
+  tempo:
+    image: iot-platform-local/tempo:2.10.10
+    build:
+      dockerfile_inline: |
+        FROM busybox:1.38.0-musl AS probe
+        FROM grafana/tempo:2.10.10
+        COPY --from=probe /bin/busybox /usr/local/bin/busybox
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - tempo-data:/var/tempo
+      - ../observability/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+    ports:
+      - 127.0.0.1:${IOT_TEMPO_PORT:-3200}:3200
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3200/ready"]
+
+  grafana:
+    image: grafana/grafana:13.2.5
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      GF_SECURITY_ADMIN_USER: ${IOT_GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${IOT_GRAFANA_ADMIN_PASSWORD:?缺少 IOT_GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+      GF_DEFAULT_LOCALE: zh-Hans
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_GRAFANA_PORT:-3000}:3000
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "5000"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    volumes:
+      - mailpit-data:/data
+    ports:
+      - 127.0.0.1:${IOT_MAILPIT_UI_PORT:-8025}:8025
+      - 127.0.0.1:${IOT_MAILPIT_SMTP_PORT:-1025}:1025
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/mailpit", "readyz"]
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.20.1
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: iot_monitor
+      DATA_SOURCE_PASS: ${IOT_PG_MONITOR_PASSWORD:?缺少 IOT_PG_MONITOR_PASSWORD}
+    command: ["--log.format=json"]
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
+
+  redis-exporter:
+    # alpine 变体带 wget，用于 healthcheck
+    image: oliver006/redis_exporter:v1.97.0-alpine
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      REDIS_ADDR: redis://valkey:6379
+      REDIS_USER: monitor
+      REDIS_PASSWORD: ${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}
+      REDIS_EXPORTER_LOG_FORMAT: json
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9121/health"]
+
+  nats-exporter:
+    image: natsio/prometheus-nats-exporter:0.20.3
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *logging
+    command: ["-varz", "-connz", "-healthz", "-jsz=all", "-accstatz", "-port=7777", "http://nats:8222"]
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7777/metrics"]
+
+  # ======================================================================
+  # tools：一次性工具（docker compose run --rm <服务> ...）
+  # ======================================================================
+
+  nats-box:
+    image: natsio/nats-box:0.20.2
+    profiles: [tools]
+    logging: *logging
+    environment:
+      NATS_URL: nats://nats:4222
+      NATS_USER: iotctl
+      NATS_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
+      IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
+      IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
+
+  aws-cli:
+    <<: *aws-cli
+    profiles: [tools]
+    environment:
+      AWS_ENDPOINT_URL: http://seaweedfs:8333
+      AWS_ACCESS_KEY_ID: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
+      AWS_REGION: us-east-1
+      AWS_PAGER: ""
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      IOT_S3_APP_ACCESS_KEY: ${IOT_S3_APP_ACCESS_KEY:?缺少 IOT_S3_APP_ACCESS_KEY}
+      IOT_S3_APP_SECRET_KEY: ${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}
+
+  telemetrygen:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0
+    profiles: [tools]
+    logging: *logging
+
+volumes:
+  pg-data:
+  valkey-data:
+  nats-data:
+  tdengine-data:
+  tdengine-log:
+  seaweedfs-data:
+  zlm-www:
+  otelcol-data:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  tempo-data:
+  grafana-data:
+  mailpit-data:

@@ -1,0 +1,46 @@
+#!/bin/sh
+# Valkey 启动脚本：根据环境变量生成口令与 ACL 用户配置，然后交给官方入口脚本降权启动。
+#
+# ACL 按 key 前缀授权（设计文档 §5.5「Valkey key 归属」）：
+#   connector     读写 iot:sess:*、iot:node:*（会话、节点）
+#   data-writer   读写 iot:dp:*（最新值）
+#   command       读写 iot:cq:*（离线指令队列），只读会话与节点
+#   rule          读写 iot:rs:*（规则状态），只读最新值
+#   scheduler     读写 iot:sch:*（定时器）
+#   reader        只读会话、节点、最新值（其他服务经 pkg/session、pkg/latest 访问）
+# 所有业务用户都禁止 KEYS / SCAN / RANDOMKEY，见下方 NO_KEYSPACE_SCAN。
+#   monitor       redis-exporter 采集指标，不能访问任何 key
+# default 用户由 requirepass 设置口令，仅供运维与 iotctl 使用。
+set -eu
+
+: "${IOT_VALKEY_PASSWORD:?缺少 IOT_VALKEY_PASSWORD}"
+: "${IOT_VALKEY_CONNECTOR_PASSWORD:?缺少 IOT_VALKEY_CONNECTOR_PASSWORD}"
+: "${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}"
+: "${IOT_VALKEY_COMMAND_PASSWORD:?缺少 IOT_VALKEY_COMMAND_PASSWORD}"
+: "${IOT_VALKEY_RULE_PASSWORD:?缺少 IOT_VALKEY_RULE_PASSWORD}"
+: "${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}"
+: "${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}"
+: "${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}"
+
+# 业务用户的命令集合：全部命令去掉管理类与危险类（KEYS、FLUSHALL、CONFIG、DEBUG 等），不允许 pub/sub 频道。
+# key 模式只约束带 key 参数的命令；SCAN、KEYS、RANDOMKEY 遍历的是整个 keyspace，会泄露其他前缀的 key 名
+# （含租户、设备 ID），因此一并禁止。业务代码按确定的 key 访问，不需要遍历。
+NO_KEYSPACE_SCAN="-keys -scan -randomkey"
+APP_CMDS="+@all -@admin -@dangerous ${NO_KEYSPACE_SCAN} resetchannels"
+
+out_dir=/run/iot-valkey
+mkdir -p "$out_dir"
+umask 0077
+cat >"$out_dir/users.conf" <<CONF
+requirepass ${IOT_VALKEY_PASSWORD}
+user connector on >${IOT_VALKEY_CONNECTOR_PASSWORD} resetkeys ~iot:sess:* ~iot:node:* ${APP_CMDS}
+user data-writer on >${IOT_VALKEY_DATA_WRITER_PASSWORD} resetkeys ~iot:dp:* ${APP_CMDS}
+user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* %R~iot:sess:* %R~iot:node:* ${APP_CMDS}
+user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* %R~iot:dp:* ${APP_CMDS}
+user scheduler on >${IOT_VALKEY_SCHEDULER_PASSWORD} resetkeys ~iot:sch:* ${APP_CMDS}
+user reader on >${IOT_VALKEY_READER_PASSWORD} resetkeys %R~iot:sess:* %R~iot:node:* %R~iot:dp:* resetchannels -@all +@read +@connection -@dangerous ${NO_KEYSPACE_SCAN}
+user monitor on >${IOT_VALKEY_MONITOR_PASSWORD} resetkeys resetchannels -@all +@connection +info +ping +config|get +client|list +slowlog|get +slowlog|len +latency|latest +memory|stats +cluster|info
+CONF
+chown valkey:valkey "$out_dir" "$out_dir/users.conf"
+
+exec docker-entrypoint.sh valkey-server /etc/valkey/valkey.conf

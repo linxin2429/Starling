@@ -1,0 +1,64 @@
+# 本地基础设施告警规则（observability.md §6.1）。每条告警都有 runbook：docs/ops/runbooks/infra/。
+# 业务服务的告警规则按服务放在本目录的 <svc>.rules.yaml 中。
+groups:
+  - name: iot-infra
+    rules:
+      - alert: IotInfraTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "抓取目标不可达"
+          description: "{{ $labels.job }} 的抓取目标 {{ $labels.instance }} 已连续 2 分钟不可达"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-target-down.md"
+
+      - alert: IotInfraPostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: infra
+        annotations:
+          summary: "PostgreSQL 不可用"
+          description: "postgres-exporter 已连续 1 分钟无法连接 PostgreSQL（实例 {{ $labels.instance }}）"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-postgres-down.md"
+
+      - alert: IotInfraValkeyDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: infra
+        annotations:
+          summary: "Valkey 不可用"
+          description: "redis-exporter 已连续 1 分钟无法连接 Valkey（实例 {{ $labels.instance }}）"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-valkey-down.md"
+
+      - alert: IotInfraNatsJetstreamStorageHigh
+        expr: |
+          max by (instance) (gnatsd_varz_jetstream_stats_storage)
+            / max by (instance) (gnatsd_varz_jetstream_config_max_storage) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "NATS JetStream 文件存储使用率过高"
+          description: "JetStream 文件存储使用率为 {{ $value | humanizePercentage }}，已持续 10 分钟"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-nats-jetstream-storage-high.md"
+
+      - alert: IotInfraOtelExportFailing
+        expr: |
+          sum by (exporter) (
+            rate({__name__=~"otelcol_exporter_send_failed_(spans|log_records|metric_points)(_total)?"}[5m])
+          ) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "OTel Collector 导出持续失败"
+          description: "导出器 {{ $labels.exporter }} 最近 10 分钟持续导出失败，速率 {{ $value }}/s"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-otel-export-failing.md"

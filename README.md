@@ -126,7 +126,7 @@ iot-platform/
 ├── apps/<app>/          [模块] edge-agent / simulator / iotctl / allinone（规划中）
 ├── test/                [模块] e2e / integration / load / interop / chaos / spike
 ├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / protoc-gen-go-errors
-├── deploy/              docker / compose / helm / 组件与可观测性配置（规划中）
+├── deploy/              compose 本地全栈、组件与可观测性配置（docker / helm 规划中）
 ├── configs/             配置样例（规划中）
 ├── docs/                总体设计、开发规范、ADR、模板、改动记录
 ├── scripts/             文档校验与改动记录脚本
@@ -169,6 +169,7 @@ make help    # 查看全部 make 目标
 | `make ci` | 本地等价 CI 门禁（lint、docs-lint、test、cover-check、secrets），**提交前必跑** |
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
+| `make up` / `make smoke` / `make down` | 启动本地全栈并等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
 
 `make generate`（含 `proto`、`sqlc`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make check-generated` 检查生成代码与 proto 一致；目前还没有 sqlc 配置，`make sqlc` 会自动跳过。
 
@@ -176,7 +177,6 @@ make help    # 查看全部 make 目标
 
 | 命令 | 现状 | 原因 |
 |---|---|---|
-| `make up` / `make down` / `make ps` / `make logs` | 暂不可用 | `deploy/compose/docker-compose.yaml` 尚未建立（P0 后续改动记录） |
 | `make build` | 可执行但无产物 | `services/`、`apps/` 模块尚未落地，没有可构建的二进制 |
 | `make docker` | 暂不可用 | `scripts/docker-build.sh` 与统一 Dockerfile 尚未建立 |
 | `make e2e` / `make seed` | 尚未定义 | 随 e2e 测试与 iotctl 落地后加入 Makefile |

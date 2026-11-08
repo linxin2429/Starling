@@ -1,0 +1,13 @@
+# Grafana 看板（看板即代码）：从 /var/lib/grafana/dashboards 加载，界面上的修改不会写回文件。
+apiVersion: 1
+
+providers:
+  - name: iot-platform
+    folder: IoT 平台
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

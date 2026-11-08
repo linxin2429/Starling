@@ -1,0 +1,12 @@
+# 业务服务抓取目标（Prometheus file_sd，修改后 30 秒内自动生效）。
+#
+# 每个服务的管理端口（app.admin.addr）提供 /metrics；按下面的格式登记，labels.service 填服务名。
+# - 服务以容器运行（demo profile）：targets 写 "<compose 服务名>:<管理端口>"。
+# - 服务在宿主机上直接运行：targets 写 "host.docker.internal:<管理端口>"；
+#   注意宿主机的 9090 已被 Prometheus 占用，本地运行服务时把 app.admin.addr 改为其他端口（如 :19090）。
+#
+# 示例：
+# - targets: ["host.docker.internal:19090"]
+#   labels:
+#     service: device
+[]

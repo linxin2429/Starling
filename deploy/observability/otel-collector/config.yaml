@@ -1,0 +1,205 @@
+# OpenTelemetry Collector 本地配置（ADR-0011、observability.md 第 3 节）。
+#
+# 生产环境分为 DaemonSet agent（接收 OTLP、filelog 采集容器日志）与 gateway（尾部采样）两层；
+# 本地单实例同时承担两种角色：
+#   traces：OTLP → 尾部采样 → Tempo
+#   logs：  OTLP + filelog（Docker 容器日志，解析 slog JSON）→ Loki（OTLP）
+#   metrics：OTLP → Prometheus（OTLP 接收端）；服务的 /metrics 由 Prometheus 直接抓取
+#
+# 环境变量：
+#   IOT_COMPOSE_PROJECT          只采集该 compose 项目的容器日志
+#   IOT_TAIL_SAMPLING_PERCENT    尾部采样中「其余请求」的保留比例，本地默认 100，生产为 10
+#   IOT_TAIL_SAMPLING_SLOW_MS    慢请求阈值（毫秒），超过即全量保留
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  # filelog 的读取位置持久化，重启后不重复、不遗漏
+  file_storage:
+    directory: /var/lib/otelcol/file_storage
+    create_directory: true
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Docker json-file 日志：{"log": "...", "stream": "stdout", "time": "...", "attrs": {compose 标签}}
+  filelog/docker:
+    include:
+      - /var/lib/docker/containers/*/*-json.log
+    start_at: end
+    storage: file_storage
+    include_file_name: false
+    include_file_path: false
+    retry_on_failure:
+      enabled: true
+    operators:
+      - id: docker_envelope
+        type: json_parser
+        parse_to: attributes
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+      # 只保留本项目容器的日志（同一台宿主上可能运行多个 compose 项目）
+      - id: keep_project
+        type: filter
+        expr: 'attributes.attrs == nil || attributes.attrs["com.docker.compose.project"] != "${env:IOT_COMPOSE_PROJECT}"'
+      - id: service_name
+        type: move
+        from: attributes.attrs["com.docker.compose.service"]
+        to: resource["service.name"]
+      - id: compose_project
+        type: move
+        from: attributes.attrs["com.docker.compose.project"]
+        to: resource["service.namespace"]
+      - id: iostream
+        type: move
+        from: attributes.stream
+        to: attributes["log.iostream"]
+      - id: body
+        type: move
+        from: attributes.log
+        to: body
+      - id: drop_envelope
+        type: remove
+        field: attributes.attrs
+      - id: drop_time
+        type: remove
+        field: attributes.time
+      # 去掉 Docker 追加的行尾换行
+      - id: trim_body
+        type: regex_parser
+        regex: '^(?P<line>.*?)\s*$'
+        parse_from: body
+        parse_to: attributes
+      - id: body_trimmed
+        type: move
+        from: attributes.line
+        to: body
+      # slog JSON（pkg/log）：time / level / msg / service / trace_id / span_id 及业务字段
+      - id: slog
+        type: json_parser
+        if: 'body matches "^\\{"'
+        parse_from: body
+        parse_to: attributes
+        on_error: send_quiet
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+        severity:
+          parse_from: attributes.level
+      - id: slog_trace
+        type: trace_parser
+        if: 'attributes.trace_id != nil'
+        trace_id:
+          parse_from: attributes.trace_id
+        span_id:
+          parse_from: attributes.span_id
+      - id: slog_msg
+        type: move
+        if: 'attributes.msg != nil'
+        from: attributes.msg
+        to: body
+      # 应用自报的服务名优先于 compose 服务名
+      - id: slog_service
+        type: move
+        if: 'attributes.service != nil'
+        from: attributes.service
+        to: resource["service.name"]
+      - id: drop_slog_time
+        type: remove
+        if: 'attributes.time != nil'
+        field: attributes.time
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  # 补充部署环境属性（本地固定为 dev）
+  resource/env:
+    attributes:
+      - key: deployment.environment.name
+        value: dev
+        action: upsert
+
+  # 尾部采样（observability.md §3.3）：错误、慢请求全量保留，其余按比例保留
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    expected_new_traces_per_sec: 100
+    policies:
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: ${env:IOT_TAIL_SAMPLING_SLOW_MS}
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:IOT_TAIL_SAMPLING_PERCENT}
+
+  batch:
+    send_batch_size: 8192
+    timeout: 1s
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    sending_queue:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+
+  # Loki 原生 OTLP 写入：resource 中的 service.name 等成为索引标签，其余属性成为 structured metadata
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    sending_queue:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+
+  otlphttp/prometheus:
+    metrics_endpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+    tls:
+      insecure: true
+
+service:
+  extensions: [health_check, file_storage]
+  telemetry:
+    logs:
+      level: info
+      encoding: json
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/env, tail_sampling, batch]
+      exporters: [otlp/tempo]
+    logs:
+      receivers: [otlp, filelog/docker]
+      processors: [memory_limiter, resource/env, batch]
+      exporters: [otlphttp/loki]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/env, batch]
+      exporters: [otlphttp/prometheus]

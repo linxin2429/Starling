@@ -75,8 +75,9 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make ci` | lint + docs-lint + test + cover-check + secrets，**提交前必跑** | 可用 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可执行；`services/`、`apps/` 落地后才有产物 |
 | `make docker` | 构建服务镜像（`SVC=xxx` 只构建单个） | 后续阶段：`scripts/docker-build.sh` 尚未建立 |
-| `make up` / `make down` | 启动 / 停止本地全栈 | 后续阶段：`deploy/compose` 尚未建立 |
-| `make ps` / `make logs` | 查看本地全栈状态 / 跟踪日志（`S=服务名`） | 后续阶段：同上 |
+| `make up` / `make down` | 启动本地全栈并等待全部 healthy / 停止（保留数据卷）；`make up-infra`、`make up-obs` 只启动对应 profile | 可用，见 [本地全栈环境](docs/ops/local-environment.md) |
+| `make ps` / `make logs` | 查看本地全栈状态 / 跟踪日志（`S=服务名`） | 可用 |
+| `make smoke` / `make clean-data` | 本地全栈冒烟验证 / 删除全部数据卷（需 `CONFIRM=1`） | 可用 |
 | `make next-change-id` | 输出下一个改动记录编号 | 可用 |
 | `make changes` | 列出全部改动记录 | 可用 |
 

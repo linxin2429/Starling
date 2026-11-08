@@ -32,7 +32,25 @@ LDFLAGS    := -s -w \
 COVER_PKG_MIN ?= 80
 COVER_BIZ_MIN ?= 70
 
-COMPOSE := docker compose -f deploy/compose/docker-compose.yaml
+# 本地全栈（deploy/compose）：口令与端口来自 $(COMPOSE_ENV)，首次使用时由 .env.example 生成
+COMPOSE_DIR := deploy/compose
+COMPOSE_ENV := $(COMPOSE_DIR)/.env
+COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
+# 覆盖全部 profile，用于 down / ps / logs / clean-data（demo profile 落地后加入）
+COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile tools
+# make up 等待全部服务 healthy 的超时（秒）
+UP_TIMEOUT  ?= 300
+# 一次性初始化服务：docker compose up --wait 会把「已退出」视为失败，因此先等待常驻服务 healthy，再用 run 逐个执行
+COMPOSE_INIT_SERVICES := tdengine-init s3-init
+
+# compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
+define compose_up
+	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); \
+	echo ">> 启动并等待 healthy：$$(echo $$services)"; \
+	$(COMPOSE) $(1) up -d --wait --wait-timeout $(UP_TIMEOUT) $$services
+	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); do \
+		echo ">> 初始化：$$s"; $(COMPOSE) $(1) run --rm --no-TTY $$s; done
+endef
 
 # 第三方工具（包路径 → 二进制名取路径最后一段）
 TOOL_PKGS := \
@@ -203,21 +221,48 @@ docker: ## 构建全部服务镜像（SVC=xxx 只构建单个）
 
 ##@ 本地环境
 
+$(COMPOSE_ENV):
+	@cp $(COMPOSE_DIR)/.env.example $@
+	@echo ">> 已由 .env.example 生成 $@（本地修改只改该文件，不要提交）"
+
+.PHONY: env
+env: $(COMPOSE_ENV) ## 生成本地环境变量文件 deploy/compose/.env，并检查是否缺少 .env.example 中的新变量
+	@missing=$$(comm -23 <(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_DIR)/.env.example | sort -u) \
+		<(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_ENV) | sort -u) | tr -d '=' | tr '\n' ' '); \
+	if [ -n "$$missing" ]; then echo "✗ $(COMPOSE_ENV) 缺少变量：$$missing（参照 .env.example 补充）"; exit 1; fi
+
 .PHONY: up
-up: ## 启动本地全栈（deploy/compose）
-	$(COMPOSE) up -d
+up: env ## 启动本地全栈（infra + observability）、等待全部服务 healthy 并执行初始化
+	$(call compose_up,--profile infra --profile observability)
+
+.PHONY: up-infra
+up-infra: env ## 只启动数据与中间件（infra profile）
+	$(call compose_up,--profile infra)
+
+.PHONY: up-obs
+up-obs: env ## 只启动可观测性栈（observability profile）
+	$(call compose_up,--profile observability)
 
 .PHONY: down
-down: ## 停止本地全栈
-	$(COMPOSE) down
+down: env ## 停止并删除本地全栈容器（保留数据卷）
+	$(COMPOSE_ALL) down --remove-orphans
 
 .PHONY: ps
-ps: ## 查看本地全栈状态
-	$(COMPOSE) ps
+ps: env ## 查看本地全栈状态
+	$(COMPOSE_ALL) ps -a
 
 .PHONY: logs
-logs: ## 跟踪本地全栈日志（S=服务名）
-	$(COMPOSE) logs -f $(S)
+logs: env ## 跟踪本地全栈日志（S=服务名，可多个）
+	$(COMPOSE_ALL) logs -f --tail=200 $(S)
+
+.PHONY: clean-data
+clean-data: env ## 删除本地全栈容器与全部数据卷（需 CONFIRM=1）
+	@if [ "$(CONFIRM)" != "1" ]; then echo "✗ 将删除全部本地数据卷，确认请执行：make clean-data CONFIRM=1"; exit 1; fi
+	$(COMPOSE_ALL) down -v --remove-orphans
+
+.PHONY: smoke
+smoke: env ## 本地全栈冒烟验证（账号权限、存储、可观测性链路）
+	@COMPOSE="$(COMPOSE)" ENV_FILE="$(COMPOSE_ENV)" $(COMPOSE_DIR)/smoke.sh
 
 ##@ 改动记录
 

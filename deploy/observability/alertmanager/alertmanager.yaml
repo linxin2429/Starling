@@ -1,0 +1,31 @@
+# Alertmanager 本地配置：全部告警以邮件发送到 Mailpit（http://localhost:8025 查看）。
+# 生产环境按 severity 路由到值班电话 / IM / 邮件（observability.md §6.1），由 Helm values 覆盖。
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: alertmanager@iot.local
+  smtp_require_tls: false
+  resolve_timeout: 5m
+
+route:
+  receiver: mailpit
+  group_by: [alertname, service]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    # info 级别只在看板展示，不通知
+    - matchers: ['severity="info"']
+      receiver: blackhole
+
+receivers:
+  - name: mailpit
+    email_configs:
+      - to: oncall@iot.local
+        send_resolved: true
+  - name: blackhole
+
+# 同一服务、同一实例存在 critical 告警时抑制其 warning，避免同一问题重复通知（OBS-74）
+inhibit_rules:
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [service, instance]

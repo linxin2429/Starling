@@ -1,0 +1,80 @@
+# Prometheus 本地配置（ADR-0011、observability.md 第 2 节）。
+#
+# 启动参数（见 docker-compose.yaml）开启：exemplar 存储、remote-write 接收端（Tempo metrics_generator 写入）、
+# OTLP 接收端（Collector 转发应用的 OTLP 指标）。
+# 业务服务的抓取目标通过 file_sd 目录登记（file_sd/*.yaml），无需重启 Prometheus。
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    env: dev
+    cluster: local
+
+# OTLP 写入的指标可能乱序到达，放宽乱序窗口
+storage:
+  tsdb:
+    out_of_order_time_window: 30m
+
+# OTLP 指标：把常用的 resource 属性提升为标签
+otlp:
+  promote_resource_attributes:
+    - service.name
+    - service.namespace
+    - service.instance.id
+    - deployment.environment.name
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+
+scrape_configs:
+  # ---- 可观测性组件自身 ----
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8888"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+
+  # ---- 数据与中间件（经 exporter 或组件原生端点） ----
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+  - job_name: valkey
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+  - job_name: nats
+    static_configs:
+      - targets: ["nats-exporter:7777"]
+  - job_name: seaweedfs
+    static_configs:
+      - targets: ["seaweedfs:9327"]
+  - job_name: tdengine-adapter
+    static_configs:
+      - targets: ["tdengine:6041"]
+
+  # ---- 业务服务（管理端口 /metrics，OpenMetrics 格式以暴露 exemplar） ----
+  - job_name: iot-services
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/file_sd/*.yaml
+        refresh_interval: 30s
