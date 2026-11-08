@@ -3,7 +3,7 @@
 本规范约束平台对 TDengine 的全部使用方式，适用于 data 服务（writer、api 两个部署单元）、`pkg/tdx`、`iotctl` 中的 TDengine 脚本，以及物模型发布时的行长预算校验。
 
 - 上位约定：[AGENTS.md](../../AGENTS.md) §6；与本规范冲突时以 AGENTS.md 为准。
-- 相关决策：[ADR-0005 TDengine 作为时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)。
+- 相关决策：[ADR-0005 TDengine 作为时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0019 TDengine STMT2 技术验证④](../adr/0019-tdengine-stmt2-verification.md)（本规范中标注「实测」的结论均出自该 ADR）。
 - 设计依据：[总体设计](../architecture/platform-design.md) §3、§5.3、§5.5、§5.8、§7.5、§9、§12。
 - 相关规范：[NATS 消息规范](messaging-nats.md)、[PostgreSQL 规范](database-postgresql.md)、[安全规范](security.md)、[可观测性规范](observability.md)、[测试规范](testing.md)。
 
@@ -41,7 +41,7 @@
 | `iot_rollup` | 降采样数据 | 长期（可选） | — |
 
 - **TD-07 必须**：所有库使用 `PRECISION 'ms'`；生产 `REPLICA 3`，开发环境单节点为 1，由 `iotctl` 按环境参数化。设备数据库开启 `CACHEMODEL 'both'`（最新值缓存，可用于重建 Valkey 最新值）。短保留期的库相应调小 `DURATION`，满足 3.x 对 `KEEP` 与 `DURATION` 的约束（KEEP 不小于 DURATION 的 3 倍）。
-- **TD-08 必须**：`VGROUPS` 在建库时按「dnode 数 × 单 dnode 核数」初估，并以压测校准；`CACHESIZE` 按子表数和最新值缓存的需要估算；`WAL_LEVEL` 等持久化参数在 P0 技术验证中按吞吐与持久性权衡确定并写入 ADR。这些参数建库后调整代价很高，必须在上线前确定。
+- **TD-08 必须**：`VGROUPS` 在建库时按「dnode 数 × 单 dnode 核数」初估，并以压测校准；`CACHESIZE` 按子表数和最新值缓存的需要估算；`WAL_LEVEL` 取 2（实测与 1 的吞吐差异在噪声范围内，ADR-0019），P5 在生产规格磁盘上复测。这些参数建库后调整代价很高，必须在上线前确定。社区版不支持 `COMPACT DATABASE`，空间回收依赖 KEEP 过期与按档位分库。
 - **TD-09 必须**：库参数以版本化脚本管理，由 `iotctl` 执行；脚本与执行结果写入改动记录。
 - **TD-10 必须**：租户按套餐路由到档位库，路由表由 data 服务维护（存 PostgreSQL）并缓存。大客户可开专属库（命名建议 `iot_t<租户短码>_d<天数>`，以 data 服务设计文档为准）。租户换档后新数据写入新库，旧库数据按原 KEEP 自然过期；过渡期内由 data-api 按时间段路由到多个库并合并结果。
 - **TD-11 禁止**：为每个租户建库（专属库除外）或为每个设备建库。
@@ -134,7 +134,7 @@ CREATE STABLE IF NOT EXISTS event (
 - **TD-22 禁止**：把可变属性（设备名、昵称、分组、区域标签、固件版本、在线状态）放进标签。修改标签需要逐个子表执行 `ALTER TABLE … SET TAG`，而且会改变历史查询的结果。
 - **TD-23 必须**：需要按设备元数据（标签、分组、检索 DSL）筛选时，先由 device 服务解析出设备 ID 集合，再按 `device_id` 查询 TDengine。
 - **TD-24 必须**：流水类与事件类超级表使用复合主键 `(ts, mid)`：第二列为 `mid VARCHAR(32) PRIMARY KEY`，(ts, mid) 相同的记录保留最后写入的一条，消息重投时覆盖写入即实现幂等（TDengine 3.3.0.0 起支持）。
-- **TD-25 必须**：流水类表（`status_log`、`cmd_log`、`job_log`、`ota_log`）以「创建时刻 ts + mid」为主键，状态推进时用相同主键重写**整行**（携带全部列）。`prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）；跨批次只写部分列时的覆盖语义在 P0 技术验证 ④ 中确认并写入 ADR，确认之前不得依赖。
+- **TD-25 必须**：流水类表（`status_log`、`cmd_log`、`job_log`、`ota_log`）以「创建时刻 ts + mid」为主键，状态推进时用相同主键重写**整行**（携带全部列）。`prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）。跨批次在同一 ts 只写部分列时（实测，ADR-0019 验证 5）：**语句中未列出的列保留原值，列出但绑定 NULL 的列被覆盖为 NULL**；复合主键表中绑定 NULL 的非主键列同样被覆盖（验证 4）。
 
 反例与正例：
 
@@ -152,7 +152,7 @@ CREATE STABLE prop_x (ts TIMESTAMP, c_temperature DOUBLE)
 
 - **TD-26 必须**：只有 data 服务的 schema 管理器（基于 `pkg/tdx` 的 schema 组件）可以执行 DDL。其他代码路径、其他服务、人工操作都不得执行 DDL；紧急情况下的人工 DDL 须事先写改动记录并留审计。
 - **TD-27 必须**：事件驱动建表与加列：product 发布物模型后发出领域事件 `dom.product.tsl.published` → data 的 leader（`pkg/leader` 选主）执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE … ADD COLUMN`。
-- **TD-28 必须**：写入补偿：writer 写入遇到 schema 不一致（如列不存在）时，按超级表用 singleflight 合并并发请求，调用 schema 管理器补执行 DDL 后重试一次；仍失败则 NAK 退避，不得 ack。
+- **TD-28 必须**：写入补偿：writer 写入遇到 schema 不一致（`pkg/tdx.ErrSchemaMismatch`，如列不存在）时，按超级表用 singleflight 合并并发请求，调用 schema 管理器补执行 DDL 后重试一次；仍失败则 NAK 退避，不得 ack。加列、加宽后缓存语句失效（0x061B）或列元数据过期的情况由 `pkg/tdx` 自动重新 prepare，不会返回给调用方（实测负载下加列零错误）。
 - **TD-29 必须**：DDL 全部幂等：建表用 `IF NOT EXISTS`；加列前用 `DESCRIBE` 比对现有结构，「列已存在」视为成功。
 - **TD-30 必须**：只加列，不改类型、不删列、不改名，与物模型「已发布的标识符禁止改变类型」的约束一致；`VARCHAR` 只允许加宽（`ALTER STABLE … MODIFY COLUMN`），且加宽前重新校验行长预算。
 - **TD-31 必须**：每条 DDL 都写审计：执行主体、触发来源（物模型版本或补偿写入）、语句、结果，经 AUDIT 流落库（见 [NATS 消息规范](messaging-nats.md)），并计入指标 `iot_tdx_schema_ddl_total`。
@@ -182,9 +182,9 @@ sequenceDiagram
 
 - **TD-33 必须**：业务数据只用 `ws/unified` 的 STMT2 参数绑定写入，禁止拼接 INSERT 语句。
 - **TD-34 必须**：按子表攒批，满足「行数达到上限（默认 1000）」或「等待时间达到上限（默认 100ms）」任一条件即提交；单批请求体小于 1MB。
-- **TD-35 必须**：同一批次内，同一设备同一 ts 的多条属性记录先合并为一行再写入（字段取并集，同名字段取后到者）。
-- **TD-36 必须**：一批全部写入成功后才 ack 对应的 JetStream 消息。失败按类别处理：暂时性错误（连接中断、超时、taosAdapter 不可用）NAK 退避重试；schema 不一致按 TD-28 处理；数据本身非法（类型无法转换等）视为永久错误，计入指标后转入 DLQ，不阻塞后续数据；早于库 KEEP 的过旧数据计数并记录 TRACE 后丢弃。
-- **TD-37 必须**：连接配置多个 taosAdapter 端点，由驱动做故障切换（driver-go 3.8.2 起支持）；单个端点不可用不得导致写入停止。
+- **TD-35 必须**：同一批次内，同一设备同一 ts 的多条属性记录先合并为一行再写入（字段取并集，同名字段取后到者）。写入语句只列出实际上报的属性列，按「列集合」分批写入（每种列集合对应一条缓存的 STMT2 语句）；**禁止用 NULL 填充未上报的属性**，否则同 ts 已有的值会被覆盖为 NULL（TD-25）。
+- **TD-36 必须**：一批全部写入成功后才 ack 对应的 JetStream 消息。失败按类别处理：暂时性错误（连接中断、超时、taosAdapter 不可用，即 `ErrUnavailable` 与 ctx 超时）NAK 退避重试——这类失败**结果不确定（实测可能已生效）**，依赖覆盖写保证幂等；schema 不一致按 TD-28 处理；数据本身非法（类型无法转换、超长等，`WriteResult.Invalid` 中的行）视为永久错误，计入指标后转入 DLQ，不阻塞同批其他数据；早于库 KEEP 的过旧数据在写入前用 `Batch.NotBefore` 过滤（实测混入一行过期数据会导致整批被拒绝），计数并记录 TRACE 后丢弃；无法归类的错误（`TDENGINE_INTERNAL`）按暂时性错误 NAK 退避，达到 `MaxDeliver`（MQ-50）后转入 DLQ，避免毒消息无限重投。每批写入必须设置 ctx 超时（默认 10s；实测 taosAdapter 假死时不设超时单批会阻塞约 40 秒），EVENTS 消费者的 AckWait 大于「单批超时 ×（重试次数 + 1）」。
+- **TD-37 必须**：连接配置多个 taosAdapter 端点，由驱动做故障切换（driver-go 3.8.2 起支持）；单个端点不可用不得导致写入停止。实测：端点进程退出时几十毫秒内切换、零错误；三副本集群停止一个 dnode 零丢失。端点「假死」（进程冻结、连接不断开）只能靠 TD-36 的单批超时与 taosAdapter 的存活探针处理，部署时必须为 taosAdapter 配置存活探针。
 - **TD-38 必须**：各存储的写入使用独立的 JetStream consumer（`data-writer-tdengine`、`data-writer-latest`、`data-writer-trace`），互不阻塞（ADR-0008）。
 - **TD-39 必须**：时间戳为 UTC 毫秒。超前超过 5 分钟的数据由 processor 改用服务器时间并打标（设计文档 §5.8），writer 不再修正。
 
@@ -198,7 +198,7 @@ INSERT INTO ? USING event TAGS (?, ?, ?) VALUES (?, ?, ?, ?, ?)
 - **TD-40 必须**：每条查询同时具备三要素：时间范围（`ts >= ? AND ts < ?`）、`tenant_id` 条件、`LIMIT`（按分组查询时再加 `SLIMIT`）。`pkg/tdx` 的查询构造器缺少任一要素时拒绝生成语句。
 - **TD-41 禁止**：`SELECT *`；使用客户端传入的表名或列名；拼接未经转义的用户输入。表名与列名只能由 data 服务根据已校验归属的 ID 和物模型生成。
 - **TD-42 必须**：查询超级表并用标签过滤（`tenant_id` 必带）。单设备的高频查询可以直接查子表，但子表名必须由已经过对象级权限（BOLA）校验的 deviceId 生成。
-- **TD-43 必须**：原始数据用 ts 游标分页（`ts < 游标 ORDER BY ts DESC LIMIT n`），复合主键表用 `(ts, mid)` 作游标；禁止用 OFFSET 深翻页。
+- **TD-43 必须**：原始数据用 ts 游标分页（`ts < 游标 ORDER BY ts DESC LIMIT n`），复合主键表用 `(ts, mid)` 作游标（`ORDER BY ts DESC, mid DESC`）；禁止用 OFFSET 深翻页。只按 ts 翻页时查询必须恰好限定一个设备（多个设备同一 ts 都有数据时，一页截断在该 ts 中间会漏掉剩余行），`pkg/tdx` 的查询构造器对此强制校验；多设备翻页只能用于复合主键表，否则按设备分别查询。
 - **TD-44 必须**：聚合用 `INTERVAL` + `FILL`；多设备查询用 `PARTITION BY tbname`，并用 `SLIMIT` 限制分组数、`LIMIT` 限制每组点数。
 - **TD-45 必须**：连接时区统一为 UTC。按租户时区对齐日界时，用 INTERVAL 的 offset 参数表达，offset =（24h − 租户时区的 UTC 偏移）mod 24h，UTC+8 对应 16h。日界边界用测试固定；有夏令时的时区在设计文档中说明误差。
 - **TD-46 推荐**：状态分析用 `STATE_WINDOW`、`EVENT_WINDOW`、`COUNT_WINDOW`、`STATEDURATION`、`ELAPSED`；插值用 `INTERP`；时间加权平均用 `TWA`；变化量用 `SPREAD`、`DIFF`。
@@ -273,7 +273,7 @@ LIMIT 1000;
 
 ## 10. 账号、网络与开源版能力补偿
 
-- **TD-52 必须**：账号分离，见下表；具体授权语句由 `iotctl` 脚本固化，writer 执行 DDL 所需的最小权限在 P0 技术验证中确认。
+- **TD-52 必须**：账号分离，见下表，由 `iotctl` 脚本创建（`CREATE USER … SYSINFO 0`）。实测（ADR-0019）：社区版 3.4.3.9 **不支持 `GRANT`**（0x100，企业版功能），普通账号默认拥有全部库的建库、删库、DDL 与读写权限，因此账号分离只起到「凭据隔离与可轮换、审计可区分」的作用，**不构成授权边界**；读写权限的边界由下表「按库授权」一行的补偿措施保证。
 - **TD-53 必须**：账号口令经 Secret 文件注入（`*_FILE` 约定）；生产环境检测到默认口令 `taosdata` 时服务拒绝启动（见 [配置规范](configuration.md)）。
 - **TD-54 必须**：NetworkPolicy 只放行 data（writer、api）与 `iotctl` Job 访问 taosAdapter（6041 端口）；taosd 端口只在集群内部使用，应用不直连。
 - **TD-55 必须**：开源版缺失的能力按下表补偿。若合规要求必须由数据库自身提供这些能力，评估企业版并写 ADR。
@@ -281,8 +281,8 @@ LIMIT 1000;
 | 账号 | 权限 | 使用方 |
 |---|---|---|
 | `root` | 全部 | 只由 `iotctl` 用于初始化、库参数变更和升级；日常不使用，定期轮换口令 |
-| `iot_writer` | 设备数据库与 `iot_trace`、`iot_ops`、`iot_rollup` 的写入，以及建超级表、加列 | data writer（含 schema 管理器） |
-| `iot_reader` | 上述库只读 | data api |
+| `iot_writer` | 期望：设备数据库与 `iot_trace`、`iot_ops`、`iot_rollup` 的写入，以及建超级表、加列（社区版实际为全部权限） | data writer（含 schema 管理器） |
+| `iot_reader` | 期望：上述库只读（社区版实际为全部权限） | data api |
 
 | 缺失能力（企业版功能） | 补偿措施 |
 |---|---|
@@ -290,6 +290,7 @@ LIMIT 1000;
 | 静态加密 | 磁盘加密（LUKS 或云盘加密） |
 | 审计 | 应用层审计：DDL 与删除写 AUDIT 流；查询由 data-api 的访问日志与业务审计覆盖 |
 | IP 白名单 | NetworkPolicy 只放行 data 与 `iotctl` |
+| 按库授权（`GRANT`） | 代码路径隔离：DDL 只经 `pkg/tdx` 的 schema 操作、由 schema 管理器调用（TD-26），data-api 不引用这些方法（代码评审）；data-api 使用独立的 taosAdapter 实例，并用其 `rejectQuerySqlRegex` 拒绝 DDL 与写入语句（P2 落地时验证配置）；凭据按账号分离、定期轮换 |
 | 分级存储 | 按保留档位分库；降采样写入 `iot_rollup`；按需导出归档到 S3 `iot-archive` |
 | 跨集群复制 | CSI 卷快照 + taosdump 异地备份；恢复期间由 NATS EVENTS 缓冲补写 |
 
@@ -298,7 +299,7 @@ LIMIT 1000;
 - **TD-56 必须**：降采样默认由 data 服务的应用层任务完成：scheduler 按 cron 触发，按租户、按产品计算小时与日聚合并写入 `iot_rollup`（表名建议 `rollup_1h_{pid}`、`rollup_1d_{pid}`，以 data 服务设计文档为准）。每次重算最近若干个窗口（如最近 3 小时、最近 2 天）以容纳迟到数据，相同 ts 覆盖写保证幂等。
 - **TD-57 禁止**：未经单独验证就启用 TDengine 流计算；启用前须在压测环境验证稳定性并写 ADR。
 - **TD-58 必须**：备份采用 CSI 卷快照 + `taosdump` 逻辑备份（导出到 S3），频率与保留期在运维文档中定义，并定期做恢复演练。
-- **TD-59 必须**：Valkey 最新值（`iot:dp:*`）丢失时，从 TDengine 用 `LAST` / `LAST_ROW` 按设备回填（`CACHEMODEL 'both'` 使其开销很小）。
+- **TD-59 必须**：Valkey 最新值（`iot:dp:*`）丢失时，从 TDengine 按设备子表用 `LAST(列)` 回填（实测每设备 2～4ms），限并发分批执行。禁止用 `LAST_ROW` 回填：开启缓存后，同 ts 的部分列写入会让 `LAST_ROW` 对未写的列返回 NULL，与存储不一致；也不用带 tenant_id 等条件的超级表 `PARTITION BY tbname` 查询（实测不走缓存，200 设备约 150ms）。
 - **TD-60 必须**：数据删除由 saga 驱动并写审计：删除设备时，data 删除该设备在各库中的全部子表；注销租户时，按标签查出该租户的子表分批删除，专属库直接 `DROP DATABASE`；删除产品时，在其设备全部删除后执行 `DROP STABLE prop_{pid}`。
 
 ## 12. 监控
@@ -309,11 +310,11 @@ LIMIT 1000;
 
 | 指标 | 类型 | 标签 | 含义 |
 |---|---|---|---|
-| `iot_tdx_write_duration_seconds` | histogram | `db`、`stable_kind` | 单批写入耗时 |
+| `iot_tdx_write_duration_seconds` | histogram | `db`、`stable_kind` | 单批写入耗时（含重试；成功与失败的批次都计入） |
 | `iot_tdx_write_rows_total` | counter | `db`、`stable_kind` | 写入行数 |
-| `iot_tdx_write_errors_total` | counter | `db`、`kind`（transient、schema、invalid、expired） | 写入失败次数 |
+| `iot_tdx_write_errors_total` | counter | `db`、`kind`（transient、schema、invalid、expired、canceled、internal） | 写入失败次数（invalid、expired 按行计，其余按批计；重试成功的瞬时错误不计） |
 | `iot_tdx_batch_rows` | histogram | `stable_kind` | 每批行数 |
-| `iot_tdx_query_duration_seconds` | histogram | `query_kind`（raw、agg、state、interp） | 查询耗时 |
+| `iot_tdx_query_duration_seconds` | histogram | `query_kind`（raw、agg、state、interp、meta） | 查询耗时（meta 为 `pkg/tdx` 内部的 DESCRIBE 与 information_schema 查询） |
 | `iot_tdx_query_rejected_total` | counter | `reason`（concurrency、points、range） | 被保护机制拒绝的查询 |
 | `iot_tdx_schema_ddl_total` | counter | `op`（create、add_column、modify_column、drop）、`result` | DDL 执行次数 |
 

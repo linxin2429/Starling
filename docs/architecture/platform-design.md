@@ -342,11 +342,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
   - 物模型发布后触发领域事件，data 的 leader 执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE ADD COLUMN`。
   - 写入时若遇到 schema 不一致，用 singleflight 同步执行 DDL 后重试。
 
-- **写入**：
-  - `ws/unified` STMT2 参数绑定，按表攒批。
+- **写入**（经 `pkg/tdx`，实测结论见 ADR-0019）：
+  - `ws/unified` STMT2 参数绑定，按表攒批；单节点实测每批 1000 行、并发 8 约 200 万行/秒。
   - 同批次内同一设备同一 ts 的多条记录先合并再写。
+  - 只写实际上报的属性列，按列集合分批，不用 NULL 填充缺失属性：同一 ts 的后续写入只覆盖列出的列、未列出的列保留，绑定 NULL 会把已有值覆盖为 NULL。
+  - 每批设置超时（默认 10s），写入前按库 KEEP 过滤过旧数据（混入一行过期数据会使整批被拒绝）；超时与连接类失败结果不确定，NAK 后重试，由覆盖写保证幂等。
   - 全部成功后才 ack JetStream。
-  - 连接配置多个 taosAdapter 端点，实现故障切换。
+  - 连接配置多个 taosAdapter 端点，实现故障切换；taosAdapter 配置存活探针以摘除假死实例。
 
 - **查询**（data-api）：
   - **原始数据**：按 ts 游标分页。
@@ -359,12 +361,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 
 - **租户隔离**：
   - 由应用层强制：data 服务是唯一访问方，所有查询都带 `tenant_id` 标签条件，并按库路由。
-  - TDengine 账号：writer 和 reader 使用不同账号。
+  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，读写边界由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则补偿（`database-tdengine.md` TD-52、TD-55）。
 
 - **安全补偿**（这些能力在开源版中缺失）：
   - 传输加密：服务网格 mTLS。
   - 静态加密：磁盘加密（LUKS 或云盘加密）。
   - IP 白名单：NetworkPolicy，只放行 data 服务。
+  - 按库授权：代码路径隔离 + data-api 专用 taosAdapter 拒绝 DDL 与写入语句。
   - 审计：在应用层完成。
 
 **Valkey key 归属**（ACL 按 key 模式授权）
@@ -372,7 +375,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 | key 模式 | 写入方 | 内容 |
 |---|---|---|
 | `iot:sess:*`、`iot:node:*` | connector | 会话、节点 |
-| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW |
+| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW；丢失时按设备子表用 `LAST(列)` 从 TDengine 回填（不用 `LAST_ROW`，见 ADR-0019） |
 | `iot:cq:*` | command | 离线指令队列 |
 | `iot:rs:*` | rule | 规则状态 |
 | `iot:sch:*` | scheduler | 定时器 |

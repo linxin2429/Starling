@@ -10,4 +10,6 @@ const (
 	NATSImage = "nats:2.15.2"
 	// OpenBaoImage 为 OpenBao 镜像，集成测试以开发模式（-dev）运行，用于 Transit KMS。
 	OpenBaoImage = "openbao/openbao:2.7.2"
+	// TDengineImage 为 TDengine 镜像（TD-02：固定到补丁版本，禁止 latest），集成测试与技术验证④共用。
+	TDengineImage = "tdengine/tsdb:3.4.3.9"
 )

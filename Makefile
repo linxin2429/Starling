@@ -273,6 +273,12 @@ test-integration: ## 集成测试（-tags integration，依赖 Docker；覆盖�
 		(cd $$d && $(GO) test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... \
 			-coverprofile=$(COVER_IT_DIR)/$$name.out ./...); done
 
+.PHONY: spike-tdengine
+spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spike，依赖 Docker，约 6 分钟；结果见 ADR-0019）
+	@mkdir -p $(ROOT)/tmp
+	@cd test && IOT_SPIKE_CLUSTER=$${IOT_SPIKE_CLUSTER:-1} IOT_SPIKE_REPORT=$${IOT_SPIKE_REPORT:-$(ROOT)/tmp/spike-tdengine.txt} \
+		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
+
 .PHONY: ci
 ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
