@@ -14,7 +14,7 @@
 | 检查项 | 工具 / 门禁 | 当前状态 |
 |---|---|---|
 | 单元测试（`-race -shuffle=on`） | `make test`（属于 `make ci`） | 已启用 |
-| 覆盖率：`pkg/`、`protocol/` ≥ 80%，biz ≥ 70% | `make cover-check`（covercheck，属于 `make ci`） | 已启用 |
+| 覆盖率：`pkg/`、`protocol/` ≥ 80%，每个服务 / 应用的 biz 各自 ≥ 70% | `make cover-check`（covercheck，属于 `make ci`） | 已启用 |
 | 变更行覆盖率 ≥ 80% | `make cover-diff BASE=<基线>`（diffcover，属于 `make ci`，默认基线 `main`；合并单元与集成测试覆盖率；CI cover-diff job 对 PR 以目标分支为基线执行） | 已启用 |
 | 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
@@ -149,10 +149,10 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 
 - **TEST-52 必须**：覆盖率门禁与 Makefile 保持一致：
   - `make test` 逐模块运行单元测试，覆盖率文件输出到 `.cache/cover/<模块目录>.out`（目录中的 `/` 替换为 `_`，如 `services_device.out`），同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
-  - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%、路径包含 `/internal/biz/` 的代码 ≥ 70%；
+  - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%；`services/*/internal/biz/` 与 `apps/*/internal/biz/` 按服务 / 应用分组，每组各自 ≥ 70%；
   - `make cover-diff BASE=<基线>` 用 diffcover 校验变更行覆盖率 ≥ 80%（`COVER_DIFF_MIN`），见 TEST-57。
 - **TEST-53 必须**：生成代码与测试辅助代码不计入统计：`*.pb.go`、`*.pb.gw.go`、`*.sql.go`、`mock_` 开头的文件，以及 `/gen/`、`/testutil/` 路径下的文件。
-- **TEST-54 必须**：covercheck 对所有模块按规则合并统计（例如全部服务的 biz 合计）。评审时还要求每个服务的 biz 各自不低于 70%，用 `go tool cover -func` 查看单个模块的覆盖率。
+- **TEST-54 必须**：covercheck 先合并全部模块的覆盖率文件，再按规则统计。规则前缀中的 `*` 匹配一个路径段并按匹配结果分组，例如 `services/*/internal/biz/` 会对每个服务分别输出一行并分别判定，一个服务的高覆盖率不能掩盖另一个服务；`pkg/` 这类不含 `*` 的规则合并统计。查看单个包的明细用 `go tool cover -func`。
 - **TEST-55 禁止**：下调 `COVER_PKG_MIN`、`COVER_BIZ_MIN`、`COVER_DIFF_MIN`；确需调整时写改动记录说明理由并经评审。
 - **TEST-56 禁止**：为凑覆盖率编写没有断言的测试。覆盖率是底线，不是目标。
 - **TEST-57 必须**：变更行覆盖率 ≥ 80%，由 `tools/cmd/diffcover` 计算：

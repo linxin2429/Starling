@@ -112,6 +112,27 @@ linters:
           msg: 禁止使用标准库 log，请使用 pkg/log
         - pattern: ^print(ln)?$
           msg: 禁止使用内建 print/println
+        # 以下规则在 exclusions.rules 中按路径限定范围；msg 中的 [编号] 是排除规则匹配用的标签，不要改动。
+        - pattern: ^panic$
+          msg: "[GO-47] biz 层禁止 panic，请返回 errorx 领域错误"
+        - pattern: ^time\.(Now|Since|Until|After)$
+          pkg: ^time$
+          msg: "[GO-80] 请通过注入的 pkg/clock 获取时间（main 包除外）"
+        - pattern: ^http\.(Get|Head|Post|PostForm|DefaultClient|DefaultTransport)$
+          pkg: ^net/http$
+          msg: "[SEC-02] 出站请求必须经过 pkg/egress；确属非外部地址的受控例外，请逐行 //nolint:forbidigo // 写明理由"
+        - pattern: ^net\.(Dial|DialTimeout|DialTCP|DialUDP|DialIP|DialUnix|Dialer)$
+          pkg: ^net$
+          msg: "[SEC-02] 出站连接必须经过 pkg/egress；确属非外部地址的受控例外，请逐行 //nolint:forbidigo // 写明理由"
+        - pattern: ^tls\.(Dial|DialWithDialer|Dialer)$
+          pkg: ^crypto/tls$
+          msg: "[SEC-02] 出站连接必须经过 pkg/egress；确属非外部地址的受控例外，请逐行 //nolint:forbidigo // 写明理由"
+        # 自建客户端 / 传输层是最常见的绕过方式（&http.Client{} 隐式使用 DefaultTransport）。forbidigo 无法区分
+        # 复合字面量与类型引用，因此 services 中一律不直接书写这两个类型：持有 *egress.Client，
+        # 需要标准客户端的 SDK 直接传入 egressClient.HTTPClient() 的返回值。
+        - pattern: ^http\.(Client|Transport)$
+          pkg: ^net/http$
+          msg: "[SEC-02] 请持有 *egress.Client 并通过 HTTPClient() 获取标准客户端，不要自建 http.Client / http.Transport；受控例外请逐行 //nolint:forbidigo // 写明理由"
     depguard:
       rules:
         biz-layer:
@@ -133,6 +154,16 @@ linters:
               desc: biz 层禁止依赖传输层
             - pkg: github.com/dengxinlin/iot-platform/api/gen
               desc: biz 层禁止依赖生成的 proto 代码，请使用领域模型
+        script-engine:
+          list-mode: lax
+          files:
+            - $all
+            # 脚本引擎只允许出现在 script-runner 与 edge-agent（SEC-03、SEC-82，设计文档 §3）
+            - "!**/services/script/**"
+            - "!**/apps/edge-agent/**"
+          deny:
+            - pkg: github.com/dop251/goja
+              desc: 租户脚本只能在 script-runner 中执行（SEC-03），请通过 gRPC 调用 script 服务
         deprecated-and-archived:
           list-mode: lax
           files:
@@ -170,7 +201,40 @@ linters:
           - gosec
           - lll
           - unparam
-      - path: ^(apps/(iotctl|simulator)|test|tools)/
+      # 命令行工具可以向标准输出打印；test 与 tools 模块不受 forbidigo 约束
+      - path: ^apps/(iotctl|simulator)/
+        text: (fmt\.Print|print)
+        linters:
+          - forbidigo
+      - path: ^(test|tools)/
+        linters:
+          - forbidigo
+      # [GO-47] 只约束 services 的 biz 层非测试代码
+      - path-except: ^services/[^/]+/internal/biz/
+        text: \[GO-47\]
+        linters:
+          - forbidigo
+      # [GO-80] 只约束 services / apps 的非测试代码，模块根下 cmd/<name> 的 main 包除外
+      #（internal/cmd 等普通包不豁免）
+      - path-except: ^(services|apps)/
+        text: \[GO-80\]
+        linters:
+          - forbidigo
+      - path: ^(services|apps)/[^/]+/cmd/
+        text: \[GO-80\]
+        linters:
+          - forbidigo
+      - path: _test\.go$
+        text: \[(GO-47|GO-80)\]
+        linters:
+          - forbidigo
+      # [SEC-02] 只约束 services 的非测试代码（测试中访问 httptest 等本地地址）
+      - path-except: ^services/
+        text: \[SEC-02\]
+        linters:
+          - forbidigo
+      - path: _test\.go$
+        text: \[SEC-02\]
         linters:
           - forbidigo
 

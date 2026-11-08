@@ -28,7 +28,7 @@
 | [go-coding.md](go-coding.md) | Go 编码：命名、注释、错误、context、并发、全局状态、时间与 ID、golangci-lint 规则、nolint | GO | `make fmt`、`make lint` |
 | [layering.md](layering.md) | 服务目录与分层、依赖方向、手动 DI、跨服务交互、多模块依赖矩阵、新增模块 | LAY | `make lint-arch`、depguard |
 | [api-design.md](api-design.md) | Google AIP 落地、proto 风格、分页、幂等、JSON、校验、权限码、兼容性、grpc-gateway、OpenAPI | API | `make lint-proto`、`make lint-breaking`、api-linter |
-| [error-codes.md](error-codes.md) | 错误模型、规范错误码与 HTTP 映射、reason 命名、错误体、i18n、生成辅助函数 | ERR | buf lint、protoc-gen-go-errors 校验 |
+| [error-codes.md](error-codes.md) | 错误模型、规范错误码与 HTTP 映射、reason 命名、错误体、i18n、生成辅助函数 | ERR | buf lint、protoc-gen-go-errors 校验、errcodes（reason 全局唯一、错误码文档） |
 | [logging.md](logging.md) | slog JSON、固定字段、级别、边界记录、脱敏、采样、访问日志与审计的区分 | LOG | forbidigo、depguard |
 | [observability.md](observability.md) | 指标命名与基数、RED/USE、exemplar、追踪传播与采样、健康检查、看板 / 告警 / SLO / runbook | OBS | 评审、DoD |
 | [database-postgresql.md](database-postgresql.md) | 分库、命名、必备列、RLS、索引、查询、迁移、分区、敏感字段、PgBouncer | PG | gosec、sqlc vet、squawk、集成测试 |
@@ -58,7 +58,7 @@ flowchart LR
 | 时机 | 内容 | 命令 |
 |---|---|---|
 | 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、commitlint | `make hooks` 安装 lefthook |
-| 提交前（必跑） | golangci-lint、buf lint/format、api-linter、archcheck、actionlint、markdownlint、Mermaid 渲染、单测（-race）、覆盖率、变更行覆盖率、密钥扫描 | `make ci` |
+| 提交前（必跑） | golangci-lint（含 biz 禁 panic、禁直接取系统时间、脚本引擎与出站请求的路径规则）、buf lint/format、api-linter、reason 唯一与错误码文档一致、archcheck、actionlint、markdownlint、Mermaid 渲染、单测（-race）、脚本自测、覆盖率（biz 按服务统计）、变更行覆盖率、密钥扫描 | `make ci` |
 | 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
 | CI（`.github/workflows/ci.yml`） | 以上全部，加 PR 改动记录检查、trivy 文件系统扫描（HIGH / CRITICAL 阻断）；发布时（`release.yml`）生成 SBOM 并 cosign 签名 | push main、PR 自动触发 |
 | CI（规划） | squawk、sqlc vet、hadolint、helm lint、镜像构建与扫描、e2e | 随对应产物的改动记录落地 |
@@ -69,21 +69,11 @@ flowchart LR
 
 | 规则 | 现状 | 计划 |
 |---|---|---|
-| biz 层禁止依赖生成的 proto 代码（LAY-21） | depguard 中的路径仍是单模块时期的 `…/iot-platform/gen` | 改为 `…/iot-platform/api/gen` |
 | AIP 标准方法可以直接返回资源（API 规范第 1.1 节） | `api/buf.yaml` 未排除 `RPC_REQUEST_RESPONSE_UNIQUE`、`RPC_RESPONSE_STANDARD_NAME`；`api/api-linter.yaml` 未禁用 `core::0133::request-id-field` | 第一个业务服务的 proto 落地时同步修改 |
-| reason 全平台唯一（ERR-02） | protoc-gen-go-errors 不做跨文件检查 | 在插件或 `make lint-proto` 中增加检查 |
-| 生产模式拒绝默认密钥（CFG-50～CFG-52、SEC-05） | `pkg/conf` 尚未提供统一检查 | 随安全基础库落地 |
 | apigw 完整访问日志（LOG-71） | `httpx.AccessLog` 对成功请求固定记 DEBUG | apigw 落地时增加级别配置 |
-| 高频路径日志采样（LOG-61） | `pkg/log` 未提供采样处理器 | P2 前补充 |
 | 方法不允许返回 405（错误码规范第 3 节） | 网关路由错误经 `CodeUnimplemented` 映射为 501 | 在 `pkg/httpx` 中修正 |
-| biz 层禁止 `panic`（GO-47） | forbidigo 未配置 | 为 `internal/biz` 增加 forbidigo 规则 |
-| 禁止直接调用 `time.Now()`（GO-80） | 无检查 | forbidigo 规则，豁免 `pkg/clock` 与 `main` |
 | 禁止 `init()` 副作用与全局可变状态（GO-70、GO-71） | gochecknoinits、gochecknoglobals 未启用 | 评估启用并配置豁免 |
 | service 不得直接依赖 data、biz 不得依赖基础设施类 `pkg` 包（LAY-22、LAY-23） | 无检查 | 扩展 depguard 或 archcheck |
-| 只有 script-runner 与 edge-agent 可以引用脚本引擎（SEC-03） | 无检查 | depguard 规则 |
-| 出站请求必须经过 `pkg/egress`（SEC-02） | 无检查 | 评估自定义 lint 或 depguard |
-| lefthook 的 gofumpt 规则与 `.golangci.yml` 一致 | 钩子使用 `-extra`（开启全部 extra 规则） | 改为 `-extra=group_params,clothe_returns` |
-| ADR 文件命名与编号 | `check-change-record.sh` 只检查 `docs/` 顶层 | 扩展脚本覆盖 `docs/adr/` |
 
 ## 6. 修改规范
 

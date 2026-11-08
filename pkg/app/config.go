@@ -59,7 +59,7 @@ func DefaultConfig(name string) Config {
 		Name:       name,
 		Env:        EnvDev,
 		InstanceID: host,
-		Log:        log.Config{Level: "info", Format: "json"},
+		Log:        log.Config{Level: "info", Format: "json", Sampling: log.DefaultSampling()},
 		Telemetry:  otelx.Config{Enabled: false, SampleRatio: 0.1, ExportTimeout: 10 * time.Second},
 		Admin:      AdminConfig{Addr: ":9090"},
 		Shutdown:   ShutdownConfig{DrainDelay: 5 * time.Second, Timeout: 30 * time.Second},

@@ -280,8 +280,9 @@ func (s *KeySet) publicKeys() []PublicKey {
 type KeyConfig struct {
 	// ID 为密钥标识，为空时使用 JWK 指纹。
 	ID string `koanf:"id"`
-	// PrivateKey 为 PKCS#8 PEM 私钥（签发方配置）。
-	PrivateKey string `koanf:"private_key"`
+	// PrivateKey 为 PKCS#8 PEM 私钥（签发方配置）；非空时生产环境执行密钥检查，
+	// 开发私钥可通过 conf.SecretPolicy.DenySHA256 按指纹拦截。
+	PrivateKey string `koanf:"private_key" secret:"optional"`
 	// PublicKey 为 PKIX PEM 公钥（只验签时配置）。
 	PublicKey string `koanf:"public_key"`
 }

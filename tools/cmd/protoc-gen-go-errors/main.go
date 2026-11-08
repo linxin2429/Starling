@@ -19,40 +19,12 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
-	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/pluginpb"
-)
 
-// 与 api/proto/iot/common/v1/annotations.proto 中的扩展字段号保持一致。
-const (
-	fieldErrorDefaultCode protowire.Number = 51001
-	fieldErrorCode        protowire.Number = 51002
+	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
 )
-
-// google.rpc.Code 名称表，用于生成注释。
-var codeNames = map[int32]string{
-	0:  "OK",
-	1:  "CANCELLED", //nolint:misspell // google.rpc.Code 官方枚举名即为 CANCELLED
-	2:  "UNKNOWN",
-	3:  "INVALID_ARGUMENT",
-	4:  "DEADLINE_EXCEEDED",
-	5:  "NOT_FOUND",
-	6:  "ALREADY_EXISTS",
-	7:  "PERMISSION_DENIED",
-	8:  "RESOURCE_EXHAUSTED",
-	9:  "FAILED_PRECONDITION",
-	10: "ABORTED",
-	11: "OUT_OF_RANGE",
-	12: "UNIMPLEMENTED",
-	13: "INTERNAL",
-	14: "UNAVAILABLE",
-	15: "DATA_LOSS",
-	16: "UNAUTHENTICATED",
-}
 
 func main() {
 	protogen.Options{}.Run(run)
@@ -79,7 +51,7 @@ type errorEnum struct {
 func generateFile(gen *protogen.Plugin, f *protogen.File) error {
 	var enums []errorEnum
 	for _, e := range collectEnums(f) {
-		if code, ok := codeOption(e.Desc.Options(), fieldErrorDefaultCode); ok {
+		if code, ok := errorenum.CodeOption(e.Desc.Options(), errorenum.FieldErrorDefaultCode); ok {
 			enums = append(enums, errorEnum{enum: e, defaultCode: code})
 		}
 	}
@@ -115,7 +87,6 @@ func collectEnums(f *protogen.File) []*protogen.Enum {
 
 func generateEnum(g *protogen.GeneratedFile, ee errorEnum) error {
 	typeName := ee.enum.GoIdent.GoName
-	prefix := enumPrefix(string(ee.enum.Desc.Name()))
 	g.P()
 	g.P("// Reason 返回去掉枚举名前缀后的错误原因（UPPER_SNAKE），用于 errorx 与 google.rpc.ErrorInfo.reason。")
 	g.P("func (x ", typeName, ") Reason() string {")
@@ -124,10 +95,9 @@ func generateEnum(g *protogen.GeneratedFile, ee errorEnum) error {
 		if v.Desc.Number() == 0 {
 			continue
 		}
-		name := string(v.Desc.Name())
-		reason, ok := strings.CutPrefix(name, prefix)
-		if !ok || reason == "" {
-			return fmt.Errorf("%s: 枚举值 %s 必须以 %s 为前缀", ee.enum.Desc.FullName(), name, prefix)
+		reason, err := errorenum.Reason(string(ee.enum.Desc.Name()), string(v.Desc.Name()))
+		if err != nil {
+			return fmt.Errorf("%s: %w", ee.enum.Desc.FullName(), err)
 		}
 		g.P("case ", v.GoIdent, ":")
 		g.P("return ", fmt.Sprintf("%q", reason))
@@ -144,70 +114,16 @@ func generateEnum(g *protogen.GeneratedFile, ee errorEnum) error {
 		if v.Desc.Number() == 0 {
 			continue
 		}
-		code, ok := codeOption(v.Desc.Options(), fieldErrorCode)
+		code, ok := errorenum.CodeOption(v.Desc.Options(), errorenum.FieldErrorCode)
 		if !ok {
 			code = ee.defaultCode
 		}
 		g.P("case ", v.GoIdent, ":")
-		g.P("return ", code, " // ", codeNames[code])
+		g.P("return ", code, " // ", errorenum.CodeName(code))
 	}
 	g.P("default:")
-	g.P("return ", ee.defaultCode, " // ", codeNames[ee.defaultCode])
+	g.P("return ", ee.defaultCode, " // ", errorenum.CodeName(ee.defaultCode))
 	g.P("}")
 	g.P("}")
 	return nil
-}
-
-// enumPrefix 把枚举名（CamelCase）转换为 buf lint 要求的值前缀，如 DeviceErrorReason → DEVICE_ERROR_REASON_。
-func enumPrefix(name string) string {
-	var b strings.Builder
-	for i, r := range name {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			prev := rune(name[i-1])
-			nextLower := i+1 < len(name) && name[i+1] >= 'a' && name[i+1] <= 'z'
-			lowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
-			if lowerOrDigit || (prev >= 'A' && prev <= 'Z' && nextLower) {
-				b.WriteByte('_')
-			}
-		}
-		b.WriteRune(r)
-	}
-	return strings.ToUpper(b.String()) + "_"
-}
-
-// codeOption 读取 google.rpc.Code 类型的选项值（合法取值 0–16）。
-func codeOption(opts protoreflect.ProtoMessage, field protowire.Number) (int32, bool) {
-	v, ok := varintOption(opts, field)
-	if !ok || v > 16 {
-		return 0, false
-	}
-	return int32(v), true
-}
-
-// varintOption 从选项消息的未知字段中读取指定字段号的 varint 值（枚举类型的扩展以 varint 编码）。
-func varintOption(opts protoreflect.ProtoMessage, field protowire.Number) (uint64, bool) {
-	if opts == nil {
-		return 0, false
-	}
-	raw := opts.ProtoReflect().GetUnknown()
-	for len(raw) > 0 {
-		num, typ, n := protowire.ConsumeTag(raw)
-		if n < 0 {
-			return 0, false
-		}
-		raw = raw[n:]
-		if num == field && typ == protowire.VarintType {
-			v, m := protowire.ConsumeVarint(raw)
-			if m < 0 {
-				return 0, false
-			}
-			return v, true
-		}
-		m := protowire.ConsumeFieldValue(num, typ, raw)
-		if m < 0 {
-			return 0, false
-		}
-		raw = raw[m:]
-	}
-	return 0, false
 }

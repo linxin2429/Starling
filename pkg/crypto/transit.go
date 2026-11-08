@@ -39,8 +39,8 @@ type TransitConfig struct {
 	Mount string `koanf:"mount"`
 	// KeyName 为 KEK 名称，默认 iot-kek。密钥必须是 derived 的 aes256-gcm96（EnsureKey 按此创建）。
 	KeyName string `koanf:"key_name"`
-	// Token 为访问令牌，应通过 *_FILE secret 文件注入；与 TokenFile 二选一。
-	Token string `koanf:"token"`
+	// Token 为访问令牌，应通过 *_FILE secret 文件注入；与 TokenFile 二选一，非空时生产环境执行密钥检查。
+	Token string `koanf:"token" secret:"optional"`
 	// TokenFile 为令牌文件路径，每次请求重新读取，配合 OpenBao Agent 自动续期的令牌使用。
 	TokenFile string `koanf:"token_file"`
 	// Namespace 为命名空间（X-Vault-Namespace），为空表示根命名空间。

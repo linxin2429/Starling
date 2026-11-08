@@ -175,26 +175,44 @@ revert: feat(device): 支持批量导入设备
 3. 改动记录与它所描述的修改放在同一个提交中，提交信息脚注用 `Refs:` 引用该记录。
 4. 编号冲突：并行分支用了同一个编号时，后合并的一方改用下一个可用编号，并同时修改文件名和标题中的编号；已经进入 `main` 的记录不再改号。
 
-**钩子的判定逻辑**（`scripts/check-change-record.sh --staged`，比较暂存区与 `HEAD`）
+**钩子的判定逻辑**（`scripts/check-change-record.sh --staged`，先比较暂存区与 `HEAD`，再看当前分支已有的提交）
 
-| 暂存区内容 | 结果 |
+| 情况 | 结果 |
 |---|---|
-| 只包含改动记录（`docs/NNNN-*` 的新增或修改） | 通过 |
-| 包含其他文件，且新增（状态 A）了至少一份 `docs/NNNN-*.md` | 通过 |
-| 包含其他文件，但没有新增改动记录 | 拒绝提交 |
+| 暂存区只包含改动记录（`docs/NNNN-*` 的新增或修改） | 通过 |
+| 暂存区包含其他文件，且新增（状态 A）了至少一份 `docs/NNNN-*.md` | 通过 |
+| 暂存区没有新增改动记录，但当前分支相对基线的分叉点（`merge-base`）之后的提交中已新增改动记录 | 通过（`git commit --amend` 或同一任务在同一分支上的后续提交） |
+| 以上都不满足 | 拒绝提交 |
+
+- **基线分支**：取环境变量 `CHANGE_RECORD_BASE`，默认 `main`。基线分支不存在时不放行（按严格规则处理）。
+- **直接在基线分支上提交**：分叉点改为基线分支的上游（如 `origin/main`），即「尚未推送的提交」视为本分支的提交；没有上游时只看暂存区。
+- 自测脚本 `scripts/check-change-record-test.sh` 覆盖上述全部场景，由 `make test-scripts`（属于 `make ci`）执行。
+
+```mermaid
+flowchart TD
+  start["git commit"] --> onlyRec{"暂存区只有改动记录？"}
+  onlyRec -->|"是"| pass["通过"]
+  onlyRec -->|"否"| added{"暂存区新增了改动记录？"}
+  added -->|"是"| pass
+  added -->|"否"| base{"能确定分叉点？<br/>merge-base(HEAD, 基线)"}
+  base -->|"否"| reject["拒绝提交"]
+  base -->|"是"| branch{"分叉点之后的提交<br/>新增过改动记录？"}
+  branch -->|"是"| pass
+  branch -->|"否"| reject
+```
 
 `docs/adr/` 下的 ADR 不算改动记录。CI 使用 `--range <base>..<head>` 检查整个提交区间至少新增一份改动记录；`make docs-lint` 使用 `--names` 检查命名格式与编号唯一性。
 
 **特殊场景**
 
-- **修正最后一个提交**：`git commit --amend` 时钩子只比较新暂存的内容，修正代码会因「没有新增改动记录」被拒绝。此时只跳过这一项检查，其他钩子照常执行：
+- **修正最后一个提交**：在功能分支上 `git commit --amend` 时，被修正的提交已经新增了改动记录，钩子自动放行，无需跳过检查。直接在 `main` 上且没有上游时无法区分 amend 与新提交，钩子会拒绝；此时只跳过这一项检查，其他钩子照常执行：
 
   ```bash
   LEFTHOOK_EXCLUDE=change-record git commit --amend
   ```
 
-  只允许用于修正刚刚产生、且本身已包含新增改动记录的提交。只修改提交信息的 amend 不受影响。
-- **分支上的多个提交**：同一修改在短期分支上分多次提交时，第一个提交新增改动记录，后续提交按上面的方式跳过 `change-record`；合并回 `main` 时 squash 成一个提交，该提交会重新经过全部钩子。
+  只允许用于修正刚刚产生、且本身已包含新增改动记录的提交，并且推荐的做法是在功能分支上开发。
+- **分支上的多个提交**：同一修改在短期分支上分多次提交时，第一个提交新增改动记录，后续提交由钩子自动放行；合并回 `main` 时 squash 成一个提交，该提交会重新经过全部钩子。
 - **撤销提交**：执行 `git revert --no-commit <提交>`，新建一份改动记录说明撤销原因和影响，再以 `revert: <原 header>` 提交。
 - **Dependabot 的依赖升级 PR**：机器人无法编写改动记录，CI 的改动记录检查会失败。合并前由负责人检出该分支，追加一个只新增改动记录的提交（说明升级内容、许可证与兼容性评估），CI 通过后再 squash 合并；Dependabot 此后不再自动 rebase 该分支，需要时手工处理冲突。机器人生成的提交正文（升级明细与链接）常超过 commitlint 的行长限制，且无法靠追加提交修正，因此 `scripts/check-commits.sh` 对作者为 `dependabot[bot]` 的提交只校验 header；squash 合并时由负责人把提交信息改写为符合第 4 节的格式。
 
@@ -234,7 +252,7 @@ sequenceDiagram
 ```
 
 - **禁止**使用 `git commit --no-verify` 绕过钩子。
-- 确需跳过单项检查时，用 `LEFTHOOK_EXCLUDE=<命令名>` 只跳过该项，并在改动记录中说明原因（第 5 节的 amend 与多提交场景除外）。
+- 确需跳过单项检查时，用 `LEFTHOOK_EXCLUDE=<命令名>` 只跳过该项，并在改动记录中说明原因（第 5 节「直接在 `main` 上 amend」的场景除外）。
 - `gitleaks` 与 `commitlint` 在任何情况下都不得跳过。
 
 ## 7. 提交前检查清单
@@ -397,7 +415,7 @@ flowchart LR
 | `header-max-length` 报错 | 缩短描述，header 不超过 120 字节（以 `feat(device):` 开头时描述不超过 35 个汉字） |
 | `at least one empty line required after header` | 在 header 与正文之间加一个空行 |
 | `type-enum` 报错 | type 用小写，并且在允许的列表内 |
-| 修正最后一个提交时被 `change-record` 拒绝 | 执行 `LEFTHOOK_EXCLUDE=change-record git commit --amend`（见第 5 节） |
+| 修正最后一个提交时被 `change-record` 拒绝 | 功能分支上会自动放行；检查当前分支是否基于 `main`，或用 `CHANGE_RECORD_BASE=<基线分支>` 指定基线；直接在没有上游的 `main` 上时执行 `LEFTHOOK_EXCLUDE=change-record git commit --amend`（见第 5 节） |
 | gitleaks 报警 | 移除并轮换密钥；确认是误报时登记到 `.gitleaksignore`，并在改动记录中说明 |
 | `make cover-diff` 报变更行覆盖率不足 | 按输出中的「未覆盖行」补测试；只由集成测试覆盖的代码（data 层等）需要先执行 `make test-integration` 生成 `.cache/cover-integration`，cover-diff 会自动合并；不在任何覆盖率文件中的文件单独列出、不计入统计 |
 | CI 的 docs job 报「本次改动未新增改动记录」 | PR 的提交区间内没有新增 `docs/NNNN-*.md`，补充改动记录（Dependabot PR 见第 5 节） |

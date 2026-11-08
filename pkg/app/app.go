@@ -114,11 +114,23 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		return nil, fmt.Errorf("app: 配置非法: %w", err)
 	}
 	info := buildinfo.Get()
-	logger, levelVar, err := log.New(cfg.Log, s.logWriter,
-		slog.String(log.KeyService, cfg.Name),
-		slog.String(log.KeyVersion, info.Version),
-		slog.String(log.KeyEnv, cfg.Env),
-		slog.String(log.KeyInstance, cfg.InstanceID),
+	reg := metrics.NewRegistry(cfg.Name)
+	logDropped := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: metrics.Namespace,
+		Subsystem: "log",
+		Name:      "sampling_dropped_total",
+		Help:      "因日志采样（app.log.sampling）被丢弃的日志条数。",
+	}, []string{"level"})
+	reg.MustRegister(logDropped)
+	logger, levelVar, err := log.NewWithOptions(cfg.Log, s.logWriter,
+		log.WithAttrs(
+			slog.String(log.KeyService, cfg.Name),
+			slog.String(log.KeyVersion, info.Version),
+			slog.String(log.KeyEnv, cfg.Env),
+			slog.String(log.KeyInstance, cfg.InstanceID),
+		),
+		log.WithClock(s.clock),
+		log.WithDropHook(func(l slog.Level) { logDropped.WithLabelValues(l.String()).Inc() }),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("app: 初始化日志: %w", err)
@@ -138,7 +150,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		logger:   logger,
 		levelVar: levelVar,
 		health:   health.NewRegistry(2*time.Second, time.Second),
-		metrics:  metrics.NewRegistry(cfg.Name),
+		metrics:  reg,
 		clock:    s.clock,
 		signals:  s.signals,
 		otelStop: otelStop,

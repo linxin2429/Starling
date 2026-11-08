@@ -83,11 +83,13 @@ TOOL_PKGS := \
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc \
 	google.golang.org/protobuf/cmd/protoc-gen-go \
 	mvdan.cc/gofumpt
-# 项目自研的开发工具（位于 tools/cmd/*）
+# 项目自研的开发工具（位于 tools/cmd/*，共用代码位于 tools/internal/*）
 OWN_TOOL_PKGS := ./cmd/...
 # 与 tools 主模块依赖冲突、需要独立 go.mod 隔离的工具：子模块目录（tools/<目录>）→ 其 go.mod 中声明的 tool
 #   actionlint 依赖 go.yaml.in/yaml/v4 rc.3，与 gosec（golangci-lint）要求的 rc.6 不兼容
 ISOLATED_TOOL_DIRS := actionlint
+# 错误码文档（由 errcodes 从 proto 描述集生成）
+ERROR_CODES_DOC := docs/api/error-codes.md
 
 ##@ 帮助
 
@@ -99,7 +101,7 @@ help: ## 显示全部目标
 
 ##@ 工具
 
-$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd -name '*.go' 2>/dev/null) \
+$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
 		$(foreach d,$(ISOLATED_TOOL_DIRS),tools/$(d)/go.mod tools/$(d)/go.sum)
 	@mkdir -p $(TOOLS_BIN)
 	@echo ">> 编译开发工具 -> $(TOOLS_BIN)"
@@ -146,8 +148,11 @@ modules: ## 列出工作区内全部模块
 generate: proto sqlc gogen ## 生成全部代码（proto / sqlc / go generate）
 
 .PHONY: proto
-proto: tools ## buf 生成 proto 代码（api 模块）
-	@if compgen -G "api/proto/iot/*" >/dev/null; then cd api && buf generate; else echo ">> 暂无 proto，跳过"; fi
+proto: tools ## buf 生成 proto 代码（api 模块），并检查 reason 唯一、生成错误码文档
+	@if compgen -G "api/proto/iot/*" >/dev/null; then \
+		(cd api && buf generate && buf build -o $(CACHE_DIR)/api.binpb) && \
+		errcodes -descriptor-set $(CACHE_DIR)/api.binpb -out $(ERROR_CODES_DOC); \
+	else echo ">> 暂无 proto，跳过"; fi
 
 .PHONY: sqlc
 sqlc: tools ## 生成 sqlc 代码（各模块中的 sqlc.yaml）
@@ -170,21 +175,22 @@ lint: lint-go lint-proto lint-arch lint-ci ## 全部静态检查
 .PHONY: lint-go
 lint-go: tools ## golangci-lint（逐模块，含 tools 模块中的自研工具）
 	@for d in $(MODULE_DIRS); do echo ">> golangci-lint $${d#$(ROOT)/}"; (cd $$d && golangci-lint run ./...); done
-	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run ./cmd/...
+	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run ./cmd/... ./internal/...
 
 .PHONY: lint-proto
-lint-proto: tools ## buf lint / format / api-linter（Google AIP）检查
+lint-proto: tools ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查
 	@if compgen -G "api/proto/iot/*" >/dev/null; then \
 		cd api && buf lint && buf format -d --exit-code && buf build -o $(CACHE_DIR)/api.binpb && \
-		api-linter --config api-linter.yaml --descriptor-set-in $(CACHE_DIR)/api.binpb --proto-path proto \
+		{ api-linter --config api-linter.yaml --descriptor-set-in $(CACHE_DIR)/api.binpb --proto-path proto \
 			--set-exit-status $$(cd proto && find iot -name '*.proto' | sort) >$(CACHE_DIR)/api-linter.out \
-			|| { cat $(CACHE_DIR)/api-linter.out; exit 1; }; \
+			|| { cat $(CACHE_DIR)/api-linter.out; exit 1; }; } && \
+		errcodes -descriptor-set $(CACHE_DIR)/api.binpb -out $(ROOT)/$(ERROR_CODES_DOC) -check; \
 	else echo ">> 暂无 proto，跳过"; fi
 
 .PHONY: check-generated
-check-generated: proto ## 检查生成代码与 proto 一致（CI 使用）
-	@git diff --exit-code -- api/gen >/dev/null || { echo "✗ 生成代码与 proto 不一致，请执行 make proto 并提交"; exit 1; }
-	@test -z "$$(git status --porcelain -- api/gen)" || { echo "✗ 存在未提交的生成文件，请执行 make proto 并提交"; exit 1; }
+check-generated: proto ## 检查生成代码、错误码文档与 proto 一致（CI 使用）
+	@git diff --exit-code -- api/gen $(ERROR_CODES_DOC) >/dev/null || { echo "✗ 生成代码与 proto 不一致，请执行 make proto 并提交"; exit 1; }
+	@test -z "$$(git status --porcelain -- api/gen $(ERROR_CODES_DOC))" || { echo "✗ 存在未提交的生成文件，请执行 make proto 并提交"; exit 1; }
 	@echo "✓ 生成代码与 proto 一致"
 
 .PHONY: lint-breaking
@@ -238,12 +244,17 @@ test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
 		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
 	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
-		-coverprofile=$(COVER_DIR)/tools.out ./cmd/...
+		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
+
+.PHONY: test-scripts
+test-scripts: ## 脚本自测（scripts/*-test.sh）
+	@for f in scripts/*-test.sh; do "./$$f"; done
 
 .PHONY: cover-check
-cover-check: tools ## 覆盖率门禁（pkg ≥ COVER_PKG_MIN，biz ≥ COVER_BIZ_MIN）
+cover-check: tools ## 覆盖率门禁（pkg ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
 	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
-		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule '/internal/biz/=$(COVER_BIZ_MIN)'
+		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' \
+		-rule 'services/*/internal/biz/=$(COVER_BIZ_MIN)' -rule 'apps/*/internal/biz/=$(COVER_BIZ_MIN)'
 
 # 同时读取单元测试与集成测试（存在时）的覆盖率，只由集成测试覆盖的 data 层代码也能计入
 .PHONY: cover-diff
@@ -263,7 +274,7 @@ test-integration: ## 集成测试（-tags integration，依赖 Docker；覆盖�
 			-coverprofile=$(COVER_IT_DIR)/$$name.out ./...); done
 
 .PHONY: ci
-ci: lint docs-lint test cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
+ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
 ##@ 构建
 

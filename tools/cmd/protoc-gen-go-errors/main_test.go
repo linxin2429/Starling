@@ -9,6 +9,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
+
+	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
 )
 
 // withOption 在选项消息的未知字段中写入一个 varint 扩展（模拟 protoc 传入的自定义选项）。
@@ -28,7 +30,7 @@ func request(enumName string, values ...*descriptorpb.EnumValueDescriptorProto) 
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name:    proto.String(enumName),
 			Value:   values,
-			Options: withOption(&descriptorpb.EnumOptions{}, fieldErrorDefaultCode, 13),
+			Options: withOption(&descriptorpb.EnumOptions{}, errorenum.FieldErrorDefaultCode, 13),
 		}},
 	}
 	return &pluginpb.CodeGeneratorRequest{
@@ -41,7 +43,7 @@ func request(enumName string, values ...*descriptorpb.EnumValueDescriptorProto) 
 func value(name string, number int32, code uint64) *descriptorpb.EnumValueDescriptorProto {
 	v := &descriptorpb.EnumValueDescriptorProto{Name: proto.String(name), Number: proto.Int32(number)}
 	if code > 0 {
-		v.Options = withOption(&descriptorpb.EnumValueOptions{}, fieldErrorCode, code)
+		v.Options = withOption(&descriptorpb.EnumValueOptions{}, errorenum.FieldErrorCode, code)
 	}
 	return v
 }
@@ -95,31 +97,5 @@ func TestPrefixMismatchFails(t *testing.T) {
 	))
 	if err == nil || !strings.Contains(err.Error(), "必须以 DEMO_ERROR_REASON_ 为前缀") {
 		t.Fatalf("期望前缀错误，实际 %v", err)
-	}
-}
-
-func TestEnumPrefix(t *testing.T) {
-	cases := map[string]string{
-		"DeviceErrorReason": "DEVICE_ERROR_REASON_",
-		"HTTPErrorReason":   "HTTP_ERROR_REASON_",
-		"Lwm2mErrorReason":  "LWM2M_ERROR_REASON_",
-		"OTAError":          "OTA_ERROR_",
-	}
-	for in, want := range cases {
-		if got := enumPrefix(in); got != want {
-			t.Errorf("enumPrefix(%q) = %q，期望 %q", in, got, want)
-		}
-	}
-}
-
-func TestOptionParsing(t *testing.T) {
-	if _, ok := codeOption(nil, fieldErrorCode); ok {
-		t.Error("nil 选项应返回 false")
-	}
-	if _, ok := codeOption(withOption(&descriptorpb.EnumValueOptions{}, fieldErrorCode, 99), fieldErrorCode); ok {
-		t.Error("越界的 code 应返回 false")
-	}
-	if _, ok := codeOption(withOption(&descriptorpb.EnumValueOptions{}, 7, 5), fieldErrorCode); ok {
-		t.Error("其他字段号不应命中")
 	}
 }

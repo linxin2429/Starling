@@ -4,7 +4,7 @@
 |---|---|
 | 适用范围 | 全部代码、配置、依赖与部署清单；设计评审与代码评审中的安全要求 |
 | 依据 | AGENTS.md §6、§8；设计文档 §5.1、§5.10、§5.11、§9、§11；等保 2.0 三级（GB/T 22239-2019）、OWASP ASVS L2、《个人信息保护法》（PIPL） |
-| 门禁 | gitleaks（pre-commit、`make secrets`）、gosec（`make lint`）、govulncheck（`make vuln`）、go-licenses（`make license-check`）、trivy 文件系统扫描（CI security job）、SBOM（syft）与 cosign 签名（`release.yml`）、启动时默认密钥检查（待实现）、代码评审、越权矩阵与 ZAP（P1、P4 验收） |
+| 门禁 | gitleaks（pre-commit、`make secrets`）、gosec（`make lint`）、govulncheck（`make vuln`）、go-licenses（`make license-check`）、trivy 文件系统扫描（CI security job）、SBOM（syft）与 cosign 签名（`release.yml`）、启动时默认密钥检查（`pkg/conf`）、forbidigo / depguard 路径规则（`make lint`）、代码评审、越权矩阵与 ZAP（P1、P4 验收） |
 | 相关 | [配置规范](configuration.md)、[API 设计规范](api-design.md)、[PostgreSQL 规范](database-postgresql.md)、[依赖管理规范](dependency-management.md)、[ADR-0012 脚本执行隔离](../adr/0012-script-runner-isolation.md)、仓库根目录 `SECURITY.md` |
 
 ## 1. 安全红线
@@ -14,10 +14,10 @@
 | 编号 | 红线 | 自动检查 |
 |---|---|---|
 | SEC-01 | 不得提交任何密钥、口令、令牌、证书私钥、`.env` | gitleaks（pre-commit、`make secrets`）、`.gitignore` |
-| SEC-02 | 出站 HTTP / TCP 请求（webhook、sink、外部拉流、OIDC 发现等访问租户或外部地址的请求）必须经过 `pkg/egress` | 代码评审（后续可加 lint 规则） |
-| SEC-03 | 租户上传的脚本只能在 script-runner 中执行，其他服务禁止内嵌脚本引擎执行用户脚本 | 代码评审（后续可用 depguard 限制 goja 的引用范围） |
+| SEC-02 | 出站 HTTP / TCP 请求（webhook、sink、外部拉流、OIDC 发现等访问租户或外部地址的请求）必须经过 `pkg/egress` | forbidigo（`services/**` 非测试代码，标签 `[SEC-02]`，见第 8 节）+ 代码评审 |
+| SEC-03 | 租户上传的脚本只能在 script-runner 中执行，其他服务禁止内嵌脚本引擎执行用户脚本 | depguard `script-engine`：只有 `services/script/**`、`apps/edge-agent/**` 可以引用 `github.com/dop251/goja` |
 | SEC-04 | 敏感字段（设备密钥、AK secret、渠道凭据、CA 私钥）必须经 `pkg/crypto` 信封加密后落库 | 代码评审、迁移评审（`*_cipher` + `key_version` 列） |
-| SEC-05 | 生产模式检测到默认密钥或口令，服务必须拒绝启动 | 启动校验（`pkg/conf` 的统一检查待实现，见 [配置规范](configuration.md) CFG-52） |
+| SEC-05 | 生产模式检测到默认密钥或口令，服务必须拒绝启动 | 启动校验：`conf.Load` 在 `app.env=prod` 时检查全部 `secret` 标签字段（见 [配置规范](configuration.md) 第 6 节） |
 | SEC-06 | 所有数据访问都携带并校验 `tenant_id`；对象级权限在服务内校验 | RLS 兜底、越权矩阵测试、代码评审 |
 
 ## 2. 密钥与机密数据
@@ -140,6 +140,11 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
   - 出站请求带 HMAC 签名头和 `X-Iot-Message-Id`，便于接收方验签与去重；
   - 不传播内部的 baggage 与认证头。
 - **SEC-71 必须**：出站工作负载（rule-sink、notify 的 webhook、video 的外部拉流）单独部署，并通过 NetworkPolicy 限制可访问的网段。
+- **SEC-72 必须**：`services/**` 的非测试代码禁止绕过 `pkg/egress` 直接建立出站连接，由 forbidigo 拦截（消息标签 `[SEC-02]`）：`http.Get`、`http.Head`、`http.Post`、`http.PostForm`、`http.DefaultClient`、`http.DefaultTransport`、`http.Client`、`http.Transport`、`net.Dial*`、`net.Dialer`、`tls.Dial`、`tls.DialWithDialer`、`tls.Dialer`。
+  - `http.Client`、`http.Transport` 在 services 中**不允许书写类型名**（含复合字面量 `&http.Client{}`、`new(http.Client)`、字段与函数签名中的类型引用）：forbidigo 无法区分「构造」与「引用」，而自建客户端（隐式使用 `DefaultTransport`）是最常见的绕过方式。服务持有 `*egress.Client`，需要标准客户端的第三方 SDK 直接传入 `egressClient.HTTPClient()` 的返回值，不另存为 `*http.Client` 字段。
+  - 受控例外：只访问平台自身固定地址（如集群内的 OIDC 发现、对象存储 SDK 的自定义 Transport）且确认不涉及租户输入时，逐行写 `//nolint:forbidigo // <理由>`（nolintlint 强制写理由并限定 linter），评审时逐条核对理由；禁止整文件或整包豁免。
+  - `pkg/` 不受该规则约束（`pkg/egress` 自身需要构造 Dialer），测试代码可以访问 httptest 等本地地址。
+  - **lint 覆盖不到、仍依赖代码评审的绕过方式**：自定义 `http.RoundTripper` 实现内部再发起连接；第三方 HTTP / WebSocket / gRPC 客户端库自带的默认传输（如以租户地址调用 `grpc.NewClient`）；`net.ListenPacket`、`syscall` 等底层套接字；`httputil.ReverseProxy` 等标准库中隐式使用 `DefaultTransport` 的组件；经 `pkg/` 以外的共享代码间接构造的客户端。评审出站相关代码时逐项核对。
 
 ```mermaid
 flowchart LR

@@ -4,7 +4,7 @@
 |---|---|
 | 适用范围 | gRPC 与北向 REST API 返回的全部错误；服务内部的领域错误；跨服务调用的错误传递 |
 | 依据 | AGENTS.md §5、§6；设计文档 §7.3；Google AIP-193（Errors）；`google.rpc.Code`、`google.rpc.error_details`；改动记录 0002（`pkg/errorx`）、0003（错误码插件、`pkg/grpcx`、`pkg/httpx`） |
-| 门禁 | `make lint-proto`（buf lint + api-linter）、错误一致性单测、代码评审 |
+| 门禁 | `make lint-proto`（buf lint + api-linter + errcodes：reason 格式、全局唯一、错误码文档一致）、`make check-generated`、错误一致性单测、代码评审 |
 | 相关 | [API 设计规范](api-design.md)、[Go 编码规范](go-coding.md)、[日志规范](logging.md)、[ADR-0018 grpc-gateway 与 Google AIP](../adr/0018-grpc-gateway-and-google-aip.md) |
 
 ## 1. 错误模型
@@ -95,7 +95,7 @@ sequenceDiagram
 ## 4. reason 规范
 
 - **ERR-01 必须**：reason 为 UPPER_SNAKE_CASE，匹配 `^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`（不超过 63 个字符，AIP-193）。
-- **ERR-02 必须**：reason **全平台唯一**。领域 reason 采用「对象 + 问题」格式：`DEVICE_NOT_FOUND`、`DEVICE_DISABLED`、`PRODUCT_TSL_INCOMPATIBLE`；只有 `CommonErrorReason` 中的公共 reason 使用通用名称（如 `NOT_FOUND`）。目前没有工具校验跨文件唯一性，新增 reason 时在评审中检索 `api/proto` 确认不重名。
+- **ERR-02 必须**：reason **全平台唯一**。领域 reason 采用「对象 + 问题」格式：`DEVICE_NOT_FOUND`、`DEVICE_DISABLED`、`PRODUCT_TSL_INCOMPATIBLE`；只有 `CommonErrorReason` 中的公共 reason 使用通用名称（如 `NOT_FOUND`）。由自研工具 errcodes（`tools/cmd/errcodes`）从 buf 构建的描述集中收集全部错误枚举，跨 proto 包校验唯一性；`pkg/errorx` 内置的 `UNKNOWN`、`CANCELED` 视为保留字，也不得在 proto 中定义。
 - **ERR-03 必须**：reason 是 API 契约的一部分，发布后不得改名、删除或改变对应的 code；不再使用时在 proto 中标记 `deprecated = true`。
 - **ERR-04 禁止**：在 reason 中拼接动态内容（ID、数值）；动态信息放 metadata。
 - **ERR-05 必须**：metadata 的 key 使用 snake_case（`device_id`、`limit`，与日志字段一致），值为字符串；不得包含密钥、口令、令牌等敏感信息；单个错误的 metadata 不超过 10 项。表示字段违规的 key 使用前缀 `field.`（见第 7 节）。
@@ -154,6 +154,24 @@ enum DeviceErrorReason {
 ```
 
 以上示例已通过 buf lint（STANDARD + COMMENTS）与 api-linter。
+
+### 5.1 错误码文档
+
+[`docs/api/error-codes.md`](../api/error-codes.md) 是全平台 reason 的目录，**由工具生成，禁止手工修改**：
+
+- `make proto`：`buf generate` 之后执行 `buf build` 得到描述集（含源码注释），再由 errcodes 校验 reason（ERR-01 格式、ERR-02 唯一、保留字），通过后按 proto 包与枚举分节生成文档：reason、错误类别、HTTP 状态、说明（取枚举值的前置注释，ERR-12）、是否废弃。
+- `make lint-proto`（属于 `make ci`）：以 `-check` 模式运行 errcodes，reason 重复或文档与 proto 不一致时失败。
+- `make check-generated`：重新生成后检查 `api/gen` 与错误码文档没有漂移。
+
+```mermaid
+flowchart LR
+  proto["api/proto 错误枚举"] -->|"buf build"| set["描述集 .cache/api.binpb"]
+  set --> tool["errcodes"]
+  tool -->|"reason 重复 / 格式非法 / 占用保留字"| fail["失败"]
+  tool -->|"make proto"| doc["docs/api/error-codes.md"]
+  tool -->|"make lint-proto：-check"| cmp{"文档一致？"}
+  cmp -->|"否"| fail
+```
 
 ## 6. 生成代码与使用约定
 
@@ -296,7 +314,7 @@ func TestDomainErrorsMatchProto(t *testing.T) {
 ## 11. 新增 reason 检查清单
 
 - [ ] 在所属领域的 `errors.proto` 中新增枚举值，reason 全局唯一且符合 ERR-01、ERR-02；注释写明场景与 metadata key
-- [ ] 执行 `make proto`，生成代码一并提交（`make check-generated` 无差异）
+- [ ] 执行 `make proto`，生成代码与错误码文档 [`docs/api/error-codes.md`](../api/error-codes.md) 一并提交（`make check-generated` 无差异）
 - [ ] 在 biz 中声明同名哨兵错误，一致性测试覆盖新值；注册英文消息模板
 - [ ] 业务代码通过哨兵返回错误，单测覆盖该错误路径并按 reason 断言
 - [ ] reason 会被其他服务或客户端依赖时，在 proto 注释和设计文档中说明处理方式

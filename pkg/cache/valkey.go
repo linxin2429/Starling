@@ -38,12 +38,12 @@ type Config struct {
 	MasterName string `koanf:"master_name"`
 	// Username 为 ACL 用户名（每个服务一个用户，按 key 前缀授权）。
 	Username string `koanf:"username"`
-	// Password 为 ACL 口令，通过 IOT_<SVC>_CACHE__PASSWORD_FILE 注入。
-	Password string `koanf:"password"`
+	// Password 为 ACL 口令，通过 IOT_<SVC>_CACHE__PASSWORD_FILE 注入；生产环境必填并执行密钥检查。
+	Password string `koanf:"password" secret:""`
 	// SentinelUsername 为哨兵的 ACL 用户名（Sentinel 模式）。
 	SentinelUsername string `koanf:"sentinel_username"`
-	// SentinelPassword 为哨兵口令（Sentinel 模式），通过 *_FILE 注入。
-	SentinelPassword string `koanf:"sentinel_password"`
+	// SentinelPassword 为哨兵口令（Sentinel 模式），通过 *_FILE 注入；非空时生产环境执行密钥检查。
+	SentinelPassword string `koanf:"sentinel_password" secret:"optional"`
 	// DB 为逻辑库编号，Cluster 模式只能为 0，默认 0。
 	DB int `koanf:"db"`
 	// ClientName 为 CLIENT SETNAME 名称，便于在 CLIENT LIST 中定位来源，默认取服务名。

@@ -13,7 +13,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/tools/bin
-        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.work', 'Makefile', 'scripts/install-git-cliff.sh', 'tools/**/go.mod', 'tools/**/go.sum', 'tools/cmd/**/*.go') }}
+        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.work', 'Makefile', 'scripts/install-git-cliff.sh', 'tools/**/go.mod', 'tools/**/go.sum', 'tools/cmd/**/*.go', 'tools/internal/**/*.go') }}
     - name: 刷新缓存产物的时间戳
       if: steps.cache.outputs.cache-hit == 'true'
       shell: bash

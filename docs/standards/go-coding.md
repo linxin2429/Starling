@@ -140,7 +140,7 @@ import (
 - **GO-45 必须**：只在边界（gRPC/HTTP handler 拦截器、消息消费者、后台任务入口）记录一次错误日志；中间层只包装、不记录，禁止「记录后又返回」。
 - **GO-46 必须**：data 层把驱动错误翻译成领域错误后再返回给 biz：如 `pgx.ErrNoRows` → `NotFound` 类 reason、唯一约束冲突（SQLSTATE 23505）→ `AlreadyExists` 类 reason。biz 不感知驱动错误类型。
 - **GO-47 禁止**：在 biz、data、service 中 `panic` 处理可预期的错误。`panic` 只用于程序员错误（不可能的状态），`Must*` 函数只允许在 `main` 与 `server` 装配阶段使用。gRPC/HTTP 拦截器与 `pkg/app` 组件边界负责 `recover` 并转换为 `INTERNAL`。
-  - 说明：设计文档 §7.1 计划用 forbidigo 禁止 biz 层 `panic`，`.golangci.yml` 尚未配置该规则，目前由评审保证。
+  - 门禁：forbidigo 拦截 `services/*/internal/biz/` 非测试代码中的 `panic`（消息标签 `[GO-47]`）；data、service 中的 `panic` 由评审保证。
 - **GO-48 必须**：写入类资源的 `Close`/`Flush`/`Commit` 错误必须检查（例如写文件、上传 S3 的 writer）；只读资源的 `defer x.Close()` 可以忽略错误（golangci 预设 `std-error-handling` 已豁免）。
 
 ## 6. context
@@ -237,7 +237,7 @@ import (
   }
   ```
 
-  > 目前没有 lint 规则拦截 `time.Now()`，由评审保证；后续可在 forbidigo 中补充。
+  > 门禁：forbidigo 拦截 `services/**`、`apps/**` 非测试代码中的 `time.Now`、`time.Since`、`time.Until`、`time.After`（消息标签 `[GO-80]`）；各模块根下 `cmd/<name>/` 的 main 包（`^(services|apps)/[^/]+/cmd/`）与 `pkg/`（含 `pkg/clock`）不受约束，`internal/cmd` 等普通包不豁免。
 
 - **GO-81 必须**：时间在内存、存储和传输中一律使用 UTC；数据库用 `timestamptz`；API 用 RFC 3339（`google.protobuf.Timestamp`）；时序数据点用毫秒时间戳。
 - **GO-82 必须**：时长使用 `time.Duration`，配置中写成 `"5s"`、`"500ms"` 这样的字符串；禁止用裸整数表示时长。
@@ -251,10 +251,10 @@ import (
 
 ## 11. 其他编码约定
 
-- **GO-100 禁止**：`fmt.Print*`、标准库 `log`、内建 `print/println`（forbidigo）。业务日志用 `pkg/log`；命令行工具输出用 `fmt.Fprint*` 写入显式的 `io.Writer`。`apps/iotctl`、`apps/simulator`、`test`、`tools` 豁免 forbidigo，但同样推荐写入显式 Writer。
+- **GO-100 禁止**：`fmt.Print*`、标准库 `log`、内建 `print/println`（forbidigo）。业务日志用 `pkg/log`；命令行工具输出用 `fmt.Fprint*` 写入显式的 `io.Writer`。`apps/iotctl`、`apps/simulator` 豁免这几条打印规则，`test`、`tools` 豁免全部 forbidigo 规则，但同样推荐写入显式 Writer。
 - **GO-101 禁止**：`math/rand`（v1）、`io/ioutil`、`github.com/pkg/errors`、`github.com/golang/protobuf`、logrus、zap（depguard）。非安全场景的随机数用 `math/rand/v2`，安全场景用 `crypto/rand`。
 - **GO-102 必须**：HTTP 响应体必须关闭（bodyclose）；`sql.Rows` 必须关闭并检查 `rows.Err()`（sqlclosecheck、rowserrcheck）。
-- **GO-103 必须**：出站 HTTP/TCP 请求一律经过 `pkg/egress`，禁止直接用 `http.DefaultClient` 访问租户提供的地址（见 [安全规范](security.md)）。
+- **GO-103 必须**：出站 HTTP/TCP 请求一律经过 `pkg/egress`，禁止直接用 `http.DefaultClient` 或自建 `http.Client` / `http.Transport` 访问租户提供的地址（见 [安全规范](security.md) SEC-02，门禁规则见该条）。
 - **GO-104 必须**：gosec 告警按安全缺陷处理：文件权限用 `0o600`/`0o750`，禁止用 MD5/SHA-1 做安全用途，禁止拼接 SQL 与命令。
 - **GO-105 推荐**：字符串拼接用 `strings.Builder`，数值转字符串用 `strconv` 而非 `fmt.Sprint`；热路径避免不必要的分配（gocritic performance 标签）。
 - **GO-106 推荐**：泛型用于消除真实的重复（集合工具、类型安全的缓存），不要为了「通用」而引入类型参数。

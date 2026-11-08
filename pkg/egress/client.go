@@ -60,7 +60,9 @@ type Config struct {
 	// SEC-70「按实际连接 IP 校验」在这条路径上退化为「按预解析结果校验」，DNS rebinding 仍有 TOCTOU 窗口。
 	// 因此启用代理时，代理自身必须配置等价的出站 ACL（禁止内网、元数据等地址），或由 NetworkPolicy /
 	// 出口防火墙兜底（SEC-71）。
-	ProxyURL string `koanf:"proxy_url"`
+	//
+	// 代理 URL 可内嵌认证口令（http://user:pass@proxy:3128），生产环境对内嵌口令执行密钥检查（CFG-53）。
+	ProxyURL string `koanf:"proxy_url" secret:"dsn"`
 	// UserAgent 为默认 User-Agent。
 	UserAgent string `koanf:"user_agent"`
 	// Policy 为出站目标策略。

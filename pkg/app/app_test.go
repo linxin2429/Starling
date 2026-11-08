@@ -282,3 +282,34 @@ func TestRealSignalTriggersGracefulShutdown(t *testing.T) {
 		t.Fatal("收到信号后未退出")
 	}
 }
+
+func TestLogSamplingDropMetric(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	assert.True(t, cfg.Log.Sampling.Enabled, "服务进程默认开启日志采样")
+	cfg.Log.Sampling.First = 1
+	cfg.Log.Sampling.Thereafter = 0
+	a := newApp(t, cfg, app.WithClock(clock.NewFake(time.Unix(1_700_000_000, 0))))
+	for range 3 {
+		a.Logger().Info("重复的高频日志")
+	}
+	a.Logger().Error("错误不采样")
+	a.Logger().Error("错误不采样")
+
+	families, err := a.Metrics().Gather()
+	require.NoError(t, err)
+	got := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "iot_log_sampling_dropped_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "level" {
+					got[l.GetValue()] = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	assert.Equal(t, map[string]float64{"INFO": 2}, got)
+}

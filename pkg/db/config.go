@@ -30,9 +30,11 @@ const (
 // Config 是 PostgreSQL 连接池配置，通常内嵌在服务配置的 db 键下。
 type Config struct {
 	// DSN 为不含口令的连接串，例如 postgres://device_app@pgbouncer:6432/iot_device?sslmode=require。
-	DSN string `koanf:"dsn"`
-	// Password 为口令，通过 IOT_<SVC>_DB__PASSWORD_FILE 注入；为空时使用 DSN 或 PGPASSWORD 中的口令。
-	Password string `koanf:"password"`
+	// 生产环境下若连接串内嵌口令，同样执行密钥检查（CFG-53）。
+	DSN string `koanf:"dsn" secret:"dsn"`
+	// Password 为口令，通过 IOT_<SVC>_DB__PASSWORD_FILE 注入；为空时使用 DSN 或 PGPASSWORD 中的口令
+	// （证书认证等无口令场景），非空时生产环境执行密钥检查。
+	Password string `koanf:"password" secret:"optional"`
 	// ApplicationName 为 application_name，便于在 pg_stat_activity 中定位来源，默认取服务名。
 	ApplicationName string `koanf:"application_name"`
 	// MaxConns 为连接池上限，取值 1～1000，默认 20。

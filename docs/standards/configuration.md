@@ -163,8 +163,67 @@ db:
   - 是开发环境的签名密钥、本地 keyring 或开发 CA（按指纹识别）；
   - 低于最小强度（如 HMAC / 签名密钥短于 32 字节）。
 - **CFG-51 必须**：拒绝启动时的错误信息只说明「哪个键不合规、原因是什么」，不输出密钥的值。
-- **CFG-52 必须**：已知默认值列表与检查函数集中维护在 `pkg/conf` 中，各服务在 `Validate` 中调用；新增开发环境的默认口令时同步加入列表。
-  - 现状：该检查尚未实现，随安全基础库的改动记录落地；在此之前，新增密钥配置的服务必须在自己的 `Validate` 中拒绝生产环境的空值。
+- **CFG-52 必须**：已知默认值列表与检查函数集中维护在 `pkg/conf`（`secret.go`）中；新增开发环境的默认口令时同步加入列表。
+- **CFG-53 必须**：服务配置结构体中的每个密钥字段（口令、令牌、AK secret、签名 / HMAC 密钥、渠道凭据等）都加 `secret` 标签，由 `conf.Load` 统一检查，各服务不再自行实现；需要更严格的规则时在服务的 `Validate` 中补充。可能内嵌凭据的连接串与 URL 字段（数据库 DSN、`redis://`、`nats://`、代理 URL 等）加 `secret:"dsn"`，检查其中内嵌的口令。
+- **CFG-54 推荐**：凭据放在独立的密钥字段中（通过 `*_FILE` 注入，CFG-30），连接串只写不含口令的部分；不要依赖 `PGPASSWORD` 等驱动级环境变量传递口令——它们不经过 `conf.Load`，检查覆盖不到。
+
+### 6.1 `secret` 标签与自动检查
+
+`conf.Load` 解码并执行 `Validate()` 之后，判断配置是否处于生产环境：目标结构体或它**任意层级**的导出字段（含嵌入字段、指针字段，值接收者与指针接收者均可）实现 `conf.Environment`（`IsProd() bool`）且返回 true。服务配置把 `app.Config` 放在顶层的 `app` 字段下（CFG-10），`app.Config` 已实现该接口，因此 `app.env: prod` 时检查自动生效，不需要额外调用；`allinone` 等聚合配置把各服务配置再嵌套一层时，递归查找同样能识别生产环境，检查不会因结构层级变化而静默失效。
+
+```go
+type Config struct {
+    App app.Config `koanf:"app"`
+    DB  DBConfig   `koanf:"db"`
+}
+
+type DBConfig struct {
+    DSN      string `koanf:"dsn"      secret:"dsn"`         // 连接串：内嵌口令时同样检查
+    Password string `koanf:"password" secret:""`            // 必填，最小长度 16
+    HMACKey  string `koanf:"hmac_key" secret:"min=32"`      // 签名密钥至少 32 个字符
+    Token    string `koanf:"token"    secret:"optional"`    // 功能未启用时可为空，非空时同样检查
+}
+```
+
+| 标签选项 | 含义 |
+|---|---|
+| `required`（默认，可省略，即 `secret:""`） | 不能为空 |
+| `optional` | 允许为空；非空时照常检查强度 |
+| `min=N` | 最小长度（字符数），默认 `conf.DefaultSecretMinLength`（16）；与 `dsn` 同用时作用于内嵌口令 |
+| `dsn` | 字段是连接串或 URL，本身不是密钥：允许为空、允许不含口令；含口令时对内嵌口令执行下表全部检查，错误信息为「内嵌口令…」。不能与 `required`、`optional` 同用 |
+
+`dsn` 支持两种格式：URL（`scheme://user:pass@host[,host2]/path?password=…`，userinfo 中的口令按百分号转义解码，查询参数 `password` 同样识别）与 libpq 键值对（`host=… password='…'`，支持单引号与反斜杠转义）。连接串无法解析时按「连接串格式非法，无法检查内嵌口令」拒绝启动，不会静默放行。
+
+`pkg` 中已标注的凭据字段如下；服务配置嵌入这些结构体后自动纳入检查，不需要重复标注：
+
+| 字段 | 标签 | 说明 |
+|---|---|---|
+| `db.Config.DSN` | `dsn` | 推荐不含口令（CFG-54）；内嵌时检查 |
+| `db.Config.Password` | `optional` | 证书认证等无口令场景可为空 |
+| `cache.Config.Password` | 必填 | 每个服务一个 ACL 用户（CFG-50 要求 Valkey 必须配置凭据） |
+| `cache.Config.SentinelPassword` | `optional` | 只在 Sentinel 模式使用 |
+| `crypto.TransitConfig.Token` | `optional` | 与 `token_file` 二选一 |
+| `crypto.LocalKMSConfig.Keys` | `optional` | 生产模式本身禁止本地 KEK（`KMSConfig.Validate`） |
+| `authn.KeyConfig.PrivateKey` | `optional` | 只验签时配置公钥；开发私钥用 `SecretPolicy.DenySHA256` 按指纹拦截 |
+| `egress.Config.ProxyURL` | `dsn` | 代理 URL 可能内嵌认证口令 |
+
+标签可用于 `string`、`[]byte` 及以它们为底层类型的命名类型（如 `log.Secret`）；字段可以位于嵌套结构体、指针、切片、map 与接口中，错误信息中的键路径与配置键一致（如 `db.password`、`sinks.0.password`、`channels.sms.password`）。
+
+生产环境下命中以下任一情况即拒绝启动（错误信息只包含键路径和原因，不含值，CFG-51）：
+
+| 检查 | 说明 |
+|---|---|
+| 为空 | `required` 字段的值为空 |
+| 已知默认值或弱口令 | 大小写不敏感地匹配内置列表（`taosdata`、`postgres`、`minioadmin`、`password`、`admin`、`changeme` 等）与 `SecretPolicy.Weak` |
+| 占位符标记 | 包含 `changeme`、`replace-me`、`placeholder`、`example`、`dummy`、`insecure` 等片段 |
+| 开发口令 | 以 `dev-`、`test-`、`local-`、`demo-`（或下划线形式）开头，例如 `deploy/compose` 使用的 `dev-pg-app` |
+| 指纹 | 值的 SHA-256 命中 `SecretPolicy.DenySHA256`，用于拦截开发签名密钥、本地 keyring、开发 CA 等不便明文列出的值 |
+| 长度不足 | 短于 `min=N` 或策略的默认最小长度 |
+| 字符种类过少 | 不同字符少于 5 个（如 `aaaa…`、`abab…`） |
+
+- 非生产环境只校验 `secret` 标签本身的写法（未知选项、`min` 非法、用于不支持的字段类型都会报错），不检查值，开发环境可以使用 `deploy/compose` 的开发口令。
+- 需要调整策略（提高默认长度、追加弱口令或指纹）时，向 `conf.Load` 传入 `conf.WithSecretPolicy(conf.SecretPolicy{...})`；服务也可以在其他场景直接调用 `conf.CheckSecrets(cfg, policy)`。
+- 当前只对 `prod` 强制；`staging` 需要同样严格时，由服务在 `Validate` 中对 staging 调用 `conf.CheckSecrets`。
 
 ## 7. 配置变更与动态配置
 

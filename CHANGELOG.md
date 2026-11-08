@@ -31,6 +31,14 @@
 - RPC 基础库（0003）：`pkg/grpcx`（拦截器链：recovery / metrics / 访问日志 / 错误映射 / 方法注解鉴权 / protovalidate；health 服务；客户端负载均衡、重试、令牌透传、status 与 errorx 互转）、`pkg/httpx`（中间件、统一错误体、grpc-gateway 选项与请求头白名单）、`pkg/principal`（调用主体模型）；`make check-generated`。
 - 改动记录 `docs/0004-project-handoff.md`：项目交接文档，涵盖当前进度、被终止任务的处理、P0 剩余任务规格、技术债、待确认约定、P1–P10 待办与环境要点；`.gitignore` 忽略 `.claude/worktrees/`。
 - 改动记录 `docs/0005-worktree-and-tmp-location-rules.md`：`AGENTS.md` 新增 §2.5，约定 git worktree 统一放在 `.worktree/`、临时文件统一放在 `./tmp/`（禁止使用系统 `/tmp`），用完即删；`.gitignore` 忽略 `.worktree/`。
+- 改动记录 `docs/0013-quality-gates-hardening.md`。
+- 质量门禁加固（0013）：
+  - `.golangci.yml` 按路径限定的新规则：`services/*/internal/biz` 禁止 `panic`（GO-47）；`services/**`、`apps/**` 非测试代码禁止 `time.Now/Since/Until/After`（GO-80，模块根下 `cmd/<name>` 的 main 包除外）；除 `services/script/**`、`apps/edge-agent/**` 外禁止引用 goja（SEC-03）；`services/**` 禁止绕过 `pkg/egress` 的出站调用，含自建 `http.Client` / `http.Transport`（SEC-02/SEC-72，逐行 `//nolint:forbidigo // 理由` 为受控例外）。
+  - 自研工具 `errcodes`：从 proto 描述集检查 reason 格式与全局唯一（跨包，含 `UNKNOWN`、`CANCELED` 保留字），生成错误码目录 `docs/api/error-codes.md`；接入 `make proto`、`make lint-proto`、`make check-generated`。错误枚举的公共规则抽取为 `tools/internal/errorenum`，与 protoc-gen-go-errors 共用。
+  - `covercheck` 支持 `*` 通配路径段并分组判定，`make cover-check` 改为按服务 / 应用分别统计 biz 覆盖率。
+  - `pkg/log` 高频日志采样（`app.log.sampling`，按级别 + 消息文本，ERROR 及以上不采样），新增 `log.NewWithOptions`；`pkg/app` 默认开启采样并导出指标 `iot_log_sampling_dropped_total{level}`。
+  - `pkg/conf` 的 `secret` 结构体标签与 `CheckSecrets`：`app.env=prod` 时 `conf.Load` 自动拒绝空值、默认 / 弱口令、占位符、开发口令、指纹命中、长度不足与低熵密钥（CFG-50～CFG-53、SEC-05）；生产环境判定递归查找任意层级的 `conf.Environment`，聚合配置同样生效。`secret:"dsn"` 选项检查连接串 / URL 中内嵌的口令；`pkg/db`、`pkg/cache`、`pkg/crypto`、`pkg/authn`、`pkg/egress` 的凭据字段已标注（CFG-54 推荐连接串不带口令）。
+  - `make test-scripts`（纳入 `make ci`）与改动记录脚本自测 `scripts/check-change-record-test.sh`。
 - 改动记录 `docs/0011-pkg-authz-egress-ratelimit.md`。
 - 安全基础库（0011）：
   - `pkg/authz`：权限码解析与通配匹配（`device:*:read`、`*`）、`RoleProvider`、实现 `grpcx.Authorizer` 的授权器（缓存 key 为租户 + 角色 + perm_ver，平台管理员旁路，应用主体按 Scopes 求交集；按租户记录观测到的最大权限版本，旧令牌即使命中缓存也拒绝，`ObserveVersion` / `Invalidate` 供权限变更事件调用；singleflight 加载与调用方取消解耦）、数据范围 `ScopeFilter`、`CheckTenant`（`TENANT_MISMATCH`）。
@@ -50,6 +58,10 @@
 - 协作配置（0012）：`.github/dependabot.yml`（全部 Go 模块、tools、GitHub Actions、docker、docker-compose）、PR 模板、Issue 表单（缺陷、功能需求、入口配置）、`CODEOWNERS`。
 - 开发工具（0012）：actionlint v1.7.12（独立子模块 `tools/actionlint`）与 `make lint-ci`（纳入 `make lint`）；自研 `tools/cmd/diffcover` 与 `make cover-diff`（变更行覆盖率 ≥ 80%，纳入 `make ci`，合并 `make test-integration` 以 `-coverpkg` 输出到 `.cache/cover-integration` 的覆盖率）；git-cliff 2.14.2（`scripts/install-git-cliff.sh` 校验 SHA-256 安装）、`cliff.toml`、`make changelog` / `make release-notes`；`scripts/check-commits.sh` 与 `make lint-commits`；`make security`（vuln + secrets + license-check）；`make vuln` 支持 `VULN_DB` 指定漏洞库镜像；`make lint-breaking` 支持 `BREAKING_BRANCH`；`make test` 同时输出 tools 模块的覆盖率文件。
 - 改动记录 `docs/0014-device-protocol-spec.md`：新增设备接入协议规范 `docs/protocol/device-protocol-v1.md`（ADR-0014 的规范化落地），覆盖设备身份与认证（一机一密口令签名、一型一密 HTTPS / MQTT 动态注册、X.509 与 JITP、HTTP / CoAP 令牌、DTLS-PSK 派生，附测试向量）、Topic 体系与 ACL、统一报文与错误码（含 errorx reason 映射）、时间戳、大小限制、QoS 与幂等、全部消息类型、在线判定与防抖、限流与踢线、版本演进、HTTP / CoAP / LwM2M 映射、与事件契约 proto 的字段对应及与阿里云 Alink 的差异；`docs/standards/error-codes.md` 第 10 节改为链接该规范。
+
+### Fixed
+
+- `scripts/check-change-record.sh --staged` 在 `git commit --amend` 与同一分支的后续提交上误拦：当前分支相对 `merge-base(main)`（可用 `CHANGE_RECORD_BASE` 指定基线）已新增改动记录时放行（0013）。
 
 ### Security
 

@@ -6,7 +6,8 @@
 //   - 每条日志自动携带 service / version / env 等固定字段；
 //   - 通过 context 自动注入 trace_id / span_id，以及请求级字段（request_id、tenant_id 等）；
 //   - 错误只在边界（handler / consumer）记录一次，使用 log.Err(err) 统一输出错误字段；
-//   - 敏感信息使用 Secret 类型或 Mask 函数脱敏。
+//   - 敏感信息使用 Secret 类型或 Mask 函数脱敏；
+//   - 高频日志按「级别 + 消息文本」采样（SamplingConfig），ERROR 及以上不采样。
 package log
 
 import (
@@ -19,6 +20,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/dengxinlin/iot-platform/pkg/clock"
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 )
 
@@ -46,6 +48,8 @@ type Config struct {
 	Format string `koanf:"format"`
 	// AddSource 为 true 时输出调用位置。
 	AddSource bool `koanf:"add_source"`
+	// Sampling 为高频日志采样配置，默认关闭（服务进程默认值见 app.DefaultConfig）。
+	Sampling SamplingConfig `koanf:"sampling"`
 }
 
 // Validate 校验配置。
@@ -55,10 +59,10 @@ func (c Config) Validate() error {
 	}
 	switch strings.ToLower(c.Format) {
 	case "", "json", "text":
-		return nil
 	default:
 		return fmt.Errorf("log: 不支持的日志格式 %q", c.Format)
 	}
+	return c.Sampling.Validate()
 }
 
 // ParseLevel 解析日志级别，空字符串视为 info。
@@ -77,23 +81,63 @@ func ParseLevel(s string) (slog.Level, error) {
 	}
 }
 
+// Option 定制 NewWithOptions 的行为。
+type Option func(*options)
+
+type options struct {
+	base   []slog.Attr
+	clock  clock.Clock
+	onDrop func(slog.Level)
+}
+
+// WithAttrs 指定附加到每条日志的固定字段（通常为 service / version / env / instance）。
+func WithAttrs(attrs ...slog.Attr) Option {
+	return func(o *options) { o.base = append(o.base, attrs...) }
+}
+
+// WithClock 指定采样计数使用的时钟（默认系统时钟，测试中注入 clock.Fake）。
+func WithClock(c clock.Clock) Option {
+	return func(o *options) { o.clock = c }
+}
+
+// WithDropHook 指定日志被采样丢弃时的回调（每丢弃一条调用一次），通常用于累加指标。
+// 回调在记录日志的 goroutine 中同步执行，必须并发安全且足够轻量。
+func WithDropHook(fn func(level slog.Level)) Option {
+	return func(o *options) { o.onDrop = fn }
+}
+
 // New 创建日志器，返回可在运行期动态调整的级别变量。
 // base 为附加到每条日志的固定字段（通常为 service / version / env / instance）。
 func New(cfg Config, w io.Writer, base ...slog.Attr) (*slog.Logger, *slog.LevelVar, error) {
+	return NewWithOptions(cfg, w, WithAttrs(base...))
+}
+
+// NewWithOptions 与 New 相同，并允许注入时钟、采样丢弃回调等选项。
+func NewWithOptions(cfg Config, w io.Writer, opts ...Option) (*slog.Logger, *slog.LevelVar, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, err
+	}
+	o := options{clock: clock.Real()}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.clock == nil {
+		o.clock = clock.Real()
 	}
 	lvl, _ := ParseLevel(cfg.Level) // 已校验
 	levelVar := new(slog.LevelVar)
 	levelVar.Set(lvl)
-	opts := &slog.HandlerOptions{AddSource: cfg.AddSource, Level: levelVar}
+	hopts := &slog.HandlerOptions{AddSource: cfg.AddSource, Level: levelVar}
 	var h slog.Handler
 	if strings.EqualFold(cfg.Format, "text") {
-		h = slog.NewTextHandler(w, opts)
+		h = slog.NewTextHandler(w, hopts)
 	} else {
-		h = slog.NewJSONHandler(w, opts)
+		h = slog.NewJSONHandler(w, hopts)
 	}
-	h = &contextHandler{next: h.WithAttrs(base)}
+	h = &contextHandler{next: h.WithAttrs(o.base)}
+	if cfg.Sampling.Enabled {
+		h = &samplingHandler{next: h, s: newSampler(cfg.Sampling, o.clock, o.onDrop)}
+	}
 	return slog.New(h), levelVar, nil
 }
 

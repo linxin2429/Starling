@@ -14,6 +14,9 @@
 //
 // 结构体字段使用 `koanf:"..."` 标签；time.Duration 支持 "5s" 形式，[]string 支持逗号分隔。
 // 若目标实现了 Validator，加载完成后会调用 Validate 做校验。
+//
+// 带 secret 标签的字段是密钥（见 CheckSecrets）：目标处于生产环境（目标或其任意层级的字段实现 Environment，
+// 如 app.Config 且 env=prod）时，Load 会拒绝空值、默认值、弱口令与长度不足的密钥（CFG-50、SEC-05）。
 package conf
 
 import (
@@ -46,6 +49,8 @@ type options struct {
 	envPrefix string
 	environ   func() []string
 	readFile  func(string) ([]byte, error)
+	// secretPolicy 为生产环境密钥检查策略。
+	secretPolicy SecretPolicy
 }
 
 type fileSpec struct {
@@ -80,7 +85,8 @@ func WithEnviron(environ func() []string) Option {
 	return func(o *options) { o.environ = environ }
 }
 
-// Load 按顺序加载配置到 target（必须为结构体指针），并在 target 实现 Validator 时执行校验。
+// Load 按顺序加载配置到 target（必须为结构体指针），在 target 实现 Validator 时执行校验，
+// 处于生产环境时执行密钥检查。
 func Load(target any, opts ...Option) error {
 	o := options{environ: os.Environ, readFile: os.ReadFile}
 	for _, opt := range opts {
@@ -109,7 +115,7 @@ func Load(target any, opts ...Option) error {
 			return fmt.Errorf("conf: 配置校验失败: %w", err)
 		}
 	}
-	return nil
+	return checkSecretsOnLoad(target, o.secretPolicy)
 }
 
 func loadFile(k *koanf.Koanf, f fileSpec) error {

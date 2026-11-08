@@ -51,7 +51,8 @@ type LocalKMSConfig struct {
 	// Primary 为加密使用的主版本号。
 	Primary uint32 `koanf:"primary"`
 	// Keys 为密钥环配置串 "1:<base64>,2:<base64>"（见 ParseKeyring），应通过 *_FILE secret 文件注入。
-	Keys string `koanf:"keys"`
+	// 生产环境禁止使用本地 KEK（见 KMSConfig.Validate），非空时同样执行密钥检查。
+	Keys string `koanf:"keys" secret:"optional"`
 }
 
 // DefaultKMSConfig 返回默认配置（本地密钥环，Transit 使用默认挂载点与超时）。

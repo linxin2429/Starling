@@ -165,7 +165,9 @@ if err != nil {
 ## 7. 采样与性能
 
 - **LOG-60 必须**：高频路径（connector、processor、data-writer 的逐条消息处理）不写逐条的 INFO 日志，用指标表达吞吐与错误率；逐条诊断信息只能是 DEBUG。
-- **LOG-61 必须**：高频路径上的 WARN/ERROR 按 reason 等键采样或限速（例如每秒最多输出前 N 条，并计数被丢弃的条数），防止故障时日志风暴拖垮节点和 Loki。`pkg/log` 目前没有提供采样处理器，需在第一个高频路径服务（P2）落地前补充。
+- **LOG-61 必须**：高频日志采样，防止故障时日志风暴拖垮节点和 Loki。`pkg/log` 的采样处理器（`app.log.sampling`）按「级别 + 消息文本」计数：每个窗口（`tick`，默认 1s）内前 `first` 条（默认 100）全部输出，之后每 `thereafter` 条（默认 100，0 表示全部丢弃）输出 1 条；**ERROR 及以上永不采样**。被丢弃的条数计入指标 `iot_log_sampling_dropped_total{level}`。服务进程默认开启（`app.DefaultConfig`），排障时可通过 `app.log.sampling.enabled=false` 关闭。
+  - 采样键是消息文本，因此消息必须是固定文本，变化的内容放在属性中（LOG-10）；把 ID 拼进消息会让每条日志各自计数，采样失效。
+  - ERROR 不采样意味着高频路径上的 ERROR 必须由调用方控制频率：同一原因的错误只在边界记录一次（GO-45），批量处理的失败按批汇总为一条，并用指标表达错误率。
 - **LOG-62 推荐**：构造开销大的属性用 `LogValuer` 延迟计算，或先判断 `logger.Enabled(ctx, level)`；热路径使用 `LogAttrs` 与类型化的 `slog.String`/`slog.Int`，避免 `slog.Any` 的反射开销。
 
 ## 8. 访问日志
@@ -199,5 +201,5 @@ LogQL 检索示例：
 - [ ] `msg` 固定，变量放属性，字段名符合第 3 节
 - [ ] 错误只在边界记录一次；被吞掉的错误有 WARN
 - [ ] 没有敏感信息、个人信息、报文正文
-- [ ] 高频路径没有逐条 INFO 日志，WARN/ERROR 有采样
+- [ ] 高频路径没有逐条 INFO 日志；消息文本固定（采样按消息文本计数）；ERROR 不会逐条刷屏
 - [ ] 审计需求通过 outbox 实现，而不是写日志

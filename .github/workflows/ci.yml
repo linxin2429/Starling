@@ -103,8 +103,8 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: 编译开发工具（带缓存）
         uses: ./.github/actions/setup-tools
-      - name: 单元测试（-race -shuffle）与覆盖率门禁
-        run: make test cover-check
+      - name: 单元测试（-race -shuffle）、脚本自测与覆盖率门禁
+        run: make test test-scripts cover-check
       - name: 上传覆盖率产物
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
