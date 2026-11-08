@@ -163,7 +163,7 @@ make help    # 查看全部 make 目标
 | 命令 | 作用 |
 |---|---|
 | `make fmt` | gofumpt + goimports 格式化 |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint |
+| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查 |
 | `make test` | 单元测试（`-race -shuffle=on`，逐模块）并输出覆盖率 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，biz ≥ 70% |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |

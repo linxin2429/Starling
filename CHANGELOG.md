@@ -80,6 +80,7 @@
 - `pkg/httpx`：grpc-gateway 中间件取不到路由模板（`runtime.HTTPPathPattern` 要到生成的 handler 内才设置），HTTP 指标与访问日志的 `route` 恒为 `unmatched`；改为在取不到时由 `runtime.HTTPPattern` 还原模板（0019）。
 - `pkg/httpx`：`Tracing` 的 span 名在路由匹配前就已确定，恒为「方法 unmatched」；改为在内层返回后按路由模板更新 span 名并设置 `http.route`，并与 `Metrics` 共用路由容器，使推荐顺序 RequestID → Tracing → Metrics 下 HTTP 指标带 exemplar；`Tracing` 新增可选的 otelhttp 选项参数（0019）。
 - `scripts/check-change-record.sh --staged` 在 `git commit --amend` 与同一分支的后续提交上误拦：当前分支相对 `merge-base(main)`（可用 `CHANGE_RECORD_BASE` 指定基线）已新增改动记录时放行（0013）。
+- P0 审计收尾（0020）：补齐 `test/go.mod` 间接依赖；`make lint` 新增 `lint-tidy` 检查 go.mod 整理；测试类目标的临时文件改写到 `./tmp/gotest`；设计文档 §4 / §5.5 与 ADR-0023 及实际 Valkey key 前缀对齐。
 
 ### Security
 

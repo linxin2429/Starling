@@ -63,7 +63,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make generate` | 生成全部代码（`proto` + `sqlc` + `gogen`） | 可用；暂无 sqlc 配置时 `sqlc` 自动跳过 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
 | `make fmt` | gofumpt + goimports 格式化（逐模块） | 可用 |
-| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-ci`（actionlint） | 可用 |
+| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-ci`（actionlint）+ `lint-tidy`（go mod tidy -diff） | 可用 |
 | `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |

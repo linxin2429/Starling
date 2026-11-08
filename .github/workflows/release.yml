@@ -1,7 +1,8 @@
 # 发布工作流骨架（设计文档 §7.8、docs/standards/git-workflow.md §9）。
 # 推送 vX.Y.Z tag 后：先复用 ci.yml 的完整门禁，再构建二进制、生成 SBOM（syft）与发布说明（git-cliff），
 # 用 cosign 无密钥签名校验和文件，最后创建 GitHub Release。
-# 多架构镜像的构建、推送与 cosign 镜像签名依赖任务 G（Dockerfile 与 scripts/docker-build.sh），届时在本文件补齐 images job。
+# 多架构镜像的构建、推送与 cosign 镜像签名：Dockerfile 与 scripts/docker-build.sh 已就绪（0018），
+# 待仓库所有者确定镜像仓库地址与凭据后补齐 images job（发布目标不含 test/cmd/*）。
 name: release
 
 on:

@@ -188,7 +188,7 @@ sequenceDiagram
 | API | grpc-go、protobuf、grpc-gateway v2（OpenAPI v2）、protovalidate-go、buf（lint/breaking）、api-linter |
 | 基础 | koanf v2、log/slog、OpenTelemetry（otelgrpc/otelhttp/otlptrace/NATS 头传播）、prometheus client_golang、x/sync |
 | 数据 | pgx v5 + sqlc（含 vet）+ squirrel；goose v3（advisory lock）；**taosdata/driver-go v3**（`ws/unified` STMT2 写入 + `taosWS` 查询，纯 Go）；aws-sdk-go-v2 s3 |
-| 缓存/消息 | go-redis v9（UniversalClient）、redis_rate v10、otter v2、nats.go jetstream |
+| 缓存/消息 | go-redis v9（UniversalClient）、自研 GCRA 限流脚本（`pkg/ratelimit`，ADR-0023）、otter v2、nats.go jetstream |
 | 接入 | mochi-mqtt v2.7.9（适配层）、go-coap v3 + pion/dtls v3（CID）、自研 LwM2M（fxamacker/cbor）、go-proxyproto |
 | 视频 | sipgo、x/text（GB2312/GBK）、use-go/onvif、自研 ZLMediaKit 客户端 |
 | 规则/脚本 | expr-lang/expr（MaxNodes + 内存预算）、goja（仅用于 script-runner 与 edge-agent） |
@@ -379,8 +379,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 | `iot:cq:*` | command | 离线指令队列 |
 | `iot:rs:*` | rule | 规则状态 |
 | `iot:sch:*` | scheduler | 定时器 |
+| `iot:rl:*` | 使用 `pkg/ratelimit` 的服务（apigw、connector 等） | 分布式限流状态（GCRA，ADR-0023） |
+| `iot:ib:*` | 有副作用的消费者（`pkg/mq/inbox`） | 消费去重记录 |
+| `iot:nonce:*` | apigw（`pkg/authn`） | AK/SK 签名防重放 nonce |
 
 其他服务通过 `pkg/session`、`pkg/latest` 只读访问。
+
+后三类前缀由多个服务共用：各服务的 ACL 用户按「服务名 + 前缀」细分（例如 `iot:ib:<consumer>:*`），随 P1 首批使用方落地时加入 `deploy/valkey/start.sh`。
 
 **PostgreSQL**：last_seen 这类高频写不落主表；高频流水表按月分区，由自研 partman 预建分区、按期删除。
 

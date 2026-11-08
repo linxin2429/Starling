@@ -149,7 +149,7 @@ configs/  docs/  scripts/
 | `make tidy` | 逐模块 tidy + `go work sync` |
 | `make generate` | 生成 proto / sqlc / mock 代码 |
 | `make fmt` | gofumpt + goimports |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint |
+| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查（`lint-tidy`） |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
 | `make test` | 单元测试（-race -shuffle，逐模块）+ 覆盖率输出 |
 | `make cover-diff` | 变更行覆盖率门禁（≥ 80%，相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |

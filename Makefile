@@ -175,7 +175,12 @@ fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done
 
 .PHONY: lint
-lint: lint-go lint-proto lint-arch lint-ci ## 全部静态检查
+lint: lint-go lint-proto lint-arch lint-ci lint-tidy ## 全部静态检查
+
+.PHONY: lint-tidy
+lint-tidy: ## 检查各模块（含 tools）的 go.mod / go.sum 已整理（GOWORK=off go mod tidy -diff）
+	@for d in $(MODULE_DIRS) $(ROOT)/tools; do echo ">> tidy -diff $${d#$(ROOT)/}"; \
+		(cd $$d && GOWORK=off $(GO) mod tidy -diff) || { echo "✗ $${d#$(ROOT)/} 的依赖未整理，请执行 make tidy"; exit 1; }; done
 
 .PHONY: lint-go
 lint-go: tools ## golangci-lint（逐模块，含 tools 模块中的自研工具）
@@ -240,6 +245,14 @@ license-check: tools ## 依赖许可证检查
 security: vuln secrets license-check ## 安全检查合集（CI security job 使用；trivy 仅在 CI 执行）
 
 ##@ 测试
+
+# 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）
+TEST_TMPDIR := $(ROOT)/tmp/gotest
+TEST_TARGETS := test test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+$(TEST_TARGETS): export TMPDIR := $(TEST_TMPDIR)
+$(TEST_TARGETS): | $(TEST_TMPDIR)
+$(TEST_TMPDIR):
+	@mkdir -p $@
 
 .PHONY: test
 test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）

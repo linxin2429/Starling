@@ -281,6 +281,8 @@ func TestRunNoChanges(t *testing.T) {
 func TestRunErrors(t *testing.T) {
 	r := newTestRepo(t, map[string]string{"a.go": "package a\n"})
 	emptyDir := t.TempDir()
+	// TMPDIR 可能位于仓库内（make test 指向 ./tmp/gotest），禁止 git 越过 emptyDir 向上查找仓库
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(emptyDir))
 	coverDir := t.TempDir()
 	writeProfile(t, coverDir, "a.out", testRoot+"/a.go:1.1,1.5 1 0")
 	badDir := t.TempDir()
