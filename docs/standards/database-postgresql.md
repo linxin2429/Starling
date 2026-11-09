@@ -61,7 +61,7 @@
 
 ## 4. 表结构与字段类型
 
-- **PG-12 必须**：每张业务表包含下表全部必备列；`deleted_at`、`revision` 按需增加。
+- **PG-12 必须**：每张业务表包含下表全部必备列；`deleted_at`、`revision` 按需增加。平台级表（PG-27）不属于任何租户，不含 `tenant_id` 列，其余必备列照常保留。
 
 | 列 | 类型 | 约束 | 说明 |
 |---|---|---|---|
@@ -76,7 +76,7 @@
 
 - **PG-13 必须**：`id` 由应用生成 UUIDv7 后写入。禁止 `serial` / `identity` 自增主键，禁止用 `gen_random_uuid()` 作默认值（它生成 v4，破坏索引局部性）。PostgreSQL 17 没有内置的 v7 生成函数（`uuidv7()` 自 18 起提供），升级前不得依赖。
 - **PG-14 必须**：`created_at` / `updated_at` 的写入值取自 `pkg/clock`（测试可控），列默认值 `now()` 只作兜底；每条 UPDATE 显式设置 `updated_at`、`updated_by`。禁止用触发器维护。
-- **PG-15 必须**：`created_by` / `updated_by` 取自 context 中的认证主体（`pkg/principal`，格式化为 `<类型>:<ID>`，如 `user:<uuid>`、`app:<AK>`、`system:<svc>`），禁止取自客户端请求体。
+- **PG-15 必须**：`created_by` / `updated_by` 取自 context 中的认证主体（`pkg/principal`，格式化为 `<类型>:<ID>`，如 `user:<用户 ID>`、`app:<应用 ID>`、`system:<svc>`；应用主体取应用的 UUID 而不是 AK，服务主体一律为 `system:<服务名>`），禁止取自客户端请求体。
 - **PG-16 必须**：字段类型按下列约定选择：
   - 时间一律 `timestamptz`（存 UTC），禁止 `timestamp without time zone`；
   - 文本用 `text` 加 `CHECK (char_length(col) <= N)`，不用 `varchar(n)` / `char(n)`；
@@ -108,7 +108,7 @@ CREATE POLICY rls_device_tenant ON device
 - **PG-24 必须**：租户上下文只由 `pkg/db` 在事务内设置，语句为 `SELECT set_config('app.tenant_id', $1, true)`（第三个参数 `true` 等价于 `SET LOCAL`，且可以绑定参数；`SET` 语句不能绑定参数，禁止拼接）。租户取自 context 中的认证主体，禁止取自请求参数。
 - **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
-- **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS，须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。
+- **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
 - **PG-29 必须**：每张租户表至少有一条集成测试验证隔离：以 `<svc>_app` 身份在租户 A 的上下文中读写不到租户 B 的数据；未设置租户时语句报错（见 [测试规范](testing.md)）。
 - **PG-30 必须**：对象级权限（BOLA）与数据范围（本部门、本人等）在 biz 层校验，RLS 不能替代它（见 [安全规范](security.md)）。

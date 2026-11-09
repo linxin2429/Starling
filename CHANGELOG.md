@@ -83,6 +83,7 @@
 
 ### Changed
 
+- P1 iam 设计收尾（改动记录 `docs/0025-iam-design-finalization.md`）：ADR-0025～0028 改为「已接受」，`docs/design/iam.md` 状态改为「已批准」，实现任务编号顺延为 0026～0034；Q3：PG-12 / PG-27 写明平台级表不含 `tenant_id`；Q8：API-121 规定 `principal_types` 为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP（`pkg/grpcx` 收紧在 P-A1）；Q9：P1 菜单目录集中在 iam；API-121 与 AGENTS.md §6 新增「本人自助方法」形态（关闭 0024 登记的偏差）；新增 API-113（资源消息零值校验）并修正 Device 模板；`api-design.md` 的 `buf.yaml` / `api-linter.yaml` 摘录与仓库文件一致、注解摘录补 `sensitivity`；PG-15 改为 `app:<应用 ID>`。
 - 全仓 `go` 指令由 `go 1.27.0` + `toolchain go1.27.3` 改为 `go 1.27.3`，删除多余的 `toolchain` 行；ADR-0024 取代 ADR-0003（0022）。`sdk/device-go` 外部使用者的最低 Go 版本相应提高到 1.27.3。
 
 ### Fixed
@@ -95,4 +96,5 @@
 
 ### Security
 
+- 新增 SEC-67：客户端 IP 只由入口网关按可信代理规则自右向左还原，转发前删除客户端自带的转发头，内部服务不读取 `X-Forwarded-For`、不可信来源不参与 IP 白名单判定（0025）。
 - 将 `api`、`pkg`、`tools` 模块的 `golang.org/x/net` 从 v0.61.0 升级到 v0.62.0，修复 trivy 报告的 CVE-2026-78661（`x/net/html` 拒绝服务，HIGH；govulncheck 判定当前代码不可达）（0012）。

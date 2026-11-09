@@ -130,6 +130,11 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
 - **SEC-64 必须**：租户提供的通知模板只允许变量占位符替换，禁止直接用 `text/template` / `html/template` 执行租户编写的模板（可调用方法、可构造循环）。
 - **SEC-65 必须**：导出 CSV/Excel 时，对以 `=`、`+`、`-`、`@` 开头的单元格加前缀转义，防止公式注入。
 - **SEC-66 必须**：表达式（expr-lang）设置 MaxNodes 与内存预算；检索 DSL、filter 有长度上限与字段白名单。
+- **SEC-67 必须**：客户端 IP 与客户端标识按「可信代理」规则还原，客户端自带的转发类请求头一律视为不可信输入：
+  - 只有北向入口（apigw）还原客户端 IP：以 TCP 对端地址（RemoteAddr）为起点，对端属于配置的可信代理 CIDR（入口负载均衡 / Ingress 网段）时，才从 `X-Forwarded-For` **自右向左**剥离可信代理地址，取第一个不可信地址；对端不是可信代理时直接取对端地址。**禁止取最左值**（最左值由客户端任意填写）。
+  - 入口在转发到后端之前删除客户端自带的 `x-forwarded-for`、`x-forwarded-host`、`x-forwarded-proto`、`forwarded`、`x-real-ip` 以及与内部 metadata 同名的头（grpc-gateway 的 `AnnotateContext` 会把客户端自带的 XFF 拼上对端地址后无条件转发），只以内部 metadata（如 `x-iot-client-ip`、`x-iot-user-agent`）传递还原结果。
+  - 内部服务**不读取** `X-Forwarded-For` 等转发头；只在请求携带可信调用方（入口网关）签发、受众正确的有效内部主体令牌时采信内部客户端 metadata（`pkg/grpcx`）。来源不可信时，对端地址只能用于限流等不授予权限的用途，**不得**参与 IP 白名单等授权判定。
+  - 依赖客户端 IP 的安全控制（登录 IP 白名单、按 IP 限流、审计中的来源地址）都以上述还原结果为准，可信代理 CIDR 作为部署配置随环境评审。
 
 ## 8. 出站请求与 SSRF 防护
 
@@ -232,5 +237,6 @@ OWASP ASVS L2 按当前版本的章节组织核对，重点覆盖：认证、会
 - [ ] `tenant_id` 来自认证主体；按 ID 访问时校验对象级权限，越权返回 `NOT_FOUND`
 - [ ] 外部地址访问经过 `pkg/egress`；没有在 script-runner 以外执行用户脚本
 - [ ] 解析类代码有上限与 fuzz 测试；SQL 参数化；导出做公式注入转义
+- [ ] 用到客户端 IP 时按 SEC-67 还原，没有直接读取 `X-Forwarded-For`
 - [ ] 新依赖经过许可证与漏洞评审；容器与网络策略符合第 11 节
 - [ ] 写操作带审计注解；日志与错误信息不泄露敏感信息

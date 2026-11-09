@@ -42,9 +42,10 @@
 | 公共定义 | `api/proto/iot/common/v1`：`annotations.proto`（方法注解 `auth`、错误码注解、`PrincipalType`）、`errors.proto`（`CommonErrorReason`）、`types.proto`（通用类型） | — |
 | 生成配置 | `api/buf.yaml`、`api/buf.gen.yaml`、`api/api-linter.yaml`；插件为 `.cache/tools/bin` 中的本地二进制；`make proto` 生成 | — |
 
-`api/buf.yaml` 当前内容（摘录）：
+`api/buf.yaml` 当前内容：
 
 ```yaml
+# buf 模块配置：proto 源位于 proto/，生成代码见 buf.gen.yaml
 version: v2
 modules:
   - path: proto
@@ -56,25 +57,22 @@ lint:
   use:
     - STANDARD
     - COMMENTS
+  except:
+    # 与 Google AIP 冲突：Get / Update / Create 直接返回资源（AIP-131/133/134），见 docs/standards/api-design.md
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_RESPONSE_STANDARD_NAME
   rpc_allow_google_protobuf_empty_requests: false
-  rpc_allow_google_protobuf_empty_responses: false
+  # AIP-135：Delete 返回 google.protobuf.Empty
+  rpc_allow_google_protobuf_empty_responses: true
 breaking:
   use:
     - FILE
 ```
 
-第一个 AIP 风格的业务服务 proto 落地时，必须在 `lint` 下加入以下排除项（在同一改动记录中修改）：
+`api/api-linter.yaml` 当前内容：
 
 ```yaml
-  except:
-    # Get / Update / 自定义方法按 AIP 直接返回资源，Delete 返回 Empty
-    - RPC_REQUEST_RESPONSE_UNIQUE
-    - RPC_RESPONSE_STANDARD_NAME
-```
-
-`api/api-linter.yaml` 当前内容（摘录）：
-
-```yaml
+# api-linter 配置（Google AIP 检查）。关闭的规则必须写明原因，并与 docs/standards/api-design.md 保持一致。
 - included_paths:
     - "**/*.proto"
   disabled_rules:
@@ -84,6 +82,8 @@ breaking:
     - "core::0191::java-multiple-files"
     # device_name / product_key 等为设备协议的既定领域术语
     - "core::0122::name-suffix"
+    # 资源 ID 一律由服务端生成 UUIDv7（ADR-0010），不支持客户端指定 {resource}_id
+    - "core::0133::request-id-field"
 - included_paths:
     - "iot/testing/**/*.proto"
   disabled_rules:
@@ -130,7 +130,7 @@ breaking:
 
 ### 4.3 完整示例
 
-以下示例基于仓库中实际的 `annotations.proto`，已通过 buf lint（STANDARD + COMMENTS，并加入第 2 节的两条排除项）、buf format 与 api-linter（另禁用 `core::0133::request-id-field`）校验，可作为新服务的起点：
+以下示例基于仓库中实际的 `annotations.proto`，已按第 2 节的 `api/buf.yaml` 与 `api/api-linter.yaml` 通过 buf lint、buf format 与 api-linter 校验，可作为新服务的起点：
 
 ```proto
 syntax = "proto3";
@@ -246,18 +246,20 @@ message Device {
 
   // 资源名，格式 devices/{device}，{device} 为 UUIDv7。
   string name = 1 [(google.api.field_behavior) = IDENTIFIER];
-  // 所属产品的资源名，创建后不可修改。
+  // 所属产品的资源名，创建时必填（由 biz 校验，见 API-113），创建后不可修改。
   string product = 2 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE,
     (google.api.resource_reference).type = "product.iot/Product",
-    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  // 设备名，产品内唯一，不含点号，创建后不可修改。
+  // 设备名，产品内唯一，不含点号；创建时必填（由 biz 校验，见 API-113），创建后不可修改。
   string device_name = 3 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE,
-    (buf.validate.field).string.pattern = "^[A-Za-z0-9_:@-]{1,64}$"
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_:@-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // 显示名。
   string display_name = 4 [
@@ -519,6 +521,7 @@ sequenceDiagram
 - **API-110 必须**：请求字段的格式约束用 protovalidate（`buf.validate`）声明，`pkg/grpcx` 的服务端拦截器在调用 handler 之前统一校验；失败返回 `INVALID_ARGUMENT` / `INVALID_ARGUMENT`，每个违规字段记为 metadata `field.<字段路径>`，转换为 `google.rpc.BadRequest`（见 [错误码规范](error-codes.md)）。
 - **API-111 必须**：`field_behavior = REQUIRED` 只是文档与 linter 语义，必须同时用 protovalidate 表达运行时约束（`required`、`min_len`、`pattern` 等）。
 - **API-112 必须**：资源存在性、状态、唯一性等需要查库的校验放在 biz，不写进 protovalidate。
+- **API-113 必须**：资源消息同时用于 Create 与 Update（PATCH）。protovalidate 对 proto3 隐式字段的零值同样执行规则，而拦截器校验整个请求、不看 `update_mask`，所以「Create 必填、Update 可选」的字段必须加 `(buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE`，或者不使用零值必然违规的规则（`min_len: 1`、`min_items: 1`、`not_in: [0]` 等）；Create 的必填语义由 biz 的创建校验判定，`update_mask` 显式包含而值为零的必填字段也由 biz 拒绝，均返回 `INVALID_ARGUMENT` 并带 `field.<字段路径>` 元数据。service 单测覆盖「只带单个字段的 PATCH 通过校验」。
 
 常用规则：
 
@@ -526,6 +529,7 @@ sequenceDiagram
 |---|---|
 | 资源名 | `(buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"` |
 | 可选的 UUID | `string.uuid = true` + `ignore = IGNORE_IF_ZERO_VALUE` |
+| 资源消息中 Create 必填的字段 | 格式规则 + `ignore = IGNORE_IF_ZERO_VALUE`，必填由 biz 判定（API-113） |
 | 文本长度 | `string.max_len = 64`（按字符计） |
 | 分页 | `int32.gte = 0` |
 | 数组数量 | `repeated.max_items = 500` |
@@ -533,7 +537,7 @@ sequenceDiagram
 
 ## 14. 权限码与审计注解
 
-每个 RPC 都必须通过方法选项 `(iot.common.v1.auth)` 声明认证、鉴权与审计要求，`pkg/grpcx` 的拦截器在运行时读取并执行。注解定义见 `api/proto/iot/common/v1/annotations.proto`（同一文件还定义了错误码注解与 `PrincipalType`）：
+每个 RPC 都必须通过方法选项 `(iot.common.v1.auth)` 声明认证、鉴权与审计要求，`pkg/grpcx` 的拦截器在运行时读取并执行。注解定义见 `api/proto/iot/common/v1/annotations.proto`（同一文件还定义了错误码注解、字段敏感级别注解 `sensitivity` 与 `PrincipalType`）：
 
 ```proto
 syntax = "proto3";
@@ -576,6 +580,22 @@ extend google.protobuf.EnumValueOptions {
   google.rpc.Code error_code = 51002;
 }
 
+// 字段级扩展：敏感级别。
+extend google.protobuf.FieldOptions {
+  // 字段的敏感级别，供审计记录脱敏、日志脱敏与默认响应裁剪使用（ADR-0028）。
+  Sensitivity sensitivity = 51003;
+}
+
+// Sensitivity 是字段的敏感级别。
+enum Sensitivity {
+  // 未指定，按普通字段处理。
+  SENSITIVITY_UNSPECIFIED = 0;
+  // 机密：口令、密钥、令牌、私钥等。任何审计、日志、事件中都只能输出固定掩码 "******"。
+  SENSITIVITY_SECRET = 1;
+  // 个人信息：手机号、邮箱等。审计与日志中做部分掩码（保留首尾少量字符）。
+  SENSITIVITY_PII = 2;
+}
+
 // PrincipalType 是调用主体类型。
 enum PrincipalType {
   // 未指定。
@@ -592,7 +612,12 @@ enum PrincipalType {
 ```
 
 - **API-120 必须**：权限码格式为 `{模块}:{资源}:{动作}`：模块为领域名（`device`）；资源为资源单数的 lowerCamelCase（`device`、`deviceGroup`）；动作取 `read`（Get、List 等只读方法）、`create`、`update`、`delete`，自定义方法用其动词（`disable`、`resetSecret`、`import`）。例如 `device:device:read`、`device:device:disable`。
-- **API-121 必须**：每个 RPC 都声明 `(iot.common.v1.auth)`：设置 `permission`，或者设置 `allow_anonymous: true`（登录、获取 JWKS、设备动态注册等，需在评审中说明理由）；只供服务间调用的方法另设 `internal: true`；需要限定调用主体类型时设置 `principal_types`（为空表示允许 USER 与 APP）。
+- **API-121 必须**：每个 RPC 都声明 `(iot.common.v1.auth)`，且属于以下三种形态之一：
+  1. **权限码方法**（默认）：设置 `permission`；
+  2. **匿名方法**：设置 `allow_anonymous: true`（登录、获取 JWKS、设备动态注册等），proto 注释写明理由并经评审；
+  3. **本人自助方法**：只作用于调用者本人（注销自己的会话、查看与修改本人资料和口令等），任何已认证用户——包括没有任何角色的用户——都必须能执行，用权限码表达会要求把它加进每个角色、漏配即无法自助。此时 `permission` 为空、`allow_anonymous` 为 false，**必须**显式声明不含 `PRINCIPAL_TYPE_SERVICE` 的 `principal_types`，biz 只从认证主体取操作对象、不接受请求中的目标标识，proto 注释写明理由并经评审（如 iam 的 `AuthService.Logout`、`AccountService`）。
+
+  只供服务间调用的方法另设 `internal: true`。需要限定调用主体类型时设置 `principal_types`；为空时 `internal` 方法只允许 `SERVICE`，其他方法只允许 `USER` 与 `APP`（服务主体调用非 internal 方法必须显式声明 `PRINCIPAL_TYPE_SERVICE`）。
 - **API-122 必须**：未声明 `auth` 的方法一律拒绝（`PERMISSION_DENIED`，grpcx 的安全默认；健康检查与反射服务已内置为匿名）；缺少或无效凭据返回 `UNAUTHENTICATED`；`internal` 方法拒绝非服务主体调用。每个服务都执行这些检查（零信任），apigw 另外不对外暴露 `internal` 方法。
 - **API-123 必须**：数据范围与对象级权限（BOLA）无法用权限码表达，必须在 service/biz 中校验，见 [安全规范](security.md)。
 - **API-124 必须**：变更类操作设置 `audit: true`；审计事件通过 outbox 发往 `AUDIT` 流，包含变更前后值（敏感字段脱敏），由 iam 统一存储。
@@ -642,8 +667,8 @@ enum PrincipalType {
 
 - [ ] 资源名、集合 ID、资源类型符合第 3 节；方法符合第 4 节
 - [ ] 每个元素都有中文注释；每个字段都有 `field_behavior`
-- [ ] 请求字段有 protovalidate 规则；List 支持分页；写操作支持 `request_id`；可并发修改的资源有 `etag`
-- [ ] 每个 RPC 声明 `(iot.common.v1.auth)`，变更类操作 `audit: true`
+- [ ] 请求字段有 protovalidate 规则，资源消息中 Create 必填的字段按 API-113 处理零值；List 支持分页；写操作支持 `request_id`；可并发修改的资源有 `etag`
+- [ ] 每个 RPC 声明 `(iot.common.v1.auth)` 并属于 API-121 的三种形态之一；变更类操作 `audit: true`
 - [ ] 新的错误场景在 `errors.proto` 中定义 reason（见 [错误码规范](error-codes.md)）
 - [ ] `make lint-proto`（含 api-linter）、`make lint-breaking` 通过；豁免都有理由
 - [ ] `make proto` 后生成代码与 OpenAPI 已提交，`make check-generated` 无差异

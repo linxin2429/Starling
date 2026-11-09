@@ -190,10 +190,10 @@ configs/  docs/  scripts/
 - **API**：
   - 遵循 Google AIP。资源化路径 `/api/v1/{复数}/{id}`；自定义方法用 `:verb`；更新用 PATCH + field_mask。
   - 错误体格式为 `{code, reason, message, requestId, details}`。
-  - 每个 RPC 都要在 proto option 中声明权限码 `{模块}:{资源}:{动作}`。
+  - 每个 RPC 都要在 proto option 中声明 `auth` 与权限码 `{模块}:{资源}:{动作}`。例外只有两种，都须在 proto 注释写明理由并经评审：匿名方法（`allow_anonymous`）；只作用于调用者本人的自助方法（不设权限码，但必须显式声明不含 SERVICE 的 `principal_types`）。详见 `docs/standards/api-design.md` API-121。
   - 由 `buf breaking` 守护向后兼容。
 - **PostgreSQL**：
-  - 必备列：`id uuid`、`tenant_id`、`created_at`、`updated_at`、`created_by`、`updated_by`。
+  - 必备列：`id uuid`、`tenant_id`（平台级表除外，PG-27）、`created_at`、`updated_at`、`created_by`、`updated_by`。
   - 禁止物理外键；每张表、每列都写 COMMENT；禁止 `SELECT *`。
   - 迁移用 goose，生产环境只前滚（expand/contract）。
   - 开启 RLS，由 `pkg/db` 在事务内设置 `app.tenant_id`。

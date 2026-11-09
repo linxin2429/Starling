@@ -34,10 +34,10 @@
 | ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
 | ADR-0024 | [全仓 go 指令升级为 1.27.3，不再单独声明 toolchain](0024-go-directive-1-27-3.md) | 已接受 | 2026-11-08 | 取代 ADR-0003 |
-| ADR-0025 | [登录标识采用「租户编码 + 登录名」，refresh token 与 AK 自带租户路由，认证路径不使用平台账号](0025-iam-login-identity-and-tenant-routing.md) | 提议 | 2026-11-08 | — |
-| ADR-0026 | [会话即 refresh 令牌族（代数 + HMAC），令牌失效经 DOMAIN 事件交给 apigw，权限变更经 core 订阅广播到每个副本](0026-session-refresh-family-and-revocation-fanout.md) | 提议 | 2026-11-08 | — |
-| ADR-0027 | [用户访问令牌与内部主体令牌使用独立密钥集，内部令牌每个签发方一把密钥并按 kid 绑定主体，服务间调用 iam 一律使用自身服务身份](0027-internal-principal-token-keys.md) | 提议 | 2026-11-08 | — |
-| ADR-0028 | [业务审计由业务事务经 outbox 显式写入统一的 AuditRecord，按字段敏感级别注解脱敏，iam 幂等落库](0028-business-audit-pipeline.md) | 提议 | 2026-11-08 | — |
+| ADR-0025 | [登录标识采用「租户编码 + 登录名」，refresh token 与 AK 自带租户路由，认证路径不使用平台账号](0025-iam-login-identity-and-tenant-routing.md) | 已接受 | 2026-11-09 | — |
+| ADR-0026 | [会话即 refresh 令牌族（代数 + HMAC），令牌失效经 DOMAIN 事件交给 apigw，权限变更经 core 订阅广播到每个副本](0026-session-refresh-family-and-revocation-fanout.md) | 已接受 | 2026-11-09 | — |
+| ADR-0027 | [用户访问令牌与内部主体令牌使用独立密钥集，内部令牌每个签发方一把密钥并按 kid 绑定主体，服务间调用 iam 一律使用自身服务身份](0027-internal-principal-token-keys.md) | 已接受 | 2026-11-09 | — |
+| ADR-0028 | [业务审计由业务事务经 outbox 显式写入统一的 AuditRecord，按字段敏感级别注解脱敏，iam 幂等落库](0028-business-audit-pipeline.md) | 已接受 | 2026-11-09 | — |
 
 下一个可用编号：**0029**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 

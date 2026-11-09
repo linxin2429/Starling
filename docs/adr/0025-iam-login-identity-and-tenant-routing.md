@@ -1,6 +1,6 @@
 ---
-status: 提议
-date: 2026-11-08
+status: 已接受
+date: 2026-11-09
 decision-makers: 仓库所有者 + 架构组
 ---
 

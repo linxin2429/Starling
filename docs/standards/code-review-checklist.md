@@ -84,7 +84,7 @@ flowchart TD
 
 - [ ] 没有硬编码的密钥与口令；新的敏感字段使用信封加密并带 `key_version`（SEC-01、SEC-04、SEC-20～SEC-25）
 - [ ] 外部地址的访问经过 `pkg/egress`（SEC-70）；用户脚本只在 script-runner 中执行（SEC-80～SEC-82）
-- [ ] 输入在边界校验，解析类代码有上限与 fuzz 测试；SQL 全部参数化（SEC-60～SEC-66、PG-39）
+- [ ] 输入在边界校验，解析类代码有上限与 fuzz 测试；SQL 全部参数化（SEC-60～SEC-67、PG-39）
 - [ ] 每个新 RPC 声明了 `(iot.common.v1.auth)`，变更类操作 `audit: true`（API-120～API-124）
 - [ ] 密码学用法符合要求：`crypto/rand`、常量时间比较、允许的算法（SEC-30～SEC-34）
 - [ ] 新增依赖的许可证与漏洞已检查（`make license-check`、`make vuln`）
