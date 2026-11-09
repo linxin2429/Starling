@@ -41,6 +41,44 @@ type PartitionSpec struct {
 	RLS *RLSOptions
 	// BeforeDrop 在删除已分离的分区前调用（例如导出到 S3 iot-archive）；返回错误时保留该分区，下一轮重试。
 	BeforeDrop func(ctx context.Context, partition string) error
+	// Grants 为新建分区时在同一请求中执行的权限语句（N-3）。新分区经默认权限获得 DML，直接对分区执行的
+	// UPDATE / DELETE 不受父表 REVOKE 约束；只追加的表（审计、登录日志）在此撤销应用账号的 UPDATE、DELETE、TRUNCATE。
+	Grants []PartitionGrant
+}
+
+// PartitionGrant 是对新建分区执行的一条 GRANT 或 REVOKE。
+type PartitionGrant struct {
+	// Revoke 为 true 时生成 REVOKE … FROM，否则 GRANT … TO。
+	Revoke bool
+	// Privileges 为表权限：SELECT、INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER（大小写不敏感）。
+	Privileges []string
+	// Role 为角色名（小写标识符）。
+	Role string
+}
+
+// tablePrivileges 是 PartitionGrant 允许的表权限。
+var tablePrivileges = []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"}
+
+// sql 生成对 table 的权限语句；权限或角色非法时返回错误。
+func (g PartitionGrant) sql(table string) (string, error) {
+	if err := ValidateIdentifier(g.Role); err != nil {
+		return "", err
+	}
+	if len(g.Privileges) == 0 {
+		return "", errors.New("db: 分区权限语句至少需要一项权限")
+	}
+	privs := make([]string, 0, len(g.Privileges))
+	for _, p := range g.Privileges {
+		up := strings.ToUpper(strings.TrimSpace(p))
+		if !slices.Contains(tablePrivileges, up) {
+			return "", fmt.Errorf("db: 不支持的表权限 %q", p)
+		}
+		privs = append(privs, up)
+	}
+	if g.Revoke {
+		return fmt.Sprintf("REVOKE %s ON %s FROM %s;\n", strings.Join(privs, ", "), table, g.Role), nil
+	}
+	return fmt.Sprintf("GRANT %s ON %s TO %s;\n", strings.Join(privs, ", "), table, g.Role), nil
 }
 
 // TableReport 是单张表一轮维护的结果。
@@ -98,6 +136,11 @@ func NewPartman(db Querier, specs []PartitionSpec, opts ...PartmanOption) (*Part
 		}
 		if s.Retention < 0 {
 			return nil, fmt.Errorf("db: %s 的 retention 不能为负", s.Table)
+		}
+		for _, g := range s.Grants {
+			if _, err := g.sql(s.Table); err != nil {
+				return nil, fmt.Errorf("db: %s 的分区权限: %w", s.Table, err)
+			}
 		}
 		p.specs = append(p.specs, s)
 	}
@@ -242,7 +285,7 @@ func (p *Partman) list(ctx context.Context, schema, table, qualified string) ([]
 	return parts, nil
 }
 
-// create 创建一个月分区（及其 RLS 策略），在同一条多语句请求中原子执行。
+// create 创建一个月分区（及其 RLS 策略与权限语句），在同一条多语句请求中原子执行。
 // 分区已被其他实例创建时返回 created=false 且不报错。
 func (p *Partman) create(ctx context.Context, s PartitionSpec, schema, name string, month time.Time) (bool, error) {
 	qualified := qualify(schema, name)
@@ -255,6 +298,13 @@ func (p *Partman) create(ctx context.Context, s PartitionSpec, schema, name stri
 			return false, err
 		}
 		b.WriteString(rls)
+	}
+	for _, g := range s.Grants {
+		stmt, err := g.sql(qualified)
+		if err != nil {
+			return false, err
+		}
+		b.WriteString(stmt)
 	}
 	// 无参数的 Exec 走简单查询协议：多条语句在同一个隐式事务中执行。
 	if _, err := p.db.Exec(ctx, b.String()); err != nil {

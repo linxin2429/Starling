@@ -1,0 +1,237 @@
+// Package audit 构造统一的业务审计记录 iot.event.v1.AuditRecord，并在业务事务内经 outbox 写入（ADR-0028）。
+//
+// 用法（data 层的 Auditor 适配器，在 biz 的 Transactor.InTx 内被调用）：
+//
+//	w := outbox.NewWriter(outbox.WriterOptions{Service: "iam", Clock: clk})
+//	rec, _ := audit.NewRecorder("iam", w, audit.WithClock(clk))
+//	err := rec.Record(ctx, tx, audit.Entry{
+//	    TenantID: tenantID, Entity: "user", Action: "updated",
+//	    ResourceType: "iam.iot/User", ResourceName: "users/" + id,
+//	    Old: oldUser, New: newUser, // API 表示（proto），按 (iot.common.v1.sensitivity) 脱敏
+//	})
+//
+// 记录的 ID 与 occur_time 取自同一次时钟读数；操作者默认取自 context 中的主体（代租户时 actor_tenant_id 取 htid），
+// 也可经 Entry.Actor 显式传入（SystemActor、匿名认证方法中被认证的用户）。方法名、权限码、请求 ID、追踪 ID
+// 与可信的客户端 IP 自动取自 context。级联变更每个被改动的资源各记一条；幂等的无操作不记（由调用方保证）。
+package audit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
+	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/grpcx"
+	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/dengxinlin/iot-platform/pkg/mq"
+	"github.com/dengxinlin/iot-platform/pkg/principal"
+)
+
+const (
+	// CEType 是审计记录的 ce-type（全平台固定）。
+	CEType = "iot.audit.record.created.v1"
+	// PlatformTenantID 是平台租户的固定 ID（iam 设计 D3）：不针对任何租户的平台运维审计归入平台租户，
+	// 平台人员的跨租户操作在平台租户另存副本。
+	PlatformTenantID = "00000000-0000-7000-8000-000000000001"
+)
+
+// tokenPattern 是 subject 中 entity / action 段的格式（小写下划线，MQ-13）。
+var tokenPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// Actor 是审计记录的操作者。
+type Actor struct {
+	// Type 为主体类型。
+	Type principal.Type
+	// ID 为主体 ID：用户 ID、应用 ID、服务名（system:* 操作者为其名称）。
+	ID string
+	// DisplayName 为显示名。
+	DisplayName string
+	// TenantID 为操作者所属租户（代租户操作时为平台租户）；服务主体可为空。
+	TenantID string
+	// SessionID 为用户主体的会话 ID。
+	SessionID string
+}
+
+// ActorFrom 从调用主体派生操作者：actor_tenant_id 取 htid（代租户时），否则取 tid。
+func ActorFrom(p *principal.Principal) Actor {
+	return Actor{
+		Type: p.Type, ID: p.ID, DisplayName: p.Name, TenantID: p.ActorTenantID(), SessionID: p.SessionID,
+	}
+}
+
+// SystemActor 返回 system:<name> 操作者（type = SERVICE、id = name），用于目录同步、引导、种子数据、
+// 运维子命令等没有调用主体的变更（PG-15 的 created_by 为 system:<name>）。
+func SystemActor(name string) Actor {
+	return Actor{Type: principal.TypeService, ID: name, DisplayName: name}
+}
+
+// Entry 是一条待记录的审计。
+type Entry struct {
+	// TenantID 为被操作数据所属的租户（必填）；不针对任何租户的平台运维填 PlatformTenantID。
+	TenantID string
+	// Entity 为 subject 的实体段（小写下划线），如 user、access_key。
+	Entity string
+	// Action 为动作（小写过去式），如 created、updated、deleted、disabled；同时是 subject 末段。
+	Action string
+	// ResourceType 为资源类型，如 iam.iot/User（必填）。
+	ResourceType string
+	// ResourceName 为资源名，如 users/<id>；批量操作时为集合名。
+	ResourceName string
+	// Old 与 New 为变更前后的 API 表示（同一种 proto 消息），按 sensitivity 注解脱敏；创建时 Old 为 nil，删除时 New 为 nil。
+	Old, New proto.Message
+	// ChangedFields 为变化的字段路径（lower_snake_case）；为 nil 且前后值都存在时按顶层字段逐一比较生成。
+	ChangedFields []string
+	// Actor 显式指定操作者；为 nil 时从 context 主体派生，没有主体时报错。
+	Actor *Actor
+	// Method 覆盖 gRPC 方法全名；为空时取 context 中的服务端方法名。
+	Method string
+	// Permission 覆盖权限码；为空时取方法 (iot.common.v1.auth) 声明的权限码。
+	Permission string
+}
+
+// EventWriter 在事务中写入待发布事件（outbox.Writer 实现）。
+type EventWriter interface {
+	Add(ctx context.Context, tx pgx.Tx, ev mq.Event) error
+}
+
+// Option 定制 Recorder。
+type Option func(*Recorder)
+
+// WithClock 注入时钟（occur_time 与记录 ID 的时间来源）。
+func WithClock(c clock.Clock) Option { return func(r *Recorder) { r.clock = c } }
+
+// Recorder 构造审计记录并写入 outbox。可并发使用。
+type Recorder struct {
+	service string
+	writer  EventWriter
+	clock   clock.Clock
+}
+
+// NewRecorder 创建记录器；service 为本服务名（记录的 source 与 subject 第 2 段）。
+func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, error) {
+	if !tokenPattern.MatchString(service) || w == nil {
+		return nil, errors.New("audit: 需要合法的服务名与事件写入器")
+	}
+	r := &Recorder{service: service, writer: w, clock: clock.Real()}
+	for _, o := range opts {
+		o(r)
+	}
+	return r, nil
+}
+
+// Record 构造审计记录并在 tx 中写入 outbox，与业务数据一起提交或回滚。
+func (r *Recorder) Record(ctx context.Context, tx pgx.Tx, e Entry) error {
+	rec, err := r.Build(ctx, e)
+	if err != nil {
+		return err
+	}
+	id, err := uuid.Parse(rec.GetId())
+	if err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	tenant, err := uuid.Parse(rec.GetTenantId())
+	if err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	return r.writer.Add(ctx, tx, mq.Event{
+		Subject: mq.AuditSubject(r.service, e.Entity, e.Action),
+		Type:    CEType,
+		ID:      id,
+		Tenant:  tenant,
+		Time:    rec.GetOccurTime().AsTime(),
+		Payload: rec,
+	})
+}
+
+// Build 构造审计记录（不写入）；Record 内部使用，也便于测试断言记录内容。
+func (r *Recorder) Build(ctx context.Context, e Entry) (*eventv1.AuditRecord, error) {
+	if err := e.validate(); err != nil {
+		return nil, err
+	}
+	actor, err := resolveActor(ctx, e.Actor)
+	if err != nil {
+		return nil, err
+	}
+	occur := r.clock.Now().UTC().Truncate(time.Millisecond)
+	rec := &eventv1.AuditRecord{
+		Id:       idgen.NewV7At(occur).String(),
+		Source:   r.service,
+		TenantId: e.TenantID,
+		Actor: &eventv1.Actor{
+			Type: commonv1.PrincipalType(actor.Type), Id: actor.ID, DisplayName: actor.DisplayName,
+		},
+		ActorTenantId: actor.TenantID,
+		SessionId:     actor.SessionID,
+		Action:        e.Action,
+		ResourceType:  e.ResourceType,
+		ResourceName:  e.ResourceName,
+		Result:        eventv1.AuditRecord_RESULT_SUCCEEDED,
+		RequestId:     grpcx.RequestID(ctx),
+		OccurTime:     timestamppb.New(occur),
+	}
+	rec.Method, rec.Permission = methodAndPermission(ctx, e)
+	if sc := trace.SpanContextFromContext(ctx); sc.HasTraceID() {
+		rec.TraceId = sc.TraceID().String()
+	}
+	if ci := grpcx.ClientInfoFrom(ctx); ci.Trusted {
+		rec.ClientIp = ci.IP
+	}
+	if err := fillValues(rec, e); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (e Entry) validate() error {
+	if _, err := uuid.Parse(e.TenantID); err != nil {
+		return fmt.Errorf("audit: tenant_id 非法: %w", err)
+	}
+	if !tokenPattern.MatchString(e.Entity) || !tokenPattern.MatchString(e.Action) {
+		return fmt.Errorf("audit: entity %q 或 action %q 不符合小写下划线格式", e.Entity, e.Action)
+	}
+	if e.ResourceType == "" {
+		return errors.New("audit: resource_type 不能为空")
+	}
+	if e.Old != nil && e.New != nil &&
+		e.Old.ProtoReflect().Descriptor().FullName() != e.New.ProtoReflect().Descriptor().FullName() {
+		return errors.New("audit: 变更前后的值必须是同一种消息")
+	}
+	return nil
+}
+
+func resolveActor(ctx context.Context, explicit *Actor) (Actor, error) {
+	if explicit != nil {
+		if explicit.ID == "" || explicit.Type == principal.TypeUnspecified {
+			return Actor{}, errors.New("audit: 显式操作者缺少类型或 ID")
+		}
+		return *explicit, nil
+	}
+	p, ok := principal.From(ctx)
+	if !ok {
+		return Actor{}, errors.New("audit: context 中没有调用主体，须显式指定操作者")
+	}
+	return ActorFrom(p), nil
+}
+
+func methodAndPermission(ctx context.Context, e Entry) (method, permission string) {
+	method = e.Method
+	if method == "" {
+		method, _ = grpc.Method(ctx)
+	}
+	permission = e.Permission
+	if permission == "" && method != "" {
+		permission = grpcx.LookupAuthRule(method).GetPermission()
+	}
+	return method, permission
+}

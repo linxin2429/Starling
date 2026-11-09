@@ -120,6 +120,26 @@ func TestPartmanSkipsExistingAndAppliesRLS(t *testing.T) {
 	assert.Contains(t, stmts[0], "CREATE POLICY rls_audit_log_p202701_platform ON public.audit_log_p202701 TO iam_platform")
 }
 
+func TestPartmanGrants(t *testing.T) {
+	t.Parallel()
+	cat := &fakeCatalog{rows: [][]any{
+		{"login_log_p202611", true, false}, {"login_log_p202612", true, false}, {"login_log_p202701", true, false},
+	}}
+	pm, _ := newTestPartman(t, cat, PartitionSpec{
+		Table: "login_log",
+		Grants: []PartitionGrant{
+			{Revoke: true, Privileges: []string{"update", " DELETE", "truncate"}, Role: "iam_app"},
+			{Privileges: []string{"SELECT"}, Role: "iam_readonly"},
+		},
+	})
+	_, err := pm.Maintain(t.Context())
+	require.NoError(t, err)
+	stmts := cat.statements()
+	require.Len(t, stmts, 1)
+	assert.Contains(t, stmts[0], "REVOKE UPDATE, DELETE, TRUNCATE ON login_log_p202702 FROM iam_app;")
+	assert.Contains(t, stmts[0], "GRANT SELECT ON login_log_p202702 TO iam_readonly;")
+}
+
 func TestPartmanRetention(t *testing.T) {
 	t.Parallel()
 	var dropped []string
@@ -252,6 +272,13 @@ func TestNewPartmanValidation(t *testing.T) {
 		{"premake too small", []PartitionSpec{{Table: "a", PremakeMonths: 2}}, "premake_months"},
 		{"premake too large", []PartitionSpec{{Table: "a", PremakeMonths: 25}}, "premake_months"},
 		{"negative retention", []PartitionSpec{{Table: "a", Retention: -1}}, "retention"},
+		{"bad grant role", []PartitionSpec{{Table: "a", Grants: []PartitionGrant{
+			{Privileges: []string{"SELECT"}, Role: "App"},
+		}}}, "标识符非法"},
+		{"bad grant privilege", []PartitionSpec{{Table: "a", Grants: []PartitionGrant{
+			{Privileges: []string{"ALL"}, Role: "app"},
+		}}}, "不支持的表权限"},
+		{"empty grant privileges", []PartitionSpec{{Table: "a", Grants: []PartitionGrant{{Role: "app"}}}}, "至少需要一项权限"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

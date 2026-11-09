@@ -68,3 +68,18 @@ func TestGenerators(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, n1)
 	assert.NotEqual(t, n1, n2)
 }
+
+func TestNewV7At(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 9, 8, 0, 0, 123_456_789, time.UTC)
+	id := idgen.NewV7At(at)
+	assert.Equal(t, uuid.Version(7), id.Version())
+	assert.Equal(t, uuid.RFC4122, id.Variant())
+	ts, ok := idgen.Timestamp(id)
+	require.True(t, ok)
+	assert.Equal(t, at.Truncate(time.Millisecond), ts, "时间前缀为毫秒精度的指定时间")
+	assert.NotEqual(t, id, idgen.NewV7At(at), "随机部分不同")
+	early, ok := idgen.Timestamp(idgen.NewV7At(time.Unix(-5, 0)))
+	require.True(t, ok)
+	assert.Equal(t, time.Unix(0, 0).UTC(), early, "纪元之前按 0 处理")
+}

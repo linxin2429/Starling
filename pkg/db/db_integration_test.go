@@ -593,6 +593,9 @@ func TestPartmanIntegration(t *testing.T) {
 		Table:     "audit_log",
 		Retention: 90 * 24 * time.Hour,
 		RLS:       &db.RLSOptions{PlatformRole: d.PlatformRole()},
+		Grants: []db.PartitionGrant{
+			{Revoke: true, Privileges: []string{"UPDATE", "DELETE", "TRUNCATE"}, Role: d.AppRole()},
+		},
 		BeforeDrop: func(_ context.Context, partition string) error {
 			archived = append(archived, partition)
 			return nil
@@ -650,6 +653,19 @@ VALUES ($1, $2, 'login', $3, 'system:test', 'system:test')`, idgen.NewString(), 
 		return app.QueryRow(ctx, "SELECT count(*) FROM audit_log_p202611").Scan(&n)
 	}, db.TenantOptional()))
 	assert.Zero(t, n, "无租户事务看不到分区中的数据")
+
+	// 新分区撤销了应用账号的 UPDATE / DELETE / TRUNCATE（只追加，N-3）：直接操作分区被拒。
+	for _, stmt := range []string{
+		"UPDATE audit_log_p202611 SET action = 'x'",
+		"DELETE FROM audit_log_p202611",
+		"TRUNCATE audit_log_p202611",
+	} {
+		err := app.InTx(db.WithTenant(ctx, tenantA), func(ctx context.Context) error {
+			_, err := app.Exec(ctx, stmt)
+			return db.MapError(err)
+		})
+		assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), stmt)
+	}
 
 	// 7 个月后：保留期 90 天，截止 2027-03-17，上界不晚于截止时间的 4 个旧分区被分离并删除。
 	clk.Set(time.Date(2027, 6, 15, 0, 0, 0, 0, time.UTC))

@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package iot.testing.v1;
+
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// SensitiveSample 仅用于框架自身的测试（pkg/audit 按字段敏感级别脱敏），覆盖标量、bytes、repeated、map 与嵌套消息。
+message SensitiveSample {
+  // 普通字段。
+  string name = 1;
+  // 机密字符串。
+  string secret = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 机密字节。
+  bytes key = 3 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 机密整数（非文本类型，脱敏时清除）。
+  int64 pin = 4 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 个人信息列表。
+  repeated string emails = 5 [(iot.common.v1.sensitivity) = SENSITIVITY_PII];
+  // 嵌套消息。
+  SensitiveChild child = 6;
+  // 嵌套消息列表。
+  repeated SensitiveChild children = 7;
+  // 值为消息的映射。
+  map<string, SensitiveChild> by_key = 8;
+  // 机密映射（非文本类型，脱敏时清除）。
+  map<string, string> labels = 9 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 时间。
+  google.protobuf.Timestamp update_time = 10;
+  // 机密的嵌套消息（脱敏时清除）。
+  SensitiveChild hidden = 11 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// SensitiveChild 是 SensitiveSample 的嵌套消息。
+message SensitiveChild {
+  // 普通字段。
+  string label = 1;
+  // 个人信息。
+  string phone = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_PII];
+}

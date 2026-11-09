@@ -6,6 +6,8 @@
 package idgen
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -34,6 +36,24 @@ func (V7) New() uuid.UUID {
 
 // New 生成一个 UUIDv7。
 func New() uuid.UUID { return V7{}.New() }
+
+// NewV7At 用指定时间（毫秒精度，早于 Unix 纪元时按 0 处理）生成 UUIDv7（RFC 9562 §5.7）：
+// 前 48 位为 t 的毫秒时间戳，其余 74 位随机。用于 ID 时间前缀必须等于业务时间的场景
+// （如审计记录的 ID 与 occur_time 取自同一次时钟读数，ADR-0028）。同一毫秒内的多个 ID 不保证有序。
+func NewV7At(t time.Time) uuid.UUID {
+	var id uuid.UUID
+	ms := t.UnixMilli()
+	if ms < 0 {
+		ms = 0
+	}
+	var ts [8]byte
+	binary.BigEndian.PutUint64(ts[:], uint64(ms))
+	copy(id[:6], ts[2:])
+	_, _ = rand.Read(id[6:]) // crypto/rand.Read 不会返回错误（Go 1.24 起失败时直接终止进程）
+	id[6] = id[6]&0x0f | 0x70 // 版本 7
+	id[8] = id[8]&0x3f | 0x80 // 变体 10
+	return id
+}
 
 // NewString 生成一个 UUIDv7 的标准字符串形式。
 func NewString() string { return New().String() }
