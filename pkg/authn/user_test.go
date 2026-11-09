@@ -41,7 +41,8 @@ func newUserEnv(t *testing.T) userEnv {
 func sampleUser() UserClaims {
 	return UserClaims{
 		Subject: "u1", TenantID: "t1", SessionID: "s1", Roles: []string{"admin"},
-		DataScope: principal.ScopeOrgAndBelow, OrgIDs: []string{"o1"}, PermVersion: 7, AMR: []string{"pwd", "otp"},
+		DataScope: principal.ScopeOrgAndBelow, OrgIDs: []string{"o1"}, PermVersion: 7, UserVersion: 4,
+		AMR: []string{"pwd", "otp"},
 	}
 }
 

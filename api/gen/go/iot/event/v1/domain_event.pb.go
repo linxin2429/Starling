@@ -29,7 +29,7 @@ type Actor struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 主体类型。
 	Type v1.PrincipalType `protobuf:"varint,1,opt,name=type,proto3,enum=iot.common.v1.PrincipalType" json:"type,omitempty"`
-	// 主体 ID（用户 ID、应用 AK、服务名等）。
+	// 主体 ID（用户 ID、应用 ID（应用 UUID，不是 AK）、服务名等）。
 	Id string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	// 主体显示名。
 	DisplayName   string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`

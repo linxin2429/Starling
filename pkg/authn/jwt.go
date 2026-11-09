@@ -47,16 +47,19 @@ func signToken(keys *KeySet, typ string, claims jwt.Claims) (string, error) {
 	return s, nil
 }
 
-// parseToken 校验签名（仅 EdDSA）、typ、iss、aud、exp（必填）、iat、nbf，并把声明解码到 claims。
-// 过期返回 ErrTokenExpired，其他失败返回 ErrTokenInvalid；KeyResolver 的基础设施错误（如 JWKS 不可用）
-// 见 classifyResolveErr。
+// parseToken 校验签名（仅 EdDSA）、typ、iss、aud、exp（必填）、iat、nbf，并把声明解码到 claims，
+// 返回令牌头中的 kid。过期返回 ErrTokenExpired，其他失败返回 ErrTokenInvalid；KeyResolver 的基础设施错误
+// （如 JWKS 不可用）见 classifyResolveErr。
 func parseToken(ctx context.Context, token string, spec tokenSpec, resolver KeyResolver, clk clock.Clock,
 	claims jwt.Claims,
-) error {
+) (string, error) {
 	if token == "" || len(token) > maxTokenBytes {
-		return ErrTokenInvalid
+		return "", ErrTokenInvalid
 	}
-	var resolveErr error
+	var (
+		resolveErr error
+		kid        string
+	)
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
 		jwt.WithIssuer(spec.issuer),
@@ -71,7 +74,7 @@ func parseToken(ctx context.Context, token string, spec tokenSpec, resolver KeyR
 		if typ, _ := t.Header["typ"].(string); typ != spec.typ {
 			return nil, fmt.Errorf("authn: 令牌类型 %q 不符", typ)
 		}
-		kid, _ := t.Header["kid"].(string)
+		kid, _ = t.Header["kid"].(string)
 		if kid == "" {
 			return nil, errors.New("authn: 令牌缺少 kid")
 		}
@@ -86,13 +89,13 @@ func parseToken(ctx context.Context, token string, spec tokenSpec, resolver KeyR
 	})
 	switch {
 	case err == nil:
-		return nil
+		return kid, nil
 	case resolveErr != nil:
-		return classifyResolveErr(resolveErr)
+		return "", classifyResolveErr(resolveErr)
 	case errors.Is(err, jwt.ErrTokenExpired):
-		return ErrTokenExpired.WithCause(err)
+		return "", ErrTokenExpired.WithCause(err)
 	default:
-		return ErrTokenInvalid.WithCause(err)
+		return "", ErrTokenInvalid.WithCause(err)
 	}
 }
 
@@ -119,8 +122,16 @@ func registered(spec tokenSpec, subject, id string, now time.Time, ttl time.Dura
 	}
 }
 
-// errNoSubject 表示令牌缺少主体标识。
-var errNoSubject = errorx.Internal(errorx.ReasonInternal, "令牌缺少主体标识或租户")
+// MaxOrgIDs 是令牌中数据范围部门（orgs）的数量上限：标准 UUID 约 2 KB，令牌总长约 3 KB，
+// 远低于 8 KB 的请求头预算（iam 设计第 5.2 节）。
+const MaxOrgIDs = 50
+
+var (
+	// errNoSubject 表示令牌缺少主体标识。
+	errNoSubject = errorx.Internal(errorx.ReasonInternal, "令牌缺少主体标识或租户")
+	// errTooManyOrgs 表示数据范围部门超过 MaxOrgIDs。
+	errTooManyOrgs = errorx.Internal(errorx.ReasonInternal, "令牌中的数据范围部门超过上限")
+)
 
 func numericTime(d *jwt.NumericDate) time.Time {
 	if d == nil {

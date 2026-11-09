@@ -47,3 +47,34 @@ func TestTypeString(t *testing.T) {
 	}
 	assert.True(t, (&principal.Principal{Type: principal.TypeService}).IsService())
 }
+
+func TestActorTenantID(t *testing.T) {
+	t.Parallel()
+	var nilP *principal.Principal
+	assert.Empty(t, nilP.ActorTenantID())
+	assert.Equal(t, "t1", (&principal.Principal{TenantID: "t1"}).ActorTenantID())
+	assert.Equal(t, "platform", (&principal.Principal{TenantID: "t1", HomeTenantID: "platform"}).ActorTenantID(),
+		"代租户操作时操作者租户取 htid")
+}
+
+func TestWithTokenEmptyClearsUpstream(t *testing.T) {
+	t.Parallel()
+	ctx := principal.WithToken(context.Background(), "upstream")
+	_, ok := principal.Token(principal.WithToken(ctx, ""))
+	assert.False(t, ok, "空令牌覆盖上游令牌，出站时改用服务身份")
+}
+
+func TestParseType(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []principal.Type{
+		principal.TypeUser, principal.TypeApp, principal.TypeService, principal.TypeDevice,
+	} {
+		got, ok := principal.ParseType(typ.String())
+		assert.True(t, ok)
+		assert.Equal(t, typ, got)
+	}
+	for _, bad := range []string{"", "unspecified", "USER", "admin"} {
+		_, ok := principal.ParseType(bad)
+		assert.False(t, ok, bad)
+	}
+}

@@ -24,7 +24,8 @@ type ScopeFilter struct {
 	OrgIDs []string
 	// IncludeSubOrgs 为 true 时 OrgIDs 的下级部门也可见（本部门及下级）。
 	IncludeSubOrgs bool
-	// CreatorID 非空时只有该主体创建的数据可见（仅本人）。
+	// CreatorID 非空时只有该主体创建的数据可见（仅本人）；取值为 CreatedBy(主体)，即带类型前缀的
+	// created_by 比较值（PG-15），SQL 条件 created_by = CreatorID 与 Allows 使用同一个值。
 	CreatorID string
 }
 
@@ -34,7 +35,7 @@ type Resource struct {
 	TenantID string
 	// OrgPath 为资源所属部门及其全部上级，自根向下排列，最后一个元素为直接所属部门；不属于任何部门时为空。
 	OrgPath []string
-	// CreatorID 为资源创建者（created_by）。
+	// CreatorID 为资源创建者（created_by 列的值，带类型前缀，如 user:<id>）。
 	CreatorID string
 }
 
@@ -66,10 +67,30 @@ func NewScopeFilter(p *principal.Principal) (ScopeFilter, error) {
 	case principal.ScopeOrg, principal.ScopeCustom:
 		f.OrgIDs = slices.Clone(p.OrgIDs)
 	case principal.ScopeSelf:
-		f.CreatorID = p.ID
+		f.CreatorID = CreatedBy(p)
 	default: // 未指定或未知范围：什么都看不到
 	}
 	return f, nil
+}
+
+// CreatedBy 返回主体写入 created_by / updated_by 列的值（PG-15）：user:<用户 ID>、app:<应用 ID>、
+// system:<服务名>、device:<设备 ID>；主体为空或类型未知时返回空字符串。
+func CreatedBy(p *principal.Principal) string {
+	if p == nil || p.ID == "" {
+		return ""
+	}
+	switch p.Type {
+	case principal.TypeUser:
+		return "user:" + p.ID
+	case principal.TypeApp:
+		return "app:" + p.ID
+	case principal.TypeService:
+		return "system:" + p.ID
+	case principal.TypeDevice:
+		return "device:" + p.ID
+	default:
+		return ""
+	}
 }
 
 // ScopeFilterFrom 按 context 中的主体生成过滤条件。

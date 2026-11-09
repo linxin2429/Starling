@@ -47,7 +47,7 @@ func TestNewScopeFilter(t *testing.T) {
 		{
 			name: "self",
 			p:    &principal.Principal{Type: principal.TypeUser, ID: "u1", TenantID: "t1", DataScope: principal.ScopeSelf},
-			want: ScopeFilter{TenantID: "t1", CreatorID: "u1"},
+			want: ScopeFilter{TenantID: "t1", CreatorID: "user:u1"},
 		},
 		{
 			name: "unspecified_fail_closed", p: &principal.Principal{Type: principal.TypeUser, TenantID: "t1"},
@@ -86,8 +86,8 @@ func TestNewScopeFilter(t *testing.T) {
 
 func TestScopeFilterAllows(t *testing.T) {
 	t.Parallel()
-	res := Resource{TenantID: "t1", OrgPath: []string{"root", "east", "shanghai"}, CreatorID: "u1"}
-	noOrg := Resource{TenantID: "t1", CreatorID: "u2"}
+	res := Resource{TenantID: "t1", OrgPath: []string{"root", "east", "shanghai"}, CreatorID: "user:u1"}
+	noOrg := Resource{TenantID: "t1", CreatorID: "user:u2"}
 	tests := []struct {
 		name    string
 		f       ScopeFilter
@@ -110,8 +110,8 @@ func TestScopeFilterAllows(t *testing.T) {
 			r: res,
 		},
 		{name: "org_resource_without_org", f: ScopeFilter{TenantID: "t1", OrgIDs: []string{"east"}}, r: noOrg},
-		{name: "self", f: ScopeFilter{TenantID: "t1", CreatorID: "u1"}, r: res, want: true},
-		{name: "self_other", f: ScopeFilter{TenantID: "t1", CreatorID: "u1"}, r: noOrg},
+		{name: "self", f: ScopeFilter{TenantID: "t1", CreatorID: "user:u1"}, r: res, want: true},
+		{name: "self_other", f: ScopeFilter{TenantID: "t1", CreatorID: "user:u1"}, r: noOrg},
 		{name: "no_scope", f: ScopeFilter{TenantID: "t1"}, r: res, denyAll: true},
 	}
 	for _, tt := range tests {

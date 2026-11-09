@@ -10,7 +10,7 @@ import "iot/common/v1/annotations.proto";
 message Actor {
   // 主体类型。
   iot.common.v1.PrincipalType type = 1;
-  // 主体 ID（用户 ID、应用 AK、服务名等）。
+  // 主体 ID（用户 ID、应用 ID（应用 UUID，不是 AK）、服务名等）。
   string id = 2;
   // 主体显示名。
   string display_name = 3;

@@ -45,7 +45,7 @@ func (echoServer) Echo(ctx context.Context, req *testingv1.EchoRequest) (*testin
 	if err != nil {
 		return nil, err
 	}
-	if !f.Allows(authz.Resource{TenantID: "t1", OrgPath: []string{"root", "east"}, CreatorID: "u1"}) {
+	if !f.Allows(authz.Resource{TenantID: "t1", OrgPath: []string{"root", "east"}, CreatorID: "user:u1"}) {
 		return nil, errorx.NotFound(errorx.ReasonNotFound, "资源不存在")
 	}
 	p, _ := principal.From(ctx)

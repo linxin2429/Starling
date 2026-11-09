@@ -103,7 +103,7 @@ type wrappedStream struct {
 
 func (w *wrappedStream) Context() context.Context { return w.ctx }
 
-// authenticate 按方法声明的 AuthRule 完成认证与鉴权，返回携带主体的 context。
+// authenticate 按方法声明的 AuthRule 完成认证与鉴权，返回携带主体与客户端信息的 context。
 func (s *Server) authenticate(ctx context.Context, fullMethod string) (context.Context, error) {
 	if s.public[fullMethod] {
 		return ctx, nil
@@ -116,6 +116,7 @@ func (s *Server) authenticate(ctx context.Context, fullMethod string) (context.C
 	md, _ := metadata.FromIncomingContext(ctx)
 	token := firstValue(md, HeaderPrincipal)
 	if token == "" || s.deps.Verifier == nil {
+		ctx = WithClientInfo(ctx, resolveClientInfo(ctx, md, nil, nil))
 		if rule.GetAllowAnonymous() {
 			return ctx, nil
 		}
@@ -123,11 +124,13 @@ func (s *Server) authenticate(ctx context.Context, fullMethod string) (context.C
 	}
 	p, err := s.deps.Verifier.VerifyPrincipalToken(ctx, token)
 	if err != nil {
+		ctx = WithClientInfo(ctx, resolveClientInfo(ctx, md, nil, nil))
 		if rule.GetAllowAnonymous() {
 			return ctx, nil // 公开方法忽略无效凭据
 		}
 		return ctx, errorx.Unauthenticated(errorx.ReasonUnauthenticated, "调用凭据无效或已过期").WithCause(err)
 	}
+	ctx = WithClientInfo(ctx, resolveClientInfo(ctx, md, p, s.deps.TrustedClientInfoIssuers))
 	ctx = principal.WithToken(principal.WithPrincipal(ctx, p), token)
 	ctx = log.WithFields(ctx, slog.String(log.KeyTenantID, p.TenantID), slog.String(log.KeyUserID, p.ID))
 	if rule.GetAllowAnonymous() {
@@ -147,17 +150,25 @@ func (s *Server) authenticate(ctx context.Context, fullMethod string) (context.C
 	return ctx, nil
 }
 
-// checkPrincipalType 校验主体类型：未声明时允许用户、应用与内部服务；internal 方法仅允许内部服务。
+// 未声明 principal_types 时的默认允许类型（API-121）。
+var (
+	defaultPrincipalTypes = []commonv1.PrincipalType{
+		commonv1.PrincipalType_PRINCIPAL_TYPE_USER, commonv1.PrincipalType_PRINCIPAL_TYPE_APP,
+	}
+	internalPrincipalTypes = []commonv1.PrincipalType{commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE}
+)
+
+// checkPrincipalType 校验主体类型（API-121）：internal 方法只允许内部服务；未声明 principal_types 时，
+// internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP。
 func checkPrincipalType(rule *commonv1.AuthRule, p *principal.Principal) error {
 	if rule.GetInternal() && p.Type != principal.TypeService {
 		return errorx.PermissionDenied(errorx.ReasonPermissionDenied, "该接口仅供平台内部服务调用")
 	}
 	allowed := rule.GetPrincipalTypes()
 	if len(allowed) == 0 {
-		allowed = []commonv1.PrincipalType{
-			commonv1.PrincipalType_PRINCIPAL_TYPE_USER,
-			commonv1.PrincipalType_PRINCIPAL_TYPE_APP,
-			commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE,
+		allowed = defaultPrincipalTypes
+		if rule.GetInternal() {
+			allowed = internalPrincipalTypes
 		}
 	}
 	if !slices.Contains(allowed, commonv1.PrincipalType(p.Type)) {

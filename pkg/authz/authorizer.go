@@ -291,6 +291,34 @@ func (a *Authorizer) ObserveVersion(tenantID string, version int64) {
 	}
 }
 
+// ObserveVersionBounded 是 ObserveVersion 的受限版本，供权限变更广播的订阅器使用（ADR-0026）：
+//
+//   - 已有基准 cur 且 cur < version ≤ cur + maxJump（maxJump ≤ 0 表示不限）时提升版本并清缓存，返回 true；
+//   - version ≤ cur 时无操作，返回 false；
+//   - 没有基准，或跳变超过 maxJump 时只清除该租户的角色权限缓存、不提升版本，返回 false：
+//     基准由下一次从 RoleProvider 加载到的 Grant.Version 建立。由此误发或伪造的超大版本不会让租户的全部令牌持续被判陈旧。
+func (a *Authorizer) ObserveVersionBounded(tenantID string, version, maxJump int64) bool {
+	if tenantID == "" || version <= 0 {
+		return false
+	}
+	a.verMu.Lock()
+	cur, ok := a.versions.Get(tenantID)
+	switch {
+	case ok && cur >= version:
+		a.verMu.Unlock()
+		return false
+	case ok && (maxJump <= 0 || version-cur <= maxJump):
+		a.versions.Add(tenantID, version)
+		a.verMu.Unlock()
+		a.Invalidate(tenantID)
+		return true
+	default:
+		a.verMu.Unlock()
+		a.Invalidate(tenantID)
+		return false
+	}
+}
+
 // observe 把租户版本提升到 version，返回是否发生了变化。
 func (a *Authorizer) observe(tenantID string, version int64) bool {
 	if tenantID == "" || version <= 0 {

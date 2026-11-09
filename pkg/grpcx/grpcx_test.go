@@ -27,7 +27,8 @@ import (
 	"github.com/dengxinlin/iot-platform/pkg/principal"
 )
 
-// fakeVerifier 令牌格式：<type>:<tenant>:<id>:<role>，"bad" 表示无效令牌。
+// fakeVerifier 令牌格式：<type>:<tenant>:<id>:<role>，"bad" 表示无效令牌；
+// type 为 user、service、app，或 gw（由 apigw 签发的服务主体，IssuedBy 为 apigw）。
 type fakeVerifier struct{}
 
 func (fakeVerifier) VerifyPrincipalToken(_ context.Context, token string) (*principal.Principal, error) {
@@ -35,11 +36,16 @@ func (fakeVerifier) VerifyPrincipalToken(_ context.Context, token string) (*prin
 	if len(parts) != 4 {
 		return nil, errors.New("令牌无效")
 	}
-	typ := principal.TypeUser
-	if parts[0] == "service" {
-		typ = principal.TypeService
+	p := &principal.Principal{Type: principal.TypeUser, TenantID: parts[1], ID: parts[2], Roles: []string{parts[3]}}
+	switch parts[0] {
+	case "service":
+		p.Type = principal.TypeService
+	case "app":
+		p.Type = principal.TypeApp
+	case "gw":
+		p.Type, p.IssuedBy = principal.TypeService, "apigw"
 	}
-	return &principal.Principal{Type: typ, TenantID: parts[1], ID: parts[2], Roles: []string{parts[3]}}, nil
+	return p, nil
 }
 
 // fakeAuthorizer：reader 角色或内部服务放行。
@@ -175,6 +181,54 @@ func TestPublicInternalAndUndeclared(t *testing.T) {
 
 	_, err = e.client.UndeclaredEcho(withToken("service:t1:rule:svc"), &testingv1.UndeclaredEchoRequest{Message: "x"})
 	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), "未声明规则的方法一律拒绝")
+}
+
+// TestDefaultPrincipalTypes 覆盖 API-121：未声明 principal_types 时，internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP。
+func TestDefaultPrincipalTypes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	tests := []struct {
+		name  string
+		token string
+		call  func(ctx context.Context) error
+		want  errorx.Code
+	}{
+		{name: "普通方法允许用户", token: "user:t1:u1:reader", want: errorx.CodeOK, call: func(ctx context.Context) error {
+			_, err := e.client.Echo(ctx, &testingv1.EchoRequest{Message: "x"})
+			return err
+		}},
+		{name: "普通方法允许应用", token: "app:t1:a1:reader", want: errorx.CodeOK, call: func(ctx context.Context) error {
+			_, err := e.client.Echo(ctx, &testingv1.EchoRequest{Message: "x"})
+			return err
+		}},
+		{
+			name: "普通方法拒绝服务主体", token: "service:t1:rule:svc", want: errorx.CodePermissionDenied,
+			call: func(ctx context.Context) error {
+				_, err := e.client.Echo(ctx, &testingv1.EchoRequest{Message: "x"})
+				return err
+			},
+		},
+		{
+			name: "internal 方法允许服务主体", token: "service::rule:svc", want: errorx.CodeOK,
+			call: func(ctx context.Context) error {
+				_, err := e.client.InternalEcho(ctx, &testingv1.InternalEchoRequest{Message: "x"})
+				return err
+			},
+		},
+		{
+			name: "internal 方法拒绝应用", token: "app:t1:a1:reader", want: errorx.CodePermissionDenied,
+			call: func(ctx context.Context) error {
+				_, err := e.client.InternalEcho(ctx, &testingv1.InternalEchoRequest{Message: "x"})
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, errorx.CodeOf(tt.call(withToken(tt.token))))
+		})
+	}
 }
 
 func TestValidationAndLocalization(t *testing.T) {

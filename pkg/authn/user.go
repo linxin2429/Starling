@@ -27,8 +27,11 @@ type UserClaims struct {
 	DataScope principal.DataScope
 	// OrgIDs 为可访问的部门 ID（orgs）。
 	OrgIDs []string
-	// PermVersion 为签发时的权限版本（pv），权限变更后旧令牌立即失效。
+	// PermVersion 为签发时的租户权限版本（pv），权限变更后旧令牌立即失效。
 	PermVersion int64
+	// UserVersion 为签发时的用户授权版本（uv）：用户的角色或部门变化后递增，
+	// apigw 据 dom.iam.token.revoked 的 min_user_version 判定令牌是否需刷新（ADR-0026）。
+	UserVersion int64
 	// AMR 为认证方式（amr，RFC 8176），如 pwd、otp、mfa。
 	AMR []string
 	// PlatformAdmin 表示平台级管理员（padm）。
@@ -72,6 +75,7 @@ type userJWT struct {
 	DataScope     principal.DataScope `json:"ds,omitempty"`
 	OrgIDs        []string            `json:"orgs,omitempty"`
 	PermVersion   int64               `json:"pv"`
+	UserVersion   int64               `json:"uv,omitempty"`
 	AMR           []string            `json:"amr,omitempty"`
 	PlatformAdmin bool                `json:"padm,omitempty"`
 }
@@ -80,7 +84,7 @@ func (u *userJWT) claims() *UserClaims {
 	return &UserClaims{
 		Subject: u.Subject, TenantID: u.TenantID, SessionID: u.SessionID,
 		Roles: u.Roles, DataScope: u.DataScope, OrgIDs: u.OrgIDs, PermVersion: u.PermVersion,
-		AMR: u.AMR, PlatformAdmin: u.PlatformAdmin,
+		UserVersion: u.UserVersion, AMR: u.AMR, PlatformAdmin: u.PlatformAdmin,
 		ID: u.ID, Issuer: u.Issuer, Audience: u.Audience,
 		IssuedAt: numericTime(u.IssuedAt), ExpiresAt: numericTime(u.ExpiresAt),
 	}
@@ -135,16 +139,21 @@ func NewUserTokenIssuer(cfg UserTokenConfig, keys *KeySet, clk clock.Clock, ids 
 }
 
 // Issue 按 c 中的用户信息签发令牌，返回令牌与补全了 jti / iss / aud / iat / exp 的声明。
+// OrgIDs 超过 MaxOrgIDs 时拒绝签发（令牌只放数据范围的根部门，不放展开结果）。
 func (i *UserTokenIssuer) Issue(c UserClaims) (string, *UserClaims, error) {
 	if c.Subject == "" || (c.TenantID == "" && !c.PlatformAdmin) {
 		return "", nil, errNoSubject
+	}
+	if len(c.OrgIDs) > MaxOrgIDs {
+		return "", nil, errTooManyOrgs
 	}
 	now := i.clk.Now().UTC()
 	u := &userJWT{
 		RegisteredClaims: registered(i.cfg.spec(), c.Subject, i.ids.New().String(), now, i.cfg.TTL),
 		TenantID:         c.TenantID, SessionID: c.SessionID,
 		Roles: slices.Clone(c.Roles), DataScope: c.DataScope, OrgIDs: slices.Clone(c.OrgIDs),
-		PermVersion: c.PermVersion, AMR: slices.Clone(c.AMR), PlatformAdmin: c.PlatformAdmin,
+		PermVersion: c.PermVersion, UserVersion: c.UserVersion, AMR: slices.Clone(c.AMR),
+		PlatformAdmin: c.PlatformAdmin,
 	}
 	tok, err := signToken(i.keys, typUserAccess, u)
 	if err != nil {
@@ -175,7 +184,7 @@ func NewUserTokenVerifier(cfg UserTokenConfig, resolver KeyResolver, clk clock.C
 // 会话吊销与权限版本由调用方（apigw）另行检查。
 func (v *UserTokenVerifier) Verify(ctx context.Context, token string) (*UserClaims, error) {
 	var u userJWT
-	if err := parseToken(ctx, token, v.cfg.spec(), v.resolver, v.clk, &u); err != nil {
+	if _, err := parseToken(ctx, token, v.cfg.spec(), v.resolver, v.clk, &u); err != nil {
 		return nil, err
 	}
 	if u.Subject == "" || (u.TenantID == "" && !u.PlatformAdmin) {

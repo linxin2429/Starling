@@ -15,6 +15,7 @@ package authz
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -75,6 +76,17 @@ func ParsePattern(s string) (Pattern, error) {
 func (p Pattern) Match(perm Permission) bool {
 	return matchSeg(p.segs[0], perm.Module) && matchSeg(p.segs[1], perm.Resource) &&
 		matchSeg(p.segs[2], perm.Action)
+}
+
+// Covers 判断模式 p 是否覆盖模式 q 的全部实例（「模式覆盖模式」，用于可授予性判定）：
+// 每一段 p 为通配，或与 q 的字面值相同；q 为通配的段要求 p 也为通配。
+func (p Pattern) Covers(q Pattern) bool {
+	for i := range p.segs {
+		if p.segs[i] != Wildcard && p.segs[i] != q.segs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // String 返回模式的规范形式（单独的 * 返回 *）。
@@ -188,6 +200,48 @@ func (s *Set) Allows(perm Permission) bool {
 func (s *Set) AllowsCode(code string) bool {
 	perm, err := Parse(code)
 	return err == nil && s.Allows(perm)
+}
+
+// CoversPattern 判断集合是否覆盖模式 q 的全部实例；nil 集合不覆盖任何模式。
+//
+// 权限码每一段的取值空间是无限的，有限个模式的并集覆盖 q 时必有其中一个模式单独覆盖 q
+// （否则可为 q 的每个通配段取一个不等于任何模式字面值的值，构造出不被覆盖的实例），因此逐个判断即可。
+func (s *Set) CoversPattern(q Pattern) bool {
+	if s == nil {
+		return false
+	}
+	if q.exact() {
+		return s.Allows(Permission{Module: q.segs[0], Resource: q.segs[1], Action: q.segs[2]})
+	}
+	for _, w := range s.wildcard {
+		if w.Covers(q) {
+			return true
+		}
+	}
+	return false
+}
+
+// CoversSet 判断集合是否覆盖 other 中的每一个模式；other 为 nil 或空时返回 true。
+func (s *Set) CoversSet(other *Set) bool {
+	for _, q := range other.Patterns() {
+		if !s.CoversPattern(q) {
+			return false
+		}
+	}
+	return true
+}
+
+// Patterns 返回集合中的全部模式（精确模式在前、按字典序，其后为通配模式的加入顺序）。
+func (s *Set) Patterns() []Pattern {
+	if s == nil {
+		return nil
+	}
+	out := make([]Pattern, 0, s.Len())
+	for perm := range s.exact {
+		out = append(out, Pattern{segs: [3]string{perm.Module, perm.Resource, perm.Action}})
+	}
+	slices.SortFunc(out, func(a, b Pattern) int { return strings.Compare(a.String(), b.String()) })
+	return append(out, s.wildcard...)
 }
 
 // Len 返回集合中的模式数量。

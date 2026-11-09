@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,6 +158,22 @@ func TestConnectionEvents(t *testing.T) {
 	url := mqtest.RunServer(t)
 	proxy := mqtest.NewProxy(t, url[len("nats://"):])
 	env := newEnvAt(t, "nats://"+proxy.Addr())
+	var (
+		mu     sync.Mutex
+		events []ConnEvent
+	)
+	seen := func(kind ConnEventKind) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.ContainsFunc(events, func(e ConnEvent) bool { return e.Kind == kind })
+	}
+	unwatch := env.conn.Watch(func(e ConnEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	})
+	removed := env.conn.Watch(func(ConnEvent) { t.Error("已取消的回调不应被调用") })
+	removed()
 	proxy.Cut()
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventDisconnected)) >= 1
@@ -172,6 +190,18 @@ func TestConnectionEvents(t *testing.T) {
 	env.conn.onAsyncError(nil, nil, errors.New("x"))
 	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventSlowConsumer)), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.connEvents.WithLabelValues(eventError)), 0)
+
+	require.Eventually(t, func() bool { return seen(ConnReconnected) }, 5*time.Second, 10*time.Millisecond)
+	assert.True(t, seen(ConnDisconnected))
+	mu.Lock()
+	assert.Contains(t, events, ConnEvent{Kind: ConnSlowConsumer, Subject: "x"})
+	n := len(events)
+	mu.Unlock()
+	unwatch()
+	env.conn.onAsyncError(nil, &nats.Subscription{Subject: "y"}, nats.ErrSlowConsumer)
+	mu.Lock()
+	assert.Len(t, events, n, "取消注册后不再回调")
+	mu.Unlock()
 }
 
 func TestCloseTimeout(t *testing.T) {

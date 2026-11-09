@@ -38,6 +38,16 @@ func (t Type) String() string {
 	}
 }
 
+// ParseType 按名称（user、app、service、device，与 String 一致）解析主体类型。
+func ParseType(s string) (Type, bool) {
+	for _, t := range []Type{TypeUser, TypeApp, TypeService, TypeDevice} {
+		if t.String() == s {
+			return t, true
+		}
+	}
+	return TypeUnspecified, false
+}
+
 // DataScope 是数据权限范围（用于对象级访问控制与列表过滤）。
 type DataScope int32
 
@@ -55,12 +65,15 @@ const (
 type Principal struct {
 	// Type 为主体类型。
 	Type Type `json:"type"`
-	// ID 为主体标识：用户 ID、应用 AK、服务名或设备 ID。
+	// ID 为主体标识：用户 ID、应用 ID（应用 UUID，AK 只是凭据）、服务名或设备 ID。
 	ID string `json:"id"`
 	// Name 为显示名（用于审计）。
 	Name string `json:"name,omitempty"`
 	// TenantID 为主体所属租户；平台管理员代租户操作时为目标租户。
 	TenantID string `json:"tid,omitempty"`
+	// HomeTenantID 只在平台管理员代租户操作时非空，值为操作者所属租户（平台租户）；
+	// 审计的 actor_tenant_id 取该值（ADR-0025）。
+	HomeTenantID string `json:"htid,omitempty"`
 	// PlatformAdmin 表示平台级管理员（可跨租户，需审计）。
 	PlatformAdmin bool `json:"padm,omitempty"`
 	// Roles 为角色编码列表。
@@ -75,6 +88,9 @@ type Principal struct {
 	SessionID string `json:"sid,omitempty"`
 	// PermVersion 为签发时的权限版本，权限变更后旧令牌立即失效。
 	PermVersion int64 `json:"pv,omitempty"`
+	// IssuedBy 为签发该内部令牌的组件（按 kid 策略登记的服务名，如 apigw），由校验方填写，不进入令牌；
+	// 校验方未配置 kid 策略时为空。用于判定令牌伴随的客户端信息是否可信（SEC-67）。
+	IssuedBy string `json:"-"`
 }
 
 // HasRole 判断主体是否具有指定角色。
@@ -84,6 +100,17 @@ func (p *Principal) HasRole(role string) bool {
 
 // IsService 表示主体是否为平台内部服务。
 func (p *Principal) IsService() bool { return p != nil && p.Type == TypeService }
+
+// ActorTenantID 返回操作者所属租户：代租户操作时为 HomeTenantID，否则为 TenantID。
+func (p *Principal) ActorTenantID() string {
+	if p == nil {
+		return ""
+	}
+	if p.HomeTenantID != "" {
+		return p.HomeTenantID
+	}
+	return p.TenantID
+}
 
 type (
 	principalKey struct{}

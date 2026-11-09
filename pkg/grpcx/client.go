@@ -142,7 +142,7 @@ func timeoutInterceptor(d time.Duration) grpc.UnaryClientInterceptor {
 	}
 }
 
-// outgoing 构造出站 metadata：优先透传上游主体令牌，否则使用服务身份令牌；同时透传请求 ID 与语言。
+// outgoing 构造出站 metadata：优先透传上游主体令牌，否则使用服务身份令牌；同时透传请求 ID、语言与可信的客户端信息。
 func outgoing(ctx context.Context, tokens TokenSource) (context.Context, error) {
 	pairs := make([]string, 0, 6)
 	if t, ok := principal.Token(ctx); ok {
@@ -157,6 +157,7 @@ func outgoing(ctx context.Context, tokens TokenSource) (context.Context, error) 
 	if rid := RequestID(ctx); rid != "" {
 		pairs = append(pairs, HeaderRequestID, rid)
 	}
+	pairs = append(pairs, outgoingClientInfo(ctx)...)
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if lang := firstValue(md, HeaderAcceptLanguage, gatewayPrefix+HeaderAcceptLanguage); lang != "" {
 			pairs = append(pairs, HeaderAcceptLanguage, lang)

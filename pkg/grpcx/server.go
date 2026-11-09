@@ -90,6 +90,10 @@ type ServerDeps struct {
 	Domain string
 	// PublicMethods 为无需声明 AuthRule 也允许匿名访问的方法（health 与反射服务已内置）。
 	PublicMethods []string
+	// TrustedClientInfoIssuers 为可信的客户端信息来源（内部令牌 kid 策略登记的签发方服务名）：
+	// 只有这些签发方的令牌伴随的 x-iot-client-ip / x-iot-user-agent 被采信（SEC-67）。
+	// 为 nil 时取 DefaultTrustedClientInfoIssuers；校验方未配置 kid 策略时任何来源都不可信。
+	TrustedClientInfoIssuers []string
 }
 
 // builtinPublic 是内置的匿名方法：健康检查与反射。
@@ -118,6 +122,9 @@ type Server struct {
 func NewServer(cfg ServerConfig, deps ServerDeps, opts ...grpc.ServerOption) (*Server, error) {
 	if deps.Logger == nil {
 		return nil, errors.New("grpcx: ServerDeps.Logger 不能为空")
+	}
+	if deps.TrustedClientInfoIssuers == nil {
+		deps.TrustedClientInfoIssuers = DefaultTrustedClientInfoIssuers
 	}
 	s := &Server{cfg: cfg, deps: deps, public: map[string]bool{}}
 	for _, m := range append(append([]string(nil), builtinPublic...), deps.PublicMethods...) {

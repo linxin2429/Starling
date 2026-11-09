@@ -28,6 +28,10 @@ type PrincipalTokenConfig struct {
 	Leeway time.Duration `koanf:"leeway"`
 }
 
+// AudienceInternalIAM 是发往 iam 的内部主体令牌受众（iam 专用，ADR-0027）：iam 只接受该受众，
+// 其他服务使用默认受众 iot-internal，grpcx 透传给业务服务的令牌因此不能被重放到 iam。
+const AudienceInternalIAM = "iot-internal-iam"
+
 // DefaultPrincipalTokenConfig 返回默认配置。
 func DefaultPrincipalTokenConfig() PrincipalTokenConfig {
 	return PrincipalTokenConfig{
@@ -52,6 +56,7 @@ type principalJWT struct {
 	Type          principal.Type      `json:"pt"`
 	Name          string              `json:"name,omitempty"`
 	TenantID      string              `json:"tid,omitempty"`
+	HomeTenantID  string              `json:"htid,omitempty"`
 	PlatformAdmin bool                `json:"padm,omitempty"`
 	Roles         []string            `json:"roles,omitempty"`
 	DataScope     principal.DataScope `json:"ds,omitempty"`
@@ -107,9 +112,10 @@ func (i *PrincipalTokenIssuer) Issue(p *principal.Principal) (string, time.Time,
 	now := i.clk.Now().UTC()
 	c := &principalJWT{
 		RegisteredClaims: registered(i.cfg.spec(), p.ID, i.ids.New().String(), now, i.cfg.TTL),
-		Type:             p.Type, Name: p.Name, TenantID: p.TenantID, PlatformAdmin: p.PlatformAdmin,
-		Roles: slices.Clone(p.Roles), DataScope: p.DataScope, OrgIDs: slices.Clone(p.OrgIDs),
-		Scopes: slices.Clone(p.Scopes), SessionID: p.SessionID, PermVersion: p.PermVersion,
+		Type:             p.Type, Name: p.Name, TenantID: p.TenantID, HomeTenantID: p.HomeTenantID,
+		PlatformAdmin: p.PlatformAdmin, Roles: slices.Clone(p.Roles), DataScope: p.DataScope,
+		OrgIDs: slices.Clone(p.OrgIDs), Scopes: slices.Clone(p.Scopes), SessionID: p.SessionID,
+		PermVersion: p.PermVersion,
 	}
 	tok, err := signToken(i.keys, typPrincipal, c)
 	if err != nil {
@@ -118,17 +124,53 @@ func (i *PrincipalTokenIssuer) Issue(p *principal.Principal) (string, time.Time,
 	return tok, numericTime(c.ExpiresAt), nil
 }
 
+// KeyPolicy 是一把内部令牌验签密钥（kid）允许签发的主体（ADR-0027）：每个签发方持有独立的 kid，
+// 被攻破的业务服务只能以自身服务身份签发令牌，不能伪造用户、应用或其他服务。
+type KeyPolicy struct {
+	// Service 为持有该 kid 私钥的签发方服务名（如 apigw、device）；SERVICE 主体的 sub 必须等于它。
+	Service string
+	// Types 为该 kid 允许签发的主体类型；apigw 为 USER / APP / SERVICE，业务服务只有 SERVICE。
+	Types []principal.Type
+}
+
+// allows 判断主体是否符合策略。
+func (k KeyPolicy) allows(p *principal.Principal) error {
+	if !slices.Contains(k.Types, p.Type) {
+		return fmt.Errorf("authn: 签发方 %s 不允许签发 %s 主体", k.Service, p.Type)
+	}
+	if p.Type == principal.TypeService && p.ID != k.Service {
+		return fmt.Errorf("authn: 签发方 %s 不能签发服务主体 %s", k.Service, p.ID)
+	}
+	return nil
+}
+
+// VerifierOption 定制 PrincipalTokenVerifier。
+type VerifierOption func(*PrincipalTokenVerifier)
+
+// WithKeyPolicies 按 kid 限定主体类型与服务名（N-4）：配置后未登记的 kid 一律拒绝，
+// 校验通过的主体的 IssuedBy 填为 kid 登记的服务名。未配置时不做 kid 绑定（P0 行为）。
+func WithKeyPolicies(policies map[string]KeyPolicy) VerifierOption {
+	return func(v *PrincipalTokenVerifier) {
+		v.policies = make(map[string]KeyPolicy, len(policies))
+		for kid, kp := range policies {
+			v.policies[kid] = KeyPolicy{Service: kp.Service, Types: slices.Clone(kp.Types)}
+		}
+	}
+}
+
 // PrincipalTokenVerifier 校验内部主体令牌，实现 grpcx.TokenVerifier。可并发使用。
 type PrincipalTokenVerifier struct {
 	cfg      PrincipalTokenConfig
 	resolver KeyResolver
 	clk      clock.Clock
+	policies map[string]KeyPolicy // nil 表示不做 kid 绑定
 }
 
 var _ grpcx.TokenVerifier = (*PrincipalTokenVerifier)(nil)
 
 // NewPrincipalTokenVerifier 创建主体令牌校验器。
 func NewPrincipalTokenVerifier(cfg PrincipalTokenConfig, resolver KeyResolver, clk clock.Clock,
+	opts ...VerifierOption,
 ) (*PrincipalTokenVerifier, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -136,22 +178,42 @@ func NewPrincipalTokenVerifier(cfg PrincipalTokenConfig, resolver KeyResolver, c
 	if resolver == nil {
 		return nil, errors.New("authn: 主体令牌校验器需要 KeyResolver")
 	}
-	return &PrincipalTokenVerifier{cfg: cfg, resolver: resolver, clk: clk}, nil
+	v := &PrincipalTokenVerifier{cfg: cfg, resolver: resolver, clk: clk}
+	for _, o := range opts {
+		o(v)
+	}
+	for kid, kp := range v.policies {
+		if kid == "" || kp.Service == "" || len(kp.Types) == 0 {
+			return nil, fmt.Errorf("authn: kid 策略 %q 的服务名与主体类型不能为空", kid)
+		}
+	}
+	return v, nil
 }
 
-// VerifyPrincipalToken 校验令牌并还原调用主体。过期返回 ErrTokenExpired，其他失败返回 ErrTokenInvalid。
+// VerifyPrincipalToken 校验令牌并还原调用主体。过期返回 ErrTokenExpired，其他失败（含 kid 策略不符）返回 ErrTokenInvalid。
 func (v *PrincipalTokenVerifier) VerifyPrincipalToken(ctx context.Context, token string) (*principal.Principal, error) {
 	var c principalJWT
-	if err := parseToken(ctx, token, v.cfg.spec(), v.resolver, v.clk, &c); err != nil {
+	kid, err := parseToken(ctx, token, v.cfg.spec(), v.resolver, v.clk, &c)
+	if err != nil {
 		return nil, err
 	}
 	p := &principal.Principal{
-		Type: c.Type, ID: c.Subject, Name: c.Name, TenantID: c.TenantID, PlatformAdmin: c.PlatformAdmin,
-		Roles: c.Roles, DataScope: c.DataScope, OrgIDs: c.OrgIDs, Scopes: c.Scopes,
+		Type: c.Type, ID: c.Subject, Name: c.Name, TenantID: c.TenantID, HomeTenantID: c.HomeTenantID,
+		PlatformAdmin: c.PlatformAdmin, Roles: c.Roles, DataScope: c.DataScope, OrgIDs: c.OrgIDs, Scopes: c.Scopes,
 		SessionID: c.SessionID, PermVersion: c.PermVersion,
 	}
 	if err := validatePrincipal(p); err != nil {
 		return nil, ErrTokenInvalid.WithCause(err)
+	}
+	if v.policies != nil {
+		kp, ok := v.policies[kid]
+		if !ok {
+			return nil, ErrTokenInvalid.WithCause(fmt.Errorf("authn: kid %q 未登记签发策略", kid))
+		}
+		if err := kp.allows(p); err != nil {
+			return nil, ErrTokenInvalid.WithCause(err)
+		}
+		p.IssuedBy = kp.Service
 	}
 	return p, nil
 }

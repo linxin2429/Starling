@@ -80,9 +80,11 @@
   - `pkg/app`：新增幂等的 `(*App).Close(ctx)`，供 `app.New` 之后、`Run` 之前装配失败时逆序执行已登记的 `OnStop` 清理并关闭管理端口与追踪导出；与 `Run` 收尾共用同一段释放逻辑，`Run` 结束后调用为无操作，`Close` 之后 `Run` 返回错误。`test/obsdemo` 装配失败时调用 `Close`；LAY-32 与装配示意同步。
   - `pkg/app/cli`：内置 `probe` 子命令（`--url` 默认 `http://127.0.0.1:9090/readyz`、`--timeout` 默认 3s，可由 `Spec.ProbeURL` 改默认地址；2xx 退出码为 0，不跟随重定向），供 distroless 镜像的容器 healthcheck 使用；obsdemo 改用内置版本，compose 中的用法不变；`docs/ops/container-images.md` 补充说明。
 - 改动记录 `docs/0024-iam-design-and-contracts.md`：P1 iam 设计与契约冻结——服务设计文档 `docs/design/iam.md`；`api/proto/iot/iam/v1`（12 个 gRPC 服务、`IamErrorReason`、领域事件载荷）；全平台审计消息 `iot.event.v1.AuditRecord`；字段敏感级别注解 `(iot.common.v1.sensitivity)`；ADR-0025～0028（登录标识与租户路由、会话 / refresh 令牌族与吊销分发、内部主体令牌密钥、业务审计管道）；NATS 规范（两项缓存失效广播例外、「只追加写入」幂等手段、发布权归属与 data-api 重放例外）与总体设计 §5.5 的 iam 登记；SEC-41 改为「服务端不保存可直接使用的 refresh token」；iam 事件的二进制样例与 api 模块解码测试（TEST-37）；登记 SEC-43（管理员 MFA，截止 P4）、TEST-40、API-121 自助方法与 DoD Helm 四项偏差。
+- 改动记录 `docs/0026-pkg-identity-authz-hardening.md`（iam 前置 P-A1）：`pkg/principal` 的 `htid`（代租户的操作者租户）与 `IssuedBy`；`pkg/authn` 的用户令牌 `uv` 声明、`orgs` 上限 50、内部令牌 kid 策略（kid 绑定允许的主体类型与服务名，ADR-0027）与只含公钥的校验方配置、iam 专用受众 `iot-internal-iam`；`pkg/authz` 的「模式覆盖模式」、带跳变上限的权限版本观测、`CreatedBy`；`pkg/grpcx` 的客户端信息可信判定与透传（SEC-67）；`pkg/mq` 的连接事件钩子；新包 `pkg/iamclient`（iam 内部接口客户端、部门展开缓存、权限 / AK 缓存失效广播订阅器）。
 
 ### Changed
 
+- `pkg/grpcx`：方法未声明 `principal_types` 时，internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP（API-121，此前允许 USER、APP、SERVICE）；`pkg/authz`：「仅本人」数据范围的 `ScopeFilter.CreatorID` 改为带类型前缀的 `created_by` 比较值（如 `user:<id>`，PG-15）（0026）。
 - P1 iam 设计收尾（改动记录 `docs/0025-iam-design-finalization.md`）：ADR-0025～0028 改为「已接受」，`docs/design/iam.md` 状态改为「已批准」，实现任务编号顺延为 0026～0034；Q3：PG-12 / PG-27 写明平台级表不含 `tenant_id`；Q8：API-121 规定 `principal_types` 为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP（`pkg/grpcx` 收紧在 P-A1）；Q9：P1 菜单目录集中在 iam；API-121 与 AGENTS.md §6 新增「本人自助方法」形态（关闭 0024 登记的偏差）；新增 API-113（资源消息零值校验）并修正 Device 模板；`api-design.md` 的 `buf.yaml` / `api-linter.yaml` 摘录与仓库文件一致、注解摘录补 `sensitivity`；PG-15 改为 `app:<应用 ID>`。
 - 全仓 `go` 指令由 `go 1.27.0` + `toolchain go1.27.3` 改为 `go 1.27.3`，删除多余的 `toolchain` 行；ADR-0024 取代 ADR-0003（0022）。`sdk/device-go` 外部使用者的最低 Go 版本相应提高到 1.27.3。
 
@@ -96,5 +98,6 @@
 
 ### Security
 
+- 内部主体令牌校验支持按 kid 限定主体类型与服务名：业务服务被攻破后不能伪造用户、平台管理员或其他服务（ADR-0027，0026）。
 - 新增 SEC-67：客户端 IP 只由入口网关按可信代理规则自右向左还原，转发前删除客户端自带的转发头，内部服务不读取 `X-Forwarded-For`、不可信来源不参与 IP 白名单判定（0025）。
 - 将 `api`、`pkg`、`tools` 模块的 `golang.org/x/net` 从 v0.61.0 升级到 v0.62.0，修复 trivy 报告的 CVE-2026-78661（`x/net/html` 拒绝服务，HIGH；govulncheck 判定当前代码不可达）（0012）。

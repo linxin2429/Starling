@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -45,6 +46,61 @@ type Conn struct {
 	clock   clock.Clock
 	tracer  trace.Tracer
 	closed  chan struct{}
+
+	watchMu  sync.Mutex
+	watchers map[uint64]func(ConnEvent) // 由 watchMu 保护
+	watchSeq uint64                     // 由 watchMu 保护
+}
+
+// ConnEventKind 是连接事件类型。
+type ConnEventKind int
+
+// 连接事件类型。
+const (
+	// ConnDisconnected 表示连接断开（随后自动重连）。
+	ConnDisconnected ConnEventKind = iota + 1
+	// ConnReconnected 表示连接已重连：断开期间的 core 消息已丢失。
+	ConnReconnected
+	// ConnSlowConsumer 表示某个订阅超出待处理上限，消息被丢弃（Subject 为该订阅的 subject）。
+	ConnSlowConsumer
+)
+
+// ConnEvent 是连接事件，供依赖 core 订阅的组件在消息可能丢失时重置本地状态（MQ-19，例如清空缓存）。
+type ConnEvent struct {
+	// Kind 为事件类型。
+	Kind ConnEventKind
+	// Subject 为 slow consumer 事件对应订阅的 subject；其他事件为空。
+	Subject string
+}
+
+// Watch 注册连接事件回调，返回取消注册的函数。回调在 NATS 的事件 goroutine 中同步执行，必须快速返回、不得阻塞。
+func (c *Conn) Watch(fn func(ConnEvent)) (cancel func()) {
+	c.watchMu.Lock()
+	defer c.watchMu.Unlock()
+	if c.watchers == nil {
+		c.watchers = make(map[uint64]func(ConnEvent))
+	}
+	c.watchSeq++
+	id := c.watchSeq
+	c.watchers[id] = fn
+	return func() {
+		c.watchMu.Lock()
+		defer c.watchMu.Unlock()
+		delete(c.watchers, id)
+	}
+}
+
+// notify 依次调用已注册的连接事件回调。
+func (c *Conn) notify(ev ConnEvent) {
+	c.watchMu.Lock()
+	fns := make([]func(ConnEvent), 0, len(c.watchers))
+	for _, fn := range c.watchers {
+		fns = append(fns, fn)
+	}
+	c.watchMu.Unlock()
+	for _, fn := range fns {
+		fn(ev)
+	}
 }
 
 type connSettings struct {
@@ -197,12 +253,14 @@ func (c *Conn) onDisconnect(_ *nats.Conn, err error) {
 	if err != nil {
 		c.logger.Warn("NATS 连接断开，等待重连", log.Err(err))
 	}
+	c.notify(ConnEvent{Kind: ConnDisconnected})
 }
 
 func (c *Conn) onReconnect(nc *nats.Conn) {
 	c.metrics.connEvents.WithLabelValues(eventReconnected).Inc()
 	c.metrics.connected.Set(1)
 	c.logger.Info("NATS 已重连", "server", nc.ConnectedUrlRedacted())
+	c.notify(ConnEvent{Kind: ConnReconnected})
 }
 
 func (c *Conn) onClosed(*nats.Conn) {
@@ -222,6 +280,9 @@ func (c *Conn) onAsyncError(_ *nats.Conn, sub *nats.Subscription, err error) {
 		subject = sub.Subject
 	}
 	c.logger.Warn("NATS 异步错误", "subject", subject, log.Err(err))
+	if event == eventSlowConsumer {
+		c.notify(ConnEvent{Kind: ConnSlowConsumer, Subject: subject})
+	}
 }
 
 // NATS 返回底层 core 连接（仅供本仓库的基础库使用，业务代码不得直接调用，MQ-02）。

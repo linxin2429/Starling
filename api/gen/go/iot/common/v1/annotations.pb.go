@@ -147,7 +147,7 @@ type AuthRule struct {
 	AllowAnonymous bool `protobuf:"varint,2,opt,name=allow_anonymous,json=allowAnonymous,proto3" json:"allow_anonymous,omitempty"`
 	// 为 true 时记录业务审计日志（变更类操作应开启）。
 	Audit bool `protobuf:"varint,3,opt,name=audit,proto3" json:"audit,omitempty"`
-	// 允许的调用主体类型；为空表示允许 USER 与 APP。
+	// 允许的调用主体类型。为空时按 API-121 取默认值：internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP。
 	PrincipalTypes []PrincipalType `protobuf:"varint,4,rep,packed,name=principal_types,json=principalTypes,proto3,enum=iot.common.v1.PrincipalType" json:"principal_types,omitempty"`
 	// 为 true 表示仅供平台内部服务调用，apigw 不得对外暴露。
 	Internal      bool `protobuf:"varint,5,opt,name=internal,proto3" json:"internal,omitempty"`
