@@ -2,12 +2,14 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 	"github.com/dengxinlin/iot-platform/pkg/principal"
@@ -26,17 +28,14 @@ const (
 )
 
 // setScopeSQL 在事务内设置租户与平台模式（set_config 第三个参数 true 等价于 SET LOCAL，PG-24）。
-const setScopeSQL = "SELECT set_config('" + SettingTenantID + "', $1, true), set_config('" +
-	SettingBypassRLS + "', $2, true)"
-
-// rollbackTimeout 为回滚的超时：即使调用方 ctx 已取消，也尽量把连接干净地归还连接池。
-const rollbackTimeout = 5 * time.Second
+const setScopeSQL = "SELECT set_config('" + SettingTenantID + "', ?, true), set_config('" +
+	SettingBypassRLS + "', ?, true)"
 
 // 隔离级别（PG-44：默认 READ COMMITTED，确需时使用 SERIALIZABLE 并依赖 InTx 的冲突重试）。
 const (
-	ReadCommitted  = pgx.ReadCommitted
-	RepeatableRead = pgx.RepeatableRead
-	Serializable   = pgx.Serializable
+	ReadCommitted  = sql.LevelReadCommitted
+	RepeatableRead = sql.LevelRepeatableRead
+	Serializable   = sql.LevelSerializable
 )
 
 type (
@@ -49,9 +48,9 @@ type (
 // 使同一调用链中多个 DB 的事务可以并存。
 type txState struct {
 	db     *DB
-	tx     pgx.Tx
+	tx     *gorm.DB
 	scope  scope
-	opts   pgx.TxOptions
+	opts   sql.TxOptions
 	parent *txState
 }
 
@@ -166,19 +165,19 @@ func (d *DB) resolveScope(ctx context.Context, tenantOptional bool) (scope, erro
 type TxOption func(*txConfig)
 
 type txConfig struct {
-	opts           pgx.TxOptions
+	opts           sql.TxOptions
 	maxRetries     int
 	tenantOptional bool
 }
 
 // WithIsolation 指定隔离级别（ReadCommitted / RepeatableRead / Serializable）。
-func WithIsolation(level pgx.TxIsoLevel) TxOption {
-	return func(c *txConfig) { c.opts.IsoLevel = level }
+func WithIsolation(level sql.IsolationLevel) TxOption {
+	return func(c *txConfig) { c.opts.Isolation = level }
 }
 
 // ReadOnly 以只读事务执行。
 func ReadOnly() TxOption {
-	return func(c *txConfig) { c.opts.AccessMode = pgx.ReadOnly }
+	return func(c *txConfig) { c.opts.ReadOnly = true }
 }
 
 // WithMaxRetries 覆盖本次事务遇到 40001 / 40P01 时的最大重试次数（0 表示不重试）。
@@ -193,7 +192,7 @@ func TenantOptional() TxOption {
 	return func(c *txConfig) { c.tenantOptional = true }
 }
 
-// InTx 在事务中执行 fn，fn 内通过 ctx 使用本 DB（或 DB.Tx 取出的 pgx.Tx）的语句都加入该事务。
+// InTx 在事务中执行 fn，fn 内通过 ctx 使用本 DB（Conn 或 Tx 取出的 *gorm.DB）的语句都加入该事务。
 //
 //   - 租户：按 TenantFrom(ctx) 设置 app.tenant_id；未解析出租户时返回 ErrTenantRequired（INTERNAL），
 //     只访问平台级表的事务用 TenantOptional 豁免，此时 app.tenant_id 设为 PlatformTenantID。
@@ -218,8 +217,8 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context) error, opts 
 		}
 		if !satisfies(st.opts, cfg.opts) {
 			return fmt.Errorf("db: 连接池 %s: 外层 %s/%s，内层 %s/%s: %w", d.name,
-				isoName(st.opts.IsoLevel), accessName(st.opts.AccessMode),
-				isoName(cfg.opts.IsoLevel), accessName(cfg.opts.AccessMode), ErrNestedTxOptions)
+				isoName(st.opts.Isolation), accessName(st.opts.ReadOnly),
+				isoName(cfg.opts.Isolation), accessName(cfg.opts.ReadOnly), ErrNestedTxOptions)
 		}
 		return fn(ctx)
 	}
@@ -244,11 +243,11 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context) error, opts 
 
 // isoRank 返回隔离级别的强弱次序。未指定时按 PostgreSQL 默认的 READ COMMITTED（PG-44）；
 // PostgreSQL 把 READ UNCOMMITTED 当作 READ COMMITTED 执行。
-func isoRank(l pgx.TxIsoLevel) int {
+func isoRank(l sql.IsolationLevel) int {
 	switch l {
-	case pgx.RepeatableRead:
+	case sql.LevelRepeatableRead, sql.LevelSnapshot:
 		return 2
-	case pgx.Serializable:
+	case sql.LevelSerializable, sql.LevelLinearizable:
 		return 3
 	default:
 		return 1
@@ -256,34 +255,34 @@ func isoRank(l pgx.TxIsoLevel) int {
 }
 
 // isoName 返回隔离级别的名称（未指定时为 read committed）。
-func isoName(l pgx.TxIsoLevel) string {
-	if l == "" {
-		return string(pgx.ReadCommitted)
+func isoName(l sql.IsolationLevel) string {
+	if l == sql.LevelDefault {
+		l = sql.LevelReadCommitted
 	}
-	return string(l)
+	return strings.ToLower(l.String())
 }
 
-// accessName 返回访问模式的名称（未指定时为 read write）。
-func accessName(m pgx.TxAccessMode) string {
-	if m == "" {
-		return string(pgx.ReadWrite)
+// accessName 返回访问模式的名称。
+func accessName(readOnly bool) string {
+	if readOnly {
+		return "read only"
 	}
-	return string(m)
+	return "read write"
 }
 
 // satisfies 判断外层事务的选项能否满足内层的要求：隔离级别不低于内层，且内层要求只读时外层也是只读。
-func satisfies(outer, inner pgx.TxOptions) bool {
-	if isoRank(inner.IsoLevel) > isoRank(outer.IsoLevel) {
+func satisfies(outer, inner sql.TxOptions) bool {
+	if isoRank(inner.Isolation) > isoRank(outer.Isolation) {
 		return false
 	}
-	return inner.AccessMode != pgx.ReadOnly || outer.AccessMode == pgx.ReadOnly
+	return !inner.ReadOnly || outer.ReadOnly
 }
 
 // runTx 执行一次事务尝试。
-func (d *DB) runTx(ctx context.Context, sc scope, opts pgx.TxOptions, fn func(ctx context.Context) error) (err error) {
-	tx, err := d.pool.BeginTx(ctx, opts)
-	if err != nil {
-		return fmt.Errorf("db: 开始事务: %w", MapError(err))
+func (d *DB) runTx(ctx context.Context, sc scope, opts sql.TxOptions, fn func(ctx context.Context) error) (err error) {
+	tx := d.gdb.WithContext(ctx).Begin(&opts)
+	if tx.Error != nil {
+		return fmt.Errorf("db: 开始事务: %w", MapError(tx.Error))
 	}
 	committed := false
 	defer func() {
@@ -291,10 +290,10 @@ func (d *DB) runTx(ctx context.Context, sc scope, opts pgx.TxOptions, fn func(ct
 			return
 		}
 		if p := recover(); p != nil {
-			_ = rollback(ctx, tx) // 即将重新 panic，回滚错误无法再返回
+			_ = rollback(tx) // 即将重新 panic，回滚错误无法再返回
 			panic(p)
 		}
-		if rbErr := rollback(ctx, tx); rbErr != nil {
+		if rbErr := rollback(tx); rbErr != nil {
 			err = errors.Join(err, fmt.Errorf("db: 回滚事务: %w", rbErr))
 		}
 	}()
@@ -302,7 +301,7 @@ func (d *DB) runTx(ctx context.Context, sc scope, opts pgx.TxOptions, fn func(ct
 	if sc.platform {
 		bypass = "on"
 	}
-	if _, err := tx.Exec(ctx, setScopeSQL, sc.tenant, bypass); err != nil {
+	if err := tx.Exec(setScopeSQL, sc.tenant, bypass).Error; err != nil {
 		return fmt.Errorf("db: 设置租户上下文: %w", MapError(err))
 	}
 	parent, _ := ctx.Value(txKey{}).(*txState)
@@ -311,17 +310,18 @@ func (d *DB) runTx(ctx context.Context, sc scope, opts pgx.TxOptions, fn func(ct
 		return err
 	}
 	committed = true // 无论提交成功与否，连接都已结束事务，无需再回滚
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit().Error; err != nil {
+		if errors.Is(err, sql.ErrTxDone) && ctx.Err() != nil {
+			err = ctx.Err() // ctx 结束时 database/sql 已自动回滚事务
+		}
 		return fmt.Errorf("db: 提交事务: %w", MapError(err))
 	}
 	return nil
 }
 
-// rollback 回滚事务；事务已结束（pgx.ErrTxClosed）不视为错误。
-func rollback(ctx context.Context, tx pgx.Tx) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	if err := tx.Rollback(rctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+// rollback 回滚事务；事务已结束（sql.ErrTxDone，例如 ctx 取消后 database/sql 已自动回滚）不视为错误。
+func rollback(tx *gorm.DB) error {
+	if err := tx.Rollback().Error; err != nil && !errors.Is(err, sql.ErrTxDone) {
 		return err
 	}
 	return nil

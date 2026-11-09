@@ -48,7 +48,7 @@ make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg�
 make ci              # 跑一遍完整门禁，确认环境可用
 ```
 
-开发工具（buf、golangci-lint、gofumpt、goimports、sqlc、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff 由 `scripts/install-git-cliff.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff 由 `scripts/install-git-cliff.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
 
 ## 4. 常用命令
 
@@ -60,7 +60,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make hooks` | 安装 lefthook 提交钩子 | 可用 |
 | `make modules` | 列出工作区内全部模块 | 可用 |
 | `make tidy` | 逐模块 `GOWORK=off go mod tidy`，再执行 `go work sync` | 可用 |
-| `make generate` | 生成全部代码（`proto` + `sqlc` + `gogen`） | 可用；暂无 sqlc 配置时 `sqlc` 自动跳过 |
+| `make generate` | 生成全部代码（`proto` + `gogen`） | 可用 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
 | `make fmt` | gofumpt + goimports 格式化（逐模块） | 可用 |
 | `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-ci`（actionlint）+ `lint-tidy`（go mod tidy -diff） | 可用 |

@@ -38,8 +38,9 @@
 | ADR-0026 | [会话即 refresh 令牌族（代数 + HMAC），令牌失效经 DOMAIN 事件交给 apigw，权限变更经 core 订阅广播到每个副本](0026-session-refresh-family-and-revocation-fanout.md) | 已接受 | 2026-11-09 | — |
 | ADR-0027 | [用户访问令牌与内部主体令牌使用独立密钥集，内部令牌每个签发方一把密钥并按 kid 绑定主体，服务间调用 iam 一律使用自身服务身份](0027-internal-principal-token-keys.md) | 已接受 | 2026-11-09 | — |
 | ADR-0028 | [业务审计由业务事务经 outbox 显式写入统一的 AuditRecord，按字段敏感级别注解脱敏，iam 幂等落库](0028-business-audit-pipeline.md) | 已接受 | 2026-11-09 | — |
+| ADR-0029 | [PostgreSQL 数据访问改用 GORM（底层仍为 pgx 连接池），取代 sqlc + squirrel，迁移继续使用 goose SQL](0029-gorm-data-access.md) | 已接受 | 2026-11-09 | 部分取代 ADR-0006（sqlc vet 与 squirrel 相关约定） |
 
-下一个可用编号：**0029**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0030**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
@@ -47,7 +48,7 @@
 |---|---|
 | 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0003 Go 工具链（已被 0024 取代）、0024 go 指令 1.27.3、0009 手动依赖注入、0015 文档与改动记录 |
 | 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等 |
-| 存储 | 0005 TDengine、0006 PostgreSQL、0013 S3 对象存储、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
+| 存储 | 0005 TDengine、0006 PostgreSQL、0029 PostgreSQL 数据访问改用 GORM、0013 S3 对象存储、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
 | 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit） |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
 | 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |

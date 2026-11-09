@@ -142,35 +142,15 @@ func queryAttrs(sql string) []attribute.KeyValue {
 	if op := operation(sql); op != "" {
 		attrs = append(attrs, semconv.DBOperationName(op))
 	}
-	if name := sqlcName(sql); name != "" {
-		attrs = append(attrs, semconv.DBQuerySummary(name))
-	}
 	return attrs
 }
 
-// spanName 返回低基数的 span 名（OBS-40）：优先使用 sqlc 的查询名，其次使用 SQL 动词。
+// spanName 返回低基数的 span 名（OBS-40）：SQL 动词，无法识别时为 postgresql。
 func spanName(sql string) string {
-	if name := sqlcName(sql); name != "" {
-		return name
-	}
 	if op := operation(sql); op != "" {
 		return op
 	}
 	return "postgresql"
-}
-
-// sqlcName 从 sqlc 生成的 SQL 首行注释（-- name: GetDevice :one）中提取查询名。
-func sqlcName(sql string) string {
-	s := strings.TrimSpace(sql)
-	rest, ok := strings.CutPrefix(s, "-- name:")
-	if !ok {
-		return ""
-	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[0]
 }
 
 // knownOperations 是可作为 span 名的 SQL 动词白名单。

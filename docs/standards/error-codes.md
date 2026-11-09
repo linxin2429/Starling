@@ -31,7 +31,7 @@ sequenceDiagram
   G->>S: gRPC GetDevice（metadata accept-language）
   S->>B: Get(ctx, id)
   B->>D: repo.Get
-  D-->>B: ErrDeviceNotFound（由 pgx.ErrNoRows 翻译）
+  D-->>B: ErrDeviceNotFound（由 gorm.ErrRecordNotFound 翻译）
   B-->>S: 原样返回
   S-->>G: grpcx 拦截器转换为 status NOT_FOUND + ErrorInfo + LocalizedMessage
   G-->>C: HTTP 404 + 错误体 code reason message requestId details
@@ -217,14 +217,15 @@ func (uc *DeviceUsecase) Get(ctx context.Context, tenantID, id uuid.UUID) (*Devi
 
 // data：把驱动错误翻译成领域错误，并保留原因链
 func (r *deviceRepo) Get(ctx context.Context, tenantID, id uuid.UUID) (*biz.Device, error) {
-    row, err := r.queries(ctx).GetDevice(ctx, sqlcgen.GetDeviceParams{TenantID: tenantID, ID: id})
-    if errors.Is(err, pgx.ErrNoRows) {
+    var row deviceModel
+    err := r.db.Conn(ctx).Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", tenantID, id).Take(&row).Error
+    if errors.Is(err, gorm.ErrRecordNotFound) {
         return nil, biz.ErrDeviceNotFound.WithMetadata("device_id", id.String())
     }
     if err != nil {
-        return nil, fmt.Errorf("查询设备 %s: %w", id, err)
+        return nil, fmt.Errorf("查询设备 %s: %w", id, db.MapError(err))
     }
-    return toDevice(row), nil
+    return toDevice(&row), nil
 }
 ```
 

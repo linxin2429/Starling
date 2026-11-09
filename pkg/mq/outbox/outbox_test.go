@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,8 +22,10 @@ import (
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
 	"github.com/dengxinlin/iot-platform/pkg/idgen"
 	"github.com/dengxinlin/iot-platform/pkg/mq"
 )
@@ -36,18 +36,6 @@ var (
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
-type execTx struct {
-	pgx.Tx
-	sql  string
-	args []any
-	err  error
-}
-
-func (f *execTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	f.sql, f.args = sql, args
-	return pgconn.NewCommandTag("INSERT 0 1"), f.err
-}
 
 func deletedEvent() mq.Event {
 	return mq.Event{
@@ -75,32 +63,37 @@ func TestWriterAdd(t *testing.T) {
 	ctx, span := tp.Tracer("t").Start(t.Context(), "request")
 	defer span.End()
 
-	tx := &execTx{}
+	fake := dbtest.New()
+	tx := fakeGorm(t, fake)
 	require.NoError(t, w.Add(ctx, tx, deletedEvent()))
-	assert.Contains(t, tx.sql, "INSERT INTO mq_outbox")
-	require.Len(t, tx.args, 7)
-	assert.Equal(t, id, tx.args[0])
-	assert.Equal(t, tenant, tx.args[1])
-	assert.Equal(t, "dom.device.device.deleted", tx.args[2])
-	assert.Equal(t, "iot.device.device.deleted.v1", tx.args[3])
+	calls := fake.Calls()
+	require.Len(t, calls, 1)
+	assert.Contains(t, calls[0].SQL, "INSERT INTO mq_outbox")
+	args := calls[0].Args
+	require.Len(t, args, 7)
+	assert.Equal(t, id, args[0])
+	assert.Equal(t, tenant, args[1])
+	assert.Equal(t, "dom.device.device.deleted", args[2])
+	assert.Equal(t, "iot.device.device.deleted.v1", args[3])
 	var h nats.Header
-	require.NoError(t, json.Unmarshal([]byte(tx.args[4].(string)), &h))
+	require.NoError(t, json.Unmarshal([]byte(args[4].(string)), &h))
 	assert.Equal(t, id.String(), h.Get(mq.HeaderID))
 	assert.Equal(t, "/iot/device", h.Get(mq.HeaderSource))
 	assert.Contains(t, h.Get(mq.HeaderTraceparent), span.SpanContext().TraceID().String(), "写入时保存业务请求的追踪上下文")
-	assert.Equal(t, now, tx.args[6])
+	assert.Equal(t, now, args[6])
 
 	// 平台级事件：tenant_id 为 NULL。
 	platform := deletedEvent()
 	platform.Tenant = uuid.Nil
 	require.NoError(t, NewWriter(WriterOptions{Service: "device"}).Add(t.Context(), tx, platform))
-	assert.Nil(t, tx.args[1])
+	assert.Nil(t, fake.Calls()[1].Args[1])
 
 	bad := deletedEvent()
 	bad.Type = "bad"
 	require.ErrorIs(t, w.Add(t.Context(), tx, bad), mq.ErrInvalidEvent)
-	tx.err = errors.New("serialization failure")
-	require.ErrorIs(t, w.Add(t.Context(), tx, deletedEvent()), tx.err)
+	errSerialization := errors.New("serialization failure")
+	fake.On(`INSERT INTO mq_outbox`).Fail(errSerialization)
+	require.ErrorIs(t, w.Add(t.Context(), tx, deletedEvent()), errSerialization)
 }
 
 // memStore 是内存中的 store 实现。
@@ -292,14 +285,14 @@ func (e *fakeElector) setErr(err error) {
 func newTestRelay(t *testing.T, st *memStore, pub Publisher, el Elector, cfg RelayConfig) (*Relay, *mq.Metrics) {
 	t.Helper()
 	m := mq.NewMetrics(prometheus.NewRegistry())
-	r, err := NewRelay(fakeDB{}, pub, el, "device", cfg, WithLogger(quiet()), WithMetrics(m), WithClock(clock.Real()))
+	r, err := NewRelay(placeholderDB, pub, el, "device", cfg, WithLogger(quiet()), WithMetrics(m), WithClock(clock.Real()))
 	require.NoError(t, err)
 	r.store = st
 	return r, m
 }
 
-// fakeDB 只用于满足 NewRelay 的非空校验，测试中 store 会被替换。
-type fakeDB struct{ DB }
+// placeholderDB 只用于满足 NewRelay 的非空校验，测试中 store 会被替换。
+var placeholderDB = &gorm.DB{}
 
 // runRelay 在后台运行 relay；返回的 wait 等待 Run 返回并给出结果（可重复调用）。
 func runRelay(t *testing.T, r *Relay) (cancel func(), wait func() error) {
@@ -436,9 +429,9 @@ func TestRelayConfigAndConstructor(t *testing.T) {
 
 	_, err := NewRelay(nil, &fakePublisher{}, &fakeElector{}, "device", RelayConfig{})
 	require.Error(t, err)
-	_, err = NewRelay(fakeDB{}, &fakePublisher{}, &fakeElector{}, "device", RelayConfig{PollInterval: -1})
+	_, err = NewRelay(placeholderDB, &fakePublisher{}, &fakeElector{}, "device", RelayConfig{PollInterval: -1})
 	require.Error(t, err)
-	r, err := NewRelay(fakeDB{}, &fakePublisher{}, &fakeElector{}, "device", RelayConfig{InboxRetention: -1})
+	r, err := NewRelay(placeholderDB, &fakePublisher{}, &fakeElector{}, "device", RelayConfig{InboxRetention: -1})
 	require.NoError(t, err)
 	assert.Equal(t, "outbox-relay", r.Name())
 	assert.NotNil(t, r.metrics)
@@ -453,7 +446,7 @@ func TestRelayConfigAndConstructor(t *testing.T) {
 
 func TestRelayRunPropagatesElectorError(t *testing.T) {
 	t.Parallel()
-	r, err := NewRelay(fakeDB{}, &fakePublisher{}, errElector{}, "device", RelayConfig{})
+	r, err := NewRelay(placeholderDB, &fakePublisher{}, errElector{}, "device", RelayConfig{})
 	require.NoError(t, err)
 	require.ErrorContains(t, r.Run(t.Context()), "boom")
 }

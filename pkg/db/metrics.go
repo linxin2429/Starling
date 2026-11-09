@@ -55,12 +55,13 @@ func (m *dbMetrics) observeTx(ctx context.Context, err error, d time.Duration) {
 	metrics.ObserveCtx(ctx, m.txDuration, d.Seconds())
 }
 
-// register 把事务指标与连接池 Collector 注册到 reg；失败时已注册的部分会被注销。
+// register 把事务指标与连接池 Collector（stat 非 nil 时）注册到 reg；失败时已注册的部分会被注销。
 func (d *DB) register(reg prometheus.Registerer, stat func() poolStat) error {
-	err := registerAll(reg,
-		d.metrics.txTotal, d.metrics.txDuration, d.metrics.retries, d.metrics.platformTx,
-		newPoolCollector(d.name, stat),
-	)
+	cs := []prometheus.Collector{d.metrics.txTotal, d.metrics.txDuration, d.metrics.retries, d.metrics.platformTx}
+	if stat != nil {
+		cs = append(cs, newPoolCollector(d.name, stat))
+	}
+	err := registerAll(reg, cs...)
 	if err == nil {
 		return nil
 	}

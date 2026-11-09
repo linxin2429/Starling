@@ -6,12 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 )
 
@@ -23,7 +25,7 @@ func TestOpenLazyAndMetrics(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(d.Close)
 	assert.Equal(t, "iot_device", d.Name(), "默认使用 DSN 中的数据库名")
-	assert.NotNil(t, d.Pool())
+	assert.NotNil(t, d.pool)
 	assert.Equal(t, "postgres:iot_device", d.Checker().Name())
 
 	err = testutil.GatherAndCompare(reg, strings.NewReader(`
@@ -76,7 +78,7 @@ func (r *failingRegisterer) Unregister(c prometheus.Collector) bool {
 
 func TestRegisterError(t *testing.T) {
 	t.Parallel()
-	d, _ := newTestDB(&fakePool{}, false)
+	d, _, _ := newTestDB(t, false)
 	reg := prometheus.NewRegistry()
 	// 最后一个 Collector（连接池指标）注册失败：前 4 个事务指标被回滚，修正后可用同一名称重新注册。
 	fr := &failingRegisterer{Registerer: reg, failAt: 5, err: errors.New("boom")}
@@ -92,15 +94,54 @@ func TestRegisterError(t *testing.T) {
 
 func TestPingAndChecker(t *testing.T) {
 	t.Parallel()
-	pool := &fakePool{}
-	d, _ := newTestDB(pool, false)
+	d, fake, _ := newTestDB(t, false)
 	require.NoError(t, d.Checker().Check(t.Context()))
-	pool.pingErr = pgErr("57P03")
+	fake.FailPing(pgErr("57P03"))
 	err := d.Ping(t.Context())
 	require.Error(t, err)
 	assert.Equal(t, errorx.CodeUnavailable, errorx.CodeOf(err))
 	d.Close()
-	assert.True(t, pool.closed)
+	require.ErrorContains(t, d.Ping(t.Context()), "database is closed")
+}
+
+func TestFromSQLDB(t *testing.T) {
+	t.Parallel()
+	_, err := FromSQLDB(nil, Config{})
+	require.Error(t, err)
+
+	fake := dbtest.New()
+	reg := prometheus.NewRegistry()
+	d, err := FromSQLDB(fake.Open(), Config{AllowPlatform: true}, WithRegisterer(reg))
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+	assert.Equal(t, "sql", d.Name())
+	require.NoError(t, d.InTx(AsPlatform(t.Context()), func(ctx context.Context) error {
+		return d.Conn(ctx).Exec("SELECT 1").Error
+	}))
+	n, err := testutil.GatherAndCount(reg)
+	require.NoError(t, err)
+	assert.Positive(t, n)
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		assert.NotContains(t, f.GetName(), "iot_db_pool_", "FromSQLDB 不导出连接池指标")
+	}
+
+	_, err = FromSQLDB(dbtest.New().Open(), Config{}, WithName("sql"), WithRegisterer(reg))
+	require.ErrorContains(t, err, "WithName", "重复注册同名指标")
+}
+
+func TestArray(t *testing.T) {
+	t.Parallel()
+	a := Array([]string{"a", "b"})
+	assert.True(t, a.Valid)
+	assert.Equal(t, []string{"a", "b"}, a.Elements)
+	require.Len(t, a.Dims, 1)
+	assert.Equal(t, int32(2), a.Dims[0].Length)
+	assert.Equal(t, int32(1), a.Dims[0].LowerBound)
+	empty := Array[string](nil)
+	assert.True(t, empty.Valid, "空切片是空数组而不是 NULL")
+	assert.Equal(t, []pgtype.ArrayDimension{{Length: 0, LowerBound: 1}}, empty.Dims, "没有维度会被编码为 NULL")
 }
 
 func TestPoolCollector(t *testing.T) {

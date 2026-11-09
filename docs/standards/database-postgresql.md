@@ -3,7 +3,7 @@
 本规范约束平台对 PostgreSQL 的全部使用方式，适用于各服务的 `internal/data` 层、`pkg/db`、迁移脚本以及数据库相关的运维脚本。
 
 - 上位约定：[AGENTS.md](../../AGENTS.md) §6；与本规范冲突时以 AGENTS.md 为准。
-- 相关决策：[ADR-0006 PostgreSQL 按服务分库并启用 RLS](../adr/0006-postgresql-per-service-with-rls.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)。
+- 相关决策：[ADR-0006 PostgreSQL 按服务分库并启用 RLS](../adr/0006-postgresql-per-service-with-rls.md)、[ADR-0029 数据访问改用 GORM](../adr/0029-gorm-data-access.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)。
 - 设计依据：[总体设计](../architecture/platform-design.md) §3、§5.5、§5.10、§5.11、§7.5、§9。
 - 相关规范：[分层规范](layering.md)、[错误码规范](error-codes.md)、[安全规范](security.md)、[配置规范](configuration.md)、[NATS 消息规范](messaging-nats.md)（outbox / inbox）、[测试规范](testing.md)。
 
@@ -16,9 +16,10 @@
 | 检查项 | 工具 / 门禁 | 当前状态 |
 |---|---|---|
 | SQL 拼接与注入风险 | gosec G201 / G202（`make lint`） | 已启用 |
-| 结果集关闭、`rows.Err()` 检查 | sqlclosecheck、rowserrcheck（`make lint`） | 已启用 |
-| 禁止 `SELECT *` / `RETURNING *` | sqlc vet 自定义规则（第 12 节 `sqlc.yaml` 示例） | 本地可在 `sqlc.yaml` 所在目录执行 `sqlc vet`（`make tools` 已提供 sqlc）；CI 接入待 CI 改动记录 |
-| sqlc 生成代码与查询一致 | `make sqlc` 后工作区无 diff（生成代码漂移检查） | CI 规划 |
+| 结果集关闭、`rows.Err()` 检查（`Raw(…).Rows()` 返回的 `*sql.Rows`） | sqlclosecheck、rowserrcheck（`make lint`） | 已启用 |
+| 禁止 `SELECT *` / `RETURNING *` | GORM `QueryFields`（`pkg/db.Open` 固定开启）、显式的 `clause.Returning` 列、代码评审、data 层集成测试（PG-38） | 已执行 |
+| 禁止 GORM 自动迁移（`AutoMigrate` / `Migrator()`） | forbidigo（`make lint`，PG-76） | 已启用 |
+| biz 层不依赖 GORM、`database/sql`、pgx | depguard（`make lint`，PG-71） | 已启用 |
 | 迁移安全（锁表、重写、改名、删列） | squawk | CI 规划，工具版本在 CI 改动记录中固定 |
 | COMMENT 齐全、RLS 生效 | 集成测试：迁移后执行注释检查 SQL、跨租户隔离用例（`make test-integration`） | 随各服务落地 |
 | 命名、必备列、分区、账号权限 | 代码评审（[评审清单](code-review-checklist.md)） | 已执行 |
@@ -106,7 +107,7 @@ CREATE POLICY rls_device_tenant ON device
 
 - **PG-23 必须**：策略使用不带 `missing_ok` 参数的 `current_setting('app.tenant_id')`。未设置租户时查询直接报错，空串转换为 uuid 时同样报错，即 fail closed。禁止写成 `current_setting('app.tenant_id', true)` 或对空值放行的条件。
 - **PG-24 必须**：租户上下文只由 `pkg/db` 在事务内设置，语句为 `SELECT set_config('app.tenant_id', $1, true)`（第三个参数 `true` 等价于 `SET LOCAL`，且可以绑定参数；`SET` 语句不能绑定参数，禁止拼接）。租户取自 context 中的认证主体，禁止取自请求参数。
-- **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
+- **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句（`Conn(ctx)` 在事务外返回连接池，`DB.Gorm()` 不设置租户上下文）。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
@@ -124,29 +125,29 @@ sequenceDiagram
   R->>D: InTx（租户取自 ctx 中的认证主体）
   D->>G: BEGIN
   D->>G: SELECT set_config('app.tenant_id', $1, true)
-  R->>G: sqlc 查询（显式 tenant_id 条件）
+  R->>G: GORM 语句（Conn(ctx) 加入事务，显式 tenant_id 条件）
   G->>P: 执行，RLS 策略兜底过滤
   D->>G: COMMIT（app.tenant_id 随事务结束失效）
 ```
 
-data 层的写法（示意，`pkg/db` 把事务放进 ctx，仓储从 ctx 取出当前事务）：
+data 层的写法（示意，`pkg/db` 把事务放进 ctx，仓储经 `Conn(ctx)` 取得已加入该事务的 `*gorm.DB`）：
 
 ```go
 // Rename 修改设备昵称；revision 不匹配时返回 CONFLICT。
 func (r *deviceRepo) Rename(ctx context.Context, d *biz.Device) error {
     return r.db.InTx(ctx, func(ctx context.Context) error {
-        n, err := r.queries(ctx).UpdateDeviceNickname(ctx, sqlcgen.UpdateDeviceNicknameParams{
-            TenantID:  d.TenantID,
-            ID:        d.ID,
-            Revision:  d.Revision,
-            Nickname:  d.Nickname,
-            UpdatedAt: r.clock.Now(),
-            UpdatedBy: actorOf(ctx), // 由 principal.From(ctx) 格式化，如 user:<uuid>
-        })
-        if err != nil {
-            return fmt.Errorf("update device nickname: %w", err)
+        res := r.db.Conn(ctx).Model(&deviceModel{}).
+            Where("tenant_id = ? AND id = ? AND revision = ? AND deleted_at IS NULL", d.TenantID, d.ID, d.Revision).
+            Updates(map[string]any{ // 用 map 更新，结构体会跳过零值（PG-72）
+                "nickname":   d.Nickname,
+                "revision":   gorm.Expr("revision + 1"),
+                "updated_at": r.clock.Now().UTC(),
+                "updated_by": actorOf(ctx), // 由 principal.From(ctx) 格式化，如 user:<uuid>
+            })
+        if res.Error != nil {
+            return fmt.Errorf("update device nickname: %w", db.MapError(res.Error))
         }
-        if n == 0 {
+        if res.RowsAffected == 0 {
             return r.notFoundOrConflict(ctx, d.TenantID, d.ID) // 不存在：DEVICE_NOT_FOUND；版本冲突：CONFLICT
         }
         return nil
@@ -175,14 +176,16 @@ ON CONFLICT (product_id, name) WHERE deleted_at IS NULL DO NOTHING;
 
 ## 7. 查询与事务
 
-- **PG-38 禁止**：`SELECT *` 与 `RETURNING *`，一律显式列出列名。表结构演进时查询结果不变，sqlc 生成的类型也保持稳定。
-- **PG-39 必须**：全部使用参数化查询。静态查询用 sqlc（`internal/data/queries/*.sql`），动态条件用 squirrel（占位符格式 `sq.Dollar`）；动态排序列和表名只能来自代码内的白名单映射。禁止 `fmt.Sprintf` 或字符串拼接 SQL。
+- **PG-38 禁止**：`SELECT *` 与 `RETURNING *`，一律显式列出列名，表结构演进时查询结果不变。GORM 链式查询由 `QueryFields`（`pkg/db.Open` 固定开启）按模型字段或 `Select(列…)` 生成列名；`RETURNING` 用 `Clauses(clause.Returning{Columns: …})` 显式列出列名，空的 `clause.Returning{}` 会生成 `RETURNING *`；`Raw` 手写的语句同样显式列出列名。
+- **PG-39 必须**：全部使用参数化查询。常规查询用 GORM 链式 API（`Where("tenant_id = ? AND …", …)`），复杂语句用 `Raw` / `Exec`（PG-73）；动态过滤列、排序列和表名只能来自代码内的白名单映射（参考 iam `internal/data/listing.go` 的 `applyFilter` / `applyOrder` / `applyPage`），`Where`、`Order` 的字符串中只允许拼接白名单内的列名。禁止 `fmt.Sprintf` 或字符串拼接 SQL。
 
 反例（gosec G201 / G202 会报告）：
 
 ```go
 // 反例：拼接 SQL，存在注入风险；排序列直接来自用户输入
 query := fmt.Sprintf("SELECT * FROM device WHERE tenant_id = '%s' ORDER BY %s", tenantID, req.OrderBy)
+// 反例：GORM 同样会原样执行拼进 Where / Order 的字符串
+r.db.Conn(ctx).Where("name = '" + req.Name + "'").Order(req.OrderBy).Find(&rows)
 ```
 
 正例：
@@ -191,40 +194,40 @@ query := fmt.Sprintf("SELECT * FROM device WHERE tenant_id = '%s' ORDER BY %s", 
 // sortColumns 是 API 排序字段到列名的白名单映射。
 var sortColumns = map[string]string{"createTime": "created_at", "name": "name"}
 
-func buildListDevices(f biz.DeviceFilter) (string, []any, error) {
-    q := sq.StatementBuilder.PlaceholderFormat(sq.Dollar).
+func (r *deviceRepo) listDevices(ctx context.Context, f biz.DeviceFilter) ([]deviceModel, error) {
+    q := r.db.Conn(ctx).
         Select("id", "product_id", "name", "status", "created_at").
-        From("device").
-        Where(sq.Eq{"tenant_id": f.TenantID}).
-        Where("deleted_at IS NULL")
+        Where("tenant_id = ? AND deleted_at IS NULL", f.TenantID)
     if f.Status != "" {
-        q = q.Where(sq.Eq{"status": f.Status})
+        q = q.Where("status = ?", f.Status)
     }
     col, ok := sortColumns[f.OrderBy]
     if !ok {
         col = "created_at"
     }
     // f.PageSize 已在 service 层归一化（默认 20，超过 500 按 500 处理）
-    return q.OrderBy(col+" DESC", "id DESC").Limit(f.PageSize).ToSql()
+    var rows []deviceModel
+    err := q.Order(col + " DESC").Order("id DESC").Limit(f.PageSize).Find(&rows).Error
+    return rows, err
 }
 ```
 
 - **PG-40 必须**：分页与 [API 设计规范](api-design.md) 一致：`page_size` 不超过 500；管理列表除 `page_token` 外还支持 `skip` 跳页并返回 `total_size`（对应 `OFFSET` 与同条件的 `count`）；日志、流水、审计等大表只用键集游标（`page_token`）。禁止深分页：`OFFSET` 超过 10 000 行时改用游标或要求调用方增加过滤条件。
 
-```sql
--- name: ListLoginLogs :many
--- 键集游标：(created_at, id) 严格递减；created_at 下界用于分区裁剪
-SELECT id, user_id, ip, result, created_at
-FROM login_log
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND created_at >= sqlc.arg(since)
-  AND (created_at, id) < (sqlc.arg(cursor_at)::timestamptz, sqlc.arg(cursor_id)::uuid)
-ORDER BY created_at DESC, id DESC
-LIMIT sqlc.arg(page_size);
+```go
+// 键集游标：(created_at, id) 严格递减；created_at 下界用于分区裁剪（PG-61）
+var rows []loginLogModel
+err := r.db.Conn(ctx).
+    Select("id", "user_id", "result", "created_at").
+    Where("tenant_id = ? AND created_at >= ?", tenantID, since).
+    Where("(created_at, id) < (?, ?)", cursor.At, cursor.ID).
+    Order("created_at DESC, id DESC").
+    Limit(pageSize).
+    Find(&rows).Error
 ```
 
-- **PG-41 禁止**：N+1 查询。批量读取用 `WHERE id = ANY($1::uuid[])`；批量写入用多值 INSERT 或 `pgx.CopyFrom`，单批不超过 1000 行。
-- **PG-42 必须**：设置超时。账号级默认值用 `ALTER ROLE … SET` 配置（事务池模式下不能使用会话级 `SET`），建议值见下表；个别长查询在事务内用 `SET LOCAL statement_timeout` 放宽。同时 pgx 调用使用带截止时间的 ctx（gRPC deadline 全链路传递），二者取先到者。
+- **PG-41 禁止**：N+1 查询。批量读取用 `Where("id IN ?", ids)` 或 `Where("id = ANY(?)", db.Array(ids))`（PG-74）；批量写入用 `Select(列…).Create(&切片)` 生成的多值 INSERT（`pkg/db` 固定 `CreateBatchSize` 为 1000，超出时按 1000 行一批拆分）或 `INSERT … SELECT … FROM unnest(?)`，单批不超过 1000 行。启用 RLS 的表不支持 `COPY FROM`。
+- **PG-42 必须**：设置超时。账号级默认值用 `ALTER ROLE … SET` 配置（事务池模式下不能使用会话级 `SET`），建议值见下表；个别长查询在事务内用 `SET LOCAL statement_timeout` 放宽。同时数据库调用使用带截止时间的 ctx（`Conn(ctx)` 已绑定 ctx，gRPC deadline 全链路传递），二者取先到者。
 
 | 账号 | `statement_timeout` | `lock_timeout` | `idle_in_transaction_session_timeout` |
 |---|---|---|---|
@@ -237,35 +240,44 @@ LIMIT sqlc.arg(page_size);
 - **PG-44 必须**：默认隔离级别 READ COMMITTED，并发更新用 `revision` 乐观锁；确需 SERIALIZABLE 的场景，必须对 `40001`（serialization_failure）和 `40P01`（deadlock_detected）做有限次重试（由 `pkg/db` 提供）。多行加锁按主键顺序进行；任务认领用 `FOR UPDATE SKIP LOCKED`。
 - **PG-45 必须**：带 etag 的更新用 `revision` 条件；影响行数为 0 时区分「不存在」（`NOT_FOUND`）与「版本冲突」（`ABORTED` / `CONFLICT`，见 [错误码规范](error-codes.md)）。
 
-```sql
--- name: UpdateDeviceNickname :execrows
-UPDATE device
-SET nickname   = sqlc.arg(nickname),
-    revision   = revision + 1,
-    updated_at = sqlc.arg(updated_at),
-    updated_by = sqlc.arg(updated_by)
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND id = sqlc.arg(id)
-  AND revision = sqlc.arg(revision)
-  AND deleted_at IS NULL;
-```
+写法见第 5 节的 `Rename` 示例：`revision` 写进 `Where` 条件，`Updates` 中用 `gorm.Expr("revision + 1")` 递增，依据 `RowsAffected` 判断。
 
 - **PG-46 必须**：配额、库存类计数用条件 UPDATE 原子扣减，禁止「先查后改」。没有返回行即表示配额不足，映射为 `QUOTA_EXCEEDED`。
 
-```sql
--- name: ConsumeQuota :one
-UPDATE tenant_quota
-SET used       = used + sqlc.arg(amount),
-    revision   = revision + 1,
-    updated_at = sqlc.arg(updated_at),
-    updated_by = sqlc.arg(updated_by)
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND quota_type = sqlc.arg(quota_type)
-  AND used + sqlc.arg(amount) <= limit_value
-RETURNING used, limit_value;
+```go
+// UPDATE tenant_quota SET used = used + $1, … WHERE … AND used + $n <= limit_value RETURNING used, limit_value
+var q tenantQuotaModel
+res := r.db.Conn(ctx).Model(&q).
+    Clauses(clause.Returning{Columns: []clause.Column{{Name: "used"}, {Name: "limit_value"}}}).
+    Where("tenant_id = ? AND quota_type = ? AND used + ? <= limit_value", tenantID, quotaType, amount).
+    Updates(map[string]any{
+        "used":       gorm.Expr("used + ?", amount),
+        "revision":   gorm.Expr("revision + 1"),
+        "updated_at": now,
+        "updated_by": actor,
+    })
+if res.Error != nil {
+    return fmt.Errorf("consume quota: %w", db.MapError(res.Error))
+}
+if res.RowsAffected == 0 {
+    return biz.ErrQuotaExceeded.WithMetadata("quota_type", quotaType)
+}
 ```
 
-- **PG-47 必须**：手写的 pgx 查询要 `defer rows.Close()` 并检查 `rows.Err()`；驱动错误在 data 层用 `%w` 包装后翻译为领域错误（如 `pgx.ErrNoRows` 翻译为 `biz.ErrDeviceNotFound`），不得把驱动错误透传给上层。
+- **PG-47 必须**：优先用 `Take` / `Find` / `Scan` 由 GORM 管理结果集；确需 `Raw(…).Rows()` 时要 `defer rows.Close()` 并检查 `rows.Err()`。驱动错误在 data 层用 `%w` 包装后翻译为领域错误（如 `Take` 返回的 `gorm.ErrRecordNotFound` 翻译为 `biz.ErrDeviceNotFound`，唯一约束冲突用 `db.IsUniqueViolation` 按约束名识别），其余经 `db.MapError` 映射为 errorx 错误，不得把驱动错误透传给上层。
+- **PG-71 必须**：GORM 模型在 `internal/data` 中手写（如 `models.go`），只作为持久化表示，biz 不感知（depguard 禁止 biz 引用 `gorm.io`、`database/sql`、pgx）。模型约定（示例见 12.4 节）：
+  - 每个字段写明 `gorm:"column:…"`，类型实现 `TableName()`；
+  - `created_at` / `updated_at` 标注 `autoCreateTime:false` / `autoUpdateTime:false`，由注入的时钟显式写入（PG-14）；
+  - 软删除列用 `*time.Time`，查询中显式写 `deleted_at IS NULL`；禁止 `gorm.DeletedAt`（隐式作用域会改写查询与删除语义）；
+  - 含 `database/sql` 不能直接扫描的列（`text[]`、`inet`、`cidr[]` 等）的表，使用只含所需列的部分投影结构体（如 iam 的 `sessionRef`、`appRef`），或为该列定义实现 `sql.Scanner` 的类型。
+- **PG-72 必须**：GORM 写法规避隐式行为：
+  - 插入用 `Select(列…).Create(&模型)` 显式列出写入的列，否则零值会覆盖列默认值；`Create(&切片)` 生成一条多值 INSERT（PG-41）；
+  - 更新用 `Model(&m).Where(…).Updates(map[string]any{…})`，禁止以结构体调用 `Updates`（零值字段被静默跳过）；计数与 `revision` 用 `gorm.Expr("revision + 1")`；依据 `RowsAffected` 判断「不存在」或「版本冲突」（PG-45）；
+  - 单行读取用 `Take`，不用 `First` / `Last`（会追加按主键的 `ORDER BY`）；未找到时返回 `gorm.ErrRecordNotFound`（PG-47）；
+  - 行锁用 `Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate})`，任务认领再加 `Options: clause.LockingOptionsSkipLocked`（PG-44）。
+- **PG-73 必须**：链式 API 难以表达的语句（`UPDATE … FROM unnest(…)`、`INSERT … ON CONFLICT`、系统目录查询等）可以用 `Raw` / `Exec`，但只能用 `?` 占位符（GORM 改写为 `$n`），禁止手写 `$1`。命名参数 `@name`（配合 `sql.Named`）可以使用，但 GORM 只在空格、`,`、`)`、引号、`;`、换行处结束参数名，`@x::uuid` 会被错误解析，改写为 `CAST(@x AS uuid)` 或位置参数 `?::uuid`。
+- **PG-74 必须**：GORM 会把切片参数展开为 `(?, ?, …)`，只适用于 `col IN ?`；需要作为 PostgreSQL 数组传入（`= ANY(?)`、`unnest(?)`）时必须用 `db.Array(切片)` 包装。`db.Array` 总是设置数组维度，不带维度的数组会被编码为 NULL。
+- **PG-75 必须**：data 层单元测试只用 `pkg/db/dbtest` 的脚本化假驱动配合 `db.FromSQLDB`，覆盖错误翻译等分支；SQL 本身的正确性（列名、类型、RLS、锁、`RETURNING` 回填）必须由集成测试（testcontainers）在真实库上验证，每个仓储方法都要覆盖。不使用 go-sqlmock（已停止维护），详见 [测试规范](testing.md) TEST-20。
 
 ## 8. 迁移
 
@@ -278,7 +290,8 @@ RETURNING used, limit_value;
 - **PG-54 必须**：对已有数据的表执行变更时遵循下表的安全做法。有锁表风险的语句依赖迁移账号的 `lock_timeout`（5s）快速失败；失败后在低峰期重试，禁止调大 `lock_timeout` 硬等。
 - **PG-55 必须**：`CREATE INDEX CONCURRENTLY`、`DROP INDEX CONCURRENTLY`、`DETACH PARTITION … CONCURRENTLY` 不能在事务块内执行：单独成文件，加 `-- +goose NO TRANSACTION`，一个文件只放一条语句；失败后先删除残留的 INVALID 索引再重试。
 - **PG-56 禁止**：在迁移文件中对租户表执行 DML。`FORCE ROW LEVEL SECURITY` 下迁移账号同样受策略约束，会因为没有设置 `app.tenant_id` 而报错。数据回填写成由 `<svc>_platform` 执行的平台任务：分批（每批不超过 5000 行）、幂等、可断点续跑、记审计。平台级表的种子数据可以写在迁移中。
-- **PG-57 必须**：迁移脚本通过 squawk 检查（CI 规划），确需豁免的规则在迁移文件中用注释写明理由并在评审中确认；sqlc 查询通过 `sqlc vet`。
+- **PG-57 必须**：迁移脚本通过 squawk 检查（CI 规划），确需豁免的规则在迁移文件中用注释写明理由并在评审中确认。
+- **PG-76 禁止**：用 GORM 的 `AutoMigrate` / `Migrator()` 创建或修改表结构（forbidigo 拦截）；表结构、COMMENT、RLS 策略、索引一律写 goose SQL 迁移（PG-48），模型只描述已有的列。
 
 | 变更 | 风险 | 安全做法 |
 |---|---|---|
@@ -288,7 +301,7 @@ RETURNING used, limit_value;
 | 建索引 | 阻塞写入 | `CREATE INDEX CONCURRENTLY IF NOT EXISTS`，配合 `NO TRANSACTION` |
 | 改列类型 | 重写全表，N-1 版本不兼容 | 只允许无需重写的变更（如 `varchar(n)` 改 `text`、放宽 `CHECK` 长度上限）；其余按 expand/contract 新增列 |
 | 列或表改名 | N-1 版本立即失败 | 新增列 → 双写 → 回填 → 切读 → 停写旧列 → 删除旧列 |
-| 删列、删表 | N-1 版本仍在使用 | 只在 contract 阶段执行，代码和 sqlc 查询已不再引用，且至少间隔一个发布版本 |
+| 删列、删表 | N-1 版本仍在使用 | 只在 contract 阶段执行，代码与 GORM 模型已不再引用，且至少间隔一个发布版本 |
 | 分区表加索引 | 父表不支持 `CONCURRENTLY` | `CREATE INDEX … ON ONLY 父表` → 各分区 `CONCURRENTLY` 建索引 → `ALTER INDEX … ATTACH PARTITION` |
 
 ```mermaid
@@ -342,7 +355,7 @@ CREATE TABLE audit_log (
   - 只能用 `SET LOCAL` 或 `set_config(…, true)`，禁止会话级 `SET`；
   - 禁止会话级 advisory lock（`pg_advisory_lock`），改用 `pg_advisory_xact_lock` 或 NATS KV 租约（`pkg/leader`）；
   - 禁止 `LISTEN` / `NOTIFY`、跨事务的临时表、`WITH HOLD` 游标、SQL 级 `PREPARE`；
-  - pgx 默认的语句缓存依赖命名预备语句，PgBouncer 必须显式配置 `max_prepared_statements` 大于 0（不依赖版本默认值）；无法开启时，`pkg/db` 必须切换到不使用命名预备语句的查询执行模式。
+  - pgx 默认的语句缓存依赖命名预备语句（GORM 经 `database/sql` 使用 pgx 驱动，同样适用），PgBouncer 必须显式配置 `max_prepared_statements` 大于 0（不依赖版本默认值）；无法开启时，`pkg/db` 必须切换到不使用命名预备语句的查询执行模式。
 - **PG-68 必须**：连接数自下而上规划，并写入服务设计文档的容量评估：「实例数 × 每实例 `max_conns`」不超过 PgBouncer 的客户端上限；各 PgBouncer 连接池的 `default_pool_size` 之和不超过 PostgreSQL `max_connections` 的 80%。
 - **PG-69 必须**：生产使用 CloudNativePG，1 主 2 从，WAL 持续归档到 S3，支持 PITR；PgBouncer 用 CloudNativePG 的 Pooler 资源部署；每季度做一次恢复演练，结果写入运维文档。
 - **PG-70 推荐**：核心服务（iam、device、pki）开启 quorum 同步复制（至少 1 个同步副本），用写延迟换取故障切换时零数据丢失。
@@ -488,35 +501,96 @@ WHERE n.nspname = 'public'
   AND col_description(c.oid, a.attnum) IS NULL;
 ```
 
-### 12.4 sqlc 配置
+### 12.4 GORM 模型与查询约定
 
-```yaml
-# services/<svc>/internal/data/sqlc.yaml（示意）
-version: "2"
-sql:
-  - engine: postgresql
-    schema: migrations          # goose 迁移目录，sqlc 会忽略 Down 段
-    queries: queries
-    rules:
-      - no-select-star
-      - no-returning-star
-    gen:
-      go:
-        package: sqlcgen
-        out: sqlcgen
-        sql_package: pgx/v5
-        overrides:
-          - db_type: uuid
-            go_type: github.com/google/uuid.UUID
-          - db_type: timestamptz
-            go_type: time.Time
-rules:
-  - name: no-select-star
-    message: 禁止 SELECT *，请显式列出列名（PG-38）
-    rule: query.sql.matches("(?i)select\\s+(\\w+\\.)?\\*")
-  - name: no-returning-star
-    message: 禁止 RETURNING *，请显式列出列名（PG-38）
-    rule: query.sql.matches("(?i)returning\\s+\\*")
+`pkg/db` 的数据访问入口（ADR-0029，签名以 godoc 为准）：
+
+| 入口 | 用途 |
+|---|---|
+| `DB.Conn(ctx) *gorm.DB` | 仓储的唯一入口：已绑定 ctx，ctx 中有本库事务时自动加入该事务 |
+| `DB.InTx(ctx, fn, opts…)` | 事务入口：设置 `app.tenant_id`（PG-24）、嵌套加入外层事务、`40001` / `40P01` 重试（PG-44）；隔离级别为 `sql.IsolationLevel` |
+| `DB.Tx(ctx) (*gorm.DB, bool)` | 取出 ctx 中本库的事务，供 outbox、inbox、审计与业务数据同事务写入（PG-43） |
+| `DB.Gorm() *gorm.DB` | 根句柄，不绑定 ctx、不加入事务、不设置租户上下文；只供自行管理事务的基础组件（如 outbox Relay），业务代码禁止使用 |
+| `db.Array(切片)` | 把切片包装为单个数组参数（PG-74） |
+| `db.MapError(err)` | GORM / `database/sql` / pgx / SQLSTATE 错误 → errorx 领域错误（PG-47） |
+| `db.FromSQLDB(sqlDB, cfg)` | 基于已有 `*sql.DB`（如 `pkg/db/dbtest` 假驱动）构造 DB，供单元测试（PG-75） |
+
+模型（PG-71）：
+
+```go
+// 文件：services/device/internal/data/models.go
+
+// deviceModel 对应 device（租户级，启用 RLS）。
+type deviceModel struct {
+    ID           uuid.UUID  `gorm:"column:id;primaryKey"`
+    TenantID     uuid.UUID  `gorm:"column:tenant_id"`
+    ProductID    uuid.UUID  `gorm:"column:product_id"`
+    Name         string     `gorm:"column:name"`
+    Nickname     string     `gorm:"column:nickname"`
+    Status       string     `gorm:"column:status"`
+    SecretCipher []byte     `gorm:"column:secret_cipher"`
+    KeyVersion   int32      `gorm:"column:key_version"`
+    Revision     int64      `gorm:"column:revision"`
+    CreatedAt    time.Time  `gorm:"column:created_at;autoCreateTime:false"`
+    UpdatedAt    time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
+    CreatedBy    string     `gorm:"column:created_by"`
+    UpdatedBy    string     `gorm:"column:updated_by"`
+    DeletedAt    *time.Time `gorm:"column:deleted_at"` // 查询显式过滤，不用 gorm.DeletedAt
+}
+
+// TableName 实现 GORM 的 Tabler。
+func (deviceModel) TableName() string { return "device" }
+```
+
+仓储（PG-72 至 PG-74）：
+
+```go
+// deviceInsertColumns 是创建设备时写入的列；不显式 Select 时零值会覆盖列默认值。
+var deviceInsertColumns = []string{"id", "tenant_id", "product_id", "name", "nickname", "status",
+    "secret_cipher", "key_version", "created_at", "updated_at", "created_by", "updated_by"}
+
+// Create 创建设备；同一产品下名称重复时返回 DEVICE_NAME_DUPLICATED。
+func (r *deviceRepo) Create(ctx context.Context, d *biz.Device) error {
+    now, actor := r.clock.Now().UTC(), actorOf(ctx)
+    m := toDeviceModel(d, now, actor)
+    err := r.db.Conn(ctx).Select(deviceInsertColumns).Create(&m).Error
+    if db.IsUniqueViolation(err, "uk_device_product_id_name") {
+        return biz.ErrDeviceNameDuplicated.WithMetadata("name", d.Name)
+    }
+    if err != nil {
+        return fmt.Errorf("create device: %w", db.MapError(err))
+    }
+    return nil
+}
+
+// Get 读取未删除的设备。
+func (r *deviceRepo) Get(ctx context.Context, tenantID, id uuid.UUID) (*biz.Device, error) {
+    var m deviceModel
+    err := r.db.Conn(ctx).Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", tenantID, id).Take(&m).Error
+    if errors.Is(err, gorm.ErrRecordNotFound) {
+        return nil, biz.ErrDeviceNotFound.WithMetadata("device_id", id.String())
+    }
+    if err != nil {
+        return nil, fmt.Errorf("get device: %w", db.MapError(err))
+    }
+    return toDevice(&m), nil
+}
+
+// AddMembers 把设备加入静态分组，已是成员的忽略；ids 与 deviceIDs 一一对应。
+// ON CONFLICT 用 Exec：只用 ? 占位符，数组参数用 db.Array 包装。
+func (r *groupRepo) AddMembers(ctx context.Context, tenantID, groupID uuid.UUID, ids, deviceIDs []uuid.UUID) error {
+    now, actor := r.clock.Now().UTC(), actorOf(ctx)
+    err := r.db.Conn(ctx).Exec(`INSERT INTO device_group_member
+            (id, tenant_id, group_id, device_id, created_at, updated_at, created_by, updated_by)
+        SELECT m.id, ?, ?, m.device_id, ?, ?, ?, ?
+        FROM unnest(?::uuid[], ?::uuid[]) AS m (id, device_id)
+        ON CONFLICT (group_id, device_id) DO NOTHING`,
+        tenantID, groupID, now, now, actor, actor, db.Array(ids), db.Array(deviceIDs)).Error
+    if err != nil {
+        return fmt.Errorf("add group members: %w", db.MapError(err))
+    }
+    return nil
+}
 ```
 
 ## 13. 评审速查
@@ -529,8 +603,10 @@ rules:
 | 没有物理外键、触发器和存储过程 | PG-18、PG-20 |
 | 软删表用部分唯一索引，`ON CONFLICT` 带谓词 | PG-33 |
 | 没有 `SELECT *`、字符串拼接 SQL、N+1 查询、深 `OFFSET` | PG-38 至 PG-41 |
+| GORM 模型显式列名、关闭自动时间、不用 `gorm.DeletedAt`；插入 `Select` 列、更新用 map、`RETURNING` 列出列名；`Raw` / `Exec` 只用 `?`，数组参数用 `db.Array` | PG-71 至 PG-74 |
+| data 层 SQL 有集成测试，单元测试只用 `dbtest` 假驱动 | PG-75 |
 | 事务内没有外部调用，事件经 outbox 发出 | PG-43 |
-| 迁移只前滚、兼容 N-1，大表变更按安全做法执行，迁移中没有租户表 DML | PG-50 至 PG-57 |
+| 迁移只前滚、兼容 N-1，大表变更按安全做法执行，迁移中没有租户表 DML，不用 GORM 自动迁移 | PG-50 至 PG-57、PG-76 |
 | 高频流水表按月分区，保留期与删除条件正确 | PG-58 至 PG-62 |
 | 敏感字段为 `_cipher` + `key_version`，口令和令牌只存哈希 | PG-63、PG-64 |
 | 没有会话级 `SET`、会话级 advisory lock、`LISTEN` / `NOTIFY` | PG-67 |

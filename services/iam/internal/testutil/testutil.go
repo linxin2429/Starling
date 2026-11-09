@@ -115,16 +115,15 @@ func (d *DB) CreateTenant(t *testing.T, s TenantSpec) uuid.UUID {
 	if s.State == "" {
 		s.State = "active"
 	}
-	_, err := d.App.Exec(ctx, `INSERT INTO tenant (id, code, display_name, state, plan_code, storage_tier, is_platform,
-created_by, updated_by) VALUES ($1, $2, $2, $3, $4, 'd30', $5, 'system:test', 'system:test')`,
-		s.ID, s.Code, s.State, s.Plan, s.Platform)
+	err := d.App.Conn(ctx).Exec(`INSERT INTO tenant (id, code, display_name, state, plan_code, storage_tier,
+is_platform, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 'd30', ?, 'system:test', 'system:test')`,
+		s.ID, s.Code, s.Code, s.State, s.Plan, s.Platform).Error
 	if err != nil {
 		t.Fatalf("写入租户: %v", err)
 	}
 	err = d.App.InTx(db.WithTenant(ctx, s.ID.String()), func(ctx context.Context) error {
-		_, err := d.App.Exec(ctx, `INSERT INTO tenant_setting (id, tenant_id, catalog_version, created_by, updated_by)
-VALUES ($1, $2, $3, 'system:test', 'system:test')`, uuid.Must(uuid.NewV7()), s.ID, s.CatalogVersion)
-		return err
+		return d.App.Conn(ctx).Exec(`INSERT INTO tenant_setting (id, tenant_id, catalog_version, created_by, updated_by)
+VALUES (?, ?, ?, 'system:test', 'system:test')`, uuid.Must(uuid.NewV7()), s.ID, s.CatalogVersion).Error
 	})
 	if err != nil {
 		t.Fatalf("写入租户设置: %v", err)

@@ -75,7 +75,7 @@ flowchart LR
 
 - **TEST-18 必须**：mock 用 go.uber.org/mock（mockgen 由 `make tools` 提供）。`//go:generate` 指令写在接口所在的源文件中，生成到同目录下的 `mock/` 子包，文件名为 `mock_<源文件名>.go`；生成代码入库，由 `make generate` 统一生成（make 会把 `.cache/tools/bin` 加入 PATH，直接运行 `go generate` 时需自行加入）。
 - **TEST-19 必须**：`mock/` 子包会引用被 mock 的包，因此使用它的测试必须写在外部测试包 `<pkg>_test` 中，否则形成导入循环。
-- **TEST-20 必须**：只 mock 自己定义的接口（biz 中的仓储、发布器、外部依赖接口）；不 mock 第三方库的类型（pgx、nats.go、go-redis），这些由集成测试覆盖。
+- **TEST-20 必须**：只 mock 自己定义的接口（biz 中的仓储、发布器、外部依赖接口）；不 mock 第三方库的类型（pgx、GORM、`database/sql`、nats.go、go-redis），这些由集成测试覆盖。data 层需要单元测试覆盖错误翻译等分支时，用 `pkg/db/dbtest` 的脚本化假驱动配合 `db.FromSQLDB` 构造 `*db.DB`；假驱动只验证发出的语句与参数，SQL 本身的正确性仍由集成测试保证（PG-75）。不使用 go-sqlmock（已停止维护）。
 - **TEST-21 必须**：biz 的单元测试 mock 仓储与外部依赖接口，使用真实的领域对象；service 层测试重点验证 DTO 映射、参数校验与错误转换。
 - **TEST-22 推荐**：简单接口优先手写 fake（如内存实现的仓储、记录调用的发布器），可读性比 mock 好；只在需要校验调用次数、顺序或参数时使用 mock。
 - **TEST-23 必须**：mock 期望只约束与当前用例相关的参数，无关参数用 `gomock.Any()`，避免测试与实现细节过度耦合。
@@ -157,7 +157,7 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 - **TEST-56 禁止**：为凑覆盖率编写没有断言的测试。覆盖率是底线，不是目标。
 - **TEST-57 必须**：变更行覆盖率 ≥ 80%，由 `tools/cmd/diffcover` 计算：
   - 变更行：相对 `BASE` 与 `HEAD` 的 merge-base 新增或修改的行（`git diff -U0`，含工作区未提交的改动），未跟踪的 Go 文件按整文件新增计算；本地默认 `BASE=main`，CI 对 PR 使用 `origin/<目标分支>`；
-  - 统计范围：只统计非测试、非生成的 Go 文件，排除 `_test.go`、`testdata/`、`testutil/`，以及带 `// Code generated ... DO NOT EDIT.` 文件头的生成代码（含 mockgen、sqlc、protoc 的产物）；
+  - 统计范围：只统计非测试、非生成的 Go 文件，排除 `_test.go`、`testdata/`、`testutil/`，以及带 `// Code generated ... DO NOT EDIT.` 文件头的生成代码（含 mockgen、protoc 的产物）；
   - 判定：变更行落在任一已执行的语句块内为已覆盖，只落在未执行的语句块内为未覆盖，不在任何语句块行范围内的行（函数签名、块外的注释与空行、类型与变量声明）不计入，语句块范围内的注释行随语句块统计；没有可统计的变更语句时直接通过；
   - 覆盖率来源：合并 `.cache/cover`（`make test`）与 `.cache/cover-integration`（`make test-integration`，存在时）两个目录，同一语句块任一来源执行过即为已覆盖。Go 1.22 起，没有测试的包也会以执行次数 0 写入覆盖率文件，因此**只由集成测试覆盖的代码（data 层仓储、消息消费者等）不会被豁免**：本地改动这类代码时，先执行 `make test-integration` 再执行 `make cover-diff`（否则这些行计为未覆盖）；CI 的 cover-diff job 总是合并两份覆盖率。集成测试的 `-coverpkg=./...` 只统计本模块，`test/integration` 中跨模块的测试不计入被测模块的覆盖率；
   - `.cache/cover-integration` 由最近一次 `make test-integration` 生成、不会自动失效：之后又修改了代码时，其中的行号可能已经过时，以 CI 结果为准，或重新执行 `make test-integration`；
@@ -338,7 +338,7 @@ func TestDeviceRepo_TenantIsolation(t *testing.T) {
     require.ErrorIs(t, err, biz.ErrDeviceNotFound, "租户 B 不应看到租户 A 的设备")
 
     // 绕过 pkg/db 直接执行：没有设置 app.tenant_id，RLS 策略报错（fail closed）
-    _, err = db.AppPool().Exec(t.Context(), "SELECT id FROM device LIMIT 1")
+    err = db.AppPool().Gorm().WithContext(t.Context()).Exec("SELECT id FROM device LIMIT 1").Error
     require.Error(t, err)
 }
 ```

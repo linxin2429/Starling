@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
@@ -19,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/gorm"
 
+	"github.com/dengxinlin/iot-platform/pkg/db"
 	"github.com/dengxinlin/iot-platform/pkg/leader"
 	"github.com/dengxinlin/iot-platform/pkg/mq"
 	"github.com/dengxinlin/iot-platform/pkg/mq/inbox"
@@ -28,7 +29,8 @@ import (
 
 // itEnv 是 outbox 集成测试环境：真实 PostgreSQL 17 与 NATS 2.15（JetStream）。
 type itEnv struct {
-	pool *pgxpool.Pool
+	pool *pgxpool.Pool // 断言与准备数据用的原生连接池
+	gdb  *gorm.DB      // 被测代码使用的 GORM 根连接（pkg/db）
 	conn *mq.Conn
 	reg  *prometheus.Registry
 	tp   *sdktrace.TracerProvider
@@ -49,7 +51,13 @@ func newITEnv(t *testing.T, dsn, natsURL string) *itEnv {
 		TRUNCATE biz_device`)
 	require.NoError(t, err)
 
-	env := &itEnv{pool: pool, reg: prometheus.NewRegistry(), tp: sdktrace.NewTracerProvider()}
+	dcfg := db.DefaultConfig("outbox-it")
+	dcfg.DSN = dsn
+	d, err := db.Open(t.Context(), dcfg)
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+
+	env := &itEnv{pool: pool, gdb: d.Gorm(), reg: prometheus.NewRegistry(), tp: sdktrace.NewTracerProvider()}
 	cfg := mq.DefaultConfig()
 	cfg.Servers = []string{natsURL}
 	conn, err := mq.Connect(t.Context(), cfg, mq.WithLogger(quiet()), mq.WithRegisterer(env.reg), mq.WithTracerProvider(env.tp))
@@ -65,12 +73,12 @@ func newITEnv(t *testing.T, dsn, natsURL string) *itEnv {
 // addDevice 在一个事务中写业务数据与 outbox 事件；commit 为 false 时回滚。
 func (e *itEnv) addDevice(ctx context.Context, w *Writer, name string, commit bool) (uuid.UUID, error) {
 	id := uuid.Must(uuid.NewV7())
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		return uuid.Nil, err
+	tx := e.gdb.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		return uuid.Nil, tx.Error
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `INSERT INTO biz_device (id, name) VALUES ($1, $2)`, id, name); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.Exec(`INSERT INTO biz_device (id, name) VALUES (?, ?)`, id, name).Error; err != nil {
 		return uuid.Nil, err
 	}
 	ev := deletedEvent()
@@ -79,9 +87,9 @@ func (e *itEnv) addDevice(ctx context.Context, w *Writer, name string, commit bo
 		return uuid.Nil, err
 	}
 	if !commit {
-		return id, tx.Rollback(ctx)
+		return id, tx.Rollback().Error
 	}
-	return id, tx.Commit(ctx)
+	return id, tx.Commit().Error
 }
 
 func (e *itEnv) newRelay(t *testing.T, instance string, reg prometheus.Registerer) (*Relay, *mq.Metrics) {
@@ -90,7 +98,7 @@ func (e *itEnv) newRelay(t *testing.T, instance string, reg prometheus.Registere
 		"outbox.device", instance, leader.WithLogger(quiet()))
 	require.NoError(t, err)
 	m := mq.NewMetrics(reg)
-	r, err := NewRelay(e.pool, mq.NewPublisher(e.conn, mq.PublisherOptions{Service: "device"}), el, "device",
+	r, err := NewRelay(e.gdb, mq.NewPublisher(e.conn, mq.PublisherOptions{Service: "device"}), el, "device",
 		RelayConfig{
 			PollInterval: 10 * time.Millisecond, MaxIdleInterval: 50 * time.Millisecond,
 			StatsInterval: 20 * time.Millisecond,
@@ -257,12 +265,12 @@ func TestIntegrationOutbox(t *testing.T) {
 		require.NoError(t, err)
 
 		mid := uuid.Must(uuid.NewV7())
-		require.NoError(t, pgx.BeginFunc(t.Context(), env.pool, func(tx pgx.Tx) error {
+		require.NoError(t, env.gdb.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
 			first, err := inbox.MarkTx(t.Context(), tx, "notify-send", mid)
 			require.True(t, first)
 			return err
 		}))
-		require.NoError(t, pgx.BeginFunc(t.Context(), env.pool, func(tx pgx.Tx) error {
+		require.NoError(t, env.gdb.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
 			first, err := inbox.MarkTx(t.Context(), tx, "notify-send", mid)
 			require.False(t, first, "同一 consumer 与 mid 只登记一次")
 			return err
@@ -279,7 +287,7 @@ func TestIntegrationOutbox(t *testing.T) {
 		assert.Equal(t, 1, outboxRows, "只删除已发布超过保留期的记录")
 		assert.Zero(t, inboxRows)
 
-		st, err := pgStore{db: env.pool}.stats(t.Context())
+		st, err := pgStore{db: env.gdb}.stats(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), st.pending)
 		assert.False(t, st.oldest.IsZero())
@@ -289,12 +297,11 @@ func TestIntegrationOutbox(t *testing.T) {
 	t.Run("发布失败记录 attempts 与 last_error", func(t *testing.T) {
 		env := newITEnv(t, dsn, natsURL)
 		w := NewWriter(WriterOptions{Service: "audit"})
-		tx, err := env.pool.Begin(t.Context())
-		require.NoError(t, err)
 		ev := deletedEvent()
 		ev.Subject = mq.AuditSubject("iam", "user", "updated") // 没有 AUDIT stream：发布失败
-		require.NoError(t, w.Add(t.Context(), tx, ev))
-		require.NoError(t, tx.Commit(t.Context()))
+		require.NoError(t, env.gdb.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+			return w.Add(t.Context(), tx, ev)
+		}))
 
 		r, _ := env.newRelay(t, "relay-d", env.reg)
 		r.cfg.PublishTimeout = 500 * time.Millisecond
@@ -331,7 +338,9 @@ func TestIntegrationOutbox(t *testing.T) {
 		for range 3 {
 			ev := deletedEvent()
 			ev.Subject = mq.AuditSubject("iam", "user", "updated")
-			require.NoError(t, pgx.BeginFunc(t.Context(), env.pool, func(tx pgx.Tx) error { return audit.Add(t.Context(), tx, ev) }))
+			require.NoError(t, env.gdb.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+				return audit.Add(t.Context(), tx, ev)
+			}))
 		}
 		for _, h := range []string{`{}`, `{"ce-id": 1}`} {
 			_, err := env.pool.Exec(t.Context(), `INSERT INTO mq_outbox (id, subject, ce_type, headers, payload)
@@ -367,10 +376,10 @@ func TestIntegrationOutbox(t *testing.T) {
 		assert.Equal(t, 3, retrying, "暂时性错误退避重试")
 
 		// 修复根因后放回：隔离标记清除，重新参与拉取。
-		n, err := Requeue(t.Context(), env.pool)
+		n, err := Requeue(t.Context(), env.gdb)
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), n)
-		st, err := pgStore{db: env.pool}.stats(t.Context())
+		st, err := pgStore{db: env.gdb}.stats(t.Context())
 		require.NoError(t, err)
 		assert.Zero(t, st.dead)
 		assert.Equal(t, int64(5), st.pending)

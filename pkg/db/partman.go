@@ -98,7 +98,7 @@ type TableReport struct {
 // 创建与分离分区需要父表 owner 权限，因此 Partman 应使用迁移账号的连接（直连主库），
 // 通常在 migrate 子命令末尾调用一次 Maintain，并由 Maintainer 组件周期性运行。
 type Partman struct {
-	db      Querier
+	db      *DB
 	clock   clock.Clock
 	specs   []PartitionSpec
 	metrics *partmanMetrics
@@ -111,7 +111,10 @@ type PartmanOption func(*Partman)
 func WithPartmanClock(c clock.Clock) PartmanOption { return func(p *Partman) { p.clock = c } }
 
 // NewPartman 创建分区维护器。db 通常为以迁移账号打开的 *DB（不在事务中调用，DETACH CONCURRENTLY 不能在事务块内执行）。
-func NewPartman(db Querier, specs []PartitionSpec, opts ...PartmanOption) (*Partman, error) {
+func NewPartman(db *DB, specs []PartitionSpec, opts ...PartmanOption) (*Partman, error) {
+	if db == nil {
+		return nil, errors.New("db: partman 需要数据库连接")
+	}
 	if len(specs) == 0 {
 		return nil, errors.New("db: partman 至少需要一张分区表")
 	}
@@ -251,17 +254,18 @@ func (p *Partman) expire(
 }
 
 // listPartitionsSQL 列出命名符合 <表>_pYYYYMM 的分区与已分离的残留分区表。
+// 参数依次为：父表（可带 schema）、schema（空串表示 current_schema()）、分区名模式。
 const listPartitionsSQL = `SELECT c.relname, i.inhrelid IS NOT NULL AS attached, COALESCE(i.inhdetachpending, false)
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid AND i.inhparent = $3::regclass
-WHERE n.nspname = COALESCE(NULLIF($1, ''), current_schema())
+LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid AND i.inhparent = CAST(? AS regclass)
+WHERE n.nspname = COALESCE(NULLIF(?, ''), current_schema())
   AND c.relkind IN ('r', 'p')
-  AND c.relname ~ $2
+  AND c.relname ~ ?
 ORDER BY c.relname`
 
 func (p *Partman) list(ctx context.Context, schema, table, qualified string) ([]partition, error) {
-	rows, err := p.db.Query(ctx, listPartitionsSQL, schema, "^"+table+`_p[0-9]{6}$`, qualified)
+	rows, err := p.db.Conn(ctx).Raw(listPartitionsSQL, qualified, schema, "^"+table+`_p[0-9]{6}$`).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("列出分区: %w", MapError(err))
 	}
@@ -307,7 +311,7 @@ func (p *Partman) create(ctx context.Context, s PartitionSpec, schema, name stri
 		b.WriteString(stmt)
 	}
 	// 无参数的 Exec 走简单查询协议：多条语句在同一个隐式事务中执行。
-	if _, err := p.db.Exec(ctx, b.String()); err != nil {
+	if err := p.db.Conn(ctx).Exec(b.String()).Error; err != nil {
 		if SQLState(err) == SQLStateDuplicateTable {
 			return false, nil
 		}
@@ -325,7 +329,7 @@ func (p *Partman) drop(ctx context.Context, s PartitionSpec, schema string, pt p
 			mode = "FINALIZE" // 上次 DETACH CONCURRENTLY 被中断，需要完成分离
 		}
 		stmt := fmt.Sprintf("ALTER TABLE %s DETACH PARTITION %s %s", s.Table, qualified, mode)
-		if _, err := p.db.Exec(ctx, stmt); err != nil {
+		if err := p.db.Conn(ctx).Exec(stmt).Error; err != nil {
 			return fmt.Errorf("分离分区 %s: %w", pt.name, MapError(err))
 		}
 	}
@@ -334,7 +338,7 @@ func (p *Partman) drop(ctx context.Context, s PartitionSpec, schema string, pt p
 			return fmt.Errorf("删除分区 %s 前的回调失败（已分离，下一轮重试）: %w", pt.name, err)
 		}
 	}
-	if _, err := p.db.Exec(ctx, "DROP TABLE IF EXISTS "+qualified); err != nil {
+	if err := p.db.Conn(ctx).Exec("DROP TABLE IF EXISTS " + qualified).Error; err != nil {
 		return fmt.Errorf("删除分区 %s: %w", pt.name, MapError(err))
 	}
 	return nil

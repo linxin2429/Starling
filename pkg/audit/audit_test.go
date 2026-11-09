@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
@@ -17,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
 
 	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
 	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
@@ -42,7 +42,7 @@ type fakeWriter struct {
 	err    error
 }
 
-func (w *fakeWriter) Add(_ context.Context, _ pgx.Tx, ev mq.Event) error {
+func (w *fakeWriter) Add(_ context.Context, _ *gorm.DB, ev mq.Event) error {
 	if w.err != nil {
 		return w.err
 	}

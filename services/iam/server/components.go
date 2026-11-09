@@ -27,7 +27,7 @@ func components(w *wireCtx) ([]app.Component, error) {
 		return nil, err
 	}
 	pub := mq.NewPublisher(in.nats, mq.PublisherOptions{Service: data.ServiceName})
-	relay, err := outbox.NewRelay(in.db.Pool(), pub, outboxElector, data.ServiceName, cfg.Outbox,
+	relay, err := outbox.NewRelay(in.db.Gorm(), pub, outboxElector, data.ServiceName, cfg.Outbox,
 		outbox.WithClock(a.Clock()), outbox.WithLogger(a.Logger()), outbox.WithMetrics(in.nats.Metrics()))
 	if err != nil {
 		return nil, err

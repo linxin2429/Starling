@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"github.com/jackc/puddle/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 )
@@ -33,6 +36,8 @@ func TestMapError(t *testing.T) {
 		wantReason string
 	}{
 		{"no rows", fmt.Errorf("get: %w", pgx.ErrNoRows), errorx.CodeNotFound, errorx.ReasonNotFound},
+		{"gorm not found", fmt.Errorf("take: %w", gorm.ErrRecordNotFound), errorx.CodeNotFound, errorx.ReasonNotFound},
+		{"sql no rows", sql.ErrNoRows, errorx.CodeNotFound, errorx.ReasonNotFound},
 		{"errorx passthrough", sentinel, errorx.CodeNotFound, "DEVICE_NOT_FOUND"},
 		{"unique", pgErr(SQLStateUniqueViolation), errorx.CodeAlreadyExists, errorx.ReasonAlreadyExists},
 		{"check", pgErr(SQLStateCheckViolation), errorx.CodeInvalidArgument, errorx.ReasonInvalidArgument},
@@ -53,6 +58,8 @@ func TestMapError(t *testing.T) {
 		{"net error", &net.OpError{Op: "dial", Err: errors.New("refused")}, errorx.CodeUnavailable, errorx.ReasonUnavailable},
 		{"eof", io.ErrUnexpectedEOF, errorx.CodeUnavailable, errorx.ReasonUnavailable},
 		{"closed pool", puddle.ErrClosedPool, errorx.CodeUnavailable, errorx.ReasonUnavailable},
+		{"bad conn", driver.ErrBadConn, errorx.CodeUnavailable, errorx.ReasonUnavailable},
+		{"conn done", sql.ErrConnDone, errorx.CodeUnavailable, errorx.ReasonUnavailable},
 		{"other", errors.New("boom"), errorx.CodeInternal, errorx.ReasonInternal},
 	}
 	for _, tt := range tests {

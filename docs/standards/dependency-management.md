@@ -96,7 +96,7 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
 
 ## 6. tools 模块
 
-- **DEP-30 必须**：所有用 Go 编写的开发工具（buf、protoc 插件、sqlc、goose、mockgen、gofumpt、goimports、golangci-lint、govulncheck、api-linter、gitleaks、lefthook、commitlint、go-licenses、actionlint 等）通过 `tools/go.mod` 的 `tool` 指令固定版本；自研工具放在 `tools/cmd/<名称>`（archcheck、covercheck、diffcover、protoc-gen-go-errors）。
+- **DEP-30 必须**：所有用 Go 编写的开发工具（buf、protoc 插件、goose、mockgen、gofumpt、goimports、golangci-lint、govulncheck、api-linter、gitleaks、lefthook、commitlint、go-licenses、actionlint 等）通过 `tools/go.mod` 的 `tool` 指令固定版本；自研工具放在 `tools/cmd/<名称>`（archcheck、covercheck、diffcover、protoc-gen-go-errors）。
   - 与主模块依赖冲突、无法共用一个 `go.mod` 的工具，放到 `tools/<名称>/` 子模块中单独固定（同样用 `tool` 指令，`go` / `toolchain` 与工作区一致），并登记到 Makefile 的 `ISOLATED_TOOL_DIRS`。目前只有 actionlint：它依赖 `go.yaml.in/yaml/v4` rc.3，与 golangci-lint（gosec）要求的 rc.6 不兼容。
   - 非 Go 编写的工具（如 Rust 实现的 git-cliff）由 `scripts/install-<名称>.sh` 从官方发布页下载固定版本，并校验写死在脚本中的各平台 SHA-256，安装到 `.cache/tools/bin`，同样由 `make tools` 触发。
 - **DEP-31 必须**：工具由 `make tools` 编译到 `.cache/tools/bin`，Makefile 与 lefthook 只调用这里的二进制；禁止要求开发者用 `go install` 全局安装工具。

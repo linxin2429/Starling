@@ -27,8 +27,10 @@ func NewPolicyReader(d *Data) *PolicyReader { return &PolicyReader{d: d} }
 
 // GetSecurityPolicy 实现 biz.PolicyReader。
 func (r *PolicyReader) GetSecurityPolicy(ctx context.Context, tenantID uuid.UUID) (*biz.SecurityPolicy, error) {
-	row, err := r.d.q.GetSecurityPolicy(ctx, tenantID)
-	if isNoRows(err) {
+	var row tenantSettingModel
+	err := r.d.conn(ctx).Select("security_policy", "revision", "updated_at").Where("tenant_id = ?", tenantID).
+		Take(&row).Error
+	if isNotFound(err) {
 		return nil, biz.ErrTenantNotFound.WithMetadata("tenant_id", tenantID.String())
 	}
 	if err != nil {

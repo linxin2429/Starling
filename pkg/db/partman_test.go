@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"errors"
 	"log/slog"
 	"strings"
@@ -10,88 +11,77 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
 )
 
-// fakeCatalog 模拟 partman 用到的系统目录查询与 DDL 执行。
-type fakeCatalog struct {
-	mu       sync.Mutex
-	rows     [][]any
-	queryErr error
-	rowsErr  error
-	execErr  func(sql string) error
-	execs    []string
-	queries  int
+// listColumns 是 listPartitionsSQL 返回的列。
+var listColumns = []string{"relname", "attached", "inhdetachpending"}
+
+// catalog 返回模拟系统目录查询的配置函数：返回 rows 描述的分区。
+func catalog(rows ...[]driver.Value) func(f *dbtest.Driver) {
+	return func(f *dbtest.Driver) { f.On(`pg_catalog\.pg_class`).Return(listColumns, rows...) }
 }
 
-func (f *fakeCatalog) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.execs = append(f.execs, sql)
-	if f.execErr != nil {
-		if err := f.execErr(sql); err != nil {
-			return pgconn.CommandTag{}, err
+// statements 返回除目录查询外执行的语句（DDL）。
+func statements(f *dbtest.Driver) []string {
+	var out []string
+	for _, c := range f.Calls() {
+		if !strings.Contains(c.SQL, "pg_catalog.pg_class") {
+			out = append(out, c.SQL)
 		}
 	}
-	return pgconn.NewCommandTag("OK"), nil
-}
-
-func (f *fakeCatalog) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.queries++
-	if f.queryErr != nil {
-		return nil, f.queryErr
-	}
-	if sql != listPartitionsSQL {
-		return nil, errors.New("unexpected query")
-	}
-	return &fakeRows{data: f.rows, err: f.rowsErr}, nil
-}
-
-func (f *fakeCatalog) QueryRow(context.Context, string, ...any) pgx.Row { return &fakeRows{} }
-
-func (f *fakeCatalog) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
-	return 0, nil
-}
-
-func (f *fakeCatalog) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-
-func (f *fakeCatalog) statements() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.execs...)
+	return out
 }
 
 // 当前时间 2026-11-15：当前月 202611，预建到 202602。
 var partmanNow = time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
 
-func newTestPartman(t *testing.T, cat *fakeCatalog, specs ...PartitionSpec) (*Partman, *clock.Fake) {
+// newTestPartman 构造使用假驱动的 Partman；setup 登记目录查询结果与语句错误。
+func newTestPartman(t *testing.T, setup func(f *dbtest.Driver), specs ...PartitionSpec) (*Partman, *dbtest.Driver) {
 	t.Helper()
+	pm, fake, _ := newTestPartmanClock(t, setup, specs...)
+	return pm, fake
+}
+
+// newTestPartmanClock 同 newTestPartman，并返回 partman 使用的假时钟。
+func newTestPartmanClock(t *testing.T, setup func(f *dbtest.Driver), specs ...PartitionSpec,
+) (*Partman, *dbtest.Driver, *clock.Fake) {
+	t.Helper()
+	d, fake, _ := newTestDB(t, false)
+	if setup != nil {
+		setup(fake)
+	}
 	clk := clock.NewFake(partmanNow)
-	pm, err := NewPartman(cat, specs, WithPartmanClock(clk))
+	pm, err := NewPartman(d, specs, WithPartmanClock(clk))
 	require.NoError(t, err)
-	return pm, clk
+	return pm, fake, clk
+}
+
+// countCalls 返回目录查询次数与 DDL 语句数。
+func countCalls(f *dbtest.Driver) (queries, execs int) {
+	execs = len(statements(f))
+	return len(f.Calls()) - execs, execs
 }
 
 func TestPartmanPremakeOnEmpty(t *testing.T) {
 	t.Parallel()
-	cat := &fakeCatalog{}
-	pm, _ := newTestPartman(t, cat, PartitionSpec{Table: "audit_log"})
+	pm, fake := newTestPartman(t, nil, PartitionSpec{Table: "audit_log"})
 	reports, err := pm.Maintain(t.Context())
 	require.NoError(t, err)
 	require.Len(t, reports, 1)
 	assert.Equal(t, []string{"audit_log_p202611", "audit_log_p202612", "audit_log_p202701", "audit_log_p202702"},
 		reports[0].Created)
 	assert.Equal(t, 3, reports[0].FuturePartitions)
-	stmts := cat.statements()
+	list := fake.Calls()[0]
+	assert.Equal(t, []any{"audit_log", "", `^audit_log_p[0-9]{6}$`}, list.Args, "参数依次为父表、schema、名称模式")
+	assert.Zero(t, list.Tx, "partman 不在事务中执行")
+	stmts := statements(fake)
 	require.Len(t, stmts, 4)
 	assert.Equal(t, "CREATE TABLE audit_log_p202612 PARTITION OF audit_log FOR VALUES FROM "+
 		"('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');\n", stmts[1])
@@ -102,18 +92,17 @@ func TestPartmanPremakeOnEmpty(t *testing.T) {
 
 func TestPartmanSkipsExistingAndAppliesRLS(t *testing.T) {
 	t.Parallel()
-	cat := &fakeCatalog{rows: [][]any{
-		{"audit_log_p202611", true, false},
-		{"audit_log_p202612", true, false},
-		{"audit_log_p999999", true, false}, // 非法月份，不属于 partman 管理
-	}}
-	pm, _ := newTestPartman(t, cat, PartitionSpec{
+	pm, fake := newTestPartman(t, catalog(
+		[]driver.Value{"audit_log_p202611", true, false},
+		[]driver.Value{"audit_log_p202612", true, false},
+		[]driver.Value{"audit_log_p999999", true, false}, // 非法月份，不属于 partman 管理
+	), PartitionSpec{
 		Table: "public.audit_log", PremakeMonths: 3, RLS: &RLSOptions{PlatformRole: "iam_platform"},
 	})
 	reports, err := pm.Maintain(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"audit_log_p202701", "audit_log_p202702"}, reports[0].Created)
-	stmts := cat.statements()
+	stmts := statements(fake)
 	require.Len(t, stmts, 2)
 	assert.True(t, strings.HasPrefix(stmts[0], "CREATE TABLE public.audit_log_p202701 PARTITION OF public.audit_log"))
 	assert.Contains(t, stmts[0], "ALTER TABLE public.audit_log_p202701 FORCE ROW LEVEL SECURITY;")
@@ -122,10 +111,10 @@ func TestPartmanSkipsExistingAndAppliesRLS(t *testing.T) {
 
 func TestPartmanGrants(t *testing.T) {
 	t.Parallel()
-	cat := &fakeCatalog{rows: [][]any{
-		{"login_log_p202611", true, false}, {"login_log_p202612", true, false}, {"login_log_p202701", true, false},
-	}}
-	pm, _ := newTestPartman(t, cat, PartitionSpec{
+	pm, fake := newTestPartman(t, catalog(
+		[]driver.Value{"login_log_p202611", true, false}, []driver.Value{"login_log_p202612", true, false},
+		[]driver.Value{"login_log_p202701", true, false},
+	), PartitionSpec{
 		Table: "login_log",
 		Grants: []PartitionGrant{
 			{Revoke: true, Privileges: []string{"update", " DELETE", "truncate"}, Role: "iam_app"},
@@ -134,7 +123,7 @@ func TestPartmanGrants(t *testing.T) {
 	})
 	_, err := pm.Maintain(t.Context())
 	require.NoError(t, err)
-	stmts := cat.statements()
+	stmts := statements(fake)
 	require.Len(t, stmts, 1)
 	assert.Contains(t, stmts[0], "REVOKE UPDATE, DELETE, TRUNCATE ON login_log_p202702 FROM iam_app;")
 	assert.Contains(t, stmts[0], "GRANT SELECT ON login_log_p202702 TO iam_readonly;")
@@ -143,17 +132,16 @@ func TestPartmanGrants(t *testing.T) {
 func TestPartmanRetention(t *testing.T) {
 	t.Parallel()
 	var dropped []string
-	cat := &fakeCatalog{rows: [][]any{
-		{"audit_log_p202604", false, false}, // 已分离未删除的残留
-		{"audit_log_p202605", true, true},   // 上次 DETACH CONCURRENTLY 中断
-		{"audit_log_p202606", true, false},  // 需要分离并删除
-		{"audit_log_p202607", true, false},  // 上界 2026-08-01 晚于截止时间，保留
-		{"audit_log_p202611", true, false},
-		{"audit_log_p202612", true, false},
-		{"audit_log_p202701", true, false},
-		{"audit_log_p202702", true, false},
-	}}
-	pm, _ := newTestPartman(t, cat, PartitionSpec{
+	pm, fake := newTestPartman(t, catalog(
+		[]driver.Value{"audit_log_p202604", false, false}, // 已分离未删除的残留
+		[]driver.Value{"audit_log_p202605", true, true},   // 上次 DETACH CONCURRENTLY 中断
+		[]driver.Value{"audit_log_p202606", true, false},  // 需要分离并删除
+		[]driver.Value{"audit_log_p202607", true, false},  // 上界 2026-08-01 晚于截止时间，保留
+		[]driver.Value{"audit_log_p202611", true, false},
+		[]driver.Value{"audit_log_p202612", true, false},
+		[]driver.Value{"audit_log_p202701", true, false},
+		[]driver.Value{"audit_log_p202702", true, false},
+	), PartitionSpec{
 		Table:     "audit_log",
 		Retention: 120 * 24 * time.Hour, // 截止 2026-07-18
 		BeforeDrop: func(_ context.Context, partition string) error {
@@ -172,7 +160,7 @@ func TestPartmanRetention(t *testing.T) {
 		"DROP TABLE IF EXISTS audit_log_p202605",
 		"ALTER TABLE audit_log DETACH PARTITION audit_log_p202606 CONCURRENTLY",
 		"DROP TABLE IF EXISTS audit_log_p202606",
-	}, cat.statements())
+	}, statements(fake))
 	assert.InDelta(t, 3, testutil.ToFloat64(pm.metrics.dropped.WithLabelValues("audit_log")), 0)
 }
 
@@ -180,36 +168,34 @@ func TestPartmanErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("list error", func(t *testing.T) {
 		t.Parallel()
-		pm, _ := newTestPartman(t, &fakeCatalog{queryErr: pgErr("42P01")}, PartitionSpec{Table: "audit_log"})
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) { f.On(`pg_catalog`).Fail(pgErr("42P01")) },
+			PartitionSpec{Table: "audit_log"})
 		_, err := pm.Maintain(t.Context())
 		require.ErrorContains(t, err, "列出分区")
 		assert.InDelta(t, 1, testutil.ToFloat64(pm.metrics.runs.WithLabelValues("audit_log", "error")), 0)
 	})
 	t.Run("rows error", func(t *testing.T) {
 		t.Parallel()
-		pm, _ := newTestPartman(t, &fakeCatalog{rowsErr: errors.New("broken")}, PartitionSpec{Table: "audit_log"})
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) {
+			f.On(`pg_catalog`).Return(listColumns).RowsErr(errors.New("broken"))
+		}, PartitionSpec{Table: "audit_log"})
 		_, err := pm.Maintain(t.Context())
 		require.ErrorContains(t, err, "broken")
 	})
 	t.Run("scan error", func(t *testing.T) {
 		t.Parallel()
-		cat := &fakeCatalog{rows: [][]any{{"audit_log_p202611", true}}}
-		pm, _ := newTestPartman(t, cat, PartitionSpec{Table: "audit_log"})
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) {
+			f.On(`pg_catalog`).Return([]string{"relname", "attached"}, []driver.Value{"audit_log_p202611", true})
+		}, PartitionSpec{Table: "audit_log"})
 		_, err := pm.Maintain(t.Context())
 		require.ErrorContains(t, err, "读取分区")
 	})
 	t.Run("create race and failure", func(t *testing.T) {
 		t.Parallel()
-		cat := &fakeCatalog{execErr: func(sql string) error {
-			switch {
-			case strings.Contains(sql, "p202611"):
-				return pgErr(SQLStateDuplicateTable) // 其他实例已创建
-			case strings.Contains(sql, "p202612"):
-				return pgErr(SQLStateInsufficientPriv)
-			}
-			return nil
-		}}
-		pm, _ := newTestPartman(t, cat, PartitionSpec{Table: "audit_log"}, PartitionSpec{Table: "login_log"})
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) {
+			f.On(`p202611`).Fail(pgErr(SQLStateDuplicateTable)) // 其他实例已创建
+			f.On(`p202612`).Fail(pgErr(SQLStateInsufficientPriv))
+		}, PartitionSpec{Table: "audit_log"}, PartitionSpec{Table: "login_log"})
 		reports, err := pm.Maintain(t.Context())
 		require.ErrorContains(t, err, "创建分区 audit_log_p202612")
 		assert.Equal(t, []string{"audit_log_p202701", "audit_log_p202702"}, reports[0].Created)
@@ -218,16 +204,10 @@ func TestPartmanErrors(t *testing.T) {
 	})
 	t.Run("drop failures", func(t *testing.T) {
 		t.Parallel()
-		cat := &fakeCatalog{
-			rows: [][]any{{"audit_log_p202601", true, false}, {"audit_log_p202602", false, false}},
-			execErr: func(sql string) error {
-				if strings.Contains(sql, "DETACH") {
-					return pgErr(SQLStateLockNotAvailable)
-				}
-				return nil
-			},
-		}
-		pm, _ := newTestPartman(t, cat, PartitionSpec{
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) {
+			catalog([]driver.Value{"audit_log_p202601", true, false}, []driver.Value{"audit_log_p202602", false, false})(f)
+			f.On(`DETACH`).Fail(pgErr(SQLStateLockNotAvailable))
+		}, PartitionSpec{
 			Table: "audit_log", Retention: 180 * 24 * time.Hour,
 			BeforeDrop: func(context.Context, string) error { return errors.New("export failed") },
 		})
@@ -237,22 +217,16 @@ func TestPartmanErrors(t *testing.T) {
 	})
 	t.Run("drop exec failure", func(t *testing.T) {
 		t.Parallel()
-		cat := &fakeCatalog{
-			rows: [][]any{{"audit_log_p202601", false, false}},
-			execErr: func(sql string) error {
-				if strings.HasPrefix(sql, "DROP") {
-					return pgErr("XX000")
-				}
-				return nil
-			},
-		}
-		pm, _ := newTestPartman(t, cat, PartitionSpec{Table: "audit_log", Retention: time.Hour})
+		pm, _ := newTestPartman(t, func(f *dbtest.Driver) {
+			catalog([]driver.Value{"audit_log_p202601", false, false})(f)
+			f.On(`^DROP`).Fail(pgErr("XX000"))
+		}, PartitionSpec{Table: "audit_log", Retention: time.Hour})
 		_, err := pm.Maintain(t.Context())
 		require.ErrorContains(t, err, "删除分区 audit_log_p202601")
 	})
 	t.Run("bad rls options", func(t *testing.T) {
 		t.Parallel()
-		pm, _ := newTestPartman(t, &fakeCatalog{}, PartitionSpec{
+		pm, _ := newTestPartman(t, nil, PartitionSpec{
 			Table: "audit_log", RLS: &RLSOptions{TenantColumn: "Bad"},
 		})
 		_, err := pm.Maintain(t.Context())
@@ -283,10 +257,13 @@ func TestNewPartmanValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := NewPartman(&fakeCatalog{}, tt.specs)
+			d, _, _ := newTestDB(t, false)
+			_, err := NewPartman(d, tt.specs)
 			require.ErrorContains(t, err, tt.want)
 		})
 	}
+	_, err := NewPartman(nil, []PartitionSpec{{Table: "a"}})
+	require.ErrorContains(t, err, "需要数据库连接")
 }
 
 func TestPartitionName(t *testing.T) {
@@ -299,13 +276,13 @@ func TestPartitionName(t *testing.T) {
 
 func TestPartmanRegister(t *testing.T) {
 	t.Parallel()
-	pm, _ := newTestPartman(t, &fakeCatalog{}, PartitionSpec{Table: "audit_log"})
+	pm, _ := newTestPartman(t, nil, PartitionSpec{Table: "audit_log"})
 	reg := prometheus.NewRegistry()
 	require.NoError(t, pm.Register(reg))
 	require.ErrorContains(t, pm.Register(reg), "注册 partman 指标")
 
 	// 中途失败时回滚已注册的部分：冲突解除后可重新注册。
-	pm2, _ := newTestPartman(t, &fakeCatalog{}, PartitionSpec{Table: "audit_log"})
+	pm2, _ := newTestPartman(t, nil, PartitionSpec{Table: "audit_log"})
 	reg2 := prometheus.NewRegistry()
 	fr := &failingRegisterer{Registerer: reg2, failAt: 4, err: errors.New("boom")}
 	require.ErrorContains(t, pm2.Register(fr), "注册 partman 指标")
@@ -315,8 +292,7 @@ func TestPartmanRegister(t *testing.T) {
 
 func TestMaintainer(t *testing.T) {
 	t.Parallel()
-	cat := &fakeCatalog{}
-	pm, clk := newTestPartman(t, cat, PartitionSpec{Table: "audit_log"})
+	pm, fake, clk := newTestPartmanClock(t, nil, PartitionSpec{Table: "audit_log"})
 	var logs bytes.Buffer
 	var mu sync.Mutex
 	leader := false
@@ -335,23 +311,18 @@ func TestMaintainer(t *testing.T) {
 
 	// 非 leader：启动时的那一轮被跳过。
 	require.Eventually(t, func() bool { return clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
-	cat.mu.Lock()
-	assert.Equal(t, 0, cat.queries)
-	cat.mu.Unlock()
+	assert.Empty(t, fake.Calls())
 
 	mu.Lock()
 	leader = true
 	mu.Unlock()
 	clk.Advance(time.Hour)
 	require.Eventually(t, func() bool {
-		cat.mu.Lock()
-		defer cat.mu.Unlock()
-		return cat.queries == 1 && len(cat.execs) == 4
+		queries, execs := countCalls(fake)
+		return queries == 1 && execs == 4
 	}, 5*time.Second, time.Millisecond)
 
-	cat.mu.Lock()
-	cat.queryErr = errors.New("db down")
-	cat.mu.Unlock()
+	fake.On(`pg_catalog`).Fail(errors.New("db down"))
 	clk.Advance(time.Hour)
 	require.Eventually(t, func() bool {
 		mu.Lock()
@@ -368,7 +339,8 @@ func TestMaintainer(t *testing.T) {
 
 func TestMaintainerCanceledRunIsQuiet(t *testing.T) {
 	t.Parallel()
-	pm, _ := newTestPartman(t, &fakeCatalog{queryErr: context.Canceled}, PartitionSpec{Table: "audit_log"})
+	pm, _ := newTestPartman(t, func(f *dbtest.Driver) { f.On(`pg_catalog`).Fail(context.Canceled) },
+		PartitionSpec{Table: "audit_log"})
 	var logs bytes.Buffer
 	m, err := NewMaintainer(pm, time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.NoError(t, err)
@@ -380,7 +352,7 @@ func TestMaintainerCanceledRunIsQuiet(t *testing.T) {
 
 func TestNewMaintainerValidation(t *testing.T) {
 	t.Parallel()
-	pm, _ := newTestPartman(t, &fakeCatalog{}, PartitionSpec{Table: "audit_log"})
+	pm, _ := newTestPartman(t, nil, PartitionSpec{Table: "audit_log"})
 	_, err := NewMaintainer(nil, time.Minute, slog.Default())
 	require.Error(t, err)
 	_, err = NewMaintainer(pm, 0, slog.Default())

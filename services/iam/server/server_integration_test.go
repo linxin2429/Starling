@@ -123,12 +123,12 @@ func TestCatalogSyncComponent(t *testing.T) {
 	// outbox relay 把权限变更与审计发布出去（mq_outbox 记录被标记为已发布）。
 	require.Eventually(t, func() bool {
 		var pending int
-		err := d.App.QueryRow(context.Background(), "SELECT count(*) FROM mq_outbox WHERE published_at IS NULL").
-			Scan(&pending)
+		err := d.App.Conn(context.Background()).Raw("SELECT count(*) FROM mq_outbox WHERE published_at IS NULL").
+			Row().Scan(&pending)
 		return err == nil && pending == 0
 	}, 30*time.Second, 100*time.Millisecond, "outbox relay 应发布全部事件")
 	var published int
-	require.NoError(t, d.App.QueryRow(context.Background(), "SELECT count(*) FROM mq_outbox").Scan(&published))
+	require.NoError(t, d.App.Conn(context.Background()).Raw("SELECT count(*) FROM mq_outbox").Row().Scan(&published))
 	assert.GreaterOrEqual(t, published, 2)
 }
 

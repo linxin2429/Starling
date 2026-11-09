@@ -11,11 +11,16 @@ import (
 	"github.com/dengxinlin/iot-platform/pkg/crypto"
 	"github.com/dengxinlin/iot-platform/pkg/db"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data/sqlcgen"
 )
 
 // constraintDEKVersion 是 tenant_data_key 的版本唯一约束。
 const constraintDEKVersion = "uk_tenant_data_key_tenant_id_version"
+
+// dekColumns 是读取 DEK 时的列。
+var dekColumns = []string{"tenant_id", "version", "wrapped", "kek_version", "created_at"}
+
+// dekActor 是 DEK 写入的操作者（系统行为）。
+const dekActor = "system:iam"
 
 // DEKStore 实现 crypto.DEKStore（L-13，设计第 8.3 节）：使用独立的 db_dek 连接池，每个方法自开 WithTenant 短事务，
 // 绝不加入业务事务（pkg/db 只加入同一个 *db.DB 的外层事务）。业务事务回滚不会让 Envelope 缓存一个已被回滚的 DEK。
@@ -23,8 +28,6 @@ const constraintDEKVersion = "uk_tenant_data_key_tenant_id_version"
 type DEKStore struct {
 	pool     *db.DB
 	platform *db.DB // 可为 nil
-	q        *sqlcgen.Queries
-	pq       *sqlcgen.Queries
 	clock    clock.Clock
 	ids      biz.IDGenerator
 }
@@ -33,11 +36,7 @@ var _ crypto.DEKStore = (*DEKStore)(nil)
 
 // NewDEKStore 创建 DEKStore；platform 为 iam_platform 的连接池（AllowPlatform），未配置时为 nil。
 func NewDEKStore(pool, platform *db.DB, clk clock.Clock, ids biz.IDGenerator) *DEKStore {
-	s := &DEKStore{pool: pool, platform: platform, q: sqlcgen.New(pool), clock: clk, ids: ids}
-	if platform != nil {
-		s.pq = sqlcgen.New(platform)
-	}
-	return s
+	return &DEKStore{pool: pool, platform: platform, clock: clk, ids: ids}
 }
 
 // inTenant 在 db_dek 池上开启租户短事务。
@@ -53,14 +52,15 @@ func (s *DEKStore) Current(ctx context.Context, tenantID string) (*crypto.Wrappe
 	}
 	var out *crypto.WrappedDEK
 	err = s.inTenant(ctx, tenantID, func(ctx context.Context) error {
-		row, err := s.q.GetCurrentDEK(ctx, tid)
-		if isNoRows(err) {
+		var row tenantDataKeyModel
+		err := s.pool.Conn(ctx).Select(dekColumns).Where("tenant_id = ?", tid).Order("version DESC").Take(&row).Error
+		if isNotFound(err) {
 			return crypto.ErrDEKNotFound
 		}
 		if err != nil {
 			return wrap("读取当前 DEK", err)
 		}
-		out = wrappedDEK(row)
+		out = wrappedDEK(&row)
 		return nil
 	})
 	return out, err
@@ -74,14 +74,16 @@ func (s *DEKStore) Get(ctx context.Context, tenantID string, version uint32) (*c
 	}
 	var out *crypto.WrappedDEK
 	err = s.inTenant(ctx, tenantID, func(ctx context.Context) error {
-		row, err := s.q.GetDEK(ctx, sqlcgen.GetDEKParams{TenantID: tid, Version: toInt32(int(version))})
-		if isNoRows(err) {
+		var row tenantDataKeyModel
+		err := s.pool.Conn(ctx).Select(dekColumns).Where("tenant_id = ? AND version = ?", tid, toInt32(int(version))).
+			Take(&row).Error
+		if isNotFound(err) {
 			return crypto.ErrDEKNotFound
 		}
 		if err != nil {
 			return wrap("读取 DEK", err)
 		}
-		out = wrappedDEK(sqlcgen.GetCurrentDEKRow(row))
+		out = wrappedDEK(&row)
 		return nil
 	})
 	return out, err
@@ -94,10 +96,14 @@ func (s *DEKStore) Create(ctx context.Context, dek *crypto.WrappedDEK) error {
 		return fmt.Errorf("DEK 租户 ID: %w", err)
 	}
 	return s.inTenant(ctx, dek.TenantID, func(ctx context.Context) error {
-		err := s.q.CreateDEK(ctx, sqlcgen.CreateDEKParams{
-			ID: s.ids.New(), TenantID: tid, Version: toInt32(int(dek.Version)), Wrapped: dek.Wrapped,
-			KekVersion: toInt32(int(dek.KEKVersion)), Now: s.clock.Now().UTC(), Actor: "system:iam",
-		})
+		now := s.clock.Now().UTC()
+		err := s.pool.Conn(ctx).Select("id", "tenant_id", "version", "wrapped", "kek_version", "created_at",
+			"updated_at", "created_by", "updated_by").
+			Create(&tenantDataKeyModel{
+				ID: s.ids.New(), TenantID: tid, Version: toInt32(int(dek.Version)), Wrapped: dek.Wrapped,
+				KEKVersion: toInt32(int(dek.KEKVersion)), CreatedAt: now, UpdatedAt: now,
+				CreatedBy: dekActor, UpdatedBy: dekActor,
+			}).Error
 		if db.IsUniqueViolation(err, constraintDEKVersion) {
 			return crypto.ErrDEKExists
 		}
@@ -114,14 +120,16 @@ func (s *DEKStore) UpdateWrapped(ctx context.Context, tenantID string, version u
 		return fmt.Errorf("DEK 租户 ID: %w", err)
 	}
 	return s.inTenant(ctx, tenantID, func(ctx context.Context) error {
-		n, err := s.q.UpdateWrappedDEK(ctx, sqlcgen.UpdateWrappedDEKParams{
-			TenantID: tid, Version: toInt32(int(version)), Wrapped: wrapped, KekVersion: toInt32(int(kekVersion)),
-			UpdatedAt: s.clock.Now().UTC(), UpdatedBy: "system:iam",
-		})
-		if err != nil {
-			return wrap("更新 DEK", err)
+		res := s.pool.Conn(ctx).Model(&tenantDataKeyModel{}).
+			Where("tenant_id = ? AND version = ?", tid, toInt32(int(version))).
+			Updates(map[string]any{
+				"wrapped": wrapped, "kek_version": toInt32(int(kekVersion)), "updated_at": s.clock.Now().UTC(),
+				"updated_by": dekActor,
+			})
+		if res.Error != nil {
+			return wrap("更新 DEK", res.Error)
 		}
-		if n == 0 {
+		if res.RowsAffected == 0 {
 			return crypto.ErrDEKNotFound
 		}
 		return nil
@@ -138,23 +146,23 @@ func (s *DEKStore) ListStale(ctx context.Context, kekVersion uint32, limit int) 
 	}
 	var out []*crypto.WrappedDEK
 	err := s.platform.InTx(db.AsPlatform(ctx), func(ctx context.Context) error {
-		rows, err := s.pq.ListStaleDEKs(ctx, sqlcgen.ListStaleDEKsParams{
-			KekVersion: toInt32(int(kekVersion)), Limit: toInt32(min(limit, 10000)),
-		})
+		var rows []tenantDataKeyModel
+		err := s.platform.Conn(ctx).Select(dekColumns).Where("kek_version < ?", toInt32(int(kekVersion))).
+			Order("tenant_id, version").Limit(min(limit, maxListLimit)).Find(&rows).Error
 		if err != nil {
 			return wrap("列出待重新包装的 DEK", err)
 		}
-		for _, r := range rows {
-			out = append(out, wrappedDEK(sqlcgen.GetCurrentDEKRow(r)))
+		for i := range rows {
+			out = append(out, wrappedDEK(&rows[i]))
 		}
 		return nil
 	}, db.ReadOnly())
 	return out, err
 }
 
-func wrappedDEK(row sqlcgen.GetCurrentDEKRow) *crypto.WrappedDEK {
+func wrappedDEK(row *tenantDataKeyModel) *crypto.WrappedDEK {
 	return &crypto.WrappedDEK{
 		TenantID: row.TenantID.String(), Version: toUint32(row.Version), Wrapped: row.Wrapped,
-		KEKVersion: toUint32(row.KekVersion), CreatedAt: row.CreatedAt,
+		KEKVersion: toUint32(row.KEKVersion), CreatedAt: row.CreatedAt,
 	}
 }

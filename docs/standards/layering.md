@@ -99,9 +99,8 @@ services/device/                       # 模块 github.com/dengxinlin/iot-platfo
     ├── biz/                           # 领域层：实体、值对象、用例、仓储接口、领域事件、领域错误（errors.go）
     └── data/                          # 数据层：仓储实现、缓存、消息发布（outbox）、外部服务客户端
         ├── migrations/                # goose 迁移脚本（YYYYMMDDHHMMSS_desc.sql，embed 进二进制）
-        ├── queries/                   # sqlc 查询定义
-        ├── sqlcgen/                   # sqlc 生成代码（*.sql.go，不手改）
-        └── sqlc.yaml
+        ├── models.go                  # GORM 模型（手写，显式列名，PG-71）
+        └── device.go                  # 仓储实现，按子领域分文件
 ```
 
 - **LAY-10 必须**：只有 `server/` 与 `conf/` 是公开包；其余代码放在 `internal/` 下，由 Go 编译器保证其他模块无法引用。
@@ -116,8 +115,8 @@ services/device/                       # 模块 github.com/dengxinlin/iot-platfo
 | `server` | 组合根：创建基础设施连接，按 data → biz → service 顺序构造对象，注册 gRPC/HTTP/消费者/后台任务，登记关闭顺序 | 依赖显式传递；所有资源登记到 `pkg/app` 的生命周期 | 业务逻辑；全局变量；`init()` |
 | `conf` | 配置结构、默认值、`Validate()` | 每个字段写注释（用于生成配置文档） | 读取文件或环境变量（由 `pkg/conf` 负责） |
 | `internal/service` | 传输层：proto 请求 ↔ 领域对象转换；调用 biz 用例；事件消费者的反序列化、幂等入口 | 只依赖 biz、`api` 生成代码和 `pkg` 中的传输工具 | 直接访问数据库、缓存、消息客户端；跨过 biz 调用 data |
-| `internal/biz` | 领域模型、业务规则、用例编排；定义仓储、发布器、外部依赖的接口 | 纯 Go；时间、ID、事务边界都通过接口注入 | 依赖 pgx、go-redis、nats、taos、grpc、net/http、生成的 proto 代码 |
-| `internal/data` | 实现 biz 定义的接口：PostgreSQL（sqlc/squirrel）、TDengine、Valkey、outbox、其他服务的 gRPC 客户端、S3 | 把驱动错误翻译成领域错误；返回领域对象 | 业务规则判断；依赖 service 层 |
+| `internal/biz` | 领域模型、业务规则、用例编排；定义仓储、发布器、外部依赖的接口 | 纯 Go；时间、ID、事务边界都通过接口注入 | 依赖 pgx、GORM、`database/sql`、go-redis、nats、taos、grpc、net/http、生成的 proto 代码 |
+| `internal/data` | 实现 biz 定义的接口：PostgreSQL（GORM，ADR-0029）、TDengine、Valkey、outbox、其他服务的 gRPC 客户端、S3 | 把驱动错误翻译成领域错误；返回领域对象 | 业务规则判断；依赖 service 层 |
 
 ### 4.1 biz 中的典型接口
 
@@ -153,7 +152,7 @@ flowchart LR
   service --> biz
   data --> biz
   service -.->|"禁止"| data
-  biz -.->|"禁止"| infra["pgx · go-redis · nats · taos<br/>grpc · net/http · 生成的 proto 代码"]
+  biz -.->|"禁止"| infra["pgx · GORM · go-redis · nats · taos<br/>grpc · net/http · 生成的 proto 代码"]
 ```
 
 - **LAY-20 必须**：service 只调用 biz 的用例和领域类型；data 只依赖 biz 定义的接口和领域类型。
@@ -167,7 +166,7 @@ flowchart LR
 
 | 规则 | 作用文件 | 禁止的包 | 提示 |
 |---|---|---|---|
-| `biz-layer` | `**/internal/biz/**` | `github.com/jackc/pgx` | 在 data 层实现仓储接口 |
+| `biz-layer` | `**/internal/biz/**` | `github.com/jackc/pgx`、`gorm.io`、`database/sql` | 在 data 层实现仓储接口 |
 | `biz-layer` | 同上 | `github.com/redis/go-redis` | biz 层禁止依赖缓存客户端 |
 | `biz-layer` | 同上 | `github.com/nats-io` | biz 层禁止依赖消息客户端 |
 | `biz-layer` | 同上 | `github.com/taosdata` | biz 层禁止依赖 TDengine 驱动 |

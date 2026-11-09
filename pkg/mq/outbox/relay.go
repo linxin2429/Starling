@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
 	"github.com/dengxinlin/iot-platform/pkg/log"
@@ -149,8 +150,11 @@ type Relay struct {
 	metrics *mq.Metrics
 }
 
-// NewRelay 创建 relay。svc 为服务名（指标标签）；elector 通常为 leader.New(..., "outbox."+svc, instanceID)。
-func NewRelay(db DB, pub Publisher, elector Elector, svc string, cfg RelayConfig, opts ...RelayOption) (*Relay, error) {
+// NewRelay 创建 relay。db 为根连接（通常为 (*db.DB).Gorm()，直连或经会话池）；svc 为服务名（指标标签）；
+// elector 通常为 leader.New(..., "outbox."+svc, instanceID)。
+func NewRelay(db *gorm.DB, pub Publisher, elector Elector, svc string, cfg RelayConfig,
+	opts ...RelayOption,
+) (*Relay, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

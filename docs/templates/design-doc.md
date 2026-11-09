@@ -81,8 +81,8 @@ flowchart LR
 | 组件 | 职责 | 部署单元 / 副本 | 备注 |
 |---|---|---|---|
 | service | DTO ↔ 领域模型转换、参数校验、鉴权上下文 | | |
-| biz | 用例编排、领域规则、仓储接口 | | 不依赖 proto / pgx / redis / nats / grpc / taos |
-| data | 仓储实现、缓存、消息发布、外部客户端 | | migrations / queries 在 `internal/data/` |
+| biz | 用例编排、领域规则、仓储接口 | | 不依赖 proto / pgx / GORM / redis / nats / grpc / taos |
+| data | 仓储实现、缓存、消息发布、外部客户端 | | migrations / GORM 模型在 `internal/data/` |
 
 **关键设计决策**
 

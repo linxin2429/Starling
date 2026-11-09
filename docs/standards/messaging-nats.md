@@ -215,7 +215,8 @@ COMMENT ON COLUMN mq_inbox.processed_at IS '处理完成时间，用于按保留
 // HandleOnce 在同一事务中写 inbox 并执行 fn；同一 mid 只会执行一次（示意）。
 func (r *notifyRepo) HandleOnce(ctx context.Context, mid uuid.UUID, fn func(ctx context.Context) error) error {
     return r.db.InTx(ctx, func(ctx context.Context) error {
-        first, err := r.inbox.Mark(ctx, "notify-send", mid) // INSERT … ON CONFLICT DO NOTHING
+        tx, _ := r.db.Tx(ctx) // InTx 内必然存在本库事务（*gorm.DB）
+        first, err := inbox.MarkTx(ctx, tx, "notify-send", mid) // INSERT … ON CONFLICT DO NOTHING
         if err != nil {
             return fmt.Errorf("mark inbox: %w", err)
         }
@@ -282,15 +283,19 @@ CREATE INDEX idx_mq_outbox_id ON mq_outbox (id) WHERE published_at IS NULL;
 // Delete 软删除设备，并在同一事务中写入领域事件（示意）。
 func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
     return r.db.InTx(ctx, func(ctx context.Context) error {
-        params := sqlcgen.SoftDeleteDeviceParams{TenantID: tenantID, ID: id, DeletedAt: r.clock.Now()}
-        if err := r.queries(ctx).SoftDeleteDevice(ctx, params); err != nil {
-            return fmt.Errorf("soft delete device: %w", err)
+        tx, _ := r.db.Tx(ctx) // 业务语句与 outbox 写入使用同一个事务（*gorm.DB）
+        now := r.clock.Now().UTC()
+        err := tx.Model(&deviceModel{}).
+            Where("tenant_id = ? AND id = ? AND deleted_at IS NULL", tenantID, id).
+            Updates(map[string]any{"deleted_at": now, "updated_at": now, "updated_by": actorOf(ctx)}).Error
+        if err != nil {
+            return fmt.Errorf("soft delete device: %w", db.MapError(err))
         }
         payload, err := anypb.New(&devicev1.DeviceDeletedPayload{DeviceId: id.String()})
         if err != nil {
             return fmt.Errorf("marshal device deleted payload: %w", err)
         }
-        return r.outbox.Add(ctx, mq.Event{
+        return r.outbox.Add(ctx, tx, mq.Event{ // r.outbox 为 *outbox.Writer
             Subject: mq.DomainSubject("device", "device", "deleted"),
             Type:    "iot.device.device.deleted.v1",
             Tenant:  tenantID,
@@ -301,7 +306,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
                 TenantId:      tenantID.String(),
                 AggregateType: "device",
                 AggregateId:   id.String(),
-                OccurTime:     timestamppb.New(r.clock.Now()),
+                OccurTime:     timestamppb.New(now),
                 Payload:       payload,
             },
         })

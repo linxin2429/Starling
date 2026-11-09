@@ -131,5 +131,5 @@ P0 正在建设工程基座与共享库，部分条目所依赖的组件尚未�
 |---|---|
 | 修改级、共享库级 | 全部适用 |
 | 服务级的 Helm、看板、告警、SLO、e2e | 待 `deploy/`、compose 与首批服务（P1 起）落地后适用；P0 的示例服务只要求指标、追踪、日志可以在 Grafana 中关联跳转 |
-| squawk、sqlc vet | 随对应产物（迁移脚本、sqlc 配置）的改动记录落地后适用；变更行覆盖率（`make cover-diff`）、api-linter（`make lint-proto`）与生成代码漂移检查（`make check-generated`）已启用，CI 见 `.github/workflows/ci.yml`（0012） |
+| squawk | 随对应产物（迁移脚本）的改动记录落地后适用（查询的 `SELECT *` 禁令改由 GORM `QueryFields`、评审与 data 层集成测试保证，ADR-0029）；变更行覆盖率（`make cover-diff`）、api-linter（`make lint-proto`）与生成代码漂移检查（`make check-generated`）已启用，CI 见 `.github/workflows/ci.yml`（0012） |
 | 权限注解 | 已由 `pkg/grpcx` 在运行时强制（未声明即拒绝）；错误码目录 `docs/api/error-codes.md` 由 `make proto` 生成，`make lint-proto` 校验 reason 唯一与文档一致 |

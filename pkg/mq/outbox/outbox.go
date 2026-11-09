@@ -23,7 +23,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
 	"github.com/dengxinlin/iot-platform/pkg/idgen"
@@ -65,9 +65,9 @@ func NewWriter(opts WriterOptions) *Writer {
 	return &Writer{builder: mq.NewBuilder(opts.Service, c, opts.IDs), clock: c}
 }
 
-// Add 在 tx 中写入一条事件：校验事件、构造完整消息头（含 traceparent），与业务数据一起提交或回滚（MQ-38）。
-// ev.ID 为空时生成 UUIDv7，作为记录 ID 与 mid。
-func (w *Writer) Add(ctx context.Context, tx pgx.Tx, ev mq.Event) error {
+// Add 在 tx（业务事务，通常为 (*db.DB).Tx 的返回值）中写入一条事件：校验事件、构造完整消息头（含 traceparent），
+// 与业务数据一起提交或回滚（MQ-38）。ev.ID 为空时生成 UUIDv7，作为记录 ID 与 mid。
+func (w *Writer) Add(ctx context.Context, tx *gorm.DB, ev mq.Event) error {
 	msg, err := w.builder.Build(ctx, &ev)
 	if err != nil {
 		return fmt.Errorf("outbox: %w", err)
@@ -80,10 +80,10 @@ func (w *Writer) Add(ctx context.Context, tx pgx.Tx, ev mq.Event) error {
 	if ev.Tenant != uuid.Nil {
 		tenant = ev.Tenant
 	}
-	_, err = tx.Exec(ctx,
+	err = tx.WithContext(ctx).Exec(
 		`INSERT INTO mq_outbox (id, tenant_id, subject, ce_type, headers, payload, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		ev.ID, tenant, msg.Subject, ev.Type, string(headers), msg.Data, w.clock.Now())
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		ev.ID, tenant, msg.Subject, ev.Type, string(headers), msg.Data, w.clock.Now()).Error
 	if err != nil {
 		return fmt.Errorf("outbox: 写入事件 %s: %w", ev.ID, err)
 	}

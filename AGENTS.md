@@ -147,7 +147,7 @@ configs/  docs/  scripts/
 | `make tools` | 编译全部开发工具到 `.cache/tools/bin` |
 | `make modules` | 列出工作区模块 |
 | `make tidy` | 逐模块 tidy + `go work sync` |
-| `make generate` | 生成 proto / sqlc / mock 代码 |
+| `make generate` | 生成 proto / mock 代码 |
 | `make fmt` | gofumpt + goimports |
 | `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查（`lint-tidy`） |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
@@ -166,7 +166,7 @@ configs/  docs/  scripts/
 - **代码风格**：遵循 Uber Go Style Guide + Google Go Style Guide；用 gofumpt 格式化；golangci-lint 零告警。
 - **服务内分层**：
   - 依赖方向只能是 `service → biz ← data`。
-  - `biz` 不得 import 基础设施包（pgx、redis、nats、grpc、http、taos、生成的 proto 代码），由 depguard 强制检查。
+  - `biz` 不得 import 基础设施包（pgx、GORM、database/sql、redis、nats、grpc、http、taos、生成的 proto 代码），由 depguard 强制检查。
 - **服务边界**：服务之间只能通过 gRPC 生成客户端（`api` 模块）或 `api/proto/iot/event` 事件契约交互。
 - **依赖注入**：手动构造注入，装配集中在 `services/<svc>/server`。禁止 init() 副作用和全局可变状态。
 - **错误处理**：

@@ -404,7 +404,7 @@ flowchart LR
 | 运行数据 | `deploy/compose/data/` | `.gitignore` |
 | IDE 与系统文件 | `.idea/`、`.vscode/*`（`extensions.json` 除外）、`.DS_Store` | `.gitignore` |
 
-生成的源代码（proto、sqlc、mock）需要入库，由 CI 做漂移检查；测试所需的证书和密钥在测试运行时生成，不入库。
+生成的源代码（proto、mock）需要入库，由 CI 做漂移检查；测试所需的证书和密钥在测试运行时生成，不入库。
 
 ## 12. 常见问题
 

@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data/sqlcgen"
 )
 
 // TenantReader 实现 biz.TenantReader（tenant 为平台级表，可在事务内外读取）。
@@ -21,38 +20,42 @@ func NewTenantReader(d *Data) *TenantReader { return &TenantReader{d: d} }
 
 // GetTenant 实现 biz.TenantReader。
 func (r *TenantReader) GetTenant(ctx context.Context, id uuid.UUID) (*biz.Tenant, error) {
-	row, err := r.d.q.GetTenantByID(ctx, id)
-	if isNoRows(err) {
+	var row tenantModel
+	err := r.d.conn(ctx).Where("id = ?", id).Take(&row).Error
+	if isNotFound(err) {
 		return nil, biz.ErrTenantNotFound.WithMetadata("tenant_id", id.String())
 	}
 	if err != nil {
 		return nil, wrap("读取租户", err)
 	}
-	return tenantFromRow(sqlcgen.GetTenantByCodeRow(row))
+	return tenantFromRow(&row)
 }
 
 // GetTenantByCode 实现 biz.TenantReader。
 func (r *TenantReader) GetTenantByCode(ctx context.Context, code string) (*biz.Tenant, error) {
-	row, err := r.d.q.GetTenantByCode(ctx, code)
-	if isNoRows(err) {
+	var row tenantModel
+	err := r.d.conn(ctx).Where("code = ?", code).Take(&row).Error
+	if isNotFound(err) {
 		return nil, biz.ErrTenantNotFound
 	}
 	if err != nil {
 		return nil, wrap("按编码读取租户", err)
 	}
-	return tenantFromRow(row)
+	return tenantFromRow(&row)
 }
 
 // ListTenantIDs 实现 biz.TenantReader。
 func (r *TenantReader) ListTenantIDs(ctx context.Context, after uuid.UUID, limit int) ([]uuid.UUID, error) {
-	ids, err := r.d.q.ListTenantIDs(ctx, sqlcgen.ListTenantIDsParams{ID: after, Limit: toInt32(min(limit, 10000))})
+	var ids []uuid.UUID
+	err := r.d.conn(ctx).Model(&tenantModel{}).Where("id > ?", after).Order("id").Limit(min(limit, maxListLimit)).
+		Pluck("id", &ids).Error
 	if err != nil {
 		return nil, wrap("遍历租户", err)
 	}
 	return ids, nil
 }
 
-func tenantFromRow(row sqlcgen.GetTenantByCodeRow) (*biz.Tenant, error) {
+func tenantFromRow(row *tenantModel) (*biz.Tenant, error) {
 	tier, ok := biz.ParseStorageTier(row.StorageTier)
 	if !ok {
 		return nil, fmt.Errorf("租户 %s 的存储档位 %q 非法", row.ID, row.StorageTier)

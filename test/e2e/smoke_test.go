@@ -64,7 +64,7 @@ func testPostgres(t *testing.T) {
 			require.NoError(t, err)
 			defer d.Close()
 			var current string
-			require.NoError(t, d.QueryRow(ctx, "SELECT current_user").Scan(&current))
+			require.NoError(t, d.Conn(ctx).Raw("SELECT current_user").Row().Scan(&current))
 			assert.Equal(t, user, current)
 		})
 	}

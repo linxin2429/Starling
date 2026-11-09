@@ -113,6 +113,9 @@ linters:
           msg: 禁止使用标准库 log，请使用 pkg/log
         - pattern: ^print(ln)?$
           msg: 禁止使用内建 print/println
+        - pattern: ^gorm\.DB\.(AutoMigrate|Migrator)$
+          pkg: ^gorm\.io/gorm$
+          msg: 禁止 GORM 自动迁移，表结构变更请写 goose SQL 迁移（ADR-0029、PG-48）
         # 以下规则在 exclusions.rules 中按路径限定范围；msg 中的 [编号] 是排除规则匹配用的标签，不要改动。
         - pattern: ^panic$
           msg: "[GO-47] biz 层禁止 panic，请返回 errorx 领域错误"
@@ -143,6 +146,10 @@ linters:
           deny:
             - pkg: github.com/jackc/pgx
               desc: biz 层禁止依赖数据库驱动，请在 data 层实现仓储接口
+            - pkg: gorm.io
+              desc: biz 层禁止依赖 GORM，请在 data 层实现仓储接口（ADR-0029）
+            - pkg: database/sql
+              desc: biz 层禁止依赖数据库访问，请在 data 层实现仓储接口
             - pkg: github.com/redis/go-redis
               desc: biz 层禁止依赖缓存客户端
             - pkg: github.com/nats-io

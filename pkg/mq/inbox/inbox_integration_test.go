@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/dengxinlin/iot-platform/pkg/db"
 	"github.com/dengxinlin/iot-platform/pkg/mq/outbox"
 	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
 )
@@ -82,28 +82,30 @@ func TestIntegrationValkey(t *testing.T) {
 
 // TestIntegrationMarkTx 在真实的 postgres:17.11 上验证事务内去重：回滚不留登记，提交后重复登记返回 false。
 func TestIntegrationMarkTx(t *testing.T) {
-	pool, err := pgxpool.New(t.Context(), mqtest.StartPostgres(t))
+	cfg := db.DefaultConfig("inbox-it")
+	cfg.DSN = mqtest.StartPostgres(t)
+	d, err := db.Open(t.Context(), cfg)
 	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	_, err = pool.Exec(t.Context(), outbox.SchemaUp)
-	require.NoError(t, err)
+	t.Cleanup(d.Close)
+	conn := d.Gorm().WithContext(t.Context())
+	require.NoError(t, conn.Exec(outbox.SchemaUp).Error)
 	mid := uuid.Must(uuid.NewV7())
 
-	tx, err := pool.Begin(t.Context())
-	require.NoError(t, err)
+	tx := conn.Begin()
+	require.NoError(t, tx.Error)
 	first, err := MarkTx(t.Context(), tx, "notify-send", mid)
 	require.NoError(t, err)
 	assert.True(t, first)
-	require.NoError(t, tx.Rollback(t.Context()))
+	require.NoError(t, tx.Rollback().Error)
 
 	for i, want := range []bool{true, false} {
-		require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
 			first, err := MarkTx(t.Context(), tx, "notify-send", mid)
 			assert.Equal(t, want, first, "第 %d 次", i+1)
 			return err
 		}))
 	}
-	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+	require.NoError(t, conn.Transaction(func(tx *gorm.DB) error {
 		first, err := MarkTx(t.Context(), tx, "other-consumer", mid)
 		assert.True(t, first, "不同 consumer 各自去重")
 		return err

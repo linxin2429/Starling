@@ -8,13 +8,13 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/db"
+	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
 )
 
 // storeCase 是两种实现共用的语义测试。
@@ -160,46 +160,38 @@ func TestValkeyAcquireAtomic(t *testing.T) {
 	assert.Equal(t, 24*time.Hour, mr.TTL(DefaultPrefix+"k"), "Acquire 不改变已完成记录的保留期")
 }
 
-// fakeTx 记录 Exec 调用的 pgx.Tx（其余方法不会被调用）。
-type fakeTx struct {
-	pgx.Tx
-	sql  string
-	args []any
-	tag  pgconn.CommandTag
-	err  error
-}
-
-func (f *fakeTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	f.sql, f.args = sql, args
-	return f.tag, f.err
-}
-
 func TestMarkTx(t *testing.T) {
 	t.Parallel()
 	mid := uuid.Must(uuid.NewV7())
 	tests := []struct {
-		name  string
-		tag   string
-		err   error
-		first bool
+		name     string
+		affected int64
+		err      error
+		first    bool
 	}{
-		{"首次处理", "INSERT 0 1", nil, true},
-		{"已处理过", "INSERT 0 0", nil, false},
-		{"数据库错误", "", errors.New("连接中断"), false},
+		{"首次处理", 1, nil, true},
+		{"已处理过", 0, nil, false},
+		{"数据库错误", 0, errors.New("连接中断"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tx := &fakeTx{tag: pgconn.NewCommandTag(tt.tag), err: tt.err}
-			first, err := MarkTx(t.Context(), tx, "notify-send", mid)
+			fake := dbtest.New()
+			fake.On(`INSERT INTO mq_inbox`).Affect(tt.affected).Fail(tt.err)
+			d, err := db.FromSQLDB(fake.Open(), db.Config{})
+			require.NoError(t, err)
+			t.Cleanup(d.Close)
+			first, err := MarkTx(t.Context(), d.Gorm(), "notify-send", mid)
 			if tt.err != nil {
 				require.ErrorIs(t, err, tt.err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.first, first)
-			assert.Contains(t, tx.sql, "ON CONFLICT (consumer, mid) DO NOTHING")
-			assert.Equal(t, []any{"notify-send", mid}, tx.args)
+			calls := fake.Calls()
+			require.Len(t, calls, 1)
+			assert.Contains(t, calls[0].SQL, "ON CONFLICT (consumer, mid) DO NOTHING")
+			assert.Equal(t, []any{"notify-send", mid}, calls[0].Args)
 		})
 	}
 }

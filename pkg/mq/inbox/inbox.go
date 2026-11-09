@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/clock"
 )
@@ -230,12 +230,12 @@ func (m *Memory) maybeSweep(now time.Time) {
 
 // MarkTx 在业务事务中登记 (consumer, mid)：首次登记返回 true，应执行副作用；返回 false 表示已处理过，
 // 直接 ack 即可（MQ-34）。登记与副作用随事务一起提交或回滚。
-func MarkTx(ctx context.Context, tx pgx.Tx, consumer string, mid uuid.UUID) (bool, error) {
-	tag, err := tx.Exec(ctx,
-		`INSERT INTO mq_inbox (consumer, mid) VALUES ($1, $2) ON CONFLICT (consumer, mid) DO NOTHING`,
+func MarkTx(ctx context.Context, tx *gorm.DB, consumer string, mid uuid.UUID) (bool, error) {
+	res := tx.WithContext(ctx).Exec(
+		`INSERT INTO mq_inbox (consumer, mid) VALUES (?, ?) ON CONFLICT (consumer, mid) DO NOTHING`,
 		consumer, mid)
-	if err != nil {
-		return false, fmt.Errorf("inbox: 登记 %s/%s: %w", consumer, mid, err)
+	if res.Error != nil {
+		return false, fmt.Errorf("inbox: 登记 %s/%s: %w", consumer, mid, res.Error)
 	}
-	return tag.RowsAffected() == 1, nil
+	return res.RowsAffected == 1, nil
 }

@@ -43,7 +43,7 @@ func TestTracerQuery(t *testing.T) {
 		wantStatus codes.Code
 		wantCode   string
 	}{
-		{name: "sqlc ok", sql: "-- name: GetDevice :one\nSELECT id FROM device WHERE id = $1", wantName: "GetDevice"},
+		{name: "gorm select", sql: `SELECT "device"."id" FROM "device" WHERE id = $1`, wantName: "SELECT"},
 		{name: "plain ok", sql: "update device set name = $1", wantName: "UPDATE"},
 		{name: "no rows not error", sql: "SELECT 1", err: pgx.ErrNoRows, wantName: "SELECT"},
 		{
@@ -138,8 +138,7 @@ func TestSpanNameHelpers(t *testing.T) {
 		{"SELECT 1", "SELECT", "SELECT"},
 		{"  with x as (select 1) select * from x", "WITH", "WITH"},
 		{"-- 注释\n-- 第二行\ninsert into t values (1)", "INSERT", "INSERT"},
-		{"-- name: ListDevices :many\nSELECT id FROM device", "SELECT", "ListDevices"},
-		{"-- name:", "", "postgresql"},
+		{"-- 查询设备\nSELECT id FROM device", "SELECT", "SELECT"},
 		{"-- only comment", "", "postgresql"},
 		{"SELECT(1)", "SELECT", "SELECT"},
 		{"COMMIT;", "COMMIT", "COMMIT"},

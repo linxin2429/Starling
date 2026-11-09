@@ -138,7 +138,7 @@ import (
 - **GO-43 禁止**：吞错。返回的 `error` 必须处理或继续返回；确实可以忽略时显式写 `_ =` 并注释原因。类型断言必须使用 `v, ok :=` 形式（errcheck `check-type-assertions: true`）。
 - **GO-44 禁止**：`err != nil` 时返回 `nil` 错误（nilerr），以及 `return nil, nil` 表示「未找到」——未找到用领域错误表达。
 - **GO-45 必须**：只在边界（gRPC/HTTP handler 拦截器、消息消费者、后台任务入口）记录一次错误日志；中间层只包装、不记录，禁止「记录后又返回」。
-- **GO-46 必须**：data 层把驱动错误翻译成领域错误后再返回给 biz：如 `pgx.ErrNoRows` → `NotFound` 类 reason、唯一约束冲突（SQLSTATE 23505）→ `AlreadyExists` 类 reason。biz 不感知驱动错误类型。
+- **GO-46 必须**：data 层把驱动错误翻译成领域错误后再返回给 biz：如 `gorm.ErrRecordNotFound`（`Take` 未找到）/ `pgx.ErrNoRows` → `NotFound` 类 reason、唯一约束冲突（SQLSTATE 23505）→ `AlreadyExists` 类 reason。biz 不感知驱动错误类型。
 - **GO-47 禁止**：在 biz、data、service 中 `panic` 处理可预期的错误。`panic` 只用于程序员错误（不可能的状态），`Must*` 函数只允许在 `main` 与 `server` 装配阶段使用。gRPC/HTTP 拦截器与 `pkg/app` 组件边界负责 `recover` 并转换为 `INTERNAL`。
   - 门禁：forbidigo 拦截 `services/*/internal/biz/` 非测试代码中的 `panic`（消息标签 `[GO-47]`）；data、service 中的 `panic` 由评审保证。
 - **GO-48 必须**：写入类资源的 `Close`/`Flush`/`Commit` 错误必须检查（例如写文件、上传 S3 的 writer）；只读资源的 `defer x.Close()` 可以忽略错误（golangci 预设 `std-error-handling` 已豁免）。

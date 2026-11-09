@@ -23,11 +23,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
 
 	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
 	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
@@ -102,7 +102,7 @@ type Entry struct {
 
 // EventWriter 在事务中写入待发布事件（outbox.Writer 实现）。
 type EventWriter interface {
-	Add(ctx context.Context, tx pgx.Tx, ev mq.Event) error
+	Add(ctx context.Context, tx *gorm.DB, ev mq.Event) error
 }
 
 // Option 定制 Recorder。
@@ -130,8 +130,8 @@ func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, erro
 	return r, nil
 }
 
-// Record 构造审计记录并在 tx 中写入 outbox，与业务数据一起提交或回滚。
-func (r *Recorder) Record(ctx context.Context, tx pgx.Tx, e Entry) error {
+// Record 构造审计记录并在 tx（业务事务）中写入 outbox，与业务数据一起提交或回滚。
+func (r *Recorder) Record(ctx context.Context, tx *gorm.DB, e Entry) error {
 	rec, err := r.Build(ctx, e)
 	if err != nil {
 		return err

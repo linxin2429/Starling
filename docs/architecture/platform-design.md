@@ -187,7 +187,7 @@ sequenceDiagram
 |---|---|
 | API | grpc-go、protobuf、grpc-gateway v2（OpenAPI v2）、protovalidate-go、buf（lint/breaking）、api-linter |
 | 基础 | koanf v2、log/slog、OpenTelemetry（otelgrpc/otelhttp/otlptrace/NATS 头传播）、prometheus client_golang、x/sync |
-| 数据 | pgx v5 + sqlc（含 vet）+ squirrel；goose v3（advisory lock）；**taosdata/driver-go v3**（`ws/unified` STMT2 写入 + `taosWS` 查询，纯 Go）；aws-sdk-go-v2 s3 |
+| 数据 | GORM（pgx v5 连接池之上，ADR-0029，部分取代 ADR-0006 的 sqlc + squirrel）；goose v3（advisory lock）；**taosdata/driver-go v3**（`ws/unified` STMT2 写入 + `taosWS` 查询，纯 Go）；aws-sdk-go-v2 s3 |
 | 缓存/消息 | go-redis v9（UniversalClient）、自研 GCRA 限流脚本（`pkg/ratelimit`，ADR-0023）、otter v2、nats.go jetstream |
 | 接入 | mochi-mqtt v2.7.9（适配层）、go-coap v3 + pion/dtls v3（CID）、自研 LwM2M（fxamacker/cbor）、go-proxyproto |
 | 视频 | sipgo、x/text（GB2312/GBK）、use-go/onvif、自研 ZLMediaKit 客户端 |
@@ -837,8 +837,8 @@ services/<svc>/
   conf/       公开：配置结构、默认值、校验
   internal/
     service/  传输层：gRPC handler、MQ consumer（DTO↔领域、参数校验）
-    biz/      领域层：实体/值对象/用例/仓储接口/领域事件（不依赖 proto/pgx/redis/nats/grpc/taos）
-    data/     数据层：仓储实现（sqlc/squirrel）、Valkey、NATS、外部客户端、migrations/、queries/
+    biz/      领域层：实体/值对象/用例/仓储接口/领域事件（不依赖 proto/pgx/gorm/redis/nats/grpc/taos）
+    data/     数据层：仓储实现（GORM 模型与查询）、Valkey、NATS、外部客户端、migrations/
 ```
 
 - 依赖方向固定为 `service → biz ← data`，由 depguard 强制检查。
@@ -886,12 +886,12 @@ services/<svc>/
   - 禁止物理外键和级联，由应用层保证一致性，另有巡检任务兜底。
   - 开启 RLS；每个表、每个列都要有 COMMENT。
 - **查询**：
-  - 禁止 `SELECT *`；全部使用参数化查询；列表强制分页上限。
+  - 禁止 `SELECT *`（GORM 固定开启 `QueryFields`）；全部使用参数化查询；列表强制分页上限。
   - 设置 statement_timeout 和 lock_timeout。
 - **迁移**：
   - goose 管理，文件名为 `YYYYMMDDHHMMSS_desc.sql`。
   - 生产环境只前滚，采用 expand/contract 并兼容 N-1 版本；建索引用 CONCURRENTLY。
-  - squawk 检查迁移脚本，sqlc vet 检查查询；迁移由 K8s Job 执行。
+  - squawk 检查迁移脚本，禁止 GORM 自动迁移（ADR-0029）；迁移由 K8s Job 执行。
 - **字段类型**：敏感字段存为 `*_cipher` + `key_version`；时间一律用 timestamptz（UTC）。
 
 **TDengine**

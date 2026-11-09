@@ -124,7 +124,7 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
 ## 7. 输入处理
 
 - **SEC-60 必须**：API 输入在边界用 protovalidate 校验；设备报文、物模型、DSL、拆包规则、GB28181 的 SIP/XML 等解析代码必须有长度、深度、数量上限，并有 fuzz 测试。
-- **SEC-61 必须**：所有 SQL 使用参数化查询（sqlc 生成或 squirrel 构造）；禁止字符串拼接 SQL；TDengine 查询通过 `pkg/tdx` 的查询构造器生成，标识符（表名、列名）只能来自白名单或服务端生成的名称。
+- **SEC-61 必须**：所有 SQL 使用参数化查询（GORM 链式 API 或 `Raw` / `Exec` 的 `?` 占位符，列名只来自白名单，见 PG-39、PG-73）；禁止字符串拼接 SQL；TDengine 查询通过 `pkg/tdx` 的查询构造器生成，标识符（表名、列名）只能来自白名单或服务端生成的名称。
 - **SEC-62 必须**：大小上限在入口处执行：apigw 请求体、MQTT 报文、脚本源码与执行结果、上传文件、解压后的文件总大小（防压缩炸弹）。
 - **SEC-63 必须**：处理压缩包（边缘配置包、OTA 差分包）时校验每个条目的路径，拒绝绝对路径和 `..`（防 zip slip）。
 - **SEC-64 必须**：租户提供的通知模板只允许变量占位符替换，禁止直接用 `text/template` / `html/template` 执行租户编写的模板（可调用方法、可构造循环）。

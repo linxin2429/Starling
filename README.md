@@ -180,7 +180,7 @@ make help    # 查看全部 make 目标
 | `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
 | `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`；需先 `make up`），当前为 compose 依赖健康冒烟用例与示例服务 REST 用例 |
 
-`make generate`（含 `proto`、`sqlc`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make check-generated` 检查生成代码与 proto 一致；目前还没有 sqlc 配置，`make sqlc` 会自动跳过。
+`make generate`（含 `proto`、`gogen`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make gogen` 在各模块执行 `go generate`（mock 等），`make check-generated` 检查生成代码与 proto 一致。PostgreSQL 数据访问使用手写的 GORM 模型（ADR-0029），没有 SQL 代码生成步骤。
 
 `services/` 下的服务尚未落地：`make build` 目前只产出 `iotctl`，`make docker` 产出 `iotctl` 与 P0 示例服务 `obsdemo`（`test/cmd/obsdemo`，不属于发布物）；种子步骤与 e2e 业务场景随 P1 起的服务逐步补充。
 

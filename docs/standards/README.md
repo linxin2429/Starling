@@ -31,7 +31,7 @@
 | [error-codes.md](error-codes.md) | 错误模型、规范错误码与 HTTP 映射、reason 命名、错误体、i18n、生成辅助函数 | ERR | buf lint、protoc-gen-go-errors 校验、errcodes（reason 全局唯一、错误码文档） |
 | [logging.md](logging.md) | slog JSON、固定字段、级别、边界记录、脱敏、采样、访问日志与审计的区分 | LOG | forbidigo、depguard |
 | [observability.md](observability.md) | 指标命名与基数、RED/USE、exemplar、追踪传播与采样、健康检查、看板 / 告警 / SLO / runbook | OBS | 评审、DoD |
-| [database-postgresql.md](database-postgresql.md) | 分库、命名、必备列、RLS、索引、查询、迁移、分区、敏感字段、PgBouncer | PG | gosec、sqlc vet、squawk、集成测试 |
+| [database-postgresql.md](database-postgresql.md) | 分库、命名、必备列、RLS、索引、查询与 GORM 写法、迁移、分区、敏感字段、PgBouncer | PG | gosec、forbidigo（禁 GORM 自动迁移）、squawk、集成测试 |
 | [database-tdengine.md](database-tdengine.md) | 分库、超级表与子表、列与标签、复合主键、schema 管理、写入、查询三要素、行长预算 | TD | `pkg/tdx` 查询构造器、集成测试 |
 | [messaging-nats.md](messaging-nats.md) | stream 与 subject、消息头、幂等、outbox / inbox、消费者、背压、DLQ、版本兼容 | MQ | `pkg/mq`、buf breaking、集成测试 |
 | [configuration.md](configuration.md) | 12-Factor、加载顺序、环境变量命名、Secret 文件、启动校验、拒绝默认密钥 | CFG | 启动校验 |
@@ -61,7 +61,7 @@ flowchart LR
 | 提交前（必跑） | golangci-lint（含 biz 禁 panic、禁直接取系统时间、脚本引擎与出站请求的路径规则）、buf lint/format、api-linter、reason 唯一与错误码文档一致、archcheck、actionlint、markdownlint、Mermaid 渲染、单测（-race）、脚本自测、覆盖率（biz 按服务统计）、变更行覆盖率、密钥扫描 | `make ci` |
 | 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
 | CI（`.github/workflows/ci.yml`） | 以上全部，加 PR 改动记录检查、trivy 文件系统扫描（HIGH / CRITICAL 阻断）；发布时（`release.yml`）生成 SBOM 并 cosign 签名 | push main、PR 自动触发 |
-| CI（规划） | squawk、sqlc vet、hadolint、helm lint、镜像构建与扫描、e2e | 随对应产物的改动记录落地 |
+| CI（规划） | squawk、hadolint、helm lint、镜像构建与扫描、e2e | 随对应产物的改动记录落地 |
 
 ## 5. 待补齐的自动化
 

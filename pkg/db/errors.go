@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
+	"gorm.io/gorm"
 
 	"github.com/dengxinlin/iot-platform/pkg/errorx"
 )
@@ -36,9 +39,9 @@ const (
 	MetaSQLState = "sqlstate"
 )
 
-// MapError 把 pgx / PostgreSQL 错误映射为 errorx 领域错误，原始错误保留为 Cause：
+// MapError 把 GORM / database/sql / pgx / PostgreSQL 错误映射为 errorx 领域错误，原始错误保留为 Cause：
 //
-//	ErrNoRows                         → NOT_FOUND
+//	ErrRecordNotFound / ErrNoRows     → NOT_FOUND
 //	23505                             → ALREADY_EXISTS（metadata 带约束名）
 //	23514 / 23502 / 22xxx             → INVALID_ARGUMENT
 //	40001 / 40P01                     → CONFLICT（ABORTED，可重试）
@@ -57,7 +60,7 @@ func MapError(err error) error {
 	if errors.As(err, &xe) {
 		return err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
 		return errorx.NotFound(errorx.ReasonNotFound, "记录不存在").WithCause(err)
 	}
 	var pgErr *pgconn.PgError
@@ -105,7 +108,7 @@ func mapPgError(pgErr *pgconn.PgError, err error) error {
 	}
 }
 
-// isConnectionError 判断是否为连接类错误（建连失败、网络中断、连接池已关闭）。
+// isConnectionError 判断是否为连接类错误（建连失败、网络中断、连接或连接池已关闭）。
 func isConnectionError(err error) bool {
 	var connErr *pgconn.ConnectError
 	if errors.As(err, &connErr) {
@@ -116,7 +119,8 @@ func isConnectionError(err error) bool {
 		return true
 	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, puddle.ErrClosedPool) || errors.Is(err, net.ErrClosed)
+		errors.Is(err, puddle.ErrClosedPool) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone)
 }
 
 // SQLState 返回错误链中 PostgreSQL 错误的 SQLSTATE；没有时返回空串。

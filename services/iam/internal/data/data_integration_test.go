@@ -4,9 +4,9 @@ package data_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,43 +48,39 @@ func TestMain(m *testing.M) {
 
 var testNow = time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
 
-// tenantTables 是全部租户表及其最小插入语句（$1 = 行 ID，$2 = 租户 ID，$3 = 行 ID 的 32 位紧凑形式）。
+// tenantTables 是全部租户表及其最小插入语句（命名参数：@id 为行 ID，@tenant 为租户 ID，@compact 为行 ID 的 32 位紧凑形式）。
 var tenantTables = map[string]string{
 	"tenant_data_key": `INSERT INTO tenant_data_key (id, tenant_id, version, wrapped, kek_version, created_by, updated_by)
-VALUES ($1, $2, 1, '\x00', 1, 's', 's')`,
+VALUES (@id, @tenant, 1, '\x00', 1, 's', 's')`,
 	"department": `INSERT INTO department (id, tenant_id, display_name, path, depth, created_by, updated_by)
-VALUES ($1, $2, 'd-' || $3, '/' || $3 || '/', 1, 's', 's')`,
+VALUES (@id, @tenant, 'd-' || @compact, '/' || @compact || '/', 1, 's', 's')`,
 	"iam_user": `INSERT INTO iam_user (id, tenant_id, username, password_hash, password_updated_at, created_by, updated_by)
-VALUES ($1, $2, 'u' || substr($3, 20), 'h', now(), 's', 's')`,
+VALUES (@id, @tenant, 'u' || substr(@compact, 20), 'h', now(), 's', 's')`,
 	"role": `INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
-VALUES ($1, $2, 'r' || substr($3, 20), 'r', 'all', 's', 's')`,
+VALUES (@id, @tenant, 'r' || substr(@compact, 20), 'r', 'all', 's', 's')`,
 	"role_permission": `INSERT INTO role_permission (id, tenant_id, role_id, permission, created_by, updated_by)
-VALUES ($1, $2, $1, 'a:b:c', 's', 's')`,
+VALUES (@id, @tenant, @id, 'a:b:c', 's', 's')`,
 	"role_department": `INSERT INTO role_department (id, tenant_id, role_id, department_id, created_by, updated_by)
-VALUES ($1, $2, $1, $1, 's', 's')`,
+VALUES (@id, @tenant, @id, @id, 's', 's')`,
 	"role_binding": `INSERT INTO role_binding (id, tenant_id, subject_type, subject_id, role_id, created_by, updated_by)
-VALUES ($1, $2, 'user', $1, $1, 's', 's')`,
+VALUES (@id, @tenant, 'user', @id, @id, 's', 's')`,
 	"session": `INSERT INTO session (id, tenant_id, user_id, refresh_salt, refreshed_at, idle_expire_at, absolute_expire_at,
-created_by, updated_by) VALUES ($1, $2, $1, decode(repeat('ab', 32), 'hex'), now(), now(), now(), 's', 's')`,
+created_by, updated_by) VALUES (@id, @tenant, @id, decode(repeat('ab', 32), 'hex'), now(), now(), now(), 's', 's')`,
 	"app": `INSERT INTO app (id, tenant_id, display_name, owner_user_id, created_by, updated_by)
-VALUES ($1, $2, 'a-' || $3, $1, 's', 's')`,
+VALUES (@id, @tenant, 'a-' || @compact, @id, 's', 's')`,
 	"app_access_key": `INSERT INTO app_access_key (id, tenant_id, app_id, access_key_id, secret_cipher, key_version,
-created_by, updated_by) VALUES ($1, $2, $1, 'ak1-' || $3, '\x00', 1, 's', 's')`,
+created_by, updated_by) VALUES (@id, @tenant, @id, 'ak1-' || @compact, '\x00', 1, 's', 's')`,
 	"audit_log": `INSERT INTO audit_log (id, created_at, tenant_id, received_at, source, actor_type, actor_id, action,
-resource_type, result, created_by, updated_by) VALUES ($1, now(), $2, now(), 'iam', 'user', 'u', 'created', 't',
+resource_type, result, created_by, updated_by) VALUES (@id, now(), @tenant, now(), 'iam', 'user', 'u', 'created', 't',
 'succeeded', 's', 's')`,
 	"login_log": `INSERT INTO login_log (id, created_at, tenant_id, username, event, result, created_by, updated_by)
-VALUES ($1, now(), $2, 'u', 'login', 'succeeded', 's', 's')`,
+VALUES (@id, now(), @tenant, 'u', 'login', 'succeeded', 's', 's')`,
 }
 
 // insertRow 在当前事务中按 tenantTables 写入一行。
 func insertRow(ctx context.Context, d *testutil.DB, table string, id, tenant uuid.UUID) error {
-	stmt := tenantTables[table]
-	args := []any{id, tenant}
-	if strings.Contains(stmt, "$3") {
-		args = append(args, idgen.Compact(id))
-	}
-	_, err := d.App.Exec(ctx, stmt, args...)
+	err := d.App.Conn(ctx).Exec(tenantTables[table], sql.Named("id", id), sql.Named("tenant", tenant),
+		sql.Named("compact", idgen.Compact(id))).Error
 	return db.MapError(err)
 }
 
@@ -151,22 +147,22 @@ func TestRLSIsolation(t *testing.T) {
 			count := func(tenant uuid.UUID, where string) int {
 				var n int
 				require.NoError(t, d.App.InTx(db.WithTenant(ctx, tenant.String()), func(ctx context.Context) error {
-					return d.App.QueryRow(ctx, "SELECT count(*) FROM "+table+where, a).Scan(&n)
+					return d.App.Conn(ctx).Raw("SELECT count(*) FROM "+table+where, a).Row().Scan(&n)
 				}))
 				return n
 			}
-			assert.Equal(t, 1, count(a, " WHERE tenant_id = $1"))
-			assert.Zero(t, count(b, " WHERE tenant_id = $1"), "跨租户不可见")
+			assert.Equal(t, 1, count(a, " WHERE tenant_id = ?"))
+			assert.Zero(t, count(b, " WHERE tenant_id = ?"), "跨租户不可见")
 			var n int
 			require.NoError(t, d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
-				return d.App.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&n)
+				return d.App.Conn(ctx).Raw("SELECT count(*) FROM " + table).Row().Scan(&n)
 			}))
 			assert.Zero(t, n, "省略租户条件仍隔离（TEST-49）")
 			err := d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
 				return insertRow(ctx, d, table, idgen.New(), a)
 			})
 			assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), "不能写入其他租户的行")
-			_, err = d.App.Exec(ctx, "SELECT count(*) FROM "+table)
+			err = d.App.Conn(ctx).Exec("SELECT count(*) FROM " + table).Error
 			require.Error(t, err, "未设置租户时语句报错（fail closed）")
 		})
 	}
@@ -186,13 +182,12 @@ func TestAppendOnlyLogs(t *testing.T) {
 			"UPDATE " + partition + " SET updated_by = 'x'", "DELETE FROM " + partition,
 		} {
 			err := d.App.InTx(ctx, func(ctx context.Context) error {
-				_, err := d.App.Exec(ctx, stmt)
-				return db.MapError(err)
+				return db.MapError(d.App.Conn(ctx).Exec(stmt).Error)
 			})
 			assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), stmt)
 		}
 	}
-	_, err := d.App.Exec(t.Context(), "DELETE FROM tenant WHERE id = $1", a)
+	err := d.App.Conn(t.Context()).Exec("DELETE FROM tenant WHERE id = ?", a).Error
 	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(db.MapError(err)), "租户行不可物理删除")
 }
 
@@ -280,16 +275,8 @@ func newEnv(t *testing.T) *env {
 // outboxSubjects 返回 outbox 中按写入顺序的 subject。
 func (e *env) outboxSubjects(t *testing.T) []string {
 	t.Helper()
-	rows, err := e.d.App.Query(t.Context(), "SELECT subject FROM mq_outbox ORDER BY id")
-	require.NoError(t, err)
-	defer rows.Close()
 	var out []string
-	for rows.Next() {
-		var s string
-		require.NoError(t, rows.Scan(&s))
-		out = append(out, s)
-	}
-	require.NoError(t, rows.Err())
+	require.NoError(t, e.d.App.Conn(t.Context()).Raw("SELECT subject FROM mq_outbox ORDER BY id").Scan(&out).Error)
 	return out
 }
 
@@ -309,8 +296,7 @@ func TestVersionsRevokerAndEvents(t *testing.T) {
 				return err
 			}
 		}
-		_, err := e.d.App.Exec(ctx, "UPDATE session SET user_id = $1", user)
-		return err
+		return e.d.App.Conn(ctx).Exec("UPDATE session SET user_id = ?", user).Error
 	}))
 
 	err := e.tx.InTx(ctx, a, func(ctx context.Context) error {
@@ -413,9 +399,8 @@ func TestCatalogSyncIntegration(t *testing.T) {
 	// 编码被自定义角色占用时：该租户同步失败，其余租户不受影响。
 	c := e.d.CreateTenant(t, testutil.TenantSpec{})
 	require.NoError(t, e.d.App.InTx(db.WithTenant(ctx, c.String()), func(ctx context.Context) error {
-		_, err := e.d.App.Exec(ctx, `INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
-VALUES ($1, $2, 'tenant_admin', 'x', 'all', 's', 's')`, idgen.New(), c)
-		return err
+		return e.d.App.Conn(ctx).Exec(`INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
+VALUES (?, ?, 'tenant_admin', 'x', 'all', 's', 's')`, idgen.New(), c).Error
 	}))
 	_, err = syncer.SyncTenant(ctx, c)
 	require.ErrorIs(t, err, biz.ErrRoleCodeDuplicated)
@@ -443,4 +428,47 @@ VALUES ($1, $2, 'tenant_admin', 'x', 'all', 's', 's')`, idgen.New(), c)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), pol.Revision)
 	assert.Zero(t, pol.Password.MinLength, "未存储的字段为零值，由 PolicyBounds.Effective 补全")
+}
+
+// 内置角色仓储的每个方法在真实库上执行（UpdateBuiltinRole 等不在目录同步的常规路径上）。
+func TestBuiltinRoleRepoIntegration(t *testing.T) {
+	e := newEnv(t)
+	a := e.d.CreateTenant(t, testutil.TenantSpec{})
+	repo := data.NewBuiltinRoleRepo(e.data)
+	versions := data.NewVersionRepo(e.data)
+	roleID := idgen.New()
+	err := e.tx.InTx(t.Context(), a, func(ctx context.Context) error {
+		require.NoError(t, repo.InsertBuiltinRole(ctx, a, biz.NewBuiltinRole{
+			ID: roleID, Code: "tenant_x", DisplayName: "X", Description: "d", DataScope: biz.DataScopeAll,
+		}))
+		require.NoError(t, repo.UpdateBuiltinRole(ctx, a, roleID, "X2", "d2", biz.DataScopeSelf))
+		roles, err := repo.ListBuiltinRoles(ctx, a)
+		require.NoError(t, err)
+		require.Len(t, roles, 1)
+		assert.Equal(t, biz.BuiltinRole{ID: roleID, Code: "tenant_x", TemplateCode: "tenant_x", DataScope: biz.DataScopeSelf},
+			roles[0])
+		var revision int64
+		require.NoError(t, e.d.App.Conn(ctx).Raw("SELECT revision FROM role WHERE id = ?", roleID).Row().Scan(&revision))
+		assert.Equal(t, int64(2), revision, "更新递增 revision")
+
+		require.NoError(t, repo.ReplaceRolePermissions(ctx, a, roleID, []string{"iam:user:read", "iam:role:read"}))
+		perms, err := versions.RolePermissionsByCode(ctx, a, "tenant_x")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"iam:role:read", "iam:user:read"}, perms)
+		require.NoError(t, repo.ReplaceRolePermissions(ctx, a, roleID, nil))
+		perms, err = versions.RolePermissionsByCode(ctx, a, "tenant_x")
+		require.NoError(t, err)
+		assert.Empty(t, perms)
+
+		require.NoError(t, repo.SetCatalogVersion(ctx, a, 7))
+		s, err := versions.GetTenantSetting(ctx, a)
+		require.NoError(t, err)
+		assert.Equal(t, 7, s.CatalogVersion)
+		_, err = versions.GetTenantSetting(ctx, idgen.New())
+		require.ErrorIs(t, err, biz.ErrTenantNotFound)
+		_, err = versions.BumpPermVersion(ctx, idgen.New())
+		require.ErrorIs(t, err, biz.ErrTenantNotFound)
+		return nil
+	})
+	require.NoError(t, err)
 }

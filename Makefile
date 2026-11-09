@@ -80,7 +80,6 @@ TOOL_PKGS := \
 	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway \
 	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2 \
 	github.com/pressly/goose/v3/cmd/goose \
-	github.com/sqlc-dev/sqlc/cmd/sqlc \
 	github.com/zricethezav/gitleaks/v8 \
 	go.uber.org/mock/mockgen \
 	golang.org/x/tools/cmd/goimports \
@@ -150,7 +149,7 @@ modules: ## 列出工作区内全部模块
 ##@ 代码生成
 
 .PHONY: generate
-generate: proto sqlc gogen ## 生成全部代码（proto / sqlc / go generate）
+generate: proto gogen ## 生成全部代码（proto / go generate）
 
 .PHONY: proto
 proto: tools ## buf 生成 proto 代码（api 模块），并检查 reason 唯一、生成错误码文档
@@ -158,11 +157,6 @@ proto: tools ## buf 生成 proto 代码（api 模块），并检查 reason 唯�
 		(cd api && buf generate && buf build -o $(CACHE_DIR)/api.binpb) && \
 		errcodes -descriptor-set $(CACHE_DIR)/api.binpb -out $(ERROR_CODES_DOC); \
 	else echo ">> 暂无 proto，跳过"; fi
-
-.PHONY: sqlc
-sqlc: tools ## 生成 sqlc 代码（各模块中的 sqlc.yaml）
-	@find services apps -name sqlc.yaml -not -path '*/node_modules/*' 2>/dev/null | while read -r f; do \
-		echo ">> sqlc $$f"; (cd $$(dirname $$f) && sqlc generate); done
 
 .PHONY: gogen
 gogen: tools ## 各模块执行 go generate（mock 等）
