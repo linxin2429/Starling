@@ -1,0 +1,211 @@
+package data
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/dengxinlin/iot-platform/pkg/metrics"
+)
+
+// Metrics 是 iam 的业务指标（设计文档第 15 节）：标签有界，不含租户与用户。实现各 biz 用例声明的指标接口。
+// 方法对 nil 接收者安全（测试中可不注册指标）。
+type Metrics struct {
+	loginAttempts      *prometheus.CounterVec
+	loginDBLocked      prometheus.Counter
+	loginDuration      *prometheus.HistogramVec
+	hashDuration       *prometheus.HistogramVec
+	hashInflight       prometheus.Gauge
+	tokensIssued       *prometheus.CounterVec
+	tokenRefresh       *prometheus.CounterVec
+	sessionsRevoked    *prometheus.CounterVec
+	versionBumps       *prometheus.CounterVec
+	accessKeyResolves  *prometheus.CounterVec
+	internalCalls      *prometheus.CounterVec
+	platformAdminLogin prometheus.Counter
+	catalogSyncs       *prometheus.CounterVec
+	auditMirrors       prometheus.Counter
+	orphanDEKsDeleted  prometheus.Counter
+	auditRecords       *prometheus.CounterVec
+	dataScopeTruncated prometheus.Counter
+}
+
+// NewMetrics 创建并注册 iam 指标。
+func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
+	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
+		return prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: name, Help: help,
+		}, labels)
+	}
+	single := func(name, help string) prometheus.Counter {
+		return prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: name, Help: help,
+		})
+	}
+	m := &Metrics{
+		loginAttempts: counter("login_attempts_total",
+			"登录尝试次数；result 为 succeeded / failed / locked / captcha_required / captcha_invalid / rate_limited / "+
+				"password_expired / denied / unavailable，platform 表示是否平台租户。", "result", "platform"),
+		loginDBLocked: single("login_db_locked_total", "库内锁定期内被拒的登录尝试（Valkey 锁标记缺失时的兜底）。"),
+		loginDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: "login_duration_seconds",
+			Help: "登录耗时（含 argon2id）。", Buckets: metrics.DurationBuckets,
+		}, []string{"result"}),
+		hashDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: "password_hash_duration_seconds",
+			Help: "argon2id 计算耗时，op 为 hash / verify。", Buckets: metrics.DurationBuckets,
+		}, []string{"op"}),
+		hashInflight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: "password_hash_inflight",
+			Help: "并发中的 argon2id 计算数。",
+		}),
+		tokensIssued: counter("tokens_issued_total", "令牌签发次数，kind 为 access / refresh。", "kind"),
+		tokenRefresh: counter("token_refresh_total",
+			"刷新结果，result 为 rotated / grace_reissued / reused / invalid。", "result"),
+		sessionsRevoked: counter("sessions_revoked_total", "被吊销的会话数，reason 为吊销原因。", "reason"),
+		versionBumps: counter("perm_version_bumps_total",
+			"版本递增次数，version 为 perm / org_tree / user。", "reason", "version"),
+		accessKeyResolves: counter("access_key_resolves_total",
+			"AK 解析次数，result 为 found / not_found / denied。", "result"),
+		internalCalls: counter("internal_calls_total",
+			"服务主体调用内部接口的次数，caller 为登记的服务名或 unknown，result 为 allowed / denied。",
+			"caller", "method", "result"),
+		platformAdminLogin: single("platform_admin_logins_total", "平台超级管理员登录成功次数（MFA 偏差的补偿控制）。"),
+		catalogSyncs:       counter("catalog_syncs_total", "平台目录同步（逐租户），result 为 updated / skipped / error。", "result"),
+		auditMirrors:       single("audit_mirrors_total", "写入平台租户的跨租户审计副本数。"),
+		orphanDEKsDeleted:  single("orphan_deks_deleted_total", "iam dek rewrap 删除的孤儿 DEK 数。"),
+		auditRecords: counter("audit_records_total",
+			"审计落库结果，result 为 inserted / duplicate / duplicate_tenant_mismatch / rejected。", "result"),
+		dataScopeTruncated: single("data_scope_truncated_total", "数据范围合成时因超限或无法表达而收窄的次数。"),
+	}
+	if reg != nil {
+		for _, c := range []prometheus.Collector{
+			m.loginAttempts, m.loginDBLocked, m.loginDuration, m.hashDuration, m.hashInflight, m.tokensIssued,
+			m.tokenRefresh, m.sessionsRevoked, m.versionBumps, m.accessKeyResolves, m.internalCalls,
+			m.platformAdminLogin, m.catalogSyncs, m.auditMirrors, m.orphanDEKsDeleted, m.auditRecords,
+			m.dataScopeTruncated,
+		} {
+			if err := reg.Register(c); err != nil {
+				return nil, fmt.Errorf("iam: 注册指标: %w", err)
+			}
+		}
+	}
+	return m, nil
+}
+
+// LoginAttempt 记录一次登录尝试的结果与耗时。
+func (m *Metrics) LoginAttempt(result string, platform bool, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.loginAttempts.WithLabelValues(result, strconv.FormatBool(platform)).Inc()
+	m.loginDuration.WithLabelValues(result).Observe(d.Seconds())
+}
+
+// LoginDBLocked 记录库内锁定期内被拒的尝试。
+func (m *Metrics) LoginDBLocked() {
+	if m != nil {
+		m.loginDBLocked.Inc()
+	}
+}
+
+// PasswordHashBegin 记录一次 argon2id 计算开始（并发数加 1）。
+func (m *Metrics) PasswordHashBegin() {
+	if m != nil {
+		m.hashInflight.Inc()
+	}
+}
+
+// PasswordHashEnd 记录一次 argon2id 计算结束及其耗时（耗时由调用方用注入的时钟计算，GO-80）。
+func (m *Metrics) PasswordHashEnd(op string, d time.Duration) {
+	if m != nil {
+		m.hashInflight.Dec()
+		m.hashDuration.WithLabelValues(op).Observe(d.Seconds())
+	}
+}
+
+// TokenIssued 记录令牌签发。
+func (m *Metrics) TokenIssued(kind string) {
+	if m != nil {
+		m.tokensIssued.WithLabelValues(kind).Inc()
+	}
+}
+
+// TokenRefreshed 记录刷新结果。
+func (m *Metrics) TokenRefreshed(result string) {
+	if m != nil {
+		m.tokenRefresh.WithLabelValues(result).Inc()
+	}
+}
+
+// SessionsRevoked 实现 biz.VersionMetrics。
+func (m *Metrics) SessionsRevoked(reason string, n int) {
+	if m != nil {
+		m.sessionsRevoked.WithLabelValues(reason).Add(float64(n))
+	}
+}
+
+// VersionBumped 实现 biz.VersionMetrics。
+func (m *Metrics) VersionBumped(version, reason string) {
+	if m != nil {
+		m.versionBumps.WithLabelValues(reason, version).Inc()
+	}
+}
+
+// AccessKeyResolved 记录 AK 解析结果。
+func (m *Metrics) AccessKeyResolved(result string) {
+	if m != nil {
+		m.accessKeyResolves.WithLabelValues(result).Inc()
+	}
+}
+
+// InternalCall 记录服务主体调用内部接口的判定结果。
+func (m *Metrics) InternalCall(caller, method, result string) {
+	if m != nil {
+		m.internalCalls.WithLabelValues(caller, method, result).Inc()
+	}
+}
+
+// PlatformAdminLogin 记录平台超级管理员登录。
+func (m *Metrics) PlatformAdminLogin() {
+	if m != nil {
+		m.platformAdminLogin.Inc()
+	}
+}
+
+// CatalogSynced 记录一个租户的目录同步结果。
+func (m *Metrics) CatalogSynced(result string) {
+	if m != nil {
+		m.catalogSyncs.WithLabelValues(result).Inc()
+	}
+}
+
+// AuditMirrored 记录写入的跨租户审计副本。
+func (m *Metrics) AuditMirrored() {
+	if m != nil {
+		m.auditMirrors.Inc()
+	}
+}
+
+// OrphanDEKsDeleted 记录删除的孤儿 DEK 数。
+func (m *Metrics) OrphanDEKsDeleted(n int) {
+	if m != nil {
+		m.orphanDEKsDeleted.Add(float64(n))
+	}
+}
+
+// AuditRecord 记录一条审计的落库结果。
+func (m *Metrics) AuditRecord(result string) {
+	if m != nil {
+		m.auditRecords.WithLabelValues(result).Inc()
+	}
+}
+
+// DataScopeTruncated 记录数据范围合成的收窄。
+func (m *Metrics) DataScopeTruncated() {
+	if m != nil {
+		m.dataScopeTruncated.Inc()
+	}
+}

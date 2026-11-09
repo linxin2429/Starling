@@ -1,0 +1,31 @@
+# 套餐与功能目录（iam 设计文档第 9.5 节）：套餐决定默认存储档位与默认开通的功能，租户可按功能覆盖（feature_overrides）。
+# internal 套餐（平台租户使用的 platform）不出现在套餐列表中，也不能分配给普通租户。
+features:
+  - {code: open_api, name: {zh: 开放平台（应用与 AK/SK）, en: "Open API (apps and AK/SK)"}}
+  - {code: totp, name: {zh: TOTP 多因素认证（P4）, en: "TOTP MFA (P4)"}, reserved: true}
+  - {code: oidc, name: {zh: OIDC 单点登录（P4）, en: "OIDC SSO (P4)"}, reserved: true}
+  - {code: ldap, name: {zh: LDAP 登录（P4）, en: "LDAP login (P4)"}, reserved: true}
+  - {code: user_import, name: {zh: 用户批量导入（P4）, en: "User import (P4)"}, reserved: true}
+  - {code: log_export, name: {zh: 日志导出（P4）, en: "Log export (P4)"}, reserved: true}
+plans:
+  - code: basic
+    name: {zh: 基础版, en: "Basic"}
+    description: {zh: 设备数据保留 30 天, en: "30-day device data retention"}
+    default_storage_tier: d30
+    features: []
+  - code: standard
+    name: {zh: 标准版, en: "Standard"}
+    description: {zh: 设备数据保留 90 天，开通开放平台, en: "90-day retention with Open API"}
+    default_storage_tier: d90
+    features: [open_api]
+  - code: enterprise
+    name: {zh: 企业版, en: "Enterprise"}
+    description: {zh: 设备数据保留 365 天，开通开放平台, en: "365-day retention with Open API"}
+    default_storage_tier: d365
+    features: [open_api]
+  - code: platform
+    name: {zh: 平台租户, en: "Platform"}
+    description: {zh: 平台租户内部套餐（不开放应用，MFA 偏差的补偿控制）, en: "Internal plan of the platform tenant"}
+    default_storage_tier: d30
+    features: []
+    internal: true

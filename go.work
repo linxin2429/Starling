@@ -6,5 +6,6 @@ use (
 	./pkg
 	./protocol
 	./sdk/device-go
+	./services/iam
 	./test
 )

@@ -1,0 +1,71 @@
+# 内置角色模板（iam 设计文档第 9.5 节）：内置角色的 code 等于模板编码，权限由平台目录同步写入各租户的 role_permission。
+# catalog_version 单调递增：模板内容（含权限与数据范围）有任何变化都必须递增，catalog_test.go 以「版本 → 内容摘要」登记表校验；
+# 目录同步只在租户库中的 catalog_version 小于本值时重写内置角色（旧版本副本不会回退）。
+# 权限模式不支持排除，只读类模板逐模块列举，不得写 *:*:<动作> 这类跨模块通配。
+# 业务模块（product、device、pki）的权限随各自服务落地追加，并递增 catalog_version。
+catalog_version: 1
+templates:
+  - code: platform_super_admin
+    scope: platform
+    name: {zh: 平台超级管理员, en: "Platform super administrator"}
+    description: {zh: 平台全部权限（padm 旁路）；只由 iam bootstrap 产生，不能经任何 API 分配, en: "All platform permissions; created only by iam bootstrap"}
+    data_scope: all
+    assignable: false
+    permissions: ["*"]
+  - code: platform_operator
+    scope: platform
+    name: {zh: 平台运营, en: "Platform operator"}
+    description: {zh: 租户与套餐管理（不能代租户操作）, en: "Manages tenants and plans"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:tenant:*", "iam:plan:read", "iam:menu:read"]
+  - code: platform_auditor
+    scope: platform
+    name: {zh: 平台审计员, en: "Platform auditor"}
+    description: {zh: 查看平台审计日志与登录日志（含平台人员代租户操作的副本）, en: "Reads platform audit and login logs"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+  - code: tenant_admin
+    scope: tenant
+    name: {zh: 系统管理员, en: "System administrator"}
+    description: {zh: 租户内的用户、组织、角色、应用与会话管理；受目标可管理性约束，不能管理安全管理员与审计管理员, en: "Manages users, organization, roles, apps and sessions"}
+    data_scope: all
+    assignable: true
+    permissions:
+      - iam:user:*
+      - iam:department:*
+      - iam:role:*
+      - iam:app:*
+      - iam:accessKey:*
+      - iam:session:*
+      - iam:menu:read
+      - iam:securityPolicy:read
+  - code: tenant_security_admin
+    scope: tenant
+    name: {zh: 安全管理员, en: "Security administrator"}
+    description: {zh: 安全策略、会话处置、账号解锁与登录日志, en: "Manages security policy, sessions and account lockouts"}
+    data_scope: all
+    assignable: true
+    permissions:
+      - iam:securityPolicy:*
+      - iam:session:*
+      - iam:user:read
+      - iam:user:unlock
+      - iam:user:forceLogout
+      - iam:loginLog:read
+      - iam:menu:read
+  - code: tenant_auditor
+    scope: tenant
+    name: {zh: 审计管理员, en: "Auditor"}
+    description: {zh: 查看审计日志与登录日志, en: "Reads audit and login logs"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+  - code: tenant_viewer
+    scope: tenant
+    name: {zh: 只读用户, en: "Viewer"}
+    description: {zh: 本部门及下级范围内的只读访问（不含审计与登录日志）, en: "Read-only access within own department subtree"}
+    data_scope: department_and_below
+    assignable: true
+    permissions: ["iam:user:read", "iam:department:read", "iam:role:read", "iam:menu:read"]

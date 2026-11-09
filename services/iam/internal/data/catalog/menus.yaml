@@ -1,0 +1,142 @@
+# 平台菜单目录（iam 设计文档第 9.5 节；随平台版本发布，租户不可定制）。
+# 每个 action 节点对应一个权限码；page 节点的权限为页面可见所需的读权限；directory 节点只用于分组。
+# platform_only 的节点只对平台租户可见，其权限码不能授予普通租户的角色；feature 非空时租户未开通该功能则节点不可见。
+# 一致性由 catalog_test.go 保证：proto 中每个非内部方法的权限码都必须出现在某个节点上（iam:menu:read 除外，
+# 它是控制台加载菜单树所需的根节点隐式权限），节点上的每个权限码都必须能在 proto 中找到。
+# product、device、pki 等服务的菜单随各自的实现任务以单独小提交追加。
+menus:
+  - code: platform
+    kind: directory
+    name: {zh: 平台管理, en: "Platform"}
+    icon: platform
+    sort_order: 10
+    platform_only: true
+    children:
+      - code: platform-tenant
+        kind: page
+        name: {zh: 租户管理, en: "Tenants"}
+        permission: iam:tenant:read
+        path: /platform/tenants
+        icon: tenant
+        sort_order: 10
+        children:
+          - {code: platform-tenant-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:tenant:create, sort_order: 10}
+          - {code: platform-tenant-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:tenant:update, sort_order: 20}
+          - {code: platform-tenant-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: iam:tenant:disable, sort_order: 30}
+          - {code: platform-tenant-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: iam:tenant:enable, sort_order: 40}
+      - code: platform-plan
+        kind: page
+        name: {zh: 套餐, en: "Plans"}
+        permission: iam:plan:read
+        path: /platform/plans
+        icon: plan
+        sort_order: 20
+  - code: system
+    kind: directory
+    name: {zh: 系统管理, en: "System"}
+    icon: system
+    sort_order: 20
+    children:
+      - code: system-user
+        kind: page
+        name: {zh: 用户, en: "Users"}
+        permission: iam:user:read
+        path: /system/users
+        icon: user
+        sort_order: 10
+        children:
+          - {code: system-user-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:user:create, sort_order: 10}
+          - {code: system-user-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:user:update, sort_order: 20}
+          - {code: system-user-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:user:delete, sort_order: 30}
+          - {code: system-user-disable, kind: action, name: {zh: 禁用, en: "Disable"}, permission: iam:user:disable, sort_order: 40}
+          - {code: system-user-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: iam:user:enable, sort_order: 50}
+          - {code: system-user-reset-password, kind: action, name: {zh: 重置口令, en: "Reset password"}, permission: iam:user:resetPassword, sort_order: 60}
+          - {code: system-user-unlock, kind: action, name: {zh: 解锁, en: "Unlock"}, permission: iam:user:unlock, sort_order: 70}
+          - {code: system-user-force-logout, kind: action, name: {zh: 强制下线, en: "Force logout"}, permission: iam:user:forceLogout, sort_order: 80}
+          - {code: system-user-assign-role, kind: action, name: {zh: 分配角色, en: "Assign roles"}, permission: iam:user:assignRole, sort_order: 90}
+      - code: system-department
+        kind: page
+        name: {zh: 部门, en: "Departments"}
+        permission: iam:department:read
+        path: /system/departments
+        icon: department
+        sort_order: 20
+        children:
+          - {code: system-department-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:department:create, sort_order: 10}
+          - {code: system-department-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:department:update, sort_order: 20}
+          - {code: system-department-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:department:delete, sort_order: 30}
+          - {code: system-department-move, kind: action, name: {zh: 移动, en: "Move"}, permission: iam:department:move, sort_order: 40}
+      - code: system-role
+        kind: page
+        name: {zh: 角色, en: "Roles"}
+        permission: iam:role:read
+        path: /system/roles
+        icon: role
+        sort_order: 30
+        children:
+          - {code: system-role-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:role:create, sort_order: 10}
+          - {code: system-role-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:role:update, sort_order: 20}
+          - {code: system-role-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:role:delete, sort_order: 30}
+      - code: system-session
+        kind: page
+        name: {zh: 在线会话, en: "Sessions"}
+        permission: iam:session:read
+        path: /system/sessions
+        icon: session
+        sort_order: 40
+        children:
+          - {code: system-session-revoke, kind: action, name: {zh: 吊销, en: "Revoke"}, permission: iam:session:revoke, sort_order: 10}
+      - code: system-app
+        kind: page
+        name: {zh: 应用, en: "Apps"}
+        permission: iam:app:read
+        path: /system/apps
+        icon: app
+        sort_order: 50
+        feature: open_api
+        children:
+          - {code: system-app-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:app:create, sort_order: 10}
+          - {code: system-app-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:app:update, sort_order: 20}
+          - {code: system-app-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:app:delete, sort_order: 30}
+          - {code: system-app-disable, kind: action, name: {zh: 禁用, en: "Disable"}, permission: iam:app:disable, sort_order: 40}
+          - {code: system-app-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: iam:app:enable, sort_order: 50}
+          - code: system-app-access-key
+            kind: page
+            name: {zh: 访问密钥, en: "Access keys"}
+            permission: iam:accessKey:read
+            path: /system/apps/:app/access-keys
+            sort_order: 60
+            feature: open_api
+            children:
+              - {code: system-app-access-key-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:accessKey:create, sort_order: 10}
+              - {code: system-app-access-key-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:accessKey:delete, sort_order: 20}
+              - {code: system-app-access-key-rotate, kind: action, name: {zh: 轮换, en: "Rotate"}, permission: iam:accessKey:rotate, sort_order: 30}
+      - code: system-security-policy
+        kind: page
+        name: {zh: 安全策略, en: "Security policy"}
+        permission: iam:securityPolicy:read
+        path: /system/security-policy
+        icon: security
+        sort_order: 60
+        children:
+          - {code: system-security-policy-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:securityPolicy:update, sort_order: 10}
+  - code: audit
+    kind: directory
+    name: {zh: 日志审计, en: "Audit"}
+    icon: audit
+    sort_order: 30
+    children:
+      - code: audit-log
+        kind: page
+        name: {zh: 审计日志, en: "Audit logs"}
+        permission: iam:auditLog:read
+        path: /audit/audit-logs
+        icon: audit-log
+        sort_order: 10
+      - code: audit-login-log
+        kind: page
+        name: {zh: 登录日志, en: "Login logs"}
+        permission: iam:loginLog:read
+        path: /audit/login-logs
+        icon: login-log
+        sort_order: 20

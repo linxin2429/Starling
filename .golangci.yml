@@ -155,6 +155,35 @@ linters:
               desc: biz 层禁止依赖传输层
             - pkg: github.com/dengxinlin/iot-platform/api/gen
               desc: biz 层禁止依赖生成的 proto 代码，请使用领域模型
+            - pkg: google.golang.org/protobuf
+              desc: biz 层禁止依赖 protobuf，请使用领域模型
+            # LAY-22：封装了基础设施的 pkg 包只能在 data / service / server 使用，biz 定义端口由 data 实现
+            - pkg: github.com/dengxinlin/iot-platform/pkg/db
+              desc: "[LAY-22] biz 层禁止依赖 pkg/db，请定义 Transactor / 仓储端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/tdx
+              desc: "[LAY-22] biz 层禁止依赖 pkg/tdx"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/mq
+              desc: "[LAY-22] biz 层禁止依赖 pkg/mq，请定义 EventPublisher 端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/cache
+              desc: "[LAY-22] biz 层禁止依赖 pkg/cache"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/grpcx
+              desc: "[LAY-22] biz 层禁止依赖传输层 pkg/grpcx"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/httpx
+              desc: "[LAY-22] biz 层禁止依赖传输层 pkg/httpx"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/egress
+              desc: "[LAY-22] biz 层禁止依赖 pkg/egress"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/crypto
+              desc: "[LAY-22] biz 层禁止依赖 pkg/crypto，请定义 PasswordHasher / SecretSealer 等端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/authn
+              desc: "[LAY-22] biz 层禁止依赖 pkg/authn，请定义令牌签发端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/audit
+              desc: "[LAY-22] biz 层禁止依赖 pkg/audit，请定义 Auditor 端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/ratelimit
+              desc: "[LAY-22] biz 层禁止依赖 pkg/ratelimit，请定义限流端口"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/leader
+              desc: "[LAY-22] biz 层禁止依赖 pkg/leader"
+            - pkg: github.com/dengxinlin/iot-platform/pkg/iamclient
+              desc: "[LAY-22] biz 层禁止依赖 pkg/iamclient，请在 data 层实现外部服务端口"
         script-engine:
           list-mode: lax
           files:

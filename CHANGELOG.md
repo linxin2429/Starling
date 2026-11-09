@@ -82,15 +82,18 @@
 - 改动记录 `docs/0024-iam-design-and-contracts.md`：P1 iam 设计与契约冻结——服务设计文档 `docs/design/iam.md`；`api/proto/iot/iam/v1`（12 个 gRPC 服务、`IamErrorReason`、领域事件载荷）；全平台审计消息 `iot.event.v1.AuditRecord`；字段敏感级别注解 `(iot.common.v1.sensitivity)`；ADR-0025～0028（登录标识与租户路由、会话 / refresh 令牌族与吊销分发、内部主体令牌密钥、业务审计管道）；NATS 规范（两项缓存失效广播例外、「只追加写入」幂等手段、发布权归属与 data-api 重放例外）与总体设计 §5.5 的 iam 登记；SEC-41 改为「服务端不保存可直接使用的 refresh token」；iam 事件的二进制样例与 api 模块解码测试（TEST-37）；登记 SEC-43（管理员 MFA，截止 P4）、TEST-40、API-121 自助方法与 DoD Helm 四项偏差。
 - 改动记录 `docs/0026-pkg-identity-authz-hardening.md`（iam 前置 P-A1）：`pkg/principal` 的 `htid`（代租户的操作者租户）与 `IssuedBy`；`pkg/authn` 的用户令牌 `uv` 声明、`orgs` 上限 50、内部令牌 kid 策略（kid 绑定允许的主体类型与服务名，ADR-0027）与只含公钥的校验方配置、iam 专用受众 `iot-internal-iam`；`pkg/authz` 的「模式覆盖模式」、带跳变上限的权限版本观测、`CreatedBy`；`pkg/grpcx` 的客户端信息可信判定与透传（SEC-67）；`pkg/mq` 的连接事件钩子；新包 `pkg/iamclient`（iam 内部接口客户端、部门展开缓存、权限 / AK 缓存失效广播订阅器）。
 - 改动记录 `docs/0027-pkg-audit-and-partition-grants.md`（iam 前置 P-A2）：新包 `pkg/audit`（在业务事务内经 outbox 写入统一的 `AuditRecord`；ID 与发生时间同一次时钟读数；操作者从主体派生或显式指定；按 `(iot.common.v1.sensitivity)` 脱敏与 32 KiB 截断；跨租户副本 ID 派生，ADR-0028）；`idgen.NewV7At`；`pkg/db` 分区表新建分区时的权限语句（只追加表撤销应用账号的 UPDATE / DELETE / TRUNCATE，N-3）。
+- 改动记录 `docs/0028-iam-skeleton-schema-shared-ports.md`（iam T1）：新模块 `services/iam`——入口与运维子命令、完整配置、组合根（四类连接池、Valkey、NATS、KMS、令牌密钥集，outbox relay、权限广播订阅、partman、平台目录同步组件，服务主体调用方白名单鉴权，JWKS）；全部表结构迁移（14 张表、RLS、COMMENT、按月分区、只追加授权）；领域错误、领域事件、三类版本与令牌失效、会话吊销与负责人应用联动、安全策略模型、功能开关、平台目录（菜单、内置角色模板、套餐）与同步；DEKStore、Valkey 登录状态、AIP-160 过滤与分页等共享机制；`InternalService.ResolveRolePermissions`。
 
 ### Changed
 
+- `.golangci.yml`：biz 层 depguard 增加 `google.golang.org/protobuf` 与封装基础设施的 pkg 包（`pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn` 等），LAY-22 由评审保证改为工具强制（0028）。
 - `pkg/grpcx`：方法未声明 `principal_types` 时，internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP（API-121，此前允许 USER、APP、SERVICE）；`pkg/authz`：「仅本人」数据范围的 `ScopeFilter.CreatorID` 改为带类型前缀的 `created_by` 比较值（如 `user:<id>`，PG-15）（0026）。
 - P1 iam 设计收尾（改动记录 `docs/0025-iam-design-finalization.md`）：ADR-0025～0028 改为「已接受」，`docs/design/iam.md` 状态改为「已批准」，实现任务编号顺延为 0026～0034；Q3：PG-12 / PG-27 写明平台级表不含 `tenant_id`；Q8：API-121 规定 `principal_types` 为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP（`pkg/grpcx` 收紧在 P-A1）；Q9：P1 菜单目录集中在 iam；API-121 与 AGENTS.md §6 新增「本人自助方法」形态（关闭 0024 登记的偏差）；新增 API-113（资源消息零值校验）并修正 Device 模板；`api-design.md` 的 `buf.yaml` / `api-linter.yaml` 摘录与仓库文件一致、注解摘录补 `sensitivity`；PG-15 改为 `app:<应用 ID>`。
 - 全仓 `go` 指令由 `go 1.27.0` + `toolchain go1.27.3` 改为 `go 1.27.3`，删除多余的 `toolchain` 行；ADR-0024 取代 ADR-0003（0022）。`sdk/device-go` 外部使用者的最低 Go 版本相应提高到 1.27.3。
 
 ### Fixed
 
+- `pkg/crypto`：`Envelope` 加载 DEK 时，唯一的调用方取消会使加载结果不进入缓存，调用方查缓存未命中后另一次加载恰好完成时也会重复加载，导致 `TestEnvelopeLoadDetachedFromCaller` 偶发失败；缓存改为在合并的加载函数内复查与写入（0028）。
 - `pkg/httpx`：grpc-gateway 中间件取不到路由模板（`runtime.HTTPPathPattern` 要到生成的 handler 内才设置），HTTP 指标与访问日志的 `route` 恒为 `unmatched`；改为在取不到时由 `runtime.HTTPPattern` 还原模板（0019）。
 - `pkg/httpx`：`Tracing` 的 span 名在路由匹配前就已确定，恒为「方法 unmatched」；改为在内层返回后按路由模板更新 span 名并设置 `http.route`，并与 `Metrics` 共用路由容器，使推荐顺序 RequestID → Tracing → Metrics 下 HTTP 指标带 exemplar；`Tracing` 新增可选的 otelhttp 选项参数（0019）。
 - `scripts/check-change-record.sh --staged` 在 `git commit --amend` 与同一分支的后续提交上误拦：当前分支相对 `merge-base(main)`（可用 `CHANGE_RECORD_BASE` 指定基线）已新增改动记录时放行（0013）。

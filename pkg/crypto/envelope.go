@@ -98,6 +98,9 @@ type Envelope struct {
 	cache       *aeadCache
 	sf          singleflight.Group
 	loadTimeout time.Duration
+
+	// afterCacheMiss 仅供测试：调用方查缓存未命中、进入 singleflight 之前调用。
+	afterCacheMiss func()
 }
 
 // NewEnvelope 创建信封加密器。
@@ -259,32 +262,46 @@ func (e *Envelope) current(ctx context.Context, tenantID string, create bool) (c
 	if aead, ver, ok := e.cache.get(key); ok {
 		return aead, ver, nil
 	}
+	if e.afterCacheMiss != nil {
+		e.afterCacheMiss()
+	}
 	kind := "cur"
 	if !create {
 		kind = "cur-ro"
 	}
+	// 缓存在合并的加载函数内复查与写入：所有等待的调用方都已取消时，加载结果同样进入缓存；
+	// 调用方查缓存未命中、而上一次加载恰好在它进入 singleflight 之前完成时，复查命中，不重复加载。
 	v, err := e.load(ctx, sfKey(kind, tenantID, currentVersion), func(ctx context.Context) (any, error) {
-		d, err := e.store.Current(ctx, tenantID)
-		if errors.Is(err, ErrDEKNotFound) && create {
-			aead, ver, err := e.create(ctx, tenantID, 1)
-			return aeadResult{aead, ver}, err
+		if aead, ver, ok := e.cache.get(key); ok {
+			return aeadResult{aead, ver}, nil
 		}
+		aead, ver, err := e.loadCurrent(ctx, tenantID, create)
 		if err != nil {
-			return aeadResult{}, fmt.Errorf("crypto: 读取租户当前 DEK: %w", err)
+			return aeadResult{}, err
 		}
-		aead, err := e.unwrap(ctx, d)
-		return aeadResult{aead, d.Version}, err
+		e.cache.put(dekKey{tenantID, ver}, aead, ver)
+		// 只在版本不低于已缓存版本时覆盖：避免与 RotateDEK 交错时把当前版本写回旧版本
+		aead, ver = e.cache.putIfNotOlder(key, aead, ver)
+		return aeadResult{aead, ver}, nil
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	r, _ := v.(aeadResult)
-	e.cache.put(dekKey{tenantID, r.version}, r.aead, r.version)
-	// 只在版本不低于已缓存版本时覆盖：避免与 RotateDEK 交错时把当前版本写回旧版本
-	if aead, ver := e.cache.putIfNotOlder(key, r.aead, r.version); ver != r.version {
-		return aead, ver, nil
-	}
 	return r.aead, r.version, nil
+}
+
+// loadCurrent 从存储读取（必要时创建）租户当前 DEK 并解包。
+func (e *Envelope) loadCurrent(ctx context.Context, tenantID string, create bool) (cipher.AEAD, uint32, error) {
+	d, err := e.store.Current(ctx, tenantID)
+	if errors.Is(err, ErrDEKNotFound) && create {
+		return e.create(ctx, tenantID, 1)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("crypto: 读取租户当前 DEK: %w", err)
+	}
+	aead, err := e.unwrap(ctx, d)
+	return aead, d.Version, err
 }
 
 // version 返回租户指定版本的 DEK。
@@ -293,18 +310,28 @@ func (e *Envelope) version(ctx context.Context, tenantID string, ver uint32) (ci
 	if aead, _, ok := e.cache.get(key); ok {
 		return aead, nil
 	}
+	if e.afterCacheMiss != nil {
+		e.afterCacheMiss()
+	}
 	v, err := e.load(ctx, sfKey("ver", tenantID, ver), func(ctx context.Context) (any, error) {
+		if aead, _, ok := e.cache.get(key); ok {
+			return aead, nil
+		}
 		d, err := e.store.Get(ctx, tenantID, ver)
 		if err != nil {
 			return nil, fmt.Errorf("crypto: 读取租户 DEK v%d: %w", ver, err)
 		}
-		return e.unwrap(ctx, d)
+		aead, err := e.unwrap(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		e.cache.put(key, aead, ver) // 在加载函数内复查与写缓存，原因见 current
+		return aead, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	aead, _ := v.(cipher.AEAD)
-	e.cache.put(key, aead, ver)
 	return aead, nil
 }
 

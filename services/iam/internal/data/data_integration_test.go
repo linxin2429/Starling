@@ -1,0 +1,446 @@
+//go:build integration
+
+package data_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dengxinlin/iot-platform/pkg/audit"
+	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/dengxinlin/iot-platform/pkg/db"
+	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/dengxinlin/iot-platform/pkg/mq/outbox"
+	pkgtestutil "github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/data/catalog"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/service"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+)
+
+var pg *pkgtestutil.Postgres
+
+func TestMain(m *testing.M) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	var err error
+	pg, err = pkgtestutil.StartPostgres(ctx)
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = pg.Terminate()
+	os.Exit(code)
+}
+
+var testNow = time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
+
+// tenantTables 是全部租户表及其最小插入语句（$1 = 行 ID，$2 = 租户 ID，$3 = 行 ID 的 32 位紧凑形式）。
+var tenantTables = map[string]string{
+	"tenant_data_key": `INSERT INTO tenant_data_key (id, tenant_id, version, wrapped, kek_version, created_by, updated_by)
+VALUES ($1, $2, 1, '\x00', 1, 's', 's')`,
+	"department": `INSERT INTO department (id, tenant_id, display_name, path, depth, created_by, updated_by)
+VALUES ($1, $2, 'd-' || $3, '/' || $3 || '/', 1, 's', 's')`,
+	"iam_user": `INSERT INTO iam_user (id, tenant_id, username, password_hash, password_updated_at, created_by, updated_by)
+VALUES ($1, $2, 'u' || substr($3, 20), 'h', now(), 's', 's')`,
+	"role": `INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
+VALUES ($1, $2, 'r' || substr($3, 20), 'r', 'all', 's', 's')`,
+	"role_permission": `INSERT INTO role_permission (id, tenant_id, role_id, permission, created_by, updated_by)
+VALUES ($1, $2, $1, 'a:b:c', 's', 's')`,
+	"role_department": `INSERT INTO role_department (id, tenant_id, role_id, department_id, created_by, updated_by)
+VALUES ($1, $2, $1, $1, 's', 's')`,
+	"role_binding": `INSERT INTO role_binding (id, tenant_id, subject_type, subject_id, role_id, created_by, updated_by)
+VALUES ($1, $2, 'user', $1, $1, 's', 's')`,
+	"session": `INSERT INTO session (id, tenant_id, user_id, refresh_salt, refreshed_at, idle_expire_at, absolute_expire_at,
+created_by, updated_by) VALUES ($1, $2, $1, decode(repeat('ab', 32), 'hex'), now(), now(), now(), 's', 's')`,
+	"app": `INSERT INTO app (id, tenant_id, display_name, owner_user_id, created_by, updated_by)
+VALUES ($1, $2, 'a-' || $3, $1, 's', 's')`,
+	"app_access_key": `INSERT INTO app_access_key (id, tenant_id, app_id, access_key_id, secret_cipher, key_version,
+created_by, updated_by) VALUES ($1, $2, $1, 'ak1-' || $3, '\x00', 1, 's', 's')`,
+	"audit_log": `INSERT INTO audit_log (id, created_at, tenant_id, received_at, source, actor_type, actor_id, action,
+resource_type, result, created_by, updated_by) VALUES ($1, now(), $2, now(), 'iam', 'user', 'u', 'created', 't',
+'succeeded', 's', 's')`,
+	"login_log": `INSERT INTO login_log (id, created_at, tenant_id, username, event, result, created_by, updated_by)
+VALUES ($1, now(), $2, 'u', 'login', 'succeeded', 's', 's')`,
+}
+
+// insertRow 在当前事务中按 tenantTables 写入一行。
+func insertRow(ctx context.Context, d *testutil.DB, table string, id, tenant uuid.UUID) error {
+	stmt := tenantTables[table]
+	args := []any{id, tenant}
+	if strings.Contains(stmt, "$3") {
+		args = append(args, idgen.Compact(id))
+	}
+	_, err := d.App.Exec(ctx, stmt, args...)
+	return db.MapError(err)
+}
+
+func TestSchemaComments(t *testing.T) {
+	d := testutil.NewDB(t, pg, clock.NewFake(testNow))
+	ctx := t.Context()
+	admin, err := pgx.Connect(ctx, pg.AdminDSNFor(t, d.Database.Name))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+
+	var missing []string
+	rows, err := admin.Query(ctx, `
+SELECT c.relname || COALESCE('.' || a.attname, '')
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relname <> 'goose_db_version'
+  AND (obj_description(c.oid, 'pg_class') IS NULL OR (a.attname IS NOT NULL AND col_description(c.oid, a.attnum) IS NULL))`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		missing = append(missing, s)
+	}
+	require.NoError(t, rows.Err())
+	assert.Empty(t, missing, "PG-19：全部表与列都有 COMMENT")
+
+	// 每张带 tenant_id 的表（含分区）都 ENABLE + FORCE RLS；平台级表 tenant 与基础设施表不启用。
+	rows, err = admin.Query(ctx, `
+SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity,
+       EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'goose_db_version'`)
+	require.NoError(t, err)
+	seen := 0
+	for rows.Next() {
+		var name string
+		var rls, hasTenant bool
+		require.NoError(t, rows.Scan(&name, &rls, &hasTenant))
+		seen++
+		switch name {
+		case "tenant", "mq_outbox", "mq_inbox":
+			assert.False(t, rls, name)
+		default:
+			assert.True(t, hasTenant, "%s 缺少 tenant_id", name)
+			assert.True(t, rls, "%s 未启用 RLS", name)
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.Greater(t, seen, 16, "含按月分区")
+}
+
+func TestRLSIsolation(t *testing.T) {
+	d := testutil.NewDB(t, pg, clock.NewFake(testNow))
+	a := d.CreateTenant(t, testutil.TenantSpec{})
+	b := d.CreateTenant(t, testutil.TenantSpec{})
+	ctx := t.Context()
+	for table := range tenantTables {
+		t.Run(table, func(t *testing.T) {
+			id := idgen.New()
+			require.NoError(t, d.App.InTx(db.WithTenant(ctx, a.String()), func(ctx context.Context) error {
+				return insertRow(ctx, d, table, id, a)
+			}))
+			count := func(tenant uuid.UUID, where string) int {
+				var n int
+				require.NoError(t, d.App.InTx(db.WithTenant(ctx, tenant.String()), func(ctx context.Context) error {
+					return d.App.QueryRow(ctx, "SELECT count(*) FROM "+table+where, a).Scan(&n)
+				}))
+				return n
+			}
+			assert.Equal(t, 1, count(a, " WHERE tenant_id = $1"))
+			assert.Zero(t, count(b, " WHERE tenant_id = $1"), "跨租户不可见")
+			var n int
+			require.NoError(t, d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
+				return d.App.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&n)
+			}))
+			assert.Zero(t, n, "省略租户条件仍隔离（TEST-49）")
+			err := d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
+				return insertRow(ctx, d, table, idgen.New(), a)
+			})
+			assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), "不能写入其他租户的行")
+			_, err = d.App.Exec(ctx, "SELECT count(*) FROM "+table)
+			require.Error(t, err, "未设置租户时语句报错（fail closed）")
+		})
+	}
+}
+
+func TestAppendOnlyLogs(t *testing.T) {
+	d := testutil.NewDB(t, pg, clock.NewFake(testNow))
+	a := d.CreateTenant(t, testutil.TenantSpec{})
+	ctx := db.WithTenant(t.Context(), a.String())
+	for _, table := range []string{"audit_log", "login_log"} {
+		require.NoError(t, d.App.InTx(ctx, func(ctx context.Context) error {
+			return insertRow(ctx, d, table, idgen.New(), a)
+		}))
+		partition := db.PartitionName(table, time.Now())
+		for _, stmt := range []string{
+			"UPDATE " + table + " SET updated_by = 'x'", "DELETE FROM " + table, "TRUNCATE " + table,
+			"UPDATE " + partition + " SET updated_by = 'x'", "DELETE FROM " + partition,
+		} {
+			err := d.App.InTx(ctx, func(ctx context.Context) error {
+				_, err := d.App.Exec(ctx, stmt)
+				return db.MapError(err)
+			})
+			assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), stmt)
+		}
+	}
+	_, err := d.App.Exec(t.Context(), "DELETE FROM tenant WHERE id = $1", a)
+	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(db.MapError(err)), "租户行不可物理删除")
+}
+
+func TestDEKStoreAndEnvelope(t *testing.T) {
+	clk := clock.NewFake(testNow)
+	d := testutil.NewDB(t, pg, clk)
+	a := d.CreateTenant(t, testutil.TenantSpec{})
+	ctx := t.Context()
+	store := data.NewDEKStore(d.DEK, d.Platform, clk, idgen.V7{})
+
+	_, err := store.Current(ctx, a.String())
+	require.ErrorIs(t, err, crypto.ErrDEKNotFound)
+	require.NoError(t, store.Create(ctx, &crypto.WrappedDEK{TenantID: a.String(), Version: 1, Wrapped: []byte{1}, KEKVersion: 1}))
+	require.ErrorIs(t, store.Create(ctx, &crypto.WrappedDEK{TenantID: a.String(), Version: 1, Wrapped: []byte{2}, KEKVersion: 1}),
+		crypto.ErrDEKExists)
+	cur, err := store.Current(ctx, a.String())
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), cur.Version)
+	_, err = store.Get(ctx, a.String(), 9)
+	require.ErrorIs(t, err, crypto.ErrDEKNotFound)
+	stale, err := store.ListStale(ctx, 2, 10)
+	require.NoError(t, err)
+	require.Len(t, stale, 1, "平台池 + AsPlatform 可跨租户读取（NOBYPASSRLS 平台账号经平台策略放行）")
+	require.NoError(t, store.UpdateWrapped(ctx, a.String(), 1, []byte{3}, 2))
+	require.ErrorIs(t, store.UpdateWrapped(ctx, a.String(), 9, []byte{3}, 2), crypto.ErrDEKNotFound)
+	got, err := store.Get(ctx, a.String(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), got.KEKVersion)
+	_, err = data.NewDEKStore(d.DEK, nil, clk, idgen.V7{}).ListStale(ctx, 1, 1)
+	require.Error(t, err, "未配置平台池")
+	_, err = store.Current(ctx, "bad")
+	require.Error(t, err)
+
+	// 外层业务事务回滚后，DEK 仍在（独立连接池），再次加密与重启后解密均正常（设计第 8.3 节）。
+	b := d.CreateTenant(t, testutil.TenantSpec{})
+	kr, err := crypto.NewKeyring(1, map[uint32][]byte{1: crypto.GenerateKey()})
+	require.NoError(t, err)
+	kms := crypto.NewLocalKMS(kr)
+	env, err := crypto.NewEnvelope(kms, store, clk, crypto.DefaultEnvelopeConfig())
+	require.NoError(t, err)
+	aad := crypto.AAD{TenantID: b.String(), Table: "app_access_key", Column: "secret", RowID: idgen.NewString()}
+	err = d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
+		if _, _, err := env.Encrypt(ctx, aad, []byte("s1")); err != nil {
+			return err
+		}
+		return fmt.Errorf("业务失败，回滚")
+	})
+	require.Error(t, err)
+	cipher, _, err := env.Encrypt(ctx, aad, []byte("s2"))
+	require.NoError(t, err)
+	fresh, err := crypto.NewEnvelope(kms, store, clk, crypto.DefaultEnvelopeConfig())
+	require.NoError(t, err)
+	plain, err := fresh.Decrypt(ctx, aad, cipher)
+	require.NoError(t, err)
+	assert.Equal(t, "s2", string(plain))
+}
+
+type env struct {
+	d        *testutil.DB
+	data     *data.Data
+	tx       biz.Transactor
+	versions *biz.Versions
+	events   *data.EventPublisher
+	auditor  *data.Auditor
+	clk      *clock.Fake
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	clk := clock.NewFake(testNow)
+	d := testutil.NewDB(t, pg, clk)
+	dd := data.New(d.App, clk, idgen.V7{})
+	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk})
+	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(clk))
+	require.NoError(t, err)
+	e := &env{
+		d: d, data: dd, tx: data.NewTransactor(dd), events: data.NewEventPublisher(dd, writer),
+		auditor: data.NewAuditor(dd, rec, service.NewAuditCodec()), clk: clk,
+	}
+	revoker := data.NewRevokerRepo(dd)
+	e.versions = biz.NewVersions(data.NewVersionRepo(dd), revoker, revoker, e.events, nil)
+	return e
+}
+
+// outboxSubjects 返回 outbox 中按写入顺序的 subject。
+func (e *env) outboxSubjects(t *testing.T) []string {
+	t.Helper()
+	rows, err := e.d.App.Query(t.Context(), "SELECT subject FROM mq_outbox ORDER BY id")
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestVersionsRevokerAndEvents(t *testing.T) {
+	e := newEnv(t)
+	a := e.d.CreateTenant(t, testutil.TenantSpec{})
+	ctx := t.Context()
+	user, owner := idgen.New(), idgen.New()
+	s1, s2 := idgen.New(), idgen.New()
+	tctx := db.WithTenant(ctx, a.String())
+	require.NoError(t, e.d.App.InTx(tctx, func(ctx context.Context) error {
+		for _, r := range []struct {
+			table string
+			id    uuid.UUID
+		}{{"iam_user", user}, {"session", s1}, {"session", s2}, {"app", owner}, {"app_access_key", owner}} {
+			if err := insertRow(ctx, e.d, r.table, r.id, a); err != nil {
+				return err
+			}
+		}
+		_, err := e.d.App.Exec(ctx, "UPDATE session SET user_id = $1", user)
+		return err
+	}))
+
+	err := e.tx.InTx(ctx, a, func(ctx context.Context) error {
+		if _, err := e.versions.LockTenant(ctx, a); err != nil {
+			return err
+		}
+		s, err := e.versions.BumpPerm(ctx, a, biz.PermReasonRoleDeleted, []string{"x"})
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, int64(2), s.PermVersion)
+		s, err = e.versions.BumpOrgTree(ctx, a)
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, int64(2), s.OrgTreeVersion)
+		uv, err := e.versions.BumpUser(ctx, a, user, biz.RevokeUserRolesChanged)
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, int64(2), uv)
+		ids, err := e.versions.RevokeUserSessions(ctx, a, user, biz.RevokeUserDisabled, s2)
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, []uuid.UUID{s1}, ids, "保留 except 会话")
+		ids, err = e.versions.RevokeSessions(ctx, a, user, []uuid.UUID{s1, s2}, biz.RevokeForceLogout)
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, []uuid.UUID{s2}, ids, "已吊销的会话被忽略")
+		apps, err := e.versions.DisableOwnedApps(ctx, a, owner)
+		if err != nil {
+			return err
+		}
+		require.Len(t, apps, 1)
+		assert.Equal(t, []string{"ak1-" + idgen.Compact(owner)}, apps[0].AccessKeyIDs)
+		again, err := e.versions.DisableOwnedApps(ctx, a, owner)
+		assert.Empty(t, again, "已禁用的应用不重复禁用")
+		if err != nil {
+			return err
+		}
+		return e.versions.TouchOwnedApps(ctx, a, owner)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"dom.iam.permission.changed", "dom.iam.permission.changed", "dom.iam.token.revoked", "dom.iam.token.revoked",
+		"dom.iam.token.revoked", "dom.iam.app.changed", "dom.iam.app.changed",
+	}, e.outboxSubjects(t))
+
+	err = e.tx.InTx(ctx, a, func(ctx context.Context) error {
+		_, err := data.NewVersionRepo(e.data).BumpUserAuthzVersion(ctx, a, idgen.New())
+		return err
+	})
+	require.ErrorIs(t, err, biz.ErrUserNotFound)
+	err = e.tx.InTx(ctx, idgen.New(), func(ctx context.Context) error {
+		_, err := e.versions.LockTenant(ctx, idgen.New())
+		return err
+	})
+	require.ErrorIs(t, err, biz.ErrTenantNotFound)
+}
+
+func TestCatalogSyncIntegration(t *testing.T) {
+	e := newEnv(t)
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	tenants := data.NewTenantReader(e.data)
+	repo := data.NewBuiltinRoleRepo(e.data)
+	syncer := biz.NewCatalogSyncer(e.tx, cat, tenants, repo, e.versions, e.auditor, idgen.V7{}, nil)
+	a := e.d.CreateTenant(t, testutil.TenantSpec{})
+	p := e.d.CreateTenant(t, testutil.TenantSpec{Code: "platform", Plan: "platform", Platform: true})
+	ctx := t.Context()
+
+	failed, err := syncer.SyncAll(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, failed)
+	resolver := biz.NewRoleResolver(e.tx, data.NewVersionRepo(e.data), data.NewVersionRepo(e.data))
+	perms, version, err := resolver.Resolve(ctx, a, "tenant_viewer")
+	require.NoError(t, err)
+	assert.Contains(t, perms, "iam:user:read")
+	assert.Equal(t, int64(2), version, "目录同步递增了权限版本")
+	_, _, err = resolver.Resolve(ctx, a, "platform_super_admin")
+	require.ErrorIs(t, err, biz.ErrRoleNotFound, "普通租户没有平台模板")
+	perms, _, err = resolver.Resolve(ctx, p, "platform_super_admin")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"*"}, perms)
+
+	// 已同步：再次同步不更新、不回退。
+	updated, err := syncer.SyncTenant(ctx, a)
+	require.NoError(t, err)
+	assert.False(t, updated)
+	_, version, err = resolver.Resolve(ctx, a, "tenant_viewer")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), version)
+
+	subjects := e.outboxSubjects(t)
+	assert.Contains(t, subjects, "dom.iam.permission.changed")
+	assert.Contains(t, subjects, "audit.iam.catalog.synced")
+
+	// 编码被自定义角色占用时：该租户同步失败，其余租户不受影响。
+	c := e.d.CreateTenant(t, testutil.TenantSpec{})
+	require.NoError(t, e.d.App.InTx(db.WithTenant(ctx, c.String()), func(ctx context.Context) error {
+		_, err := e.d.App.Exec(ctx, `INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
+VALUES ($1, $2, 'tenant_admin', 'x', 'all', 's', 's')`, idgen.New(), c)
+		return err
+	}))
+	_, err = syncer.SyncTenant(ctx, c)
+	require.ErrorIs(t, err, biz.ErrRoleCodeDuplicated)
+
+	tr, err := tenants.GetTenant(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, tr.IsPlatform)
+	tr, err = tenants.GetTenantByCode(ctx, "platform")
+	require.NoError(t, err)
+	assert.Equal(t, p, tr.ID)
+	_, err = tenants.GetTenantByCode(ctx, "ghost")
+	require.ErrorIs(t, err, biz.ErrTenantNotFound)
+	_, err = tenants.GetTenant(ctx, idgen.New())
+	require.ErrorIs(t, err, biz.ErrTenantNotFound)
+
+	pol, err := func() (*biz.SecurityPolicy, error) {
+		var out *biz.SecurityPolicy
+		err := e.tx.InTx(ctx, a, func(ctx context.Context) error {
+			var err error
+			out, err = data.NewPolicyReader(e.data).GetSecurityPolicy(ctx, a)
+			return err
+		})
+		return out, err
+	}()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), pol.Revision)
+	assert.Zero(t, pol.Password.MinLength, "未存储的字段为零值，由 PolicyBounds.Effective 补全")
+}

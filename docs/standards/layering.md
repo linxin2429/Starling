@@ -159,7 +159,7 @@ flowchart LR
 - **LAY-20 必须**：service 只调用 biz 的用例和领域类型；data 只依赖 biz 定义的接口和领域类型。
 - **LAY-21 禁止**：biz 依赖任何基础设施客户端、传输层或生成的 proto 代码（depguard `biz-layer` 规则强制）。
 - **LAY-22 禁止**：biz 引用封装了基础设施的 `pkg` 包（`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress` 等）；需要的能力在 biz 中定义接口，由 data 实现。biz 可以使用 `pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/log`、`pkg/principal` 这类纯工具包以及 `protocol` 模块；领域错误在 biz 中用 errorx 哨兵声明，reason 与 proto 枚举保持一致（见 [错误码规范](error-codes.md)）。
-  - 说明：depguard 目前只拦截第三方库，本条由评审保证，后续可在 `biz-layer` 规则中补充上述 `pkg` 包。
+  - 说明：由 depguard 的 `biz-layer` 规则强制（第 5.1 节）。
 - **LAY-23 禁止**：service 直接引用 data（目前由评审保证）。
 - **LAY-24 禁止**：任何层引用其他服务的包；`internal` 由编译器保证，模块级由 archcheck 保证。
 
@@ -172,10 +172,11 @@ flowchart LR
 | `biz-layer` | 同上 | `github.com/nats-io` | biz 层禁止依赖消息客户端 |
 | `biz-layer` | 同上 | `github.com/taosdata` | biz 层禁止依赖 TDengine 驱动 |
 | `biz-layer` | 同上 | `google.golang.org/grpc`、`net/http` | biz 层禁止依赖传输层 |
-| `biz-layer` | 同上 | `github.com/dengxinlin/iot-platform/gen` | 使用领域模型，不使用生成的 proto 代码 |
+| `biz-layer` | 同上 | `github.com/dengxinlin/iot-platform/api/gen`、`google.golang.org/protobuf` | 使用领域模型，不使用生成的 proto 代码 |
+| `biz-layer` | 同上 | 封装基础设施的 `pkg` 包（见下文） | 定义端口，由 data 层实现（LAY-22） |
 | `deprecated-and-archived` | 全部 | `github.com/golang/protobuf`、`github.com/pkg/errors`、`github.com/google/wire`、`io/ioutil`、`math/rand`（精确匹配 v1）、`github.com/sirupsen/logrus`、`go.uber.org/zap` | 见 [依赖管理规范](dependency-management.md) |
 
-> 待修正：`biz-layer` 中生成代码的路径 `github.com/dengxinlin/iot-platform/gen` 沿用了单模块时期的布局。多模块布局下生成代码位于 `github.com/dengxinlin/iot-platform/api/gen/go/...`，depguard 按前缀匹配，现有规则拦截不到，应改为禁止 `github.com/dengxinlin/iot-platform/api/gen`。在配置修正前，评审必须检查 biz 的 import。
+`biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`（LAY-22，改动记录 0028 起由 depguard 强制）。
 
 ## 6. 手动依赖注入
 

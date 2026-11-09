@@ -626,3 +626,36 @@ func TestAEADCachePutIfNotOlder(t *testing.T) {
 	_, v = c.putIfNotOlder(k, a1, 1)
 	assert.Equal(t, uint32(1), v, "过期条目可被覆盖")
 }
+
+// 回归：调用方查缓存未命中后、进入 singleflight 之前，另一次加载已完成并写入缓存——合并的加载函数复查缓存，不重复解包。
+func TestEnvelopeLoadRechecksCacheAfterMiss(t *testing.T) {
+	t.Parallel()
+	kms := &countingKMS{KMS: localKMS(t, 1)}
+	store := seeded1(t)
+	e := newTestEnvelope(t, kms, store, clock.NewFake(testStart))
+	ctx := t.Context()
+	cipher, _, err := func() ([]byte, uint32, error) {
+		e.afterCacheMiss = func() {
+			e.afterCacheMiss = nil
+			// 在外层调用进入 singleflight 之前完成一次完整加载（模拟交错）。
+			_, _, err := e.current(ctx, "t1", true)
+			require.NoError(t, err)
+			_, err = e.version(ctx, "t1", 1)
+			require.NoError(t, err)
+		}
+		return e.Encrypt(ctx, aadFor("t1", "r"), []byte("x"))
+	}()
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), kms.unwrap.Load(), "复查命中缓存，只解包一次")
+
+	fresh := newTestEnvelope(t, kms, store, clock.NewFake(testStart))
+	fresh.afterCacheMiss = func() {
+		fresh.afterCacheMiss = nil
+		_, err := fresh.version(ctx, "t1", 1)
+		require.NoError(t, err)
+	}
+	plain, err := fresh.Decrypt(ctx, aadFor("t1", "r"), cipher)
+	require.NoError(t, err)
+	assert.Equal(t, "x", string(plain))
+	assert.Equal(t, int32(2), kms.unwrap.Load(), "新实例只解包一次")
+}
