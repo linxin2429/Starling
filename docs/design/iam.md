@@ -172,7 +172,7 @@ flowchart LR
 - 两个租户版本的变化都经 `dom.iam.permission.changed` 广播（载荷同时带两个当前值）。新建用户、新建角色（未被引用）不影响任何已签发令牌，不递增任何版本。
 - **加锁与读取一致性**（全部写事务为默认的 READ COMMITTED；规则按「锁什么、按什么顺序、读的先后」三方面写定，T1～T5 的仓储实现与并发集成测试据此核对）：
   - **全局锁顺序**：`tenant_setting` → 被引用的 `role` / `department` 行 → `iam_user` → `session` → `app` / `app_access_key`。任何事务只能按此顺序取锁；需要先知道 `user_id` 的路径（刷新）先做一次**不加锁**的读取，再按顺序加锁并在锁内复核。
-  - **租户级串行**（第一步 `SELECT … FROM tenant_setting WHERE tenant_id = $1 FOR UPDATE`）：凡递增租户版本的事务（角色变更与删除、部门创建 / 移动 / 删除、目录同步），以及会改变「有效系统管理员集合」的事务——`DisableUser`、`DeleteUser`、`AssignUserRoles`（不论是否涉及管理员角色，一律串行，低频操作）。由此消除并发移动成环、「最后一个系统管理员」与 `DeleteRole` / `AssignUserRoles` 之间的写偏斜。
+  - **租户级串行**（第一步 `SELECT … FROM tenant_setting WHERE tenant_id = $1 FOR UPDATE`）：凡递增租户版本的事务（角色变更与删除、部门创建 / 移动 / 删除、目录同步），以及会改变「有效系统管理员集合」的事务——`DisableUser`、`DeleteUser`、`AssignUserRoles`（不论是否涉及管理员角色，一律串行，低频操作），以及 `UpdateUser`（调部门，含移出部门；部门不变时不取）。由此消除并发移动成环、「最后一个系统管理员」与 `DeleteRole` / `AssignUserRoles` 之间的写偏斜，以及 `UpdateRole`（改数据范围，按被授予者的旧部门判定）× 调部门（按用户的旧角色判定）的写偏斜。
   - **被引用行**：`AssignUserRoles`、`CreateUser`（初始角色）、`UpdateApp` / `CreateApp`（角色）对引用的 `role` 行 `FOR KEY SHARE`，`UpdateRole` / `DeleteRole` 对 `role` 行 `FOR UPDATE`；`CreateUser`、`BatchCreateUsers`、`UpdateUser`（调部门）对目标 `department` 行 `FOR KEY SHARE`，`DeleteDepartment` 在租户级锁之后对 `department` 行 `FOR UPDATE` 再检查「无下级、无成员」。被引用行在锁内不存在即返回对应的 `*_NOT_FOUND`。
   - **用户级**：递增用户版本的事务在上述锁之后执行 `UPDATE iam_user SET authz_version = authz_version + 1 … RETURNING`；会话吊销类事务（禁用、删除、重置口令）先 `UPDATE iam_user` 再 `UPDATE session … RETURNING id`。
   - **登录**：`SELECT … FROM iam_user … FOR UPDATE`（登录随后要更新失败计数与 `last_login_*`，统一取排他锁，避免共享锁升级死锁，也使并发登录的会话上限判定互斥）→ 锁内复核（第 6.1 节）→ **先读 `perm_version`、再读角色绑定与数据范围** → 吊销超额会话 → `INSERT session`。
@@ -816,9 +816,9 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 **目标可管理性**（P1 新增，防止对高权限账号或高权限应用动手）：
 
-1. **用户**：对用户执行 UpdateUser、DeleteUser、Disable / EnableUser、ResetUserPassword、AssignUserRoles（含移除角色）时，目标用户的有效权限必须被调用方的有效权限覆盖（与 ① 同一套判定），且目标在调用方数据范围内；否则返回 `PERMISSION_NOT_GRANTABLE`（目标不可见时 `USER_NOT_FOUND`）。UnlockUser、ForceLogoutUser 与 SessionService 的吊销只恢复或降低目标自身的访问能力、不会让调用方获得目标身份，只要求目标在调用方数据范围内（安全管理员可对系统管理员做应急下线与解锁）。
+1. **用户**：对用户执行 UpdateUser、DeleteUser、Disable / EnableUser、ResetUserPassword、AssignUserRoles（含移除角色）时，目标用户的有效权限必须被调用方的有效权限覆盖（与 ① 同一套判定），目标每个角色的数据范围（本人部门类按目标的部门）满足 ③（否则调用方重置口令后可借目标身份看到更宽的数据，与应用的第 2 条一致；0030 补充），且目标在调用方数据范围内；否则返回 `PERMISSION_NOT_GRANTABLE`（目标不可见时 `USER_NOT_FOUND`）。非 padm 调用方不能对平台超级管理员（绑定 `platform_super_admin`）执行上述操作（`PERMISSION_NOT_GRANTABLE`，`check=target`）：padm 的能力（authz 旁路、代租户）不被任何权限模式覆盖，否则平台租户内持有 `*` 的用户可重置其口令、借其身份获得 padm，违背可授予性第 4 条。UnlockUser、ForceLogoutUser 与 SessionService 的吊销只恢复或降低目标自身的访问能力、不会让调用方获得目标身份，只要求目标在调用方数据范围内（安全管理员可对系统管理员做应急下线与解锁）。
 2. **应用**：签发凭据或放宽应用配置等于把应用的全部权限交给调用方，因此对应用执行 CreateAccessKey、RotateAccessKey、DeleteAccessKey、UpdateApp（任何字段）、EnableApp、DeleteApp 时，应用的有效权限（角色权限 ∩ `scopes`）必须被调用方覆盖，且应用的数据范围（按负责人部门计算）不宽于调用方；否则 `PERMISSION_NOT_GRANTABLE`。应用不在调用方数据范围内（负责人部门不可见）时返回 `APP_NOT_FOUND`。DisableApp 只降低应用的能力，只要求数据范围（与 UnlockUser 同理）。
-3. 调用方不能经 `UserService` 修改自己的部门、角色与状态（自助操作走 `AccountService`）；不能禁用 / 删除自己、租户最后一个系统管理员与平台超级管理员（`USER_PROTECTED`）。
+3. 调用方不能经 `UserService` 修改自己的部门、角色、状态与口令（自助操作走 `AccountService`，修改口令须提供原口令；`ResetUserPassword` 重置自己返回 `USER_PROTECTED`）；不能禁用 / 删除自己、租户最后一个系统管理员与平台超级管理员（`USER_PROTECTED`）。
 4. UpdateUser 的目标部门、MoveDepartment 的源部门与新上级、角色的自定义部门都必须在调用方数据范围内，不能借移动或调部门扩大自己可见的子树。
 5. **平台超级管理员豁免**：`padm` 主体（含代租户）豁免第 1、2、4 条的覆盖与数据范围判定（代租户主体的 `roles` 为空、有效权限为空，不豁免就无法处置被攻破的租户管理员，也无法代租户开通三员）；第 3 条的 `USER_PROTECTED` 规则仍然适用。越权矩阵包含 padm 代租户的用例。
 
@@ -1134,6 +1134,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `iot_iam_orphan_deks_deleted_total` | Counter | — | `iam dek rewrap` 删除的孤儿 DEK（第 6.6 节） |
 | `iot_iam_audit_records_total` | Counter | `result`（`inserted`、`duplicate`、`duplicate_tenant_mismatch`、`rejected`） | 审计落库 |
 | `iot_iam_data_scope_truncated_total` | Counter | — | 数据范围合成超限退化（第 8.4 节） |
+| `iot_iam_login_state_cleanup_failures_total` | Counter | — | `DeleteUser` 提交后清理 Valkey 中该登录名的 `lf` / `lk` 键失败（键按 TTL 自行过期，锁定最长 4 小时；也可经 `UnlockUser` / `iam user unlock` 清除）；持续增长时检查 Valkey 可用性 |
 | pkg 提供 | — | — | `iot_grpc_*`、`iot_db_*`、`iot_db_partman_*`、`iot_mq_*`（含 outbox）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*` |
 
 新指标在 `docs/standards/observability.md` 的业务指标表登记（随实现任务 T7）。
@@ -1158,6 +1159,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info（送安全值班，MFA 补偿控制） |
 | `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed|locked"}` 增长 | 0m | warning（送安全值班，MFA 补偿控制） |
 | `IotIamAuditTenantMismatch` | `iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}` 增长 | 0m | warning |
+| `IotIamLoginStateCleanupFailures` | `increase(iot_iam_login_state_cleanup_failures_total[15m]) > 0` | 0m | warning（被删用户的登录名在 TTL 内仍受锁定，检查 Valkey） |
 
 **SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中手写等价的多窗口燃烧率告警（1h/5m 与 6h/30m 两组）；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
 
@@ -1224,7 +1226,7 @@ services/iam/
 | data 集成测试（testcontainers） | 迁移在空库成功；全部表 / 列有 COMMENT；**每张租户表的 RLS 隔离**与「省略 tenant 条件仍隔离」（TEST-49）；唯一约束翻译；乐观锁；DEKStore 哨兵错误与平台策略（以 NOBYPASSRLS 平台账号验证）；审计表 UPDATE / DELETE 被拒；分区维护；创建租户中途失败整体回滚（孤儿 DEK 由 rewrap 清理）；目录同步只前进不回退；部门子树区间查询走索引 | `make test-integration` |
 | 消息集成测试 | `iam-audit` 重复投递幂等、永久错误进 DLQ（`id` 与 `ce-id` 不符、source 不符、租户不一致、`actor_tenant_id` 为第三个租户、`occur_time` 越界）、副本只写平台租户且幂等、跨租户主键冲突计为 `duplicate_tenant_mismatch`、29 天前的重放消息正常落库、drain 不丢；outbox → token.revoked / permission.changed / app.changed 发布；core 订阅广播到多个订阅者 | 同上 |
 | 安全用例 | 用户枚举（错误一致、耗时差 < 10%，含租户编码存在 / 不存在，默认策略下）；锁定对不存在的登录名与租户编码生效；锁定 24 小时后存在 / 不存在登录名响应一致；**Valkey 故障时与 `lk` 丢失时，库内锁定期内正确口令与错误口令的响应一致**（均为 `LOGIN_FAILED`、不签发令牌）；锁定到期后计数已清零（不再「每次错误即重新加锁」）；break-glass 解锁后立即可登录；refresh 重放吊销族；宽限期重发；越权授予被拒（权限、数据范围、`platform_super_admin`）；系统管理员重置审计管理员口令被拒；**低权限的应用管理员为高权限应用签发 / 轮换密钥、放宽白名单、启用被拒**；padm 代租户可重置被攻破的租户管理员；APP 主体调用凭据管理接口被拒；非 apigw 服务调用 `ResolveAccessKey` 被拒；**受众为 `iot-internal` 的 apigw 用户 / padm 令牌重放到 iam 被拒**；非 padm 主体携带 `X-Tenant-Id` 被拒（apigw 侧）；伪造 `x-iot-client-ip`、**伪造 `X-Forwarded-For`（apigw 侧）、集群内直连且对端地址落在白名单内**都不能绕过登录 IP 白名单；**经 `ChangeExpiredPassword` 绕过 IP 白名单 / 锁定被拒，口令未过期时受理被拒**；跨租户 BOLA | — |
-| 并发用例（集成） | 并发移动部门不成环；并发禁用两个系统管理员不会失去全部管理员；`DeleteRole` 与 `AssignUserRoles` 交错不留下悬空绑定；`DeleteDepartment` 与调入用户交错不留下挂在已删部门上的用户；并发 `CreateAccessKey` 不超过 2 个；同一用户并发登录不超过会话上限；**登录与禁用 / 重置口令交错**不产生未被吊销的新会话；**`UpdateRole` 数据范围与登录交错**不签出「新 pv + 旧数据范围」；更新角色与 `ResolveRolePermissions`、**`MoveDepartment` 与 `ExpandDepartments`** 交错不产生「旧结果 + 新版本」；刷新与禁用、登录挤下线与刷新交错不发生死锁重试；同一用户连续吊销两个会话都生效 | `make test-integration` |
+| 并发用例（集成） | 并发移动部门不成环；并发禁用两个系统管理员不会失去全部管理员；`DeleteRole` 与 `AssignUserRoles` 交错不留下悬空绑定；`DeleteDepartment` 与调入用户交错不留下挂在已删部门上的用户；`UpdateRole` 数据范围与 `UpdateUser` 调部门交错恰好一方被拒（`PERMISSION_NOT_GRANTABLE`）；登录名重叠、顺序相反的两个 `BatchCreateUsers` 恰好一方成功且不发生死锁重试；并发 `CreateAccessKey` 不超过 2 个；同一用户并发登录不超过会话上限；**登录与禁用 / 重置口令交错**不产生未被吊销的新会话；**`UpdateRole` 数据范围与登录交错**不签出「新 pv + 旧数据范围」；更新角色与 `ResolveRolePermissions`、**`MoveDepartment` 与 `ExpandDepartments`** 交错不产生「旧结果 + 新版本」；刷新与禁用、登录挤下线与刷新交错不发生死锁重试；同一用户连续吊销两个会话都生效 | `make test-integration` |
 | 故障注入 | Valkey 不可用时登录不 fail open（进程内计数、库内锁定、平台租户 `UNAVAILABLE`）；NATS 断开重连后旧令牌重新被判为陈旧、AK 缓存被清空；外层事务回滚后 DEK 仍可用 | 同上 |
 | 事件样例 | `api/testdata/events/` 存每种 iam ce-type 与 `iot.audit.record.created.v1` 的二进制样例，由 api 模块测试 `api/events_sample_test.go` 逐个解码（TEST-37；本设计 0024 已提交，后续新增事件类型时同步补样例） | `make test` |
 | 服务级集成场景 | `test/integration/iam`（T7）：进程内启动 iam + PG / Valkey / NATS 容器，用测试签发的内部令牌经 gRPC 走通 bootstrap → 建租户 → 管理员登录 → 建部门 / 角色 / 用户 → 数据范围 → AK/SK 解析 → 审计可查。**只用作场景验收**：它在 `test` 模块中，覆盖率不计入 `services/iam` 的 cover-diff | apigw 落地前的端到端替代 |

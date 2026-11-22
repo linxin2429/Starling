@@ -16,6 +16,8 @@ type InternalService struct {
 	iamv1.UnimplementedInternalServiceServer
 
 	roles *biz.RoleResolver
+	// departments 供 ExpandDepartments 使用（SetDepartments 设置）。
+	departments *biz.DepartmentUsecase
 }
 
 // NewInternalService 创建内部服务。
