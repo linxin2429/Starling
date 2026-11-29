@@ -515,7 +515,7 @@ services:
       IOT_S3_APP_SECRET_KEY: ${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}
 
   telemetrygen:
-    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0
     profiles: [tools]
     logging: *logging
 
