@@ -420,7 +420,7 @@ services:
 
   redis-exporter:
     # alpine 变体带 wget，用于 healthcheck
-    image: oliver006/redis_exporter:v1.97.0-alpine
+    image: oliver006/redis_exporter:v1.99.0-alpine
     profiles: [observability]
     restart: unless-stopped
     logging: *logging
