@@ -262,7 +262,7 @@ type AuditConfig struct {
 type AuditConsumerConfig struct {
 	// AckWait 默认 30s。
 	AckWait time.Duration `koanf:"ack_wait"`
-	// HandleTimeout 为单批处理超时，默认 15s。
+	// HandleTimeout 为单条消息的处理超时，默认 15s，不得超过 AckWait 的 80%（pkg/mq 为续期与确认预留 1/5）。
 	HandleTimeout time.Duration `koanf:"handle_timeout"`
 	// BatchSize 默认 64。
 	BatchSize int `koanf:"batch_size"`
@@ -543,10 +543,11 @@ func (c Config) validateRetention() error {
 		errs = append(errs, errors.New("audit.max_age 不得少于 15 天，audit.max_future_skew 须为正数"))
 	}
 	cc := c.Audit.Consumer
-	if cc.AckWait <= 0 || cc.HandleTimeout <= 0 || cc.HandleTimeout >= cc.AckWait || cc.BatchSize < 1 ||
+	// handle_timeout 上限与 mq.ConsumerSpec 的校验一致（AckWait − AckWait/5），使超限配置在加载时即失败，而不是 serve 装配消费者时。
+	if cc.AckWait <= 0 || cc.HandleTimeout <= 0 || cc.HandleTimeout > cc.AckWait-cc.AckWait/5 || cc.BatchSize < 1 ||
 		cc.Concurrency < 1 || cc.MaxAckPending < cc.BatchSize*cc.Concurrency || cc.MaxDeliver < 1 {
 		errs = append(errs, errors.New(
-			"audit.consumer 参数非法（handle_timeout < ack_wait，max_ack_pending ≥ batch_size × concurrency）"))
+			"audit.consumer 参数非法（handle_timeout 不超过 ack_wait 的 80%，max_ack_pending ≥ batch_size × concurrency）"))
 	}
 	return errors.Join(errs...)
 }

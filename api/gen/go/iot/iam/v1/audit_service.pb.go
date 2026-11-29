@@ -464,13 +464,15 @@ type LoginLog struct {
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// 用户资源名；登录名不存在时为空。
 	User string `protobuf:"bytes,2,opt,name=user,proto3" json:"user,omitempty"`
-	// 提交的登录名（已转小写，截断到 64 字符）。
+	// 提交的登录名（已转小写，截断到 128 字符）。
 	Username string `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`
 	// 事件类型。
 	Event LoginLog_Event `protobuf:"varint,4,opt,name=event,proto3,enum=iot.iam.v1.LoginLog_Event" json:"event,omitempty"`
 	// 结果。
 	Result LoginLog_Result `protobuf:"varint,5,opt,name=result,proto3,enum=iot.iam.v1.LoginLog_Result" json:"result,omitempty"`
-	// 失败原因（错误 reason，如 LOGIN_FAILED、ACCOUNT_LOCKED、CAPTCHA_INVALID）；成功时为空。
+	// 失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、
+	// user_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、
+	// refresh_token_reused。
 	FailureReason string `protobuf:"bytes,6,opt,name=failure_reason,json=failureReason,proto3" json:"failure_reason,omitempty"`
 	// 客户端 IP。
 	ClientIp string `protobuf:"bytes,7,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
@@ -644,7 +646,7 @@ type ListAuditLogsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
 	PageSize int32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// 上一页响应中的 next_page_token（键集游标，与 filter 绑定）。
+	// 上一页响应中的 next_page_token（键集游标，与 filter 及首页解析出的时间窗口绑定）。
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// 过滤条件（AIP-160），可用字段见方法注释，如 occur_time >= "2026-11-01T00:00:00Z" AND action = "deleted"。
 	Filter        string `protobuf:"bytes,3,opt,name=filter,proto3" json:"filter,omitempty"`
@@ -809,7 +811,7 @@ type ListLoginLogsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
 	PageSize int32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// 上一页响应中的 next_page_token（键集游标，与 filter 绑定）。
+	// 上一页响应中的 next_page_token（键集游标，与 filter 及首页解析出的时间窗口绑定）。
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// 过滤条件（AIP-160），可用字段见方法注释。
 	Filter        string `protobuf:"bytes,3,opt,name=filter,proto3" json:"filter,omitempty"`

@@ -30,22 +30,28 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。
-// 两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip）。时间范围（occur_time）可选，
-// 缺省为最近 24 小时；单次范围不超过 31 天，超出返回 INVALID_ARGUMENT（field.filter）。
+// 两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip），查询总是限定在一个有界的发生时间窗口
+// [下界, 上界) 内。窗口由 filter 中的 occur_time 条件给出：occur_time >= a 与 occur_time < b 各至多出现一次；
+// 都缺省时为 [now − 24h, now)；只给 >= 时上界为 now；只给 < 时下界为 b − 24h。下界须早于上界且跨度不超过 31 天，
+// 否则返回 INVALID_ARGUMENT（field.filter）。首页解析出的绝对窗口绑定到 page_token，翻页沿用同一窗口，不随 now 变化。
+// 枚举字段的过滤值同时接受完整枚举名与去掉前缀的短名（如 RESULT_SUCCEEDED 与 SUCCEEDED）。
 // 平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：
 // 后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。
 // 导出能力在 P4 以导出任务提供。
 type AuditServiceClient interface {
 	// GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。
+	// ID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。
 	GetAuditLog(ctx context.Context, in *GetAuditLogRequest, opts ...grpc.CallOption) (*AuditLog, error)
 	// ListAuditLogs 按发生时间倒序分页列出审计日志。
-	// 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、source、actor_id、resource_type、resource_name、
-	// action、result、tenant（被操作租户的资源名，只在平台租户中对副本有意义）。
+	// 可过滤字段：occur_time（>=、<；窗口规则见服务注释）、source、actor_id、resource_type、resource_name、action、
+	// result、tenant。tenant 为被操作租户的资源名，与输出字段 tenant 一致：取本租户时只匹配原记录，取其他租户时匹配
+	// 该租户的跨租户副本（只在平台租户中存在）。
 	ListAuditLogs(ctx context.Context, in *ListAuditLogsRequest, opts ...grpc.CallOption) (*ListAuditLogsResponse, error)
-	// GetLoginLog 获取单条登录日志。
+	// GetLoginLog 获取单条登录日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。
+	// ID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。
 	GetLoginLog(ctx context.Context, in *GetLoginLogRequest, opts ...grpc.CallOption) (*LoginLog, error)
 	// ListLoginLogs 按发生时间倒序分页列出登录日志。
-	// 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、user、username、event、result、client_ip。
+	// 可过滤字段：occur_time（>=、<；窗口规则见服务注释）、user、username、event、result、client_ip。
 	ListLoginLogs(ctx context.Context, in *ListLoginLogsRequest, opts ...grpc.CallOption) (*ListLoginLogsResponse, error)
 }
 
@@ -102,22 +108,28 @@ func (c *auditServiceClient) ListLoginLogs(ctx context.Context, in *ListLoginLog
 // for forward compatibility.
 //
 // AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。
-// 两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip）。时间范围（occur_time）可选，
-// 缺省为最近 24 小时；单次范围不超过 31 天，超出返回 INVALID_ARGUMENT（field.filter）。
+// 两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip），查询总是限定在一个有界的发生时间窗口
+// [下界, 上界) 内。窗口由 filter 中的 occur_time 条件给出：occur_time >= a 与 occur_time < b 各至多出现一次；
+// 都缺省时为 [now − 24h, now)；只给 >= 时上界为 now；只给 < 时下界为 b − 24h。下界须早于上界且跨度不超过 31 天，
+// 否则返回 INVALID_ARGUMENT（field.filter）。首页解析出的绝对窗口绑定到 page_token，翻页沿用同一窗口，不随 now 变化。
+// 枚举字段的过滤值同时接受完整枚举名与去掉前缀的短名（如 RESULT_SUCCEEDED 与 SUCCEEDED）。
 // 平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：
 // 后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。
 // 导出能力在 P4 以导出任务提供。
 type AuditServiceServer interface {
 	// GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。
+	// ID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。
 	GetAuditLog(context.Context, *GetAuditLogRequest) (*AuditLog, error)
 	// ListAuditLogs 按发生时间倒序分页列出审计日志。
-	// 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、source、actor_id、resource_type、resource_name、
-	// action、result、tenant（被操作租户的资源名，只在平台租户中对副本有意义）。
+	// 可过滤字段：occur_time（>=、<；窗口规则见服务注释）、source、actor_id、resource_type、resource_name、action、
+	// result、tenant。tenant 为被操作租户的资源名，与输出字段 tenant 一致：取本租户时只匹配原记录，取其他租户时匹配
+	// 该租户的跨租户副本（只在平台租户中存在）。
 	ListAuditLogs(context.Context, *ListAuditLogsRequest) (*ListAuditLogsResponse, error)
-	// GetLoginLog 获取单条登录日志。
+	// GetLoginLog 获取单条登录日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。
+	// ID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。
 	GetLoginLog(context.Context, *GetLoginLogRequest) (*LoginLog, error)
 	// ListLoginLogs 按发生时间倒序分页列出登录日志。
-	// 可过滤字段：occur_time（>=、<；可选，缺省最近 24 小时，范围不超过 31 天）、user、username、event、result、client_ip。
+	// 可过滤字段：occur_time（>=、<；窗口规则见服务注释）、user、username、event、result、client_ip。
 	ListLoginLogs(context.Context, *ListLoginLogsRequest) (*ListLoginLogsResponse, error)
 	mustEmbedUnimplementedAuditServiceServer()
 }

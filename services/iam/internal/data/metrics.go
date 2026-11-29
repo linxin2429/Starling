@@ -75,7 +75,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		platformAdminLogin: single("platform_admin_logins_total", "平台超级管理员登录成功次数（MFA 偏差的补偿控制）。"),
 		catalogSyncs:       counter("catalog_syncs_total", "平台目录同步（逐租户），result 为 updated / skipped / error。", "result"),
 		auditMirrors:       single("audit_mirrors_total", "写入平台租户的跨租户审计副本数。"),
-		orphanDEKsDeleted:  single("orphan_deks_deleted_total", "iam dek rewrap 删除的孤儿 DEK 数。"),
+		orphanDEKsDeleted:  single("orphan_deks_deleted_total", "iam dek rewrap 删除的孤儿 DEK 数（只在一次性 CLI 进程内计数，不被采集）。"),
 		auditRecords: counter("audit_records_total",
 			"审计落库结果，result 为 inserted / duplicate / duplicate_tenant_mismatch / rejected。", "result"),
 		dataScopeTruncated: single("data_scope_truncated_total", "数据范围合成时因超限或无法表达而收窄的次数。"),

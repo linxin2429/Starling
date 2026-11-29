@@ -84,9 +84,10 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 	}
 	a.OnStop("nats", in.nats.Close)
 	a.Health().Register(in.nats.Checker())
+	// DLQ 同样须预先存在：缺失时 iam-audit 的永久错误无法进入死信，只能反复重投。
 	if err := mq.VerifyStreams(ctx, in.nats.JetStream(), mq.DomainStream(mq.StreamOptions{}),
-		mq.AuditStream(mq.StreamOptions{})); err != nil {
-		return nil, fmt.Errorf("iam: DOMAIN / AUDIT stream 须由部署流程预先创建（MQ-11）: %w", err)
+		mq.AuditStream(mq.StreamOptions{}), mq.DLQStream(mq.StreamOptions{})); err != nil {
+		return nil, fmt.Errorf("iam: DOMAIN / AUDIT / DLQ stream 须由部署流程预先创建（MQ-11）: %w", err)
 	}
 
 	if in.kms, err = crypto.NewKMS(cfg.KMS, nil); err != nil {

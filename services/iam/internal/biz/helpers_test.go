@@ -44,13 +44,16 @@ func (r *recordingEvents) Publish(_ context.Context, events ...biz.Event) error 
 	return nil
 }
 
-// recordingAuditor 记录审计。
+// recordingAuditor 记录审计；与真实实现一样，ctx 已取消时写入失败。
 type recordingAuditor struct {
 	entries []biz.AuditEntry
 	err     error
 }
 
-func (r *recordingAuditor) Record(_ context.Context, entries ...biz.AuditEntry) error {
+func (r *recordingAuditor) Record(ctx context.Context, entries ...biz.AuditEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.err != nil {
 		return r.err
 	}

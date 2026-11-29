@@ -21,13 +21,8 @@ import (
 	"github.com/dengxinlin/iot-platform/services/iam/internal/service"
 )
 
-// 运维子命令 bootstrap、seed demo、user unlock（设计文档第 4 节）：与 iam serve 使用相同的配置，直连数据库完成公共装配
-// （newWireCtx），不连 NATS、不起 gRPC；事件与审计写入 mq_outbox，由运行中的 iam serve 发布。
-
-// errNotImplemented 与 notImplemented 是 T1 桩的辅助：cmd_dek.go 的 dek 桩仍在使用，T6 实现 dek 时删除。
-var errNotImplemented = errors.New("iam: 该子命令尚未实现")
-
-func notImplemented(*cobra.Command, []string) error { return errNotImplemented }
+// 运维子命令 bootstrap、seed demo、user unlock（设计文档第 4 节）与 dek rewrap（cmd_dek.go）：与 iam serve 使用相同的配置，
+// 直连数据库完成公共装配（newWireCtx），不连 NATS、不起 gRPC；事件与审计写入 mq_outbox，由运行中的 iam serve 发布。
 
 // maxSecretFileSize 是 secret 文件的大小上限（字节）。
 const maxSecretFileSize = 4 << 10
@@ -35,14 +30,9 @@ const maxSecretFileSize = 4 << 10
 // configLoader 加载并校验配置（生产为 conf.LoadConfig，测试注入内存配置）。
 type configLoader func(path string) (conf.Config, error)
 
-// bootstrapCommands 返回 bootstrap、seed、user 子命令（配置经 conf.LoadConfig 加载并校验）。
-func bootstrapCommands() []*cobra.Command {
-	return opsCommands(func(p string) (conf.Config, error) { return conf.LoadConfig(p) })
-}
-
-// opsCommands 返回使用 load 加载配置的 bootstrap、seed（子命令 demo）、user（子命令 unlock）。
+// opsCommands 返回使用 load 加载配置的 bootstrap、seed（子命令 demo）、user（子命令 unlock）、dek（子命令 rewrap）。
 func opsCommands(load configLoader) []*cobra.Command {
-	return []*cobra.Command{bootstrapCommand(load), seedCommand(load), userCommand(load)}
+	return []*cobra.Command{bootstrapCommand(load), seedCommand(load), userCommand(load), dekCommand(load)}
 }
 
 // loadToolConfig 取根命令持久标志 --config 的值并调用 load；校验只发生在 load 内。
@@ -64,8 +54,15 @@ type toolEnv struct {
 	out io.Writer
 }
 
-// runTool 创建 app（不 Run）→ openToolInfra → newWireCtx → 注册用到的审计编码（租户、用户）→ fn；结束时释放连接。
-func runTool(cmd *cobra.Command, cfg *conf.Config, fn func(ctx context.Context, e *toolEnv) error) (err error) {
+// runTool 以不含平台连接池的装配执行 fn（见 runToolWith）。
+func runTool(cmd *cobra.Command, cfg *conf.Config, fn func(ctx context.Context, e *toolEnv) error) error {
+	return runToolWith(cmd, cfg, false, fn)
+}
+
+// runToolWith 创建 app（不 Run）→ openToolInfra（platform 为 true 时同时打开 db_platform）→ newWireCtx → 注册用到的审计编码
+// （租户、用户）→ fn；结束时释放连接。
+func runToolWith(cmd *cobra.Command, cfg *conf.Config, platform bool, fn func(ctx context.Context, e *toolEnv) error,
+) (err error) {
 	ctx := cmd.Context()
 	a, err := app.New(ctx, cfg.App, app.WithLogWriter(cmd.ErrOrStderr()), app.WithoutDefaultLogger())
 	if err != nil {
@@ -76,7 +73,7 @@ func runTool(cmd *cobra.Command, cfg *conf.Config, fn func(ctx context.Context, 
 			err = errors.Join(err, cerr)
 		}
 	}()
-	in, err := openToolInfra(ctx, a, cfg)
+	in, err := openToolInfra(ctx, a, cfg, platform)
 	if err != nil {
 		return err
 	}
@@ -89,19 +86,23 @@ func runTool(cmd *cobra.Command, cfg *conf.Config, fn func(ctx context.Context, 
 	return fn(ctx, &toolEnv{w: w, out: cmd.OutOrStdout()})
 }
 
-// openToolInfra 打开 db、db_dek、Valkey 客户端（惰性连接，不探测）、KMS 与 data 指标；每个连接创建后立即登记关闭。
-// 不连 NATS，不打开迁移与平台连接池，不加载令牌密钥集。
-func openToolInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error) {
+// openToolInfra 打开 db、db_dek、Valkey 客户端（惰性连接，不探测）、KMS 与 data 指标，platform 为 true 时同时打开 db_platform
+// （调用方须先确认已配置）；每个连接创建后立即登记关闭。不连 NATS，不打开迁移连接，不加载令牌密钥集。
+func openToolInfra(ctx context.Context, a *app.App, cfg *conf.Config, platform bool) (*infra, error) {
 	in := &infra{}
 	var err error
 	if in.metrics, err = data.NewMetrics(a.Metrics()); err != nil {
 		return nil, err
 	}
-	pools := []struct {
+	type pool struct {
 		name string
 		cfg  *db.Config
 		dst  **db.DB
-	}{{"postgres", &cfg.DB, &in.db}, {"postgres-dek", &cfg.DBDEK, &in.dbDEK}}
+	}
+	pools := []pool{{"postgres", &cfg.DB, &in.db}, {"postgres-dek", &cfg.DBDEK, &in.dbDEK}}
+	if platform {
+		pools = append(pools, pool{"postgres-platform", &cfg.DBPlatform, &in.dbPlatform})
+	}
 	for _, p := range pools {
 		pool, err := db.Open(ctx, *p.cfg, db.WithName(p.name), db.WithRegisterer(a.Metrics()), db.WithClock(a.Clock()))
 		if err != nil {

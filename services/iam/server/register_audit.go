@@ -1,12 +1,14 @@
 package server
 
-import (
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/app"
-)
+import "github.com/dengxinlin/iot-platform/pkg/app"
 
-// registerAudit 装配 AuditService（T1 桩：注册 Unimplemented 服务，所有方法返回 UNIMPLEMENTED；由对应的实现任务替换）。
+// registerAudit 装配审计：AuditService 查询（registerAuditQuery）与 iam-audit 消费者组件（newAuditConsumer，所有副本
+// 共同消费 AUDIT 流，不需要 leader）。
 func registerAudit(w *wireCtx) ([]app.Component, error) {
-	iamv1.RegisterAuditServiceServer(w.grpc.GRPC(), iamv1.UnimplementedAuditServiceServer{})
-	return nil, nil
+	registerAuditQuery(w)
+	c, err := newAuditConsumer(w)
+	if err != nil {
+		return nil, err
+	}
+	return []app.Component{c}, nil
 }

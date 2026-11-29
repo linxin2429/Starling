@@ -76,7 +76,7 @@ func runMain(m *testing.M) int {
 	return m.Run()
 }
 
-// ensureStreams 创建 DOMAIN / AUDIT stream（生产由部署流程创建，iam 启动时只校验）。
+// ensureStreams 创建 DOMAIN / AUDIT / DLQ stream（生产由部署流程创建，iam 启动时只校验）。
 func ensureStreams(ctx context.Context) error {
 	c, err := nats.Connect(natsURL)
 	if err != nil {
@@ -87,7 +87,8 @@ func ensureStreams(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return mq.EnsureStreams(ctx, js, mq.DomainStream(mq.StreamOptions{}), mq.AuditStream(mq.StreamOptions{}))
+	return mq.EnsureStreams(ctx, js, mq.DomainStream(mq.StreamOptions{}), mq.AuditStream(mq.StreamOptions{}),
+		mq.DLQStream(mq.StreamOptions{}))
 }
 
 // signer 是一个内部令牌签发方（测试中模拟 apigw 与业务服务）。

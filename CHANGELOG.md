@@ -83,6 +83,7 @@
 - 改动记录 `docs/0026-pkg-identity-authz-hardening.md`（iam 前置 P-A1）：`pkg/principal` 的 `htid`（代租户的操作者租户）与 `IssuedBy`；`pkg/authn` 的用户令牌 `uv` 声明、`orgs` 上限 50、内部令牌 kid 策略（kid 绑定允许的主体类型与服务名，ADR-0027）与只含公钥的校验方配置、iam 专用受众 `iot-internal-iam`；`pkg/authz` 的「模式覆盖模式」、带跳变上限的权限版本观测、`CreatedBy`；`pkg/grpcx` 的客户端信息可信判定与透传（SEC-67）；`pkg/mq` 的连接事件钩子；新包 `pkg/iamclient`（iam 内部接口客户端、部门展开缓存、权限 / AK 缓存失效广播订阅器）。
 - 改动记录 `docs/0027-pkg-audit-and-partition-grants.md`（iam 前置 P-A2）：新包 `pkg/audit`（在业务事务内经 outbox 写入统一的 `AuditRecord`；ID 与发生时间同一次时钟读数；操作者从主体派生或显式指定；按 `(iot.common.v1.sensitivity)` 脱敏与 32 KiB 截断；跨租户副本 ID 派生，ADR-0028）；`idgen.NewV7At`；`pkg/db` 分区表新建分区时的权限语句（只追加表撤销应用账号的 UPDATE / DELETE / TRUNCATE，N-3）。
 - 改动记录 `docs/0028-iam-skeleton-schema-shared-ports.md`（iam T1）：新模块 `services/iam`——入口与运维子命令、完整配置、组合根（四类连接池、Valkey、NATS、KMS、令牌密钥集，outbox relay、权限广播订阅、partman、平台目录同步组件，服务主体调用方白名单鉴权，JWKS）；全部表结构迁移（14 张表、RLS、COMMENT、按月分区、只追加授权）；领域错误、领域事件、三类版本与令牌失效、会话吊销与负责人应用联动、安全策略模型、功能开关、平台目录（菜单、内置角色模板、套餐）与同步；DEKStore、Valkey 登录状态、AIP-160 过滤与分页等共享机制；`InternalService.ResolveRolePermissions`。
+- 改动记录 `docs/0034-iam-audit-and-dek-rewrap.md`（iam T6）：`iam-audit` 消费者（校验、幂等落库、平台租户副本、跨租户主键冲突判定）；`AuditService` 审计日志与登录日志查询（键集游标，时间窗绑定到游标）；`iam dek rewrap`（先清理孤儿 DEK 再重新包装，写平台级审计）；iam 启动时同时校验 DLQ stream。
 
 ### Changed
 

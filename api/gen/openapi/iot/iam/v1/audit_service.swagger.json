@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "AuditService",
-      "description": "AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。\n两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip）。时间范围（occur_time）可选，\n缺省为最近 24 小时；单次范围不超过 31 天，超出返回 INVALID_ARGUMENT（field.filter）。\n平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：\n后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。\n导出能力在 P4 以导出任务提供。"
+      "description": "AuditService 查询当前租户的业务审计日志与登录日志（只读；审计数据只追加，保留不少于 180 天）。\n两类日志都是按月分区的大表：只支持键集游标分页（不返回总数、不支持 skip），查询总是限定在一个有界的发生时间窗口\n[下界, 上界) 内。窗口由 filter 中的 occur_time 条件给出：occur_time \u003e= a 与 occur_time \u003c b 各至多出现一次；\n都缺省时为 [now − 24h, now)；只给 \u003e= 时上界为 now；只给 \u003c 时下界为 b − 24h。下界须早于上界且跨度不超过 31 天，\n否则返回 INVALID_ARGUMENT（field.filter）。首页解析出的绝对窗口绑定到 page_token，翻页沿用同一窗口，不随 now 变化。\n枚举字段的过滤值同时接受完整枚举名与去掉前缀的短名（如 RESULT_SUCCEEDED 与 SUCCEEDED）。\n平台人员的跨租户操作（平台管理员代租户操作、平台运营管理某租户）同时出现在被操作租户与平台租户的日志中：\n后者是 iam 以确定性派生 ID（保留源 ID 的时间前缀）写入的副本，tenant 标明被操作租户，source_audit_log 指向原记录。\n导出能力在 P4 以导出任务提供。"
     }
   ],
   "consumes": [
@@ -19,7 +19,7 @@
   "paths": {
     "/api/v1/auditLogs": {
       "get": {
-        "summary": "ListAuditLogs 按发生时间倒序分页列出审计日志。\n可过滤字段：occur_time（\u003e=、\u003c；可选，缺省最近 24 小时，范围不超过 31 天）、source、actor_id、resource_type、resource_name、\naction、result、tenant（被操作租户的资源名，只在平台租户中对副本有意义）。",
+        "summary": "ListAuditLogs 按发生时间倒序分页列出审计日志。\n可过滤字段：occur_time（\u003e=、\u003c；窗口规则见服务注释）、source、actor_id、resource_type、resource_name、action、\nresult、tenant。tenant 为被操作租户的资源名，与输出字段 tenant 一致：取本租户时只匹配原记录，取其他租户时匹配\n该租户的跨租户副本（只在平台租户中存在）。",
         "operationId": "AuditService_ListAuditLogs",
         "responses": {
           "200": {
@@ -40,7 +40,7 @@
           },
           {
             "name": "pageToken",
-            "description": "上一页响应中的 next_page_token（键集游标，与 filter 绑定）。",
+            "description": "上一页响应中的 next_page_token（键集游标，与 filter 及首页解析出的时间窗口绑定）。",
             "in": "query",
             "required": false,
             "type": "string"
@@ -60,7 +60,7 @@
     },
     "/api/v1/loginLogs": {
       "get": {
-        "summary": "ListLoginLogs 按发生时间倒序分页列出登录日志。\n可过滤字段：occur_time（\u003e=、\u003c；可选，缺省最近 24 小时，范围不超过 31 天）、user、username、event、result、client_ip。",
+        "summary": "ListLoginLogs 按发生时间倒序分页列出登录日志。\n可过滤字段：occur_time（\u003e=、\u003c；窗口规则见服务注释）、user、username、event、result、client_ip。",
         "operationId": "AuditService_ListLoginLogs",
         "responses": {
           "200": {
@@ -81,7 +81,7 @@
           },
           {
             "name": "pageToken",
-            "description": "上一页响应中的 next_page_token（键集游标，与 filter 绑定）。",
+            "description": "上一页响应中的 next_page_token（键集游标，与 filter 及首页解析出的时间窗口绑定）。",
             "in": "query",
             "required": false,
             "type": "string"
@@ -101,7 +101,7 @@
     },
     "/api/v1/{name_1}": {
       "get": {
-        "summary": "GetLoginLog 获取单条登录日志。",
+        "summary": "GetLoginLog 获取单条登录日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。\nID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。",
         "operationId": "AuditService_GetLoginLog",
         "responses": {
           "200": {
@@ -128,7 +128,7 @@
     },
     "/api/v1/{name}": {
       "get": {
-        "summary": "GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。",
+        "summary": "GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。\nID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。",
         "operationId": "AuditService_GetAuditLog",
         "responses": {
           "200": {
@@ -372,7 +372,7 @@
         },
         "username": {
           "type": "string",
-          "title": "提交的登录名（已转小写，截断到 64 字符）。",
+          "title": "提交的登录名（已转小写，截断到 128 字符）。",
           "readOnly": true
         },
         "event": {
@@ -387,7 +387,7 @@
         },
         "failureReason": {
           "type": "string",
-          "title": "失败原因（错误 reason，如 LOGIN_FAILED、ACCOUNT_LOCKED、CAPTCHA_INVALID）；成功时为空。",
+          "title": "失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、\nuser_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、\nrefresh_token_reused。",
           "readOnly": true
         },
         "clientIp": {

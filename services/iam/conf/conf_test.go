@@ -58,6 +58,9 @@ func TestDefaultsAndValid(t *testing.T) {
 
 	c := validConfig(t)
 	require.NoError(t, c.Validate())
+	c.Audit.Consumer.HandleTimeout = 24 * time.Second
+	require.NoError(t, c.Validate(), "handle_timeout 恰为 ack_wait 的 80%")
+	c.Audit.Consumer.HandleTimeout = 15 * time.Second
 	assert.False(t, c.PlatformPoolEnabled())
 	assert.False(t, c.IsProd())
 	c.DBPlatform.DSN = "postgres://iam_platform@localhost/iot_iam"
@@ -91,6 +94,7 @@ func TestValidateErrors(t *testing.T) {
 		"保留期过短":       func(c *Config) { c.Audit.Retention = time.Hour },
 		"审计时间下限":      func(c *Config) { c.Audit.MaxAge = time.Hour },
 		"消费者参数":       func(c *Config) { c.Audit.Consumer.HandleTimeout = time.Minute },
+		"处理超时超过 80%":  func(c *Config) { c.Audit.Consumer.HandleTimeout = 25 * time.Second },
 		"平台池未允许平台模式":  func(c *Config) { c.DBPlatform.DSN = "postgres://x@y/z"; c.DBPlatform.AllowPlatform = false },
 		"业务池启用平台模式":   func(c *Config) { c.DB.AllowPlatform = true },
 		"缺少监听地址":      func(c *Config) { c.GRPC.Addr = "" },
