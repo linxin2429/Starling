@@ -1,8 +1,8 @@
-# IoT 云平台后端（iot-platform）
+# Starling
 
-面向百万级在线设备的 IoT 云平台**后端**，采用 Go 微服务架构，覆盖多协议设备接入、物模型、设备管理、时序数据、指令与 Jobs、规则与告警、OTA、资产、边缘和视频等能力。本仓库不含前端，但 API 完整，可直接对接控制台。
+Starling 是面向百万级在线设备的 IoT 云平台**后端**，采用 Go 微服务架构，覆盖多协议设备接入、物模型、设备管理、时序数据、指令与 Jobs、规则与告警、OTA、资产、边缘和视频等能力。本仓库不含前端，但 API 完整，可直接对接控制台。名字取自椋鸟（starling）：成千上万只椋鸟各自只响应身边少数同伴，就能汇成整齐的鸟群，正如海量设备经事件驱动形成协调一致的整体。
 
-- **代码组织**：多模块工作区（`go.work`），模块路径为 `github.com/dengxinlin/iot-platform/<目录>`
+- **代码组织**：多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
 - **Go 版本**：1.27（全仓 `go 1.27.3`；本机版本较低时 `GOTOOLCHAIN=auto` 自动下载，ADR-0024）
 - **容量基线**：100 万设备连接、峰值 10 万 msg/s，可水平扩展到千万级
 - **当前阶段**：P0 工程基座与技术验证已完成总验收（[0019](docs/0019-p0-acceptance.md)），待仓库所有者确认遗留事项后进入 P1
@@ -113,7 +113,7 @@ flowchart TB
 ## 仓库结构
 
 ```text
-iot-platform/
+Starling/
 ├── go.work              多模块工作区（列出全部业务模块；tools 不加入）
 ├── api/                 [模块] Protobuf 契约 proto/iot/<domain>/v1 + 生成代码 gen/go、gen/openapi
 ├── pkg/                 [模块] 基础设施共享库（app / conf / log / errorx / db / mq / authn / crypto / egress …）

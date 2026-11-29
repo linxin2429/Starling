@@ -6,8 +6,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/dengxinlin/iot-platform/pkg/audit"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/audit"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // ValueEncoder 把审计的前后值（领域对象）转换为 API 表示（proto 消息），由 service 层注册各资源的转换（ADR-0028 第 2 条）。

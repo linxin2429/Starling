@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // CallerResolver 由 context 中的认证主体构造 Caller（各子领域用例共用）：用户为令牌 roles 中现存角色的权限并集，

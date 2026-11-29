@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // userStrongPassword 满足默认口令策略（长度 12、3 类字符、不含登录名）。

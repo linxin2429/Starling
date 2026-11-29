@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 func sampledCtx(t *testing.T, sampled bool) context.Context {

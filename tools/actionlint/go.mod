@@ -1,4 +1,4 @@
-module github.com/dengxinlin/iot-platform/tools/actionlint
+module github.com/linxin2429/Starling/tools/actionlint
 
 go 1.27.3
 

@@ -15,14 +15,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/kek"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/seed"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/tdinit"
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/kek"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/seed"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 // Name 是程序名。

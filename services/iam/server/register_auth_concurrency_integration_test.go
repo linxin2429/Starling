@@ -14,14 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/cache"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	"github.com/dengxinlin/iot-platform/services/iam/conf"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/cache"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/conf"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
 )
 
 // authRaceITUserLock 锁住用户行（登录会话事务与用户写路径都对它 FOR UPDATE / FOR SHARE）。

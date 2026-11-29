@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/linxin2429/Starling/pkg/log"
 )
 
 // 本文件实现用户的创建、修改与删除（设计文档第 5.3、7.2、9.4、14 节，T2）。

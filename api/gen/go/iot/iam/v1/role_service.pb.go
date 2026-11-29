@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -588,8 +588,8 @@ const file_iot_iam_v1_role_service_proto_rawDesc = "" +
 	"\x0fiam:role:update\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02#:\x04role2\x1b/api/v1/{role.name=roles/*}\x12\x84\x01\n" +
 	"\n" +
 	"DeleteRole\x12\x1d.iot.iam.v1.DeleteRoleRequest\x1a\x16.google.protobuf.Empty\"?\xdaA\x04name\xc2\xf3\x18\x16\n" +
-	"\x0fiam:role:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18*\x16/api/v1/{name=roles/*}B\xac\x01\n" +
-	"\x0ecom.iot.iam.v1B\x10RoleServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x0fiam:role:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18*\x16/api/v1/{name=roles/*}B\xa8\x01\n" +
+	"\x0ecom.iot.iam.v1B\x10RoleServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

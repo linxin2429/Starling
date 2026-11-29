@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // 采样默认值（见 DefaultSampling）。

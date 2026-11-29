@@ -112,7 +112,7 @@ sequenceDiagram
 | profile | 服务 | 说明 |
 |---|---|---|
 | `infra` | postgres、valkey、nats、tdengine、tdengine-init、seaweedfs、s3-init、zlmediakit | `*-init` 为一次性初始化服务，幂等，可重复执行 |
-| `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `iot-platform-local/*` |
+| `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `starling-local/*` |
 | `tools` | nats-box、aws-cli、telemetrygen | 一次性工具：`docker compose ... run --rm <服务> <命令>`，smoke 也用它们 |
 | `demo` | obsdemo（P0 示例服务）；后续的业务服务、模拟器 | 见第 9 节 |
 

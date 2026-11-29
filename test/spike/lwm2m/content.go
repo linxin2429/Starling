@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // ContentFormat 是 CoAP Content-Format 编号（IANA CoAP Content-Formats 注册表）。

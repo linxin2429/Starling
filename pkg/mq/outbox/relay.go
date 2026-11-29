@@ -11,9 +11,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // Relay 默认参数（MQ-41、MQ-42）。

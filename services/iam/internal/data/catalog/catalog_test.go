@@ -11,10 +11,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
-	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1" // 注册 iam proto 描述符
-	"github.com/dengxinlin/iot-platform/pkg/authz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1" // 注册 iam proto 描述符
+	"github.com/linxin2429/Starling/pkg/authz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // templateDigests 登记每个 catalog_version 对应的角色模板内容摘要。修改 role_templates.yaml 的模板时必须递增

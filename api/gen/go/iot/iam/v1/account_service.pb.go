@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -644,8 +644,8 @@ const file_iot_iam_v1_account_service_proto_rawDesc = "" +
 	"\rUpdateAccount\x12 .iot.iam.v1.UpdateAccountRequest\x1a\x13.iot.iam.v1.Account\"N\xdaA\x13account,update_mask\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\aaccount2\x1e/api/v1/{account.name=account}\x12\xc4\x01\n" +
 	"\x15ChangeAccountPassword\x12(.iot.iam.v1.ChangeAccountPasswordRequest\x1a).iot.iam.v1.ChangeAccountPasswordResponse\"V\xdaA\x1aname,password,new_password\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=account}:changePassword\x12\x8f\x01\n" +
 	"\x13ListAccountSessions\x12&.iot.iam.v1.ListAccountSessionsRequest\x1a'.iot.iam.v1.ListAccountSessionsResponse\"'\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x1a\x12\x18/api/v1/account/sessions\x12\xb2\x01\n" +
-	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSessionB\xaf\x01\n" +
-	"\x0ecom.iot.iam.v1B\x13AccountServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSessionB\xab\x01\n" +
+	"\x0ecom.iot.iam.v1B\x13AccountServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -722,8 +722,8 @@ const file_iot_iam_v1_auth_service_proto_rawDesc = "" +
 	"\x05Login\x12\x18.iot.iam.v1.LoginRequest\x1a\x19.iot.iam.v1.LoginResponse\"#\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x17:\x01*\"\x12/api/v1/auth:login\x12}\n" +
 	"\fRefreshToken\x12\x1f.iot.iam.v1.RefreshTokenRequest\x1a .iot.iam.v1.RefreshTokenResponse\"*\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x1e:\x01*\"\x19/api/v1/auth:refreshToken\x12h\n" +
 	"\x06Logout\x12\x19.iot.iam.v1.LogoutRequest\x1a\x1a.iot.iam.v1.LogoutResponse\"'\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/api/v1/auth:logout\x12\xa3\x01\n" +
-	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPasswordB\xac\x01\n" +
-	"\x0ecom.iot.iam.v1B\x10AuthServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPasswordB\xa8\x01\n" +
+	"\x0ecom.iot.iam.v1B\x10AuthServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

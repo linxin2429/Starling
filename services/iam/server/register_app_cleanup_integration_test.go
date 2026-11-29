@@ -18,13 +18,13 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/leader"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/leader"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // appCleanupIT 是过期访问密钥清理组件的测试环境：独立测试库中的一个 standard 租户与一个应用。

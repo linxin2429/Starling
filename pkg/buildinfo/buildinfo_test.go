@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
 )
 
 func TestGet(t *testing.T) {

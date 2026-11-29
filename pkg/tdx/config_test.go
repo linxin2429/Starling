@@ -15,7 +15,7 @@ import (
 	wsclient "github.com/taosdata/driver-go/v3/ws/client"
 	"github.com/taosdata/driver-go/v3/ws/unified"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 func validConfig() Config {

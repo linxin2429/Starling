@@ -18,10 +18,10 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/httpx"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/httpx"
 )
 
 // Name 是服务名（日志、指标、追踪中的 service 字段）。

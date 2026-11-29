@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // constraintAppName 是应用显示名的唯一约束（租户内唯一）。

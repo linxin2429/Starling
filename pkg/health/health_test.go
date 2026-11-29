@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/health"
+	"github.com/linxin2429/Starling/pkg/health"
 )
 
 func TestReadinessRequiresReadyFlag(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/pki"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/pki"
 )
 
 // day 是有效期参数的单位。

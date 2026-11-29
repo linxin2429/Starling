@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 
-	"github.com/dengxinlin/iot-platform/pkg/otelx"
+	"github.com/linxin2429/Starling/pkg/otelx"
 )
 
 func TestValidate(t *testing.T) {

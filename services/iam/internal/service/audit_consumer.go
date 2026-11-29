@@ -11,11 +11,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	"github.com/dengxinlin/iot-platform/pkg/audit"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/audit"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // AuditConsumer 是 iam-audit 消费者的消息处理器（传输层，设计第 6.7 节）：解码 AUDIT 流上的审计记录，连同消息头交给

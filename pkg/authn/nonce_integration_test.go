@@ -17,11 +17,11 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // valkeyAddr 由 TestMain 在启动 Valkey 容器后设置，整个测试包复用同一个容器（TEST-26）。

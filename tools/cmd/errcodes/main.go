@@ -32,7 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 
-	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
+	"github.com/linxin2429/Starling/tools/internal/errorenum"
 )
 
 // reserved 是 pkg/errorx 内置、不在任何 proto 枚举中的 reason，proto 中不得重名。

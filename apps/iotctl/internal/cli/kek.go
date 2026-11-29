@@ -7,10 +7,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/kek"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/pki"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/kek"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/pki"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 func (a *app) kekCommand() *cobra.Command {

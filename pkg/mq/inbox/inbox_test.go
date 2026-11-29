@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/db/dbtest"
 )
 
 // storeCase 是两种实现共用的语义测试。

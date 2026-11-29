@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/kek"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/kek"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 // keyringFromDir 按服务的加载方式（ParseKeyring）读取目录中的本地 KEK。

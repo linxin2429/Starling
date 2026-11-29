@@ -11,10 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/clause"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // departmentOps 返回部门仓储的全部方法调用（键为错误说明）。

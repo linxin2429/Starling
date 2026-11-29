@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/puddle/v2"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 常用 SQLSTATE（https://www.postgresql.org/docs/17/errcodes-appendix.html）。

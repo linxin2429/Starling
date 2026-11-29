@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 // QueryKind 是查询类别，作为 iot_tdx_query_duration_seconds 的 query_kind 标签（TD-62）。

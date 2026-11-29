@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件实现 Logout 与本人会话吊销（设计文档第 6.2、9.1 节，T4）：只执行一条 UPDATE session（单把锁，不与刷新成环），

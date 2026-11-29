@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 客户端信息 metadata（SEC-67）：只由入口网关按可信代理规则还原后设置，内部服务不读取 X-Forwarded-For。

@@ -17,7 +17,7 @@ import (
 	"github.com/taosdata/driver-go/v3/common"
 	commonstmt "github.com/taosdata/driver-go/v3/common/stmt"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 func propFields(labelLen int) []*commonstmt.StmtField {

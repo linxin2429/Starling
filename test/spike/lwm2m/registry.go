@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 注册参数的缺省值（OMA-TS-LightweightM2M_Transport §6.2.1）。

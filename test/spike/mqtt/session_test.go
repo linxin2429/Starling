@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // TestTakeoverAcrossNodes 验证跨节点接管：新连接在节点 B 上线后，节点 A 上的旧连接被踢（MQTT 5 收到 0x8E），

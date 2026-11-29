@@ -11,11 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // TestOrphanDEKs 验证孤儿 DEK 的列出与删除（设计第 6.6 节）：平台账号为 NOBYPASSRLS 时经平台策略跨租户列出；租户存在的

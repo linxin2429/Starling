@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 本文件实现 RefreshToken（设计文档第 6.2 节、ADR-0026，T4）：MAC 在只读快照中先于加锁校验（伪造的令牌不取任何行锁、

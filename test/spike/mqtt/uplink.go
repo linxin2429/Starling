@@ -15,9 +15,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	iotlog "github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	iotlog "github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // codeUplinkUnavailable 是上行无法写入 JetStream 时 MQTT 5 PUBACK / PUBREC 的原因码 0x83

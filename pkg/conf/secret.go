@@ -53,7 +53,7 @@ var knownWeakSecrets = []string{
 	"taosdata", "postgres", "mysql", "redis", "valkey", "nats", "minioadmin", "minio123",
 	"seaweedfs", "grafana", "rabbitmq", "elastic", "neo4j", "openbao", "vault",
 	// 项目相关
-	"iot", "iot-platform", "iotplatform", "dev", "development", "local", "localhost",
+	"iot", "iot-platform", "iotplatform", "starling", "dev", "development", "local", "localhost",
 }
 
 // weakMarkers 是密钥中出现即视为占位符或开发口令的片段（小写比较）。

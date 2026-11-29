@@ -25,9 +25,9 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // SchemaUp 是创建 mq_outbox 与 mq_inbox 的 DDL（可重复执行）。

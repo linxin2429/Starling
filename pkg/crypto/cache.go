@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // aeadCache 是解密后 DEK 的内存缓存（LRU + TTL，SEC-21）。只缓存由 DEK 构造的 cipher.AEAD，

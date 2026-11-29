@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // roleITCode 返回 gRPC 错误的类别。

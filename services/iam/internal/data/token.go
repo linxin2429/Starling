@@ -12,12 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // AccessTokenSigner 实现 biz.AccessTokenSigner：以 authn.UserTokenIssuer（EdDSA JWT，密钥与 JWKS 同源）签发访问令牌。

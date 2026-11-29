@@ -166,9 +166,9 @@ const file_iot_iam_v1_types_proto_rawDesc = "" +
 	"\x10STORAGE_TIER_D30\x10\x01\x12\x14\n" +
 	"\x10STORAGE_TIER_D90\x10\x02\x12\x15\n" +
 	"\x11STORAGE_TIER_D365\x10\x03\x12\x16\n" +
-	"\x12STORAGE_TIER_D1095\x10\x04B\xa6\x01\n" +
+	"\x12STORAGE_TIER_D1095\x10\x04B\xa2\x01\n" +
 	"\x0ecom.iot.iam.v1B\n" +
-	"TypesProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"TypesProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

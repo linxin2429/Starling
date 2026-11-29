@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // VerifierKeyConfig 是内部主体令牌校验方的单把公钥及其签发策略（ADR-0027）。

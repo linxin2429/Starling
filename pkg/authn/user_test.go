@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 type userEnv struct {
@@ -57,7 +57,7 @@ func TestUserTokenRoundTrip(t *testing.T) {
 	got, err := e.verifier.Verify(t.Context(), tok)
 	require.NoError(t, err)
 	assert.Equal(t, issued, got)
-	assert.Equal(t, "iot-platform", got.Issuer)
+	assert.Equal(t, "starling", got.Issuer)
 	assert.Equal(t, []string{"iot-api"}, got.Audience)
 	assert.Equal(t, testStart, got.IssuedAt)
 
@@ -175,7 +175,7 @@ func TestUserTokenRejects(t *testing.T) {
 
 func validUserMap() jwt.MapClaims {
 	return jwt.MapClaims{
-		"iss": "iot-platform", "aud": "iot-api", "sub": "u1", "tid": "t1",
+		"iss": "starling", "aud": "iot-api", "sub": "u1", "tid": "t1",
 		"iat": testStart.Unix(), "exp": testStart.Add(time.Minute).Unix(),
 	}
 }

@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // LocalFailures 实现 biz.LocalFailureCounter：Valkey 不可用时的进程内失败计数，只用于验证码判定（锁定由库内

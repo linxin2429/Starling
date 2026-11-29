@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 本文件实现 iam-audit 消费者的落库用例（设计第 6.7 节，ADR-0028）：校验 AUDIT 流上的审计记录，在记录租户的事务内

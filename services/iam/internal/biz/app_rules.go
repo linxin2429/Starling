@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/authz"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/authz"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 本文件是应用字段与访问密钥格式的纯函数规则（设计文档第 7.4、8.2 节，ADR-0025）。

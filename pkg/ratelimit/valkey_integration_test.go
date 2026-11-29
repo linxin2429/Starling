@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // vk 由 TestMain 启动的容器提供，全部测试共用；每个测试使用独立的 key 前缀（TEST-26）。

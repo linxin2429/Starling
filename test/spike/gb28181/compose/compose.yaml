@@ -1,5 +1,5 @@
 # 技术验证③（GB28181 + ZLMediaKit）专用 compose，由 make spike-gb28181 启动并在结束后清理。
-# - 项目名固定为 iot-spike-gb28181，与本地全栈（iot-platform）互不干扰；
+# - 项目名固定为 iot-spike-gb28181，与本地全栈（starling）互不干扰；
 # - 两个 ZLM 的 HTTP 端口只映射到 127.0.0.1 的随机端口，RTP 只在 compose 网络内流动，不占用宿主机固定端口；
 # - ZLM API secret 由运行脚本随机生成并通过 IOT_SPIKE_ZLM_SECRET 注入，不入库。
 name: iot-spike-gb28181

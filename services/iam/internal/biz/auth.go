@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件实现认证用例的公共部分（设计文档第 6.1、14 节，T4）：登录流水线（Login 与 ChangeExpiredPassword 共用，

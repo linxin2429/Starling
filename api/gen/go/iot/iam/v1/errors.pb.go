@@ -7,7 +7,7 @@
 package iamv1
 
 import (
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -268,8 +268,8 @@ const file_iot_iam_v1_errors_proto_rawDesc = "" +
 	"$IAM_ERROR_REASON_APP_NAME_DUPLICATED\x10=\x1a\x04\xd0\xf3\x18\x06\x12!\n" +
 	"\x1dIAM_ERROR_REASON_APP_DISABLED\x10>\x12/\n" +
 	"%IAM_ERROR_REASON_ACCESS_KEY_NOT_FOUND\x10?\x1a\x04\xd0\xf3\x18\x05\x12.\n" +
-	"*IAM_ERROR_REASON_ACCESS_KEY_LIMIT_EXCEEDED\x10@\x1a\x04\xc8\xf3\x18\tB\xa7\x01\n" +
-	"\x0ecom.iot.iam.v1B\vErrorsProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"*IAM_ERROR_REASON_ACCESS_KEY_LIMIT_EXCEEDED\x10@\x1a\x04\xc8\xf3\x18\tB\xa3\x01\n" +
+	"\x0ecom.iot.iam.v1B\vErrorsProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

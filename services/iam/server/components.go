@@ -4,15 +4,15 @@ import (
 	"context"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/iamclient"
-	"github.com/dengxinlin/iot-platform/pkg/leader"
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
-	"github.com/dengxinlin/iot-platform/pkg/mq/outbox"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/iamclient"
+	"github.com/linxin2429/Starling/pkg/leader"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
 )
 
 // partmanInterval 是分区维护周期。

@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/otelx"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/otelx"
 )
 
 // 运行环境。

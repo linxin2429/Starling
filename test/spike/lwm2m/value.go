@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // Kind 是资源值的数据类型（LwM2M 1.1 §C 数据类型的子集）。

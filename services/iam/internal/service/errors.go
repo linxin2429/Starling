@@ -3,8 +3,8 @@
 package service
 
 import (
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // englishMessages 是 iam 领域错误的英文消息模板（ERR-42）；中文消息取自 biz 中哨兵的默认文案。

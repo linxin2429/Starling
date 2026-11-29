@@ -3,8 +3,8 @@ package iamclient
 import (
 	"context"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // iam 缓存失效广播的 subject 与 ce-type（messaging-nats.md 第 9 节、iam 设计第 10 节）。

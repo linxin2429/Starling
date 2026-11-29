@@ -7,9 +7,9 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/pagination"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // AppService 实现 iot.iam.v1.AppService：只做 proto 与领域对象的转换、字段掩码与分页过滤解析，业务规则在 biz。

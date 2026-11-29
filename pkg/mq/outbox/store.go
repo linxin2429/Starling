@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
+	"github.com/linxin2429/Starling/pkg/db"
 )
 
 // record 是一条待发布的 outbox 记录。

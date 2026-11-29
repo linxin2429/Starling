@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/healthcheck"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/migrate"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/seed"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/seed"
 )
 
 func (a *app) seedCommand() *cobra.Command {

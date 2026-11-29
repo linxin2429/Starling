@@ -35,7 +35,7 @@
 | 包名 | `iot.<domain>.v1`，domain 与服务名或领域名一致 | `iot.device.v1`、`iot.common.v1`、`iot.event.v1` |
 | 服务 | 一个领域可以有多个服务，名称以 `Service` 结尾 | `DeviceService`、`DeviceGroupService` |
 | 文件 | lower_snake_case；服务与其请求响应放 `<service>.proto`，跨服务复用的资源可单独成文件，错误原因放 `errors.proto` | `device_service.proto`、`errors.proto` |
-| Go 生成代码 | buf managed mode，`go_package` 前缀 `github.com/dengxinlin/iot-platform/api/gen/go`，包名 `<domain>v1` | `devicev1` |
+| Go 生成代码 | buf managed mode，`go_package` 前缀 `github.com/linxin2429/Starling/api/gen/go`，包名 `<domain>v1` | `devicev1` |
 | OpenAPI | `api/gen/openapi` | — |
 | 错误 reason 辅助方法 | protoc-gen-go-errors 在同一 Go 包中生成 `*_errors.pb.go`，为 `<Domain>ErrorReason` 枚举生成 `Reason()`、`Code()`（只依赖标准库） | `devicev1.DeviceErrorReason` |
 | 事件契约 | `api/proto/iot/event/v1` | 见 [消息规范](messaging-nats.md) |

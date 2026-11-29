@@ -7,10 +7,10 @@ import (
 	"os"
 	"slices"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/services/iam/conf"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data/migrations"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/services/iam/conf"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
 )
 
 // Migrate 执行数据库迁移（cli.Spec.Migrate）：goose（SQL 迁移 + 角色名参数化的 Go 迁移），up 类子命令成功后

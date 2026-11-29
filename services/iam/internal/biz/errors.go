@@ -3,7 +3,7 @@
 // 模式判定），不依赖数据库、缓存、消息、传输层与生成的 proto 代码（LAY-21、LAY-22，depguard 强制）。
 package biz
 
-import "github.com/dengxinlin/iot-platform/pkg/errorx"
+import "github.com/linxin2429/Starling/pkg/errorx"
 
 // 领域错误（reason 与 api/proto/iot/iam/v1/errors.proto 的 IamErrorReason 一一对应，去掉 IAM_ERROR_REASON_ 前缀；
 // 一致性由 internal/service/errors_test.go 校验）。消息为中文默认文案，英文模板见 service.RegisterMessages。

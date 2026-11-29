@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm/clause"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // AuditLogWriter 实现 biz.AuditLogWriter：iam-audit 消费者只追加写入 audit_log（主键即幂等键，ADR-0028）。

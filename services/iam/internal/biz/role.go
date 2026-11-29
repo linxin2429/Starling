@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 本文件实现角色用例（设计文档第 5.3、8.2、9.4 节，T2）：角色是租户级配置，读取不受数据范围约束；

@@ -1,8 +1,8 @@
 package authn
 
 import (
-	authnv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/authn/v1"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	authnv1 "github.com/linxin2429/Starling/api/gen/go/iot/authn/v1"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 认证错误（类别均为 UNAUTHENTICATED）。消息只做概括，不暴露具体哪一项校验失败，原因经 WithCause 写入边界日志。

@@ -9,13 +9,13 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
-	"github.com/dengxinlin/iot-platform/pkg/mq/outbox"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // ServiceName 是 iam 的服务名（ce-source /iot/iam、subject 第 2 段、审计 source）。

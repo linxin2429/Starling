@@ -27,7 +27,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
 )
 
 // Spec 描述一个可执行程序。

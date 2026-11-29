@@ -145,8 +145,8 @@ const file_iot_common_v1_errors_proto_rawDesc = "" +
 	"\x1cCOMMON_ERROR_REASON_INTERNAL\x10\v\x12)\n" +
 	"\x1fCOMMON_ERROR_REASON_UNAVAILABLE\x10\f\x1a\x04\xd0\xf3\x18\x0e\x12%\n" +
 	"\x1bCOMMON_ERROR_REASON_TIMEOUT\x10\r\x1a\x04\xd0\xf3\x18\x04\x12-\n" +
-	"#COMMON_ERROR_REASON_TENANT_MISMATCH\x10\x0e\x1a\x04\xd0\xf3\x18\a\x1a\x04\xc8\xf3\x18\rB\xbc\x01\n" +
-	"\x11com.iot.common.v1B\vErrorsProtoP\x01ZDgithub.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
+	"#COMMON_ERROR_REASON_TENANT_MISMATCH\x10\x0e\x1a\x04\xd0\xf3\x18\a\x1a\x04\xc8\xf3\x18\rB\xb8\x01\n" +
+	"\x11com.iot.common.v1B\vErrorsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (
 	file_iot_common_v1_errors_proto_rawDescOnce sync.Once

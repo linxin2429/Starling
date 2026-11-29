@@ -15,11 +15,11 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 
-	testingv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1"
-	"github.com/dengxinlin/iot-platform/pkg/authz"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
+	"github.com/linxin2429/Starling/pkg/authz"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // mapVerifier 以令牌字符串查表得到主体。

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/linxin2429/Starling/pkg/log"
 )
 
 // 本文件实现数据范围合成（设计文档第 8.4 节六条规则）：把主体全部角色的数据范围叠加为令牌的 ds / orgs。

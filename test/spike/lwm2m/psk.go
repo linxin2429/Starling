@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"sync"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // PSKCredential 是一个设备的 DTLS 预共享密钥凭据，PSK 身份绑定到唯一的 endpoint。

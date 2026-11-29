@@ -20,11 +20,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/leader"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
-	"github.com/dengxinlin/iot-platform/pkg/mq/inbox"
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/leader"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/inbox"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // itEnv 是 outbox 集成测试环境：真实 PostgreSQL 17 与 NATS 2.15（JetStream）。

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/schema"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
 )
 
 var (

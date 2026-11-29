@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	authnv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/authn/v1"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	authnv1 "github.com/linxin2429/Starling/api/gen/go/iot/authn/v1"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // TestErrorReasonsConsistency 保证 proto 枚举的每个取值都有同名哨兵错误与英文消息（ERR-20、ERR-42）。

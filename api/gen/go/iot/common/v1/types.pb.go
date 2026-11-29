@@ -165,9 +165,9 @@ const file_iot_common_v1_types_proto_rawDesc = "" +
 	"\x1dCOORDINATE_SYSTEM_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17COORDINATE_SYSTEM_WGS84\x10\x01\x12\x1b\n" +
 	"\x17COORDINATE_SYSTEM_GCJ02\x10\x02\x12\x1a\n" +
-	"\x16COORDINATE_SYSTEM_BD09\x10\x03B\xbb\x01\n" +
+	"\x16COORDINATE_SYSTEM_BD09\x10\x03B\xb7\x01\n" +
 	"\x11com.iot.common.v1B\n" +
-	"TypesProtoP\x01ZDgithub.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
+	"TypesProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (
 	file_iot_common_v1_types_proto_rawDescOnce sync.Once

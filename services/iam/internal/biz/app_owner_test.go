@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // TestOwnedAppAuditValues 覆盖负责人联动禁用应用的审计前后值（0030 遗留）：DisableAppsByOwner 返回带 Before / After 的

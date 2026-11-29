@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	v1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -1031,8 +1031,8 @@ const file_iot_iam_v1_audit_service_proto_rawDesc = "" +
 	"\vGetLoginLog\x12\x1e.iot.iam.v1.GetLoginLogRequest\x1a\x14.iot.iam.v1.LoginLog\"D\xdaA\x04name\xc2\xf3\x18\x17\n" +
 	"\x11iam:loginLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02\x1c\x12\x1a/api/v1/{name=loginLogs/*}\x12\x8a\x01\n" +
 	"\rListLoginLogs\x12 .iot.iam.v1.ListLoginLogsRequest\x1a!.iot.iam.v1.ListLoginLogsResponse\"4\xc2\xf3\x18\x17\n" +
-	"\x11iam:loginLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02\x13\x12\x11/api/v1/loginLogsB\xad\x01\n" +
-	"\x0ecom.iot.iam.v1B\x11AuditServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x11iam:loginLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02\x13\x12\x11/api/v1/loginLogsB\xa9\x01\n" +
+	"\x0ecom.iot.iam.v1B\x11AuditServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

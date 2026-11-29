@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/tdinit"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 func TestPlan(t *testing.T) {

@@ -11,15 +11,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/cache"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/cache"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // TestNewWireCtxWithoutGRPC 验证公共装配只依赖 db、db_dek、Valkey、KMS 与指标（运维子命令不打开 NATS、迁移连接与

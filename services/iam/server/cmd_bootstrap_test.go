@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pkgconf "github.com/dengxinlin/iot-platform/pkg/conf"
+	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 )
 
 // writeSecret 在测试临时目录写入 secret 文件，返回路径。

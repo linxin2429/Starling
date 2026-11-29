@@ -10,11 +10,11 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // tracerName 是追踪器的 instrumentation scope 名称。
-const tracerName = "github.com/dengxinlin/iot-platform/pkg/db"
+const tracerName = "github.com/linxin2429/Starling/pkg/db"
 
 // maxQueryTextLen 是写入 db.query.text 的 SQL 最大长度（SQL 只含占位符，不含参数值）。
 const maxQueryTextLen = 2048

@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/mq/outbox"
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestIntegrationValkey 在真实的 valkey:8.1.11 上验证 Lua 原子登记脚本的「处理中 / 已完成」语义、续期与过期。

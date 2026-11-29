@@ -11,11 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/healthcheck"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/health"
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/health"
+	"github.com/linxin2429/Starling/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestRealDependencies 对真实的 PostgreSQL、Valkey、NATS（JetStream）与 TDengine 执行健康检查，

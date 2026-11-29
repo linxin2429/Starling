@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // TLV 标识符类型（OMA-TS-LightweightM2M_Core §7.4.3，Type 字段的 bit 7-6）。

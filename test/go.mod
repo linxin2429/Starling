@@ -1,11 +1,9 @@
-module github.com/dengxinlin/iot-platform/test
+module github.com/linxin2429/Starling/test
 
 go 1.27.3
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/dengxinlin/iot-platform/api v0.0.0-00010101000000-000000000000
-	github.com/dengxinlin/iot-platform/pkg v0.0.0-00010101000000-000000000000
 	github.com/eclipse/paho.golang v0.23.0
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/emiago/sipgo v1.7.2
@@ -14,6 +12,8 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.33.0
 	github.com/icholy/digest v1.2.0
+	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
 	github.com/mochi-mqtt/server/v2 v2.7.9
@@ -157,6 +157,6 @@ require (
 )
 
 replace (
-	github.com/dengxinlin/iot-platform/api => ../api
-	github.com/dengxinlin/iot-platform/pkg => ../pkg
+	github.com/linxin2429/Starling/api => ../api
+	github.com/linxin2429/Starling/pkg => ../pkg
 )

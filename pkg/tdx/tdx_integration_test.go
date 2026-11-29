@@ -18,9 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
-	pkgtestutil "github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/tdx"
+	pkgtestutil "github.com/linxin2429/Starling/pkg/testutil"
 )
 
 var (

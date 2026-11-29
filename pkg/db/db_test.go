@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/db/dbtest"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // Open 不主动建连（MinConns 为 0），因此可以在单元测试中验证装配逻辑而不访问数据库。

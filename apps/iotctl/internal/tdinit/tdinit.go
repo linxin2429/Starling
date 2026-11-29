@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 // PlanVersion 是库计划的版本。修改库清单或默认参数时递增，并写改动记录（TD-09）。

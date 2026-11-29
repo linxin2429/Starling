@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/conf"
 )
 
 // strong 根据种子生成测试用的强密钥（64 位十六进制），避免在仓库中出现密钥字面量。

@@ -954,8 +954,8 @@ const file_iot_iam_v1_events_proto_rawDesc = "" +
 	"\x0eCHANGE_DELETED\x10\x04\x12\x1d\n" +
 	"\x19CHANGE_ACCESS_KEY_DELETED\x10\x05\x12\x1d\n" +
 	"\x19CHANGE_ACCESS_KEY_ROTATED\x10\x06\x12\x1f\n" +
-	"\x1bCHANGE_TENANT_APPS_DISABLED\x10\aB\xa7\x01\n" +
-	"\x0ecom.iot.iam.v1B\vEventsProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x1bCHANGE_TENANT_APPS_DISABLED\x10\aB\xa3\x01\n" +
+	"\x0ecom.iot.iam.v1B\vEventsProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

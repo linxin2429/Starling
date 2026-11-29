@@ -1,14 +1,14 @@
-module github.com/dengxinlin/iot-platform/services/iam
+module github.com/linxin2429/Starling/services/iam
 
 go 1.27.3
 
 require (
 	buf.build/go/protovalidate v1.4.0
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/dengxinlin/iot-platform/api v0.0.0-00010101000000-000000000000
-	github.com/dengxinlin/iot-platform/pkg v0.0.0-00010101000000-000000000000
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.12.0
+	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/nats-io/nats.go v1.55.0
 	github.com/pressly/goose/v3 v3.29.0
 	github.com/prometheus/client_golang v1.25.0
@@ -132,6 +132,6 @@ require (
 )
 
 replace (
-	github.com/dengxinlin/iot-platform/api => ../../api
-	github.com/dengxinlin/iot-platform/pkg => ../../pkg
+	github.com/linxin2429/Starling/api => ../../api
+	github.com/linxin2429/Starling/pkg => ../../pkg
 )

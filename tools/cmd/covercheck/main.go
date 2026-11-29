@@ -2,7 +2,7 @@
 //
 // 用法：
 //
-//	covercheck -dir .cache/cover -module-root github.com/dengxinlin/iot-platform \
+//	covercheck -dir .cache/cover -module-root github.com/linxin2429/Starling \
 //	    -rule 'pkg/=80' -rule 'services/*/internal/biz/=70'
 //
 // 规则格式为「路径片段=最低百分比」：

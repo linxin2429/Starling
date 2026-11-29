@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件实现 InternalService.ResolveAccessKey 的领域逻辑（设计文档第 6.4 节，T5）：apigw 按 AK 取回应用的授权信息与

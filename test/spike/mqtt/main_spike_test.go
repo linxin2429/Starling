@@ -14,7 +14,7 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	tcvalkey "github.com/testcontainers/testcontainers-go/modules/valkey"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // composeProject 是本技术验证创建的容器的 project 标签与名称前缀，make spike-mqtt 退出时按标签兜底清理。

@@ -23,7 +23,7 @@ import (
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/types/pluginpb"
 
-	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
+	"github.com/linxin2429/Starling/tools/internal/errorenum"
 )
 
 func main() {

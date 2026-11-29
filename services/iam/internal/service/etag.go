@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/grpc/metadata"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // Etag 由资源的 revision 生成 etag（API-40：对客户端不透明；带引号，可直接用作 HTTP If-Match）。

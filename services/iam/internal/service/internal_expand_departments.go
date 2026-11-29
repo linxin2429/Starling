@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // SetDepartments 设置 ExpandDepartments 的依赖（由 server 的部门装配钩子在注册 InternalService 之前调用）。

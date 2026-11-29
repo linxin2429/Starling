@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/authz"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/authz"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 func TestExpandFilter(t *testing.T) {

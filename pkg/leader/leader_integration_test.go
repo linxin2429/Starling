@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestIntegrationElection 在真实的 nats:2.15.2（-js）上验证选主互斥、接任、fencing 单调递增与断网失主。

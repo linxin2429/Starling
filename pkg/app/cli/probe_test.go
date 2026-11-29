@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/app/cli"
+	"github.com/linxin2429/Starling/pkg/app/cli"
 )
 
 // newProbeTarget 返回模拟管理端口的测试服务器：/readyz 为 200，/down 为 503，

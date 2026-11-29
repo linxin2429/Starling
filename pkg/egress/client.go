@@ -19,7 +19,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // 出站请求头。
@@ -80,7 +80,7 @@ func DefaultConfig() Config {
 		MaxIdleConnsPerHost:   8,
 		MaxRedirects:          5,
 		MaxResponseBytes:      10 << 20,
-		UserAgent:             "iot-platform-egress/1",
+		UserAgent:             "starling-egress/1",
 	}
 }
 
@@ -286,7 +286,7 @@ func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Con
 }
 
 // tracerName 是出站客户端 span 的 instrumentation scope。
-const tracerName = "github.com/dengxinlin/iot-platform/pkg/egress"
+const tracerName = "github.com/linxin2429/Starling/pkg/egress"
 
 // guardTransport 在每一跳请求发出前校验目标，清理内部头，并为响应体加上大小上限。
 type guardTransport struct {

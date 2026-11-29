@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // auditLogModel 对应 audit_log（按月分区、只追加；表结构见迁移 20261111010600_create_log.sql）。iam-audit 消费者写入，

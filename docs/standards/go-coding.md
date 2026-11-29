@@ -22,7 +22,7 @@
 |---|---|---|
 | gofumpt | 比 gofmt 更严格；`extra.group-params: true` | 相邻同类型参数合并：`func f(a, b string)` |
 | gofumpt | `extra.clothe-returns: true` | 禁止裸 return，具名返回值也要显式写出 `return n, err` |
-| goimports | `local-prefixes: github.com/dengxinlin/iot-platform` | import 分三组：标准库、第三方、本仓库 |
+| goimports | `local-prefixes: github.com/linxin2429/Starling` | import 分三组：标准库、第三方、本仓库 |
 
 > 已知差异：lefthook 的 pre-commit 当前执行 `gofumpt -l -extra`，布尔形式的 `-extra` 会开启 gofumpt v0.12 的全部 extra 规则（含 `balance_calls`：多行调用的右括号独占一行），比 `.golangci.yml` 多一条。在钩子修正为 `-extra=group_params,clothe_returns` 之前，若钩子报告某文件未格式化而 `make fmt` 无变化，请按 gofumpt 提示把多行调用的右括号放到单独一行。
 
@@ -36,8 +36,8 @@ import (
     "github.com/google/uuid"
     "golang.org/x/sync/errgroup"
 
-    "github.com/dengxinlin/iot-platform/pkg/errorx"
-    "github.com/dengxinlin/iot-platform/services/device/internal/biz"
+    "github.com/linxin2429/Starling/pkg/errorx"
+    "github.com/linxin2429/Starling/services/device/internal/biz"
 )
 ```
 
@@ -303,7 +303,7 @@ revive 启用的规则：`blank-imports`、`context-as-argument`、`context-keys
 | 格式化器 | 配置 |
 |---|---|
 | gofumpt | `extra.group-params: true`、`extra.clothe-returns: true` |
-| goimports | `local-prefixes: github.com/dengxinlin/iot-platform` |
+| goimports | `local-prefixes: github.com/linxin2429/Starling` |
 
 ### 12.3 排除规则
 

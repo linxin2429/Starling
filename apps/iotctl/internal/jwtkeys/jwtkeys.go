@@ -21,9 +21,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // 文件名与格式。

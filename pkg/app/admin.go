@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
-	"github.com/dengxinlin/iot-platform/pkg/health"
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/health"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 // adminServer 提供管理端点：/healthz /readyz /metrics /buildinfo /loglevel 及可选的 /debug/pprof。

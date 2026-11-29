@@ -10,11 +10,11 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	testingv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 错误原因。

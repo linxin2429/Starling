@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // 下行用例的规模：设备 Receive Maximum 为 10。

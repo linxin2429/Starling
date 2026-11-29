@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/healthcheck"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/health"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/health"
 )
 
 // closedAddr 是没有进程监听的本地地址：连接立即被拒绝。

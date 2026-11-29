@@ -18,7 +18,7 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
-const moduleRoot = "github.com/dengxinlin/iot-platform"
+const moduleRoot = "github.com/linxin2429/Starling"
 
 // rule 描述一类模块允许依赖的本地模块（使用相对仓库根的模块目录前缀匹配）。
 type rule struct {

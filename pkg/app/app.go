@@ -35,12 +35,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/health"
-	"github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
-	"github.com/dengxinlin/iot-platform/pkg/otelx"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/health"
+	"github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/otelx"
 )
 
 // Component 是由 App 管理生命周期的长期运行单元（gRPC/HTTP 服务、消息消费者、定时任务等）。

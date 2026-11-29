@@ -6,7 +6,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // newUnitEnv 使用进程内 NATS（JetStream）与 miniredis，不依赖 Docker，随 make test 运行。

@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 
-	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
+	"github.com/linxin2429/Starling/tools/internal/errorenum"
 )
 
 func codeOpt[T proto.Message](opts T, field protowire.Number, code uint64) T {

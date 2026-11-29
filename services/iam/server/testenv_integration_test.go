@@ -20,17 +20,17 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"google.golang.org/grpc"
 
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	pkgtestutil "github.com/dengxinlin/iot-platform/pkg/testutil"
-	"github.com/dengxinlin/iot-platform/services/iam/conf"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/principal"
+	pkgtestutil "github.com/linxin2429/Starling/pkg/testutil"
+	"github.com/linxin2429/Starling/services/iam/conf"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // 包级共享的依赖容器（TEST-26：每个测试包启动一次，测试之间用独立的库、key 前缀与 leader bucket 隔离）。

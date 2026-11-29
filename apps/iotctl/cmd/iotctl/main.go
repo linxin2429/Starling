@@ -9,7 +9,7 @@ import (
 	"syscall"
 	_ "time/tzdata" // GO-83：distroless 镜像内没有时区数据库
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/cli"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/cli"
 )
 
 func main() {

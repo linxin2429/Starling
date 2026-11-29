@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -728,8 +728,8 @@ const file_iot_iam_v1_department_service_proto_rawDesc = "" +
 	"\x10DeleteDepartment\x12#.iot.iam.v1.DeleteDepartmentRequest\x1a\x16.google.protobuf.Empty\"K\xdaA\x04name\xc2\xf3\x18\x1c\n" +
 	"\x15iam:department:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x1e*\x1c/api/v1/{name=departments/*}\x12\xa5\x01\n" +
 	"\x0eMoveDepartment\x12!.iot.iam.v1.MoveDepartmentRequest\x1a\x16.iot.iam.v1.Department\"X\xdaA\vname,parent\xc2\xf3\x18\x1a\n" +
-	"\x13iam:department:move\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/{name=departments/*}:moveB\xb2\x01\n" +
-	"\x0ecom.iot.iam.v1B\x16DepartmentServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x13iam:department:move\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/{name=departments/*}:moveB\xae\x01\n" +
+	"\x0ecom.iot.iam.v1B\x16DepartmentServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

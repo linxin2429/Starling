@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 错误原因（reason）。仅在技术验证范围内使用，P6 落地时迁移到 connector 的错误码清单。

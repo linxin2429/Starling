@@ -41,10 +41,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 文件名与格式。

@@ -5,9 +5,9 @@ import (
 	"net/netip"
 	"strings"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // AuthService 实现 iot.iam.v1.AuthService：只做 proto ↔ biz 转换与请求来源判定，认证规则在 biz.AuthUsecase。

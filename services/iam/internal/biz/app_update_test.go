@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // expectBefore 登记 UpdateApp 对应用行的 FOR UPDATE 读取与修改前全貌（含自定义部门）的读取。

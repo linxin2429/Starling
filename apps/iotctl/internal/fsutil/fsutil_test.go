@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
 )
 
 func TestWriteFile(t *testing.T) {

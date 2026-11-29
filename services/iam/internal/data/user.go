@@ -12,8 +12,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // userColumns 是 iam_user 的全部列（读取与 RETURNING 共用，禁止 SELECT * / RETURNING *）。

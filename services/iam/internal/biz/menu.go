@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 本文件实现菜单目录的只读用例（设计文档第 9.5 节，T2）：菜单来自平台目录（不入库、租户不可定制），

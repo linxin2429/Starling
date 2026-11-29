@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // deviceTLV 是 OMA-TS-LightweightM2M_Core 1.1 §7.4.3 中 Device 对象实例的 TLV 示例。

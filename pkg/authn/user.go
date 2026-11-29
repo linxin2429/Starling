@@ -8,9 +8,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // UserClaims 是用户访问令牌的声明（SEC-40）。
@@ -92,7 +92,7 @@ func (u *userJWT) claims() *UserClaims {
 
 // UserTokenConfig 是用户访问令牌配置。签发方与校验方的 Issuer、Audience 必须一致。
 type UserTokenConfig struct {
-	// Issuer 为签发方（iss），默认 iot-platform。
+	// Issuer 为签发方（iss），默认 starling。
 	Issuer string `koanf:"issuer"`
 	// Audience 为受众（aud），默认 iot-api。
 	Audience string `koanf:"audience"`
@@ -104,7 +104,7 @@ type UserTokenConfig struct {
 
 // DefaultUserTokenConfig 返回默认配置。
 func DefaultUserTokenConfig() UserTokenConfig {
-	return UserTokenConfig{Issuer: "iot-platform", Audience: "iot-api", TTL: 15 * time.Minute, Leeway: 30 * time.Second}
+	return UserTokenConfig{Issuer: "starling", Audience: "iot-api", TTL: 15 * time.Minute, Leeway: 30 * time.Second}
 }
 
 func (c UserTokenConfig) spec() tokenSpec {

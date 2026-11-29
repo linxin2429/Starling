@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 本文件实现审计日志查询 AuditService.GetAuditLog / ListAuditLogs（设计第 6.7、8.2 节，T6），以及两类日志查询共用的

@@ -3,8 +3,8 @@ package service
 import (
 	"fmt"
 
-	"github.com/dengxinlin/iot-platform/pkg/pagination"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // Pager 封装 page_token 的签名与解析（pkg/pagination，API-50）：令牌绑定查询条件摘要（含租户与全部过滤条件），

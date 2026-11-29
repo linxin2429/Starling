@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/services/iam/conf"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/services/iam/conf"
 )
 
 // Handle 是装配完成、尚未运行的 iam 服务（监听已建立，便于测试与 allinone 取得实际地址）。

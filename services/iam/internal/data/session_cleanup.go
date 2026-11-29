@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 会话清理的三条批量语句：先按租户选出一批行并 FOR UPDATE SKIP LOCKED——只锁 session 行、跳过正被登录 / 刷新 /

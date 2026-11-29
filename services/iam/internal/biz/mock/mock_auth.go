@@ -15,8 +15,8 @@ import (
 	reflect "reflect"
 	time "time"
 
-	biz "github.com/dengxinlin/iot-platform/services/iam/internal/biz"
 	uuid "github.com/google/uuid"
+	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
 

@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // sessionModel 对应 session（T4；表结构见迁移 20261111010400_create_session.sql）。经 database/sql 读取时 text[] 与 inet

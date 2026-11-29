@@ -187,9 +187,9 @@ import (
     "github.com/stretchr/testify/require"
     "go.uber.org/mock/gomock"
 
-    "github.com/dengxinlin/iot-platform/pkg/clock"
-    "github.com/dengxinlin/iot-platform/services/device/internal/biz"
-    bizmock "github.com/dengxinlin/iot-platform/services/device/internal/biz/mock"
+    "github.com/linxin2429/Starling/pkg/clock"
+    "github.com/linxin2429/Starling/services/device/internal/biz"
+    bizmock "github.com/linxin2429/Starling/services/device/internal/biz/mock"
 )
 
 func TestDeviceUsecase_Disable(t *testing.T) {
@@ -312,9 +312,9 @@ import (
 
     "github.com/stretchr/testify/require"
 
-    "github.com/dengxinlin/iot-platform/services/device/internal/biz"
-    "github.com/dengxinlin/iot-platform/services/device/internal/data"
-    "github.com/dengxinlin/iot-platform/services/device/internal/testutil"
+    "github.com/linxin2429/Starling/services/device/internal/biz"
+    "github.com/linxin2429/Starling/services/device/internal/data"
+    "github.com/linxin2429/Starling/services/device/internal/testutil"
 )
 
 // TestMain 为整个包启动一次 PostgreSQL 容器（testutil 封装 testcontainers-go，镜像为 postgres:17）。

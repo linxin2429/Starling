@@ -25,9 +25,9 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/tdx"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // env 是全部验证共用的环境：一个 taosd（td1，自带 taosAdapter）+ 一个只运行 taosAdapter 的容器（adapter2）。

@@ -12,10 +12,10 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/testutil"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
 // TestT5Concurrency 覆盖 T5 的并发用例（规格 8.3）：写事务交错时结果等价于某个串行顺序、不留下违反约束的数据；

@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // testEnv 是单元测试环境：进程内 NATS、独立的指标注册表与追踪记录器。

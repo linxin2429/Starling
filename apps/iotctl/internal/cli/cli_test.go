@@ -17,13 +17,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/cli"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/kek"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/seed"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/tdinit"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/cli"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/kek"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/seed"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 // harness 以给定环境变量执行 iotctl，返回退出码、stdout 与 stderr。

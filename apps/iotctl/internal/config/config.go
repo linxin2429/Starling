@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/healthcheck"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/migrate"
-	"github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 // EnvPrefix 是环境变量前缀。

@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 // 信封加密的 AAD 取值：私钥密文绑定「平台 / pki_ca 表 / private_key 列 / CA ID」，

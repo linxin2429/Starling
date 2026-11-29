@@ -3,8 +3,8 @@ package service
 import (
 	"strings"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // menuNamePrefix 是菜单资源名前缀（menus/{code}，code 为目录编码）。

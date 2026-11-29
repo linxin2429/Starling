@@ -28,12 +28,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/health"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/health"
 )
 
 // instrumentationName 是本包的 OpenTelemetry instrumentation 名称。
-const instrumentationName = "github.com/dengxinlin/iot-platform/pkg/tdx"
+const instrumentationName = "github.com/linxin2429/Starling/pkg/tdx"
 
 // ErrClosed 表示客户端已关闭。
 var ErrClosed = errors.New("tdx: 客户端已关闭")

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件实现 iam bootstrap（设计文档第 4、6.6 节）：只在平台租户不存在时创建平台租户与超级管理员，经与 CreateTenant

@@ -2,7 +2,7 @@
 //
 // 构建时通过 -ldflags 注入，例如：
 //
-//	go build -ldflags "-X github.com/dengxinlin/iot-platform/pkg/buildinfo.Version=v1.2.3"
+//	go build -ldflags "-X github.com/linxin2429/Starling/pkg/buildinfo.Version=v1.2.3"
 package buildinfo
 
 import "runtime"

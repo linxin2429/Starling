@@ -15,7 +15,7 @@ import (
 
 	"github.com/icholy/digest"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // 摘要认证错误。

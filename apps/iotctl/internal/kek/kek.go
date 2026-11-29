@@ -21,8 +21,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/fsutil"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/fsutil"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 // 本地 KEK 文件名。

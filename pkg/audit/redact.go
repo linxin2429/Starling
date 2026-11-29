@@ -11,8 +11,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 )
 
 const (

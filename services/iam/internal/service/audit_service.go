@@ -3,8 +3,8 @@ package service
 import (
 	"context"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 日志列表令牌条件摘要中的资源集合名。

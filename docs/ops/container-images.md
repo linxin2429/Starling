@@ -23,7 +23,7 @@ flowchart TB
 - **最小上下文**：只把目标模块及其依赖的本地模块传给 Docker；文件清单取自 `git ls-files --cached --others --exclude-standard`，被 `.gitignore` 忽略的本地文件（`.env`、`*.local.yaml`、开发时生成的 `*.key` / `*.pem`、覆盖率文件等）不会进入构建上下文与 BuildKit 缓存，因此脚本必须在 git 工作区中执行。构建在 `GOWORK=off` 下进行，同时验证模块可以脱离工作区独立构建（AGENTS.md §3.1 的 replace 规则）。也可以直接以仓库根目录为上下文构建（`.dockerignore` 排除无关内容），结果相同：
 
   ```bash
-  docker build -f deploy/docker/Dockerfile --build-arg SVC=apps/iotctl --build-arg NAME=iotctl -t iot-platform/iotctl:dev .
+  docker build -f deploy/docker/Dockerfile --build-arg SVC=apps/iotctl --build-arg NAME=iotctl -t starling/iotctl:dev .
   ```
 
   `.dockerignore` 排除了 `test/`，`test` 模块中的示例服务只能经 `scripts/docker-build.sh` 构建。
@@ -80,7 +80,7 @@ OCI 标签（`docker image inspect` 可见）：
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `IMAGE_REPO` | `iot-platform` | 镜像名为 `<IMAGE_REPO>/<名称>:<IMAGE_TAG>`，推送时设为仓库地址，如 `ghcr.io/dengxinlin/iot-platform` |
+| `IMAGE_REPO` | `starling` | 镜像名为 `<IMAGE_REPO>/<名称>:<IMAGE_TAG>`，推送时设为仓库地址，如 `ghcr.io/linxin2429/starling` |
 | `IMAGE_TAG` | `VERSION`（`+` 替换为 `-`） | 镜像标签 |
 | `VERSION` / `COMMIT` / `BUILD_TIME` | 与 Makefile 相同 | 版本信息 |
 | `PLATFORMS` | 空（本机架构，加载到本地镜像库） | 多架构构建，必须同时 `PUSH=1` |
@@ -94,7 +94,7 @@ make docker                          # 构建 services/*、apps/* 中全部带�
 PUSH=1 make docker                   # 推送时默认跳过 test/cmd/* 示例服务（INCLUDE_DEMO=0）
 make docker SVC=iotctl               # 只构建 iotctl
 make docker SVC=obsdemo              # 只构建示例服务（test/cmd/obsdemo）
-IMAGE_REPO=ghcr.io/dengxinlin/iot-platform PLATFORMS=linux/amd64,linux/arm64 PUSH=1 make docker SVC=iotctl
+IMAGE_REPO=ghcr.io/linxin2429/starling PLATFORMS=linux/amd64,linux/arm64 PUSH=1 make docker SVC=iotctl
 ```
 
 CI 的 build job 在每次提交时执行 `make docker`（不推送），保证统一 Dockerfile 对全部模块可用。
@@ -105,7 +105,7 @@ CI 的 build job 在每次提交时执行 `make docker`（不推送），保证�
 docker run --rm --read-only --cap-drop ALL --network host \
   -e IOT_IOTCTL_TDENGINE__ENDPOINTS=127.0.0.1:6041 -e IOT_IOTCTL_TDENGINE__USER=root \
   -e IOT_IOTCTL_TDENGINE__PASSWORD_FILE=/run/secrets/td-root -v "$PWD/secrets/td-root:/run/secrets/td-root:ro" \
-  iot-platform/iotctl:dev tdengine status
+  starling/iotctl:dev tdengine status
 ```
 
 写密钥文件的子命令（`kek init`、`jwt init`、`ca init` 等）需要把输出目录挂载为可写卷（如 `-v "$PWD/secrets:/work" --dir /work/pki`），并确保卷对 65532 用户可写；生产环境以 k8s Job 运行，输出目录使用 `emptyDir`，完成后由流水线写入 Secret 管理系统并清理。

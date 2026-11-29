@@ -19,8 +19,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // Env 是步骤执行时可用的环境。

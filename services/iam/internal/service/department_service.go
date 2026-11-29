@@ -6,9 +6,9 @@ import (
 
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/pagination"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // DepartmentService 实现 iot.iam.v1.DepartmentService：proto ↔ 领域模型转换、update_mask 白名单、过滤与分页解析，

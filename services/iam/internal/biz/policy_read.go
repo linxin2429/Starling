@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // CaptchaMode 是验证码触发方式（数值与 iamv1.SecurityPolicy_CaptchaPolicy_Mode 一致）。

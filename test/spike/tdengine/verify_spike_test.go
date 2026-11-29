@@ -23,9 +23,9 @@ import (
 	"github.com/taosdata/driver-go/v3/ws/unified"
 	"github.com/testcontainers/testcontainers-go/network"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/tdx"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // loadSpec 描述一次写入负载。

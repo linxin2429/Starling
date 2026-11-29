@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/mq/inbox"
-	"github.com/dengxinlin/iot-platform/pkg/testutil/mqtest"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/mq/inbox"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestIntegrationMessaging 在真实的 nats:2.15.2（-js）与 valkey:8.1.11 上验证消息去重、追踪传播、错误语义与 DLQ。

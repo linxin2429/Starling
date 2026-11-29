@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // maxPolicyBytes 是 tenant_setting.security_policy 的大小上限（16 KiB）。

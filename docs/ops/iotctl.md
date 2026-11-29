@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 代码 | `apps/iotctl`（独立模块，依赖 `pkg`、`api`） |
-| 镜像 | `iot-platform/iotctl:<版本>`（`make docker SVC=iotctl`，见 [容器镜像](container-images.md)） |
+| 镜像 | `starling/iotctl:<版本>`（`make docker SVC=iotctl`，见 [容器镜像](container-images.md)） |
 | 配置 | `--config`（默认 `/etc/iot/iotctl.yaml`，可选）+ `IOT_IOTCTL_` 环境变量 + `*_FILE` secret 文件；示例 `configs/iotctl/dev.yaml` |
 | 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；改动记录 [0018](../0018-docker-build-and-iotctl.md) |
 
@@ -260,7 +260,7 @@ iotctl migrate --dry-run all up
 **适用范围**：迁移透传只用于本地开发（`make build` 产出的 `bin/`）与裸机部署（各服务二进制安装在同一目录）。容器镜像中每个服务镜像只有自己的 `/usr/local/bin/app`，iotctl 镜像也不含任何服务二进制，因此在容器与 K8s 中**不要**使用 `iotctl migrate`，而是直接运行对应服务镜像的 `migrate` 子命令（Helm 中作为 pre-upgrade Job 或 initContainer）：
 
 ```bash
-docker run --rm -v /etc/iot:/etc/iot:ro iot-platform/device:<tag> migrate up -c /etc/iot/device.yaml
+docker run --rm -v /etc/iot:/etc/iot:ro starling/device:<tag> migrate up -c /etc/iot/device.yaml
 ```
 
 ## 10. 本地开发

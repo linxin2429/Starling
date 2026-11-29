@@ -22,7 +22,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // Limit 描述限流规则：每 Period 允许 Rate 次，最多累积 Burst 次突发。

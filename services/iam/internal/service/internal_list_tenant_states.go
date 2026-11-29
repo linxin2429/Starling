@@ -5,9 +5,9 @@ import (
 
 	"github.com/google/uuid"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/pagination"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // tenantStatesPageSize 是 ListTenantStates 的默认与最大页大小（page_size 为 0 或超过它时取它）。

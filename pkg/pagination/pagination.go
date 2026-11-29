@@ -29,7 +29,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 分页约束（API-50～API-52、PG-40）。

@@ -3,7 +3,7 @@ package data
 import (
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
+	"github.com/linxin2429/Starling/pkg/db"
 )
 
 // 审计与登录日志的分区表（PG-58～PG-60，设计第 8.2 节「分区与保留」）。

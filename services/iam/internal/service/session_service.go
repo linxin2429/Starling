@@ -4,9 +4,9 @@ import (
 	"context"
 	"math"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/pkg/pagination"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // SessionService 实现 iot.iam.v1.SessionService（管理员查看与吊销用户会话）：只做 proto ↔ biz 转换，可见性与吊销规则在

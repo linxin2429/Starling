@@ -13,8 +13,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 
-	testingv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
+	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
+	"github.com/linxin2429/Starling/pkg/grpcx"
 )
 
 // clientInfoEcho 在 PublicEcho 中返回服务端看到的客户端信息：「IP|UserAgent|trusted」；

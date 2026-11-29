@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/linxin2429/Starling/pkg/log"
 )
 
 // 本文件实现 Login 与 ChangeExpiredPassword（设计文档第 6.1 节，T4）：共用登录流水线（auth.go）与会话事务 openSession。

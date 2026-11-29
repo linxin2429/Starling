@@ -3,7 +3,7 @@
 // 用法：
 //
 //	diffcover -base origin/main -dir .cache/cover -dir .cache/cover-integration \
-//	    -module-root github.com/dengxinlin/iot-platform -min 80 [-summary $GITHUB_STEP_SUMMARY]
+//	    -module-root github.com/linxin2429/Starling -min 80 [-summary $GITHUB_STEP_SUMMARY]
 //
 // 处理流程：
 //
@@ -109,7 +109,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.base, "base", "", "对比基线（分支、tag 或提交，例如 origin/main），必填")
 	fs.StringVar(&o.repo, "repo", ".", "git 仓库内任意目录")
 	fs.Var(&o.dirs, "dir", "覆盖率文件目录（*.out），可重复；默认 .cache/cover")
-	fs.StringVar(&o.moduleRoot, "module-root", "", "模块根路径前缀，例如 github.com/dengxinlin/iot-platform，必填")
+	fs.StringVar(&o.moduleRoot, "module-root", "", "模块根路径前缀，例如 github.com/linxin2429/Starling，必填")
 	fs.StringVar(&o.summary, "summary", "", "以 Markdown 追加写入报告的文件（例如 $GITHUB_STEP_SUMMARY），可选")
 	fs.Float64Var(&o.min, "min", 80, "变更行覆盖率下限（百分比）")
 	fs.BoolVar(&o.untracked, "untracked", true, "把未跟踪的 Go 文件计为整文件新增")

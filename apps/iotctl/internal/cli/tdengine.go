@@ -6,10 +6,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/tdinit"
-	"github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
+	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
 // tdCmd 是 tdengine 子命令共享的状态。

@@ -6,7 +6,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 // Metrics 是限流指标；同一个 Registerer 只应创建一次，多个限流器可共用（以 name 区分）。

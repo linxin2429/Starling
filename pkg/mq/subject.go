@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 设备事件类型（iot.evt 的 {type} 段，MQ §4）。req.<name> 由 RequestEventType 构造。

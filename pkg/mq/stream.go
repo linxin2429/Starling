@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 标准 stream 名称（分区流为 <前缀>_<p>，SINK 为 SINK_<分组>）。

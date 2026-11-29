@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // ScopeFilter 是由主体数据权限范围（SEC-52）推导出的过滤条件，用于：

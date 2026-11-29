@@ -25,9 +25,9 @@ import (
 	udpServer "github.com/plgd-dev/go-coap/v3/udp/server"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	pkglog "github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	pkglog "github.com/linxin2429/Starling/pkg/log"
 )
 
 // 编译期断言：go-coap 的 UDP/DTLS 连接实现 mux.Conn，下行操作统一面向 mux.Conn。

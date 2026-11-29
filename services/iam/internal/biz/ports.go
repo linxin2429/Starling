@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件定义 T1 提供、各子领域共用的端口（设计文档第 16、19 节）；各子领域自有的仓储与端口在 <domain>_ports.go 中定义。

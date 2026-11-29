@@ -13,11 +13,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/internal/lru"
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/internal/lru"
+	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 授权器默认参数。

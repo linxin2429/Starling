@@ -7,8 +7,8 @@ import (
 	"os"
 	_ "time/tzdata" // GO-83：distroless 镜像内没有时区数据库
 
-	"github.com/dengxinlin/iot-platform/pkg/app/cli"
-	"github.com/dengxinlin/iot-platform/test/obsdemo"
+	"github.com/linxin2429/Starling/pkg/app/cli"
+	"github.com/linxin2429/Starling/test/obsdemo"
 )
 
 func main() {

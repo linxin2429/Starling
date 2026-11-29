@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -667,8 +667,8 @@ const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"\x10ResolveAccessKey\x12#.iot.iam.v1.ResolveAccessKeyRequest\x1a$.iot.iam.v1.ResolveAccessKeyResponse\" \xc2\xf3\x18\x1c\n" +
 	"\x15iam:accessKey:resolve\"\x01\x03(\x01\x12~\n" +
 	"\x10ListTenantStates\x12#.iot.iam.v1.ListTenantStatesRequest\x1a$.iot.iam.v1.ListTenantStatesResponse\"\x1f\xc2\xf3\x18\x1b\n" +
-	"\x14iam:tenantState:read\"\x01\x03(\x01B\xb0\x01\n" +
-	"\x0ecom.iot.iam.v1B\x14InternalServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x14iam:tenantState:read\"\x01\x03(\x01B\xac\x01\n" +
+	"\x0ecom.iot.iam.v1B\x14InternalServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

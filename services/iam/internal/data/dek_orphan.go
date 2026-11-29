@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 本文件实现孤儿 DEK 的列出与删除（设计文档第 6.6 节）：建租户主事务失败后，事务外经 db_dek 池创建的 DEK 留在

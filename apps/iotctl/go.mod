@@ -1,14 +1,14 @@
-module github.com/dengxinlin/iot-platform/apps/iotctl
+module github.com/linxin2429/Starling/apps/iotctl
 
 go 1.27.3
 
 replace (
-	github.com/dengxinlin/iot-platform/api => ../../api
-	github.com/dengxinlin/iot-platform/pkg => ../../pkg
+	github.com/linxin2429/Starling/api => ../../api
+	github.com/linxin2429/Starling/pkg => ../../pkg
 )
 
 require (
-	github.com/dengxinlin/iot-platform/pkg v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
@@ -33,7 +33,6 @@ require (
 	github.com/containerd/log v0.1.0 // indirect
 	github.com/containerd/platforms v0.2.1 // indirect
 	github.com/cpuguy83/dockercfg v0.3.2 // indirect
-	github.com/dengxinlin/iot-platform/api v0.0.0-00010101000000-000000000000 // indirect
 	github.com/distribution/reference v0.6.0 // indirect
 	github.com/docker/go-connections v0.8.2 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
@@ -65,6 +64,7 @@ require (
 	github.com/knadh/koanf/providers/confmap v1.0.1 // indirect
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/v2 v2.4.1 // indirect
+	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magiconair/properties v1.18.12 // indirect
 	github.com/maypok86/otter/v2 v2.4.0 // indirect

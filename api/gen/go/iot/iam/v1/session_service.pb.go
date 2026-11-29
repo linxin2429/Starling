@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -594,8 +594,8 @@ const file_iot_iam_v1_session_service_proto_rawDesc = "" +
 	"\fListSessions\x12\x1f.iot.iam.v1.ListSessionsRequest\x1a .iot.iam.v1.ListSessionsResponse\"K\xdaA\x06parent\xc2\xf3\x18\x15\n" +
 	"\x10iam:session:read\"\x01\x01\x82\xd3\xe4\x93\x02#\x12!/api/v1/{parent=users/*}/sessions\x12\x9f\x01\n" +
 	"\rRevokeSession\x12 .iot.iam.v1.RevokeSessionRequest\x1a\x13.iot.iam.v1.Session\"W\xdaA\x04name\xc2\xf3\x18\x19\n" +
-	"\x12iam:session:revoke\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02-:\x01*\"(/api/v1/{name=users/*/sessions/*}:revokeB\xaf\x01\n" +
-	"\x0ecom.iot.iam.v1B\x13SessionServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\x12iam:session:revoke\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02-:\x01*\"(/api/v1/{name=users/*/sessions/*}:revokeB\xab\x01\n" +
+	"\x0ecom.iot.iam.v1B\x13SessionServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

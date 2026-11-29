@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 规模与设计上限一致：每租户 5000 个部门（50 个根，各 99 个下级），20000 个用户均匀分布在全部部门。

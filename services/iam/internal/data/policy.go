@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // PolicyRepo 实现 biz.SecurityPolicyRepo：写入 tenant_setting.security_policy（加锁与读取复用 VersionRepo.LockTenantSetting

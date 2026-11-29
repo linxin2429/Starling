@@ -7,7 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/dengxinlin/iot-platform/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 // Metrics 是 iam 的业务指标（设计文档第 15 节）：标签有界，不含租户与用户。实现各 biz 用例声明的指标接口。

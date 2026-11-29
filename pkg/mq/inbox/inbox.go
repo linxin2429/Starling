@@ -19,7 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // DefaultPrefix 是 Valkey 去重键的默认前缀（需在 Valkey ACL 中授予该前缀的读写权限）。

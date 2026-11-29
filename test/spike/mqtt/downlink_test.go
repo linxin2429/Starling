@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // TestDownlinkResults 验证 Deliver 的各类回执：NO_SESSION、NOT_SUBSCRIBED、ERROR（Topic 越权）、EXPIRED、WRITTEN。

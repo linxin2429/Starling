@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/grpcx"
 )
 
 // ErrorBody 是平台统一的 HTTP 错误响应体（AIP-193 的 JSON 表达）。

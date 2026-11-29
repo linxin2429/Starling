@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 const (

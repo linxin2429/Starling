@@ -314,8 +314,8 @@ const file_iot_common_v1_annotations_proto_rawDesc = "" +
 	"\x12error_default_code\x12\x1c.google.protobuf.EnumOptions\x18\xb9\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\x10errorDefaultCode:T\n" +
 	"\n" +
 	"error_code\x12!.google.protobuf.EnumValueOptions\x18\xba\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\terrorCode:]\n" +
-	"\vsensitivity\x12\x1d.google.protobuf.FieldOptions\x18\xbb\x8e\x03 \x01(\x0e2\x1a.iot.common.v1.SensitivityR\vsensitivityB\xc1\x01\n" +
-	"\x11com.iot.common.v1B\x10AnnotationsProtoP\x01ZDgithub.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
+	"\vsensitivity\x12\x1d.google.protobuf.FieldOptions\x18\xbb\x8e\x03 \x01(\x0e2\x1a.iot.common.v1.SensitivityR\vsensitivityB\xbd\x01\n" +
+	"\x11com.iot.common.v1B\x10AnnotationsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (
 	file_iot_common_v1_annotations_proto_rawDescOnce sync.Once

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/conf"
 )
 
 type dbConfig struct {

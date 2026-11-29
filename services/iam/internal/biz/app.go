@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // 本文件实现应用用例的公共部分、读取、创建与状态变更（设计文档第 5.3、7.4、8.2、9.4 节，T5）。

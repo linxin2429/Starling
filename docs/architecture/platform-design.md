@@ -25,7 +25,7 @@
 | 文档 | **所有图使用 Mermaid** |
 | 扩展模块 | 全选：资产与空间、LwM2M/NB-IoT、边缘网关（含 edge-agent）、GB28181 视频 |
 | 容量基线 | **百万级在线**：100 万连接、峰值 10 万 msg/s，可水平扩展到千万级 |
-| module | 多模块工作区，模块路径前缀 `github.com/dengxinlin/iot-platform/`（ADR-0002）；Go 1.27.3（ADR-0024，取代 ADR-0003） |
+| module | 多模块工作区，模块路径前缀 `github.com/linxin2429/Starling/`（ADR-0002）；Go 1.27.3（ADR-0024，取代 ADR-0003） |
 | CI | GitHub Actions |
 | 提交 | 每阶段验收后按 Conventional Commits 本地提交（不推送）；首次提交前把分支改名为 `main` |
 
@@ -810,7 +810,7 @@ sequenceDiagram
 ### 7.1 代码规范
 
 - **基准**：Uber Go Style Guide + Google Go Style Guide + Effective Go。
-- **格式化**：gofumpt + goimports（本地前缀 `github.com/dengxinlin/iot-platform`）。
+- **格式化**：gofumpt + goimports（本地前缀 `github.com/linxin2429/Starling`）。
 - **golangci-lint v2**：
 
   | 类别 | 启用项 |
@@ -990,7 +990,7 @@ services/<svc>/
 > 2026-11-07 更新：按仓库所有者要求改为**多模块工作区**（每个组件一个独立 Go module），详见 ADR-0002；Go 版本升级为 1.27（ADR-0003）。
 
 ```text
-iot-platform/
+Starling/
 ├── go.work                      # 多模块工作区（tools 不加入）
 ├── api/                         # [模块] proto/iot/<domain>/v1 + gen/go、gen/openapi（生成代码入库 + 漂移检查）
 ├── pkg/                         # [模块] 基础设施共享库：app conf log otelx grpcx httpx errorx authn authz crypto clock
@@ -1004,7 +1004,7 @@ iot-platform/
 ├── apps/{edge-agent,simulator,iotctl,allinone}/   # [模块] 各一个模块
 ├── test/                        # [模块] e2e / integration / load / interop / chaos / spike
 ├── tools/                       # [独立模块] 第三方开发工具 + archcheck / covercheck / protoc-gen-go-errors
-├── deploy/{docker,compose,helm/iot-platform,nats,tdengine,observability/…,zlm}/
+├── deploy/{docker,compose,helm/starling,nats,tdengine,observability/…,zlm}/
 ├── configs/  docs/  scripts/
 └── Makefile  AGENTS.md  CLAUDE.md  .golangci.yml  lefthook.yml  .commitlint.yaml  .markdownlint-cli2.yaml …
 ```
@@ -1042,7 +1042,7 @@ iot-platform/
   - 全部业务服务和模拟器
 - 常用命令：`make up`、`make seed`、`make e2e`。
 
-**生产（Helm Chart `iot-platform`）**
+**生产（Helm Chart `starling`）**
 
 | 方面 | 方案 |
 |---|---|

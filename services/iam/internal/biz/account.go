@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/authz"
+	"github.com/linxin2429/Starling/pkg/authz"
 )
 
 // 本文件实现 AccountService 的本人用例（设计文档第 9.1 节，T4）：目标恒为调用者本人（accountSelf，代租户主体取 htid）。

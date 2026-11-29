@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
 )
 
 // fakeService 写一个模拟服务二进制：输出收到的参数，参数含 fail 时以非 0 退出。

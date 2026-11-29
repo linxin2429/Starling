@@ -8,10 +8,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/ratelimit"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 认证限流的 Valkey 键前缀与限流器名称（指标 iot_ratelimit_requests_total 的 limiter 标签）。

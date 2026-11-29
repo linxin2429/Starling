@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
-	"github.com/dengxinlin/iot-platform/pkg/health"
+	"github.com/linxin2429/Starling/pkg/health"
 )
 
 // healthServer 实现 grpc.health.v1，状态取自进程就绪检查（供 K8s gRPC 探针与客户端健康检查使用）。

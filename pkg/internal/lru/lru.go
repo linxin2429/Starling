@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/clock"
 )
 
 // Cache 是容量有限的 LRU 缓存。零值不可用，请使用 New 创建。

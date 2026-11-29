@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/dengxinlin/iot-platform/pkg/audit"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/audit"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 func TestRegisterDEKAudit(t *testing.T) {

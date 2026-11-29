@@ -10,7 +10,7 @@ MAKEFLAGS += --no-print-directory
 
 ROOT        := $(abspath .)
 GO          ?= go
-MODULE_ROOT := github.com/dengxinlin/iot-platform
+MODULE_ROOT := github.com/linxin2429/Starling
 CACHE_DIR   := $(ROOT)/.cache
 TOOLS_BIN   := $(CACHE_DIR)/tools/bin
 COVER_DIR   := $(CACHE_DIR)/cover
@@ -378,7 +378,7 @@ env: $(COMPOSE_ENV) ## 生成 deploy/compose/.env（检查是否缺少 .env.exam
 .PHONY: docker-demo
 docker-demo: env ## 构建 demo profile 的镜像（标签为 .env 中的 COMPOSE_PROJECT_NAME，多套环境互不覆盖）
 	@set -a; . ./$(COMPOSE_ENV); set +a; \
-	IMAGE_TAG="$${COMPOSE_PROJECT_NAME:-iot-platform}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
+	IMAGE_TAG="$${COMPOSE_PROJECT_NAME:-starling}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
 		./scripts/docker-build.sh $(DEMO_IMAGES)
 
 .PHONY: up

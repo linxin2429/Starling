@@ -13,7 +13,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/dengxinlin/iot-platform/pkg/otelx"
+	"github.com/linxin2429/Starling/pkg/otelx"
 )
 
 // 消息头名称（MQ-26、MQ-30）。NATS 消息头区分大小写，必须按此写法使用。

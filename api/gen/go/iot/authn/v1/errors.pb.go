@@ -7,7 +7,7 @@
 package authnv1
 
 import (
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -100,8 +100,8 @@ const file_iot_authn_v1_errors_proto_rawDesc = "" +
 	" AUTHN_ERROR_REASON_TOKEN_EXPIRED\x10\x02\x12(\n" +
 	"$AUTHN_ERROR_REASON_SIGNATURE_INVALID\x10\x03\x12(\n" +
 	"$AUTHN_ERROR_REASON_SIGNATURE_EXPIRED\x10\x04\x12%\n" +
-	"!AUTHN_ERROR_REASON_NONCE_REPLAYED\x10\x05\x1a\x04\xc8\xf3\x18\x10B\xb5\x01\n" +
-	"\x10com.iot.authn.v1B\vErrorsProtoP\x01ZBgithub.com/dengxinlin/iot-platform/api/gen/go/iot/authn/v1;authnv1\xa2\x02\x03IAX\xaa\x02\fIot.Authn.V1\xca\x02\fIot\\Authn\\V1\xe2\x02\x18Iot\\Authn\\V1\\GPBMetadata\xea\x02\x0eIot::Authn::V1b\x06proto3"
+	"!AUTHN_ERROR_REASON_NONCE_REPLAYED\x10\x05\x1a\x04\xc8\xf3\x18\x10B\xb1\x01\n" +
+	"\x10com.iot.authn.v1B\vErrorsProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/authn/v1;authnv1\xa2\x02\x03IAX\xaa\x02\fIot.Authn.V1\xca\x02\fIot\\Authn\\V1\xe2\x02\x18Iot\\Authn\\V1\\GPBMetadata\xea\x02\x0eIot::Authn::V1b\x06proto3"
 
 var (
 	file_iot_authn_v1_errors_proto_rawDescOnce sync.Once

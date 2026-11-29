@@ -12,7 +12,7 @@ import (
 	wsclient "github.com/taosdata/driver-go/v3/ws/client"
 	"github.com/taosdata/driver-go/v3/ws/unified"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // 本包返回的领域错误。均为 errorx 哨兵，按 reason 用 errors.Is 判断；底层驱动错误经 errors.Unwrap 可取得。

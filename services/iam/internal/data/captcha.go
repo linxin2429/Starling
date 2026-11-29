@@ -15,8 +15,8 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 验证码参数：答案取自去掉易混淆字符（I、L、O、0、1）的字母表，大小写不敏感（LoginState 按小写计算 HMAC）。

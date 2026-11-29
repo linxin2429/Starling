@@ -136,7 +136,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 
 - **第三方依赖**：在改动记录中写明引入理由、替代方案与许可证；警惕 AGPL / SSPL / BSL 许可证；不引入已归档或无人维护的库；开发工具只放在 `tools` 模块。详见 [依赖管理规范](docs/standards/dependency-management.md)。
 - **新增模块**：按顺序完成以下四步，`make lint-arch` 会校验结果：
-  1. 建立 go.mod（模块路径 `github.com/dengxinlin/iot-platform/<目录>`，`go` / `toolchain` 版本与 `go.work` 一致）；
+  1. 建立 go.mod（模块路径 `github.com/linxin2429/Starling/<目录>`，`go` / `toolchain` 版本与 `go.work` 一致）；
   2. 加入 `go.work`；
   3. 在 archcheck 依赖矩阵和 AGENTS.md §3.1 的表中登记；
   4. 执行 `make tidy`。

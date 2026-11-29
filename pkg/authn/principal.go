@@ -10,15 +10,15 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // PrincipalTokenConfig 是内部主体令牌配置。签发方与校验方的 Issuer、Audience 必须一致。
 type PrincipalTokenConfig struct {
-	// Issuer 为签发方（iss），默认 iot-platform。
+	// Issuer 为签发方（iss），默认 starling。
 	Issuer string `koanf:"issuer"`
 	// Audience 为受众（aud），默认 iot-internal。
 	Audience string `koanf:"audience"`
@@ -35,7 +35,7 @@ const AudienceInternalIAM = "iot-internal-iam"
 // DefaultPrincipalTokenConfig 返回默认配置。
 func DefaultPrincipalTokenConfig() PrincipalTokenConfig {
 	return PrincipalTokenConfig{
-		Issuer: "iot-platform", Audience: "iot-internal", TTL: time.Minute, Leeway: 5 * time.Second,
+		Issuer: "starling", Audience: "iot-internal", TTL: time.Minute, Leeway: 5 * time.Second,
 	}
 }
 

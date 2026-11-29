@@ -19,9 +19,9 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/health"
-	"github.com/dengxinlin/iot-platform/pkg/log"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/health"
+	"github.com/linxin2429/Starling/pkg/log"
 )
 
 // 连接事件（iot_mq_connection_events_total 的 event 标签）。
@@ -34,7 +34,7 @@ const (
 )
 
 // tracerName 是本包创建 span 使用的 Tracer 名称。
-const tracerName = "github.com/dengxinlin/iot-platform/pkg/mq"
+const tracerName = "github.com/linxin2429/Starling/pkg/mq"
 
 // Conn 是 NATS 连接与 JetStream 上下文的封装，进程内共享一个实例。
 type Conn struct {

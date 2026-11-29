@@ -8,7 +8,7 @@ package testingv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -557,8 +557,8 @@ const file_iot_testing_v1_echo_proto_rawDesc = "" +
 	"\fInternalEcho\x12#.iot.testing.v1.InternalEchoRequest\x1a$.iot.testing.v1.InternalEchoResponse\"\x1d\xc2\xf3\x18\x19\n" +
 	"\x15testing:echo:internal(\x01\x12_\n" +
 	"\x0eUndeclaredEcho\x12%.iot.testing.v1.UndeclaredEchoRequest\x1a&.iot.testing.v1.UndeclaredEchoResponse\x12h\n" +
-	"\x04Fail\x12\x1b.iot.testing.v1.FailRequest\x1a\x1c.iot.testing.v1.FailResponse\"%\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x19:\x01*\"\x14/api/v1/testing/failB\xc1\x01\n" +
-	"\x12com.iot.testing.v1B\tEchoProtoP\x01ZFgithub.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1;testingv1\xa2\x02\x03ITX\xaa\x02\x0eIot.Testing.V1\xca\x02\x0eIot\\Testing\\V1\xe2\x02\x1aIot\\Testing\\V1\\GPBMetadata\xea\x02\x10Iot::Testing::V1b\x06proto3"
+	"\x04Fail\x12\x1b.iot.testing.v1.FailRequest\x1a\x1c.iot.testing.v1.FailResponse\"%\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x19:\x01*\"\x14/api/v1/testing/failB\xbd\x01\n" +
+	"\x12com.iot.testing.v1B\tEchoProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/testing/v1;testingv1\xa2\x02\x03ITX\xaa\x02\x0eIot.Testing.V1\xca\x02\x0eIot\\Testing\\V1\xe2\x02\x1aIot\\Testing\\V1\\GPBMetadata\xea\x02\x10Iot::Testing::V1b\x06proto3"
 
 var (
 	file_iot_testing_v1_echo_proto_rawDescOnce sync.Once

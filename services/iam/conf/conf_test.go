@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	pkgconf "github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/authn"
+	pkgconf "github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 // validConfig 返回能通过校验的开发配置。

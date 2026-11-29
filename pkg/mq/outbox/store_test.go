@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/pkg/db"
-	"github.com/dengxinlin/iot-platform/pkg/db/dbtest"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/db/dbtest"
 )
 
 // 以下用假驱动覆盖 SQL 之外的流程与错误分支；真实 SQL 由集成测试（outbox_integration_test.go）在 PostgreSQL 上验证。

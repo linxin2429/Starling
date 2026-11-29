@@ -60,7 +60,7 @@ jobs:
         run: |
           mkdir -p "${DIST}"
           if compgen -G "bin/*" >/dev/null; then
-            tar -C bin -czf "${DIST}/iot-platform_${VERSION}_linux_amd64.tar.gz" .
+            tar -C bin -czf "${DIST}/starling_${VERSION}_linux_amd64.tar.gz" .
           else
             echo "::notice::bin/ 下没有可发布的二进制（服务尚未落地），跳过打包"
           fi
@@ -72,7 +72,7 @@ jobs:
           syft-version: v1.57.0
           path: bin
           format: spdx-json
-          output-file: ${{ env.DIST }}/iot-platform_${{ github.ref_name }}.spdx.json
+          output-file: ${{ env.DIST }}/starling_${{ github.ref_name }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: 生成校验和

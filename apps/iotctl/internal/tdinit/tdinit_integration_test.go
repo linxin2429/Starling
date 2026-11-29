@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/tdinit"
-	"github.com/dengxinlin/iot-platform/pkg/tdx"
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
+	"github.com/linxin2429/Starling/pkg/tdx"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // TestApplyRealTDengine 在真实 TDengine 上执行完整的 dev 计划：建库成功、参数与计划一致（验证时长换算）、重复执行幂等。

@@ -42,9 +42,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     cd "${SVC}"; \
     GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -buildvcs=false \
       -ldflags "-s -w \
-        -X github.com/dengxinlin/iot-platform/pkg/buildinfo.Version=${VERSION} \
-        -X github.com/dengxinlin/iot-platform/pkg/buildinfo.Commit=${COMMIT} \
-        -X github.com/dengxinlin/iot-platform/pkg/buildinfo.BuildTime=${BUILD_TIME}" \
+        -X github.com/linxin2429/Starling/pkg/buildinfo.Version=${VERSION} \
+        -X github.com/linxin2429/Starling/pkg/buildinfo.Commit=${COMMIT} \
+        -X github.com/linxin2429/Starling/pkg/buildinfo.BuildTime=${BUILD_TIME}" \
       -o /out/app "${main}"
 
 FROM ${RUNTIME_IMAGE}
@@ -56,13 +56,13 @@ ARG COMMIT=none
 ARG BUILD_TIME=unknown
 # OCI 标准注解（https://github.com/opencontainers/image-spec/blob/main/annotations.md）
 LABEL org.opencontainers.image.title="${NAME}" \
-      org.opencontainers.image.description="IoT 平台 ${SVC}" \
+      org.opencontainers.image.description="Starling ${SVC}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}" \
       org.opencontainers.image.created="${BUILD_TIME}" \
-      org.opencontainers.image.source="https://github.com/dengxinlin/iot-platform" \
-      org.opencontainers.image.url="https://github.com/dengxinlin/iot-platform" \
-      org.opencontainers.image.vendor="dengxinlin" \
+      org.opencontainers.image.source="https://github.com/linxin2429/Starling" \
+      org.opencontainers.image.url="https://github.com/linxin2429/Starling" \
+      org.opencontainers.image.vendor="linxin2429" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian13:nonroot"
 COPY --from=build /out/app /usr/local/bin/app
 USER 65532:65532

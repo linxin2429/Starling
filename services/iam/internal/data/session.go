@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // 会话状态过滤的条件（参数均为 now）：ACTIVE 只含未过期的有效会话；EXPIRED 含已落库为 expired 的会话与

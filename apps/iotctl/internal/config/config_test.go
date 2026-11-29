@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
 )
 
 func TestLoad(t *testing.T) {

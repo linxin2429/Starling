@@ -12,8 +12,8 @@ import (
 	"github.com/mochi-mqtt/server/v2/packets"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	iotlog "github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	iotlog "github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // 踢线请求的处理结果（踢线应答中的 result 字段）。

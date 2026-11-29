@@ -13,7 +13,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // ErrKeyNotFound 表示找不到 kid 对应的验签公钥（KeyResolver 返回，校验方映射为 ErrTokenInvalid）。

@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
-	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // InternalService 实现 iot.iam.v1.InternalService（只供平台内部服务调用：grpcx 校验 internal + SERVICE 主体，

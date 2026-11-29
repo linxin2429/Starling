@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	eventv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 )
 
 // TestUplinkCommitModes 验证四种提交方式下 QoS1 上行都能得到 PUBACK，且只有写 JetStream 的方式产生 UPLINK 消息。

@@ -12,8 +12,8 @@
 
 | 项目 | 说明 |
 |---|---|
-| 名称 | IoT 云平台后端（Go 微服务） |
-| 代码组织 | **多模块工作区**（`go.work`）。每个组件都是独立的 Go module，模块路径为 `github.com/dengxinlin/iot-platform/<目录>` |
+| 名称 | Starling：IoT 云平台后端（Go 微服务），仓库 `https://github.com/linxin2429/Starling`（ADR-0030） |
+| 代码组织 | **多模块工作区**（`go.work`）。每个组件都是独立的 Go module，模块路径为 `github.com/linxin2429/Starling/<目录>` |
 | Go 版本 | 1.27（全仓 `go 1.27.3`，不写 toolchain 行；本机版本较低时 GOTOOLCHAIN=auto 自动下载，ADR-0024） |
 | 目标 | 功能完备、可生产运行、符合大公司开发规范的 IoT 云平台**后端**（不含前端） |
 | 架构 | 19 个微服务 + `edge-agent` / `simulator` / `iotctl` / `allinone`。服务间用 gRPC；北向 REST 由 `apigw` 转码 |

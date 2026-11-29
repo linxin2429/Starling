@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // ErrSkip 由 handler 返回，表示消息无需处理（例如不认识的 ce-type，MQ-51）：Ack 并计为 skipped。

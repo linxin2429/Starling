@@ -951,8 +951,8 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x1eCONNECTIVITY_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONNECTIVITY_STATE_ONLINE\x10\x01\x12\x1e\n" +
 	"\x1aCONNECTIVITY_STATE_OFFLINE\x10\x02\x12\x1c\n" +
-	"\x18CONNECTIVITY_STATE_SLEEP\x10\x03B\xba\x01\n" +
-	"\x10com.iot.event.v1B\x10DeviceEventProtoP\x01ZBgithub.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
+	"\x18CONNECTIVITY_STATE_SLEEP\x10\x03B\xb6\x01\n" +
+	"\x10com.iot.event.v1B\x10DeviceEventProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 
 var (
 	file_iot_event_v1_device_event_proto_rawDescOnce sync.Once

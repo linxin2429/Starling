@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
-	commonv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 )
 
 // ruleCache 缓存方法全名到 AuthRule 的解析结果（含「未声明」）。

@@ -8,7 +8,7 @@
 
 ## 1. 仓库模块
 
-仓库是多模块工作区（`go.work`），每个组件是独立的 Go module，模块路径为 `github.com/dengxinlin/iot-platform/<目录>`。
+仓库是多模块工作区（`go.work`），每个组件是独立的 Go module，模块路径为 `github.com/linxin2429/Starling/<目录>`。
 
 | 模块 | 内容 | 说明 |
 |---|---|---|
@@ -69,7 +69,7 @@ flowchart BT
 | 检查 | 违规示例输出 |
 |---|---|
 | 模块间依赖符合依赖矩阵 | `services/command（services 类）: 不允许依赖本地模块 services/device` |
-| 每个本地依赖都有指向正确相对路径的 `replace` | `services/device: 本地依赖 github.com/dengxinlin/iot-platform/pkg 缺少 replace 或路径错误（应指向 pkg）` |
+| 每个本地依赖都有指向正确相对路径的 `replace` | `services/device: 本地依赖 github.com/linxin2429/Starling/pkg 缺少 replace 或路径错误（应指向 pkg）` |
 | 所有模块的 `go`（以及 `go.work` 声明了 `toolchain` 时的 `toolchain`）与 `go.work` 一致，模块路径等于 `<module root>/<目录>` | `pkg: go 指令须与 go.work 一致（1.27.3）` |
 | `tools` 模块没有加入 `go.work` | `tools 模块不得加入 go.work` |
 
@@ -87,7 +87,7 @@ flowchart BT
 ## 3. 服务模块目录结构
 
 ```text
-services/device/                       # 模块 github.com/dengxinlin/iot-platform/services/device
+services/device/                       # 模块 github.com/linxin2429/Starling/services/device
 ├── go.mod
 ├── cmd/device/main.go                 # 入口：cli.Execute（pkg/app/cli），提供 serve / migrate / version / probe 子命令
 ├── server/                            # 公开：组合根，Serve / Migrate 供 cmd 使用，Register 供 apps/allinone 复用
@@ -171,7 +171,7 @@ flowchart LR
 | `biz-layer` | 同上 | `github.com/nats-io` | biz 层禁止依赖消息客户端 |
 | `biz-layer` | 同上 | `github.com/taosdata` | biz 层禁止依赖 TDengine 驱动 |
 | `biz-layer` | 同上 | `google.golang.org/grpc`、`net/http` | biz 层禁止依赖传输层 |
-| `biz-layer` | 同上 | `github.com/dengxinlin/iot-platform/api/gen`、`google.golang.org/protobuf` | 使用领域模型，不使用生成的 proto 代码 |
+| `biz-layer` | 同上 | `github.com/linxin2429/Starling/api/gen`、`google.golang.org/protobuf` | 使用领域模型，不使用生成的 proto 代码 |
 | `biz-layer` | 同上 | 封装基础设施的 `pkg` 包（见下文） | 定义端口，由 data 层实现（LAY-22） |
 | `deprecated-and-archived` | 全部 | `github.com/golang/protobuf`、`github.com/pkg/errors`、`github.com/google/wire`、`io/ioutil`、`math/rand`（精确匹配 v1）、`github.com/sirupsen/logrus`、`go.uber.org/zap` | 见 [依赖管理规范](dependency-management.md) |
 
@@ -295,7 +295,7 @@ flowchart LR
 
 ## 9. 新增模块步骤
 
-1. 创建目录与 go.mod，模块路径为 `github.com/dengxinlin/iot-platform/<目录>`，`go`、`toolchain` 与 `go.work` 一致。
+1. 创建目录与 go.mod，模块路径为 `github.com/linxin2429/Starling/<目录>`，`go`、`toolchain` 与 `go.work` 一致。
 2. 加入工作区：`go work use ./services/<svc>`。
 3. 在依赖矩阵登记：属于已有类别（如 `services/*`、`apps/*`）时无需改动；新类别必须同时修改 `tools/cmd/archcheck/main.go` 的 `rules`、AGENTS.md §3.1 和本文第 2 节。
 4. 声明本地依赖，并为每个本地依赖（含间接依赖）写 `replace` 相对路径。
@@ -305,20 +305,20 @@ flowchart LR
 服务模块 go.mod 示例：
 
 ```text
-module github.com/dengxinlin/iot-platform/services/device
+module github.com/linxin2429/Starling/services/device
 
 go 1.27.3
 
 require (
-    github.com/dengxinlin/iot-platform/api v0.0.0-00010101000000-000000000000
-    github.com/dengxinlin/iot-platform/pkg v0.0.0-00010101000000-000000000000
-    github.com/dengxinlin/iot-platform/protocol v0.0.0-00010101000000-000000000000
+    github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
+    github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
+    github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000
 )
 
 replace (
-    github.com/dengxinlin/iot-platform/api => ../../api
-    github.com/dengxinlin/iot-platform/pkg => ../../pkg
-    github.com/dengxinlin/iot-platform/protocol => ../../protocol
+    github.com/linxin2429/Starling/api => ../../api
+    github.com/linxin2429/Starling/pkg => ../../pkg
+    github.com/linxin2429/Starling/protocol => ../../protocol
 )
 ```
 

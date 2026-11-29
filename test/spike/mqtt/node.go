@@ -13,10 +13,10 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	iotlog "github.com/dengxinlin/iot-platform/pkg/log"
-	"github.com/dengxinlin/iot-platform/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	iotlog "github.com/linxin2429/Starling/pkg/log"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // 服务名（ce-source 为 /iot/connector）与原型使用的 ce-type。

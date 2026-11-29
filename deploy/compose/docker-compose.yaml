@@ -12,7 +12,7 @@
 # 没有认证的端口（SeaweedFS master / filer、NATS 监控、OTLP、Prometheus、Alertmanager、Loki、Tempo、Mailpit）
 # 固定绑定 127.0.0.1，不受 IOT_BIND_ADDR 影响：例如 filer 可绕过 S3 身份直接读写全部 bucket。
 
-name: iot-platform
+name: starling
 
 # 日志：json-file 驱动并附带 compose 标签，OTel Collector 据此只采集本项目容器并识别服务名
 x-logging: &logging
@@ -244,7 +244,7 @@ services:
   # ======================================================================
 
   otel-collector:
-    image: iot-platform-local/otel-collector-contrib:0.165.0
+    image: starling-local/otel-collector-contrib:0.165.0
     # 官方镜像没有 shell 与 wget：叠加静态链接的 busybox 用于 healthcheck
     build:
       dockerfile_inline: |
@@ -258,7 +258,7 @@ services:
     user: "0:0"
     command: ["--config=/etc/otelcol/config.yaml"]
     environment:
-      IOT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-iot-platform}
+      IOT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-starling}
       IOT_TAIL_SAMPLING_PERCENT: ${IOT_TAIL_SAMPLING_PERCENT:-100}
       IOT_TAIL_SAMPLING_SLOW_MS: ${IOT_TAIL_SAMPLING_SLOW_MS:-1000}
     volumes:
@@ -319,7 +319,7 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
 
   loki:
-    image: iot-platform-local/loki:3.6.20
+    image: starling-local/loki:3.6.20
     build:
       dockerfile_inline: |
         FROM busybox:1.38.0-musl AS probe
@@ -339,7 +339,7 @@ services:
       test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/ready"]
 
   tempo:
-    image: iot-platform-local/tempo:2.10.10
+    image: starling-local/tempo:2.10.10
     build:
       dockerfile_inline: |
         FROM busybox:1.38.0-musl AS probe
@@ -449,7 +449,7 @@ services:
 
   obsdemo:
     # 本地构建的镜像，不从仓库拉取；标签取项目名，多套环境（多个 worktree）互不覆盖
-    image: iot-platform/obsdemo:${COMPOSE_PROJECT_NAME:-iot-platform}
+    image: starling/obsdemo:${COMPOSE_PROJECT_NAME:-starling}
     pull_policy: never
     profiles: [demo]
     restart: unless-stopped

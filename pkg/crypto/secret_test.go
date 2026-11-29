@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
 
 // strongSecret 根据种子生成测试用的强令牌，避免在仓库中出现令牌字面量。

@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/authn"
-	"github.com/dengxinlin/iot-platform/pkg/httpx"
-	"github.com/dengxinlin/iot-platform/services/iam/conf"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/httpx"
+	"github.com/linxin2429/Starling/services/iam/conf"
 )
 
 // JWKSPath 是用户令牌公钥集的路径（apigw 用 authn.RemoteJWKS 拉取，并在北向同路径公开）。

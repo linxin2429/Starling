@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/idgen"
 )
 
 // 标识符长度上限（字节）。列名、标签名、库名不超过 64 字节（TD-16）；

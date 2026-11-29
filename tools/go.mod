@@ -1,4 +1,4 @@
-module github.com/dengxinlin/iot-platform/tools
+module github.com/linxin2429/Starling/tools
 
 go 1.27.3
 

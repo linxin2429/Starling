@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/conf"
-	"github.com/dengxinlin/iot-platform/pkg/egress"
+	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/egress"
 )
 
 // TestConfigSecrets 校验出站代理 URL 的密钥标签：生产环境检查代理 URL 中内嵌的认证口令（CFG-53）。

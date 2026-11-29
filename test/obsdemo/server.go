@@ -12,10 +12,10 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 
-	testingv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1"
-	"github.com/dengxinlin/iot-platform/pkg/app"
-	"github.com/dengxinlin/iot-platform/pkg/grpcx"
-	"github.com/dengxinlin/iot-platform/pkg/httpx"
+	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/httpx"
 )
 
 // maxBodyBytes 是 REST 请求体上限。
@@ -133,7 +133,7 @@ func newGRPCServer(cfg Config, a *app.App, auth *demoAuth) (*grpcx.Server, error
 	}
 	testingv1.RegisterEchoServiceServer(gs.GRPC(), &echoServer{
 		logger:  a.Logger(),
-		tracer:  otel.Tracer("github.com/dengxinlin/iot-platform/test/obsdemo"),
+		tracer:  otel.Tracer("github.com/linxin2429/Starling/test/obsdemo"),
 		clock:   a.Clock(),
 		metrics: em,
 	})

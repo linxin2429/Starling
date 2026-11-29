@@ -1,6 +1,6 @@
 package server
 
-import "github.com/dengxinlin/iot-platform/pkg/app"
+import "github.com/linxin2429/Starling/pkg/app"
 
 // registerAudit 装配审计：AuditService 查询（registerAuditQuery）与 iam-audit 消费者组件（newAuditConsumer，所有副本
 // 共同消费 AUDIT 流，不需要 leader）。

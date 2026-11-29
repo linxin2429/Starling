@@ -8,7 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -1093,8 +1093,8 @@ const file_iot_iam_v1_tenant_service_proto_rawDesc = "" +
 	"\aGetPlan\x12\x1a.iot.iam.v1.GetPlanRequest\x1a\x10.iot.iam.v1.Plan\";\xdaA\x04name\xc2\xf3\x18\x12\n" +
 	"\riam:plan:read\"\x01\x01\x82\xd3\xe4\x93\x02\x18\x12\x16/api/v1/{name=plans/*}\x12u\n" +
 	"\tListPlans\x12\x1c.iot.iam.v1.ListPlansRequest\x1a\x1d.iot.iam.v1.ListPlansResponse\"+\xc2\xf3\x18\x12\n" +
-	"\riam:plan:read\"\x01\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/api/v1/plansB\xae\x01\n" +
-	"\x0ecom.iot.iam.v1B\x12TenantServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
+	"\riam:plan:read\"\x01\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/api/v1/plansB\xaa\x01\n" +
+	"\x0ecom.iot.iam.v1B\x12TenantServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
 

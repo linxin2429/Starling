@@ -4,7 +4,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // RegisterDEKAudit 注册 iam dek rewrap 审计的值编码。DEK 维护结果没有对应的 API 资源，以 JSON 对象（google.protobuf.Struct）

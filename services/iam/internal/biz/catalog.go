@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/dengxinlin/iot-platform/pkg/authz"
+	"github.com/linxin2429/Starling/pkg/authz"
 )
 
 // 平台目录（设计文档第 5.3、9.5 节）：菜单树（含权限码）、内置角色模板与套餐，随平台版本发布，由 data/catalog 从内嵌

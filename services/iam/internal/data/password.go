@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/crypto"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // PasswordHashMetrics 记录 argon2id 计算的并发数与耗时（Metrics 实现）。

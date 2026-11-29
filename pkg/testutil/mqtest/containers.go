@@ -11,7 +11,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcvalkey "github.com/testcontainers/testcontainers-go/modules/valkey"
 
-	"github.com/dengxinlin/iot-platform/pkg/testutil"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // 集成测试镜像，版本统一取自 testutil/images.go（与生产版本一致，禁止使用 latest，TEST-25）。

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
 
-	"github.com/dengxinlin/iot-platform/tools/internal/errorenum"
+	"github.com/linxin2429/Starling/tools/internal/errorenum"
 )
 
 // withOption 在选项消息的未知字段中写入一个 varint 扩展（模拟 protoc 传入的自定义选项）。

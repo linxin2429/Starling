@@ -13,7 +13,7 @@
 # 不含 *_test.go；被 .gitignore 忽略的本地文件（.env、*.local.yaml、开发时生成的密钥、覆盖率文件等）不会进入上下文。
 #
 # 环境变量：
-#   IMAGE_REPO   镜像仓库前缀，默认 iot-platform（镜像名为 <IMAGE_REPO>/<名称>:<IMAGE_TAG>）
+#   IMAGE_REPO   镜像仓库前缀，默认 starling（镜像名为 <IMAGE_REPO>/<名称>:<IMAGE_TAG>）
 #   IMAGE_TAG    镜像标签，默认取 VERSION（'+' 替换为 '-'）
 #   VERSION / COMMIT / BUILD_TIME  版本信息，默认与 Makefile 相同（git describe、短提交、UTC 时间）
 #   PLATFORMS    多架构构建，如 linux/amd64,linux/arm64（需 docker buildx，且必须 PUSH=1）
@@ -31,7 +31,7 @@ readonly DOCKERFILE="deploy/docker/Dockerfile"
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}"
 BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-IMAGE_REPO="${IMAGE_REPO:-iot-platform}"
+IMAGE_REPO="${IMAGE_REPO:-starling}"
 IMAGE_TAG="${IMAGE_TAG:-${VERSION//+/-}}"
 PLATFORMS="${PLATFORMS:-}"
 PUSH="${PUSH:-0}"

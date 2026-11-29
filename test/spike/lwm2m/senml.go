@@ -10,7 +10,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/dengxinlin/iot-platform/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // senmlJSONRecord 是 SenML JSON（RFC 8428）记录，含 LwM2M 1.1 扩展字段 vlo（对象链接）。

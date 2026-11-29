@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dengxinlin/iot-platform/apps/iotctl/internal/jwtkeys"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/jwtkeys"
 )
 
 // jwtCmd 是 jwt 子命令共享的状态。

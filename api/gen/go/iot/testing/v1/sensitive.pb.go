@@ -7,7 +7,7 @@
 package testingv1
 
 import (
-	_ "github.com/dengxinlin/iot-platform/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -242,8 +242,8 @@ const file_iot_testing_v1_sensitive_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"B\n" +
 	"\x0eSensitiveChild\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x1a\n" +
-	"\x05phone\x18\x02 \x01(\tB\x04\xd8\xf3\x18\x02R\x05phoneB\xc6\x01\n" +
-	"\x12com.iot.testing.v1B\x0eSensitiveProtoP\x01ZFgithub.com/dengxinlin/iot-platform/api/gen/go/iot/testing/v1;testingv1\xa2\x02\x03ITX\xaa\x02\x0eIot.Testing.V1\xca\x02\x0eIot\\Testing\\V1\xe2\x02\x1aIot\\Testing\\V1\\GPBMetadata\xea\x02\x10Iot::Testing::V1b\x06proto3"
+	"\x05phone\x18\x02 \x01(\tB\x04\xd8\xf3\x18\x02R\x05phoneB\xc2\x01\n" +
+	"\x12com.iot.testing.v1B\x0eSensitiveProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/testing/v1;testingv1\xa2\x02\x03ITX\xaa\x02\x0eIot.Testing.V1\xca\x02\x0eIot\\Testing\\V1\xe2\x02\x1aIot\\Testing\\V1\\GPBMetadata\xea\x02\x10Iot::Testing::V1b\x06proto3"
 
 var (
 	file_iot_testing_v1_sensitive_proto_rawDescOnce sync.Once

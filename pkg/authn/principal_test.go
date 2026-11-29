@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dengxinlin/iot-platform/pkg/clock"
-	"github.com/dengxinlin/iot-platform/pkg/idgen"
-	"github.com/dengxinlin/iot-platform/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 type principalEnv struct {
@@ -80,7 +80,7 @@ func TestPrincipalTokenValidation(t *testing.T) {
 	k, err := e.keys.signingKey()
 	require.NoError(t, err)
 	tok := signWith(t, jwtEdDSA(), k.PrivateKey, map[string]any{"kid": k.ID, "typ": typPrincipal}, map[string]any{
-		"iss": "iot-platform", "aud": "iot-internal", "sub": "x", "pt": 9,
+		"iss": "starling", "aud": "iot-internal", "sub": "x", "pt": 9,
 		"iat": testStart.Unix(), "exp": testStart.Add(time.Minute).Unix(),
 	})
 	_, err = e.verifier.VerifyPrincipalToken(t.Context(), tok)

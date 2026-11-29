@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const prefix = "github.com/dengxinlin/iot-platform/"
+const prefix = "github.com/linxin2429/Starling/"
 
 func writeProfile(t *testing.T, dir, name, content string) {
 	t.Helper()

@@ -850,8 +850,8 @@ const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\x1aDELIVERY_RESULT_NO_SESSION\x10\x03\x12 \n" +
 	"\x1cDELIVERY_RESULT_RATE_LIMITED\x10\x04\x12\x1b\n" +
 	"\x17DELIVERY_RESULT_EXPIRED\x10\x05\x12\x19\n" +
-	"\x15DELIVERY_RESULT_ERROR\x10\x06B\xb7\x01\n" +
-	"\x10com.iot.event.v1B\rEnvelopeProtoP\x01ZBgithub.com/dengxinlin/iot-platform/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
+	"\x15DELIVERY_RESULT_ERROR\x10\x06B\xb3\x01\n" +
+	"\x10com.iot.event.v1B\rEnvelopeProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 
 var (
 	file_iot_event_v1_envelope_proto_rawDescOnce sync.Once

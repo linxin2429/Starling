@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/dengxinlin/iot-platform/pkg/buildinfo"
+	"github.com/linxin2429/Starling/pkg/buildinfo"
 )
 
 // Namespace 是平台全部指标的命名空间前缀。
