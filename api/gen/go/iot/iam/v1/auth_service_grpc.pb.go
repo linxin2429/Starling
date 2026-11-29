@@ -55,6 +55,10 @@ type AuthServiceClient interface {
 	// 匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。
 	// 已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；
 	// 为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。
+	// 错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、
+	// USER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；
+	// 平台租户未配置白名单）、RATE_LIMITED（每会话限额）。
+	// 会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。
 	RefreshToken(ctx context.Context, in *RefreshTokenRequest, opts ...grpc.CallOption) (*RefreshTokenResponse, error)
 	// Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。
 	// 重复注销幂等返回成功。
@@ -156,6 +160,10 @@ type AuthServiceServer interface {
 	// 匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。
 	// 已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；
 	// 为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。
+	// 错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、
+	// USER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；
+	// 平台租户未配置白名单）、RATE_LIMITED（每会话限额）。
+	// 会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。
 	RefreshToken(context.Context, *RefreshTokenRequest) (*RefreshTokenResponse, error)
 	// Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。
 	// 重复注销幂等返回成功。

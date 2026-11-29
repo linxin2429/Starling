@@ -65,6 +65,9 @@ type wireCtx struct {
 	internal    *service.InternalService
 	roleResolve *biz.RoleResolver
 	catalogSync *biz.CatalogSyncer
+
+	// T4：认证组件，由 register_auth.go 的 authComponents 惰性创建，Auth / Account / Session 三个钩子共用。
+	authKit *authKit
 }
 
 // registers 是各子领域的装配钩子：注册 gRPC 服务，并可返回需要由 app 管理的后台组件。

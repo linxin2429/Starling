@@ -29,6 +29,18 @@ const (
 	hashPrefixSize = 16 // HMAC 前 16 字节（32 位十六进制）
 )
 
+// authValkeyCallTimeout 是认证路径单次 Valkey 调用（登录状态与限流，含取连接、建连重拨与命令重试）的时间上限。
+// Valkey 拒绝连接或不响应时，go-redis 的建连重拨（每次 100ms 间隔、dial_timeout 5s）与命令重试会让单条命令耗时数秒，
+// 直到连续建连失败达到池大小才快速失败；超过上限即按不可用降级（D5、D7），使登录、验证码与刷新在调用方超时之前完成。
+// 已建立连接上的读写不受 context 约束（未启用 ContextTimeoutEnabled），由 iam 默认配置的 cache.read_timeout /
+// write_timeout 约束。
+const authValkeyCallTimeout = 250 * time.Millisecond
+
+// withAuthValkeyTimeout 返回带 authValkeyCallTimeout 上限的 context（不延长调用方更早的截止时间）。
+func withAuthValkeyTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, authValkeyCallTimeout)
+}
+
 // LoginState 实现 biz.LoginStateStore：key 中只出现 HMAC 后的租户键、登录名与 IP；验证码只存答案的 HMAC。
 // key_hash_key 与 captcha.key 各自独立（一钥一用）。Valkey 错误包装为 biz.ErrStateUnavailable。
 type LoginState struct {
@@ -69,6 +81,8 @@ func unavailable(op string, err error) error {
 
 // SaveCaptcha 实现 biz.LoginStateStore。
 func (s *LoginState) SaveCaptcha(ctx context.Context, captchaID, answer string, ttl time.Duration) error {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	if err := s.rdb.Set(ctx, keyCaptcha+captchaID, s.captchaMAC(captchaID, answer), ttl).Err(); err != nil {
 		return unavailable("保存验证码", err)
 	}
@@ -82,6 +96,8 @@ func (s *LoginState) captchaMAC(captchaID, answer string) string {
 
 // VerifyCaptcha 实现 biz.LoginStateStore：GETDEL 保证一次性，常量时间比较。
 func (s *LoginState) VerifyCaptcha(ctx context.Context, captchaID, answer string) (bool, error) {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	stored, err := s.rdb.GetDel(ctx, keyCaptcha+captchaID).Result()
 	if errors.Is(err, redis.Nil) {
 		return false, nil
@@ -114,6 +130,8 @@ func (s *LoginState) AddIPFailure(ctx context.Context, ip string) (int, error) {
 
 // LockedUntil 实现 biz.LoginStateStore。
 func (s *LoginState) LockedUntil(ctx context.Context, sub biz.LoginSubject) (time.Time, bool, error) {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	v, err := s.rdb.Get(ctx, keyLock+s.subjectKey(sub)).Result()
 	if errors.Is(err, redis.Nil) {
 		return time.Time{}, false, nil
@@ -139,6 +157,8 @@ func (s *LoginState) Lock(ctx context.Context, sub biz.LoginSubject, until time.
 		return nil
 	}
 	key := s.subjectKey(sub)
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	_, err := s.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.Set(ctx, keyLock+key, strconv.FormatInt(until.UnixMilli(), 10), ttl)
 		p.Del(ctx, keyFailures+key)
@@ -152,6 +172,8 @@ func (s *LoginState) Lock(ctx context.Context, sub biz.LoginSubject, until time.
 
 // ClearFailures 实现 biz.LoginStateStore。
 func (s *LoginState) ClearFailures(ctx context.Context, sub biz.LoginSubject) error {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	if err := s.rdb.Del(ctx, keyFailures+s.subjectKey(sub)).Err(); err != nil {
 		return unavailable("清除失败计数", err)
 	}
@@ -161,6 +183,8 @@ func (s *LoginState) ClearFailures(ctx context.Context, sub biz.LoginSubject) er
 // Unlock 实现 biz.LoginStateStore。
 func (s *LoginState) Unlock(ctx context.Context, sub biz.LoginSubject) error {
 	key := s.subjectKey(sub)
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	if err := s.rdb.Del(ctx, keyLock+key, keyFailures+key).Err(); err != nil {
 		return unavailable("解除锁定", err)
 	}
@@ -168,6 +192,8 @@ func (s *LoginState) Unlock(ctx context.Context, sub biz.LoginSubject) error {
 }
 
 func (s *LoginState) getInt(ctx context.Context, key, op string) (int, error) {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	n, err := s.rdb.Get(ctx, key).Int()
 	if errors.Is(err, redis.Nil) {
 		return 0, nil
@@ -180,6 +206,8 @@ func (s *LoginState) getInt(ctx context.Context, key, op string) (int, error) {
 
 // incr 递增计数并在首次设置过期时间（EXPIRE NX），同一事务中执行。
 func (s *LoginState) incr(ctx context.Context, key string, ttl time.Duration, op string) (int, error) {
+	ctx, cancel := withAuthValkeyTimeout(ctx)
+	defer cancel()
 	var n *redis.IntCmd
 	_, err := s.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		n = p.Incr(ctx, key)

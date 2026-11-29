@@ -177,8 +177,8 @@ flowchart LR
   - **被引用行**：`AssignUserRoles`、`CreateUser`（初始角色）、`UpdateApp` / `CreateApp`（角色）对引用的 `role` 行 `FOR KEY SHARE`，`UpdateRole` / `DeleteRole` 对 `role` 行 `FOR UPDATE`；`CreateUser`、`BatchCreateUsers`、`UpdateUser`（调部门）对目标 `department` 行 `FOR KEY SHARE`，`DeleteDepartment` 在租户级锁之后对 `department` 行 `FOR UPDATE` 再检查「无下级、无成员」。被引用行在锁内不存在即返回对应的 `*_NOT_FOUND`。
   - **应用与访问密钥**：`CreateApp`、`EnableApp` 与 update_mask 含 `roles` / `owner` 的 `UpdateApp` 先取租户级锁（与 `UpdateRole`、`DisableUser`、`DeleteUser`、调部门串行，消除「负责人移交 × 角色数据范围」的写偏斜，并使应用数上限准确）；随后对引用的角色 `FOR KEY SHARE`、负责人 `FOR SHARE`，最后对应用行 `FOR UPDATE`。其余应用与密钥写操作只锁应用行、之后只做无锁读取，`CreateAccessKey` / `RotateAccessKey` 在应用行锁内统计有效密钥。`DisableUser` / `DeleteUser` 联动禁用应用时在 `session` 之后对应用行 `FOR UPDATE`。过期密钥清理不锁应用行，以 `FOR UPDATE SKIP LOCKED` 选取要删除的密钥。`ResolveAccessKey` 在 `REPEATABLE READ` 只读快照中读取租户、密钥、应用、角色与负责人，SK 在事务外解密。
   - **用户级**：递增用户版本的事务在上述锁之后执行 `UPDATE iam_user SET authz_version = authz_version + 1 … RETURNING`；会话吊销类事务（禁用、删除、重置口令）先 `UPDATE iam_user` 再 `UPDATE session … RETURNING id`。
-  - **登录**：`SELECT … FROM iam_user … FOR UPDATE`（登录随后要更新失败计数与 `last_login_*`，统一取排他锁，避免共享锁升级死锁，也使并发登录的会话上限判定互斥）→ 锁内复核（第 6.1 节）→ **先读 `perm_version`、再读角色绑定与数据范围** → 吊销超额会话 → `INSERT session`。
-  - **刷新**：无锁读 `session` 取 `user_id` → `SELECT … FROM iam_user … FOR SHARE`（刷新不改用户行；与 `authz_version` 递增、登录互斥）→ `SELECT … FROM session … FOR UPDATE` 并复核代数与状态 → 先读 `perm_version`、再读角色与数据范围。
+  - **登录**（含 `ChangeExpiredPassword`）：事务第一条语句为 `SELECT … FROM tenant … FOR SHARE`（与 `DisableTenant` 的 `FOR UPDATE` 串行：停用先提交则锁内复核命中 `TENANT_DISABLED`，登录先提交则会话早于 `sessions_not_before`、不能刷新）→ `SELECT … FROM iam_user … FOR UPDATE`（登录随后要更新失败计数与 `last_login_*`，统一取排他锁，避免共享锁升级死锁，也使并发登录的会话上限判定互斥）→ 锁内复核（第 6.1 节）→ **先读 `perm_version`、再读角色绑定与数据范围** → 吊销超额会话 → `INSERT session`。
+  - **刷新**：先在 `REPEATABLE READ` 只读快照中无锁读 `session`，用其盐校验 MAC（盐与 `user_id` 在会话创建后不变；伪造的令牌不取任何行锁、不消耗会话限流额度）→ 按会话限流 → 加锁事务：`SELECT … FROM tenant … FOR SHARE` → `SELECT … FROM iam_user … FOR SHARE`（刷新不改用户行；与 `authz_version` 递增、登录互斥）→ `SELECT … FROM session … FOR UPDATE` 并复核状态与代数 → 先读 `perm_version`、再读角色与数据范围。
   - **为什么先读 `perm_version`**：签发路径不锁 `tenant_setting`，READ COMMITTED 下每条语句各取一次快照。先读版本再读角色，交错时只会得到「旧 pv + 新数据范围」，authz 观察到新版本后判它陈旧、客户端刷新即可；反过来的顺序可能签出「新 pv + 旧数据范围」的令牌并一直有效到过期（违反 G5）。
   - **只读快照**：`ResolveRolePermissions` 与 `ExpandDepartments` 都以 `REPEATABLE READ` 只读事务在同一快照中读取结果与对应版本（`perm_version` / `org_tree_version`），缓存方不会把旧结果记在新版本下。登录、刷新、内部 RPC 一律走主库，不使用 PG-06 的只读副本。
   - 死锁与序列化失败（40P01 / 40001）由 `pkg/db.InTx` 重试兜底，但按上述顺序在正常路径上不应出现；并发集成测试断言不发生死锁重试（第 17 节）。
@@ -204,25 +204,29 @@ sequenceDiagram
   S->>B: Login(cmd)
   B->>P: 按编码查平台级 tenant（无 RLS，不需事务）
   B->>B: 租户键 = 租户存在 ? tenant32 : HMAC(编码) 前 32 位（不存在的编码与存在时走同样的计数与锁定）
-  B->>V: 限流 iot:rl:iam:login:ip / login:user；读锁标记 iot:iam:lk 与失败计数 iot:iam:lf
-  alt 锁标记存在（对存在 / 不存在的登录名一致）
+  B->>V: 限流 iot:rl:iam:login:ip / login:user；读锁标记 iot:iam:lk
+  alt 锁标记存在（对存在 / 不存在的登录名一致，此时不读库）
     B-->>S: ACCOUNT_LOCKED（retry_after_seconds）
-  else 失败计数达到验证码阈值且验证码缺失或错误
+  end
+  B->>P: WithTenant 只读快照：安全策略 + 按登录名取用户（验证码模式与阈值取自生效策略；租户不存在时同样执行两条查询）
+  B->>V: 读失败计数 iot:iam:lf（登录名维度）与 iot:iam:lfi（IP 维度）
+  alt 需要验证码（ALWAYS，或 AFTER_FAILURES 且任一维度达到阈值）且验证码缺失或错误
     B->>V: GETDEL iot:iam:cap:{id}
     B-->>S: CAPTCHA_REQUIRED / CAPTCHA_INVALID（不计入锁定计数）
   end
-  B->>P: WithTenant 只读：按登录名取用户（租户或用户不存在则用固定假哈希）
-  B->>B: argon2id 校验（受并发上限保护，事务外执行；库内锁定期间同样执行）
+  B->>B: argon2id 校验（租户或用户不存在则用固定假哈希；受并发上限保护，事务外执行；库内锁定期间同样执行）
   alt 库内 locked_until 未到期（不论口令对错）
-    B->>P: INSERT login_log（failure_reason = locked）
+    B->>V: INCR 失败计数与 IP 计数（与不存在的登录名对称）；达到 max_failures 时写锁标记
+    B->>P: INSERT login_log（failure_reason = locked；库内不计数、不延长锁定）
     B-->>S: LOGIN_FAILED（与口令错误完全相同，不签发令牌）
   else 口令错误或租户 / 用户不存在
-    B->>V: INCR 失败计数；达到 max_failures 时写锁标记（TTL = lock_duration）并在同一步 DEL 失败计数
+    B->>V: INCR 失败计数与 IP 计数；达到 max_failures 时写锁标记（TTL = lock_duration）并在同一步 DEL 失败计数
     B->>P: 短事务：用户存在则更新库内失败计数；达到 max_failures 时写 locked_until 并把库内计数清零；INSERT login_log（租户不存在时写平台租户并记 attempted_tenant_code）
     B-->>S: LOGIN_FAILED
   else 口令正确
     B->>B: 依次检查：租户状态、用户状态、登录 IP 白名单、口令过期 / 需改密
-    B->>P: WithTenant 事务：SELECT iam_user FOR UPDATE → 锁内复核（state、deleted_at、password_hash、locked_until 与事务外一致，租户仍为 active）→ 读 perm_version → 读角色 / 数据范围 / uv → 超额会话吊销 → INSERT session → 清零库内失败计数、更新 last_login（不递增 revision）→ INSERT login_log → outbox（被挤下线的会话 → token.revoked）
+    B->>B: Login 且 NeedsRehash：事务外重新哈希（全部拒绝判定之后）
+    B->>P: WithTenant 事务：SELECT tenant FOR SHARE → SELECT iam_user FOR UPDATE → 锁内复核（state、deleted_at、password_hash、locked_until 与事务外一致，租户仍为 active）→ 读 perm_version → 读角色 / 数据范围 / uv → 超额会话吊销 → INSERT session → 清零库内失败计数、更新 last_login、写回 rehash（不递增 revision）→ INSERT login_log → outbox（被挤下线的会话 → token.revoked）
     B->>V: DEL 失败计数
     B->>B: 签发访问令牌（Ed25519）与 refresh token（HMAC）
     S-->>G: LoginResponse
@@ -235,11 +239,20 @@ sequenceDiagram
 - **不可区分**：租户编码不存在、用户不存在、口令错误三者返回同一个 `LOGIN_FAILED`，都执行一次 argon2id，都写一条登录日志（存在的租户写本租户；不存在的编码写平台租户，便于平台安全人员发现探测），DB 写入量对齐；锁定、验证码、限流以「租户键 + HMAC(登录名)」为键，不依赖账号或租户是否存在。安全用例覆盖「编码不存在 / 存在」的耗时差。
 - **默认策略下不可区分租户编码**：不存在的编码只能使用平台默认的锁定与验证码策略。租户若修改了 `CaptchaPolicy` / `LockoutPolicy`（例如验证码设为 `ALWAYS`、改阈值或锁定时长），探测者可以据「首次是否要求验证码、第几次失败触发验证码或锁定」区分该编码是否存在。租户编码不是机密（控制台常按子域名公开），P1 接受并登记为已知缺口（第 14 节）；需要隐藏编码的私有化部署可在 `policy_bounds` 中禁止租户自定义这几项。
 - **状态类错误只在口令正确后返回**：`TENANT_DISABLED`、`USER_DISABLED`、`LOGIN_IP_DENIED`、`PASSWORD_EXPIRED` 都在口令校验通过后才判定，不构成枚举预言机。`ACCOUNT_LOCKED` **只**由口令校验之前的 Valkey 锁标记产生，而锁标记对存在与不存在的登录名写法相同、TTL 相同，因此「锁定 24 小时后」两者响应仍一致。
-- **库内锁定不构成口令预言机**：库内 `locked_until` 未到期时，无论口令对错都返回与口令错误相同的 `LOGIN_FAILED`（照常执行 argon2id 对齐耗时、写登录日志、不签发令牌）。因此 Valkey 故障、锁标记被淘汰或主从切换丢失、锁标记先于库内锁定到期等任何情况下，攻击者都无法借响应差异判断口令是否猜中；合法用户在锁定期内只看到通用失败，这是可接受的代价。
-- **锁定状态只由 `locked_until` 与 `lk` 决定**：写锁的同一步把 Valkey 失败计数（`DEL lf`）与库内失败计数（`failed_login_count = 0`、`failed_window_start = NULL`）一起清零；「库内失败计数」只用于决定何时加锁，不直接判定锁定。锁定期间的尝试不计数、不延长锁定。锁定因此一律在 `lock_duration` 后自动结束，不受 `failure_window` 长于锁定时长的影响。
+- **库内锁定不构成口令预言机**：库内 `locked_until` 未到期时，无论口令对错都返回与口令错误相同的 `LOGIN_FAILED`（照常执行 argon2id 对齐耗时、写登录日志、不签发令牌）。因此 Valkey 故障、锁标记被淘汰或主从切换丢失、锁标记先于库内锁定到期等任何情况下，攻击者都无法借响应差异判断口令是否猜中；合法用户在锁定期内只看到通用失败，这是可接受的代价。库内锁定期内的尝试照常在 Valkey（降级时进程内）递增登录名与 IP 维度的失败计数、达到上限时写锁标记，与不存在的登录名完全对称：锁标记丢失、写入失败或 Valkey 降级时，验证码与 `ACCOUNT_LOCKED` 出现在相同的尝试次数，不泄露登录名是否存在。代价是库内锁定的用户在 Valkey 计数达到上限后得到一个从当时起算 `lock_duration` 的锁标记，可能晚于库内锁定到期（与不存在的登录名相同）。
+- **锁定状态只由 `locked_until` 与 `lk` 决定**：写锁的同一步把 Valkey 失败计数（`DEL lf`）与库内失败计数（`failed_login_count = 0`、`failed_window_start = NULL`）一起清零；「库内失败计数」只用于决定何时加锁，不直接判定锁定。锁标记命中的尝试不计数；库内锁定期内的尝试库内不计数、不延长锁定（Valkey 侧照常计数，见上条）。锁定因此一律在 `lock_duration` 后自动结束，不受 `failure_window` 长于锁定时长的影响。
 - **锁定一律自动到期**：`lock_duration` 取 1 分钟～4 小时（不再提供「须管理员解锁」），匿名攻击者最多造成有界的锁定；失败计数达到验证码阈值后，没有正确验证码的尝试直接返回 `CAPTCHA_REQUIRED`、不计数，恶意锁定必须逐次破解验证码。管理员可 `UnlockUser` 提前解锁，运维另有 break-glass 子命令 `iam user unlock`（同时清除 Valkey 键）。
 - **Valkey 不可用时**（第 8.5、13 节）：iam 内部限流降级为进程内限额的 1/5；失败计数改用**进程内计数**（按 `tkey:uhash`，对存在与不存在的登录名对称，LRU 上限 10 万项）：`CaptchaPolicy` 为 `ALWAYS`、或为 `AFTER_FAILURES` 且进程内计数达到验证码阈值时返回 `UNAVAILABLE`（验证码无法校验，fail closed），未达阈值照常处理；库内失败计数照常累加并在达到 `max_failures` 时写 `locked_until`，锁定期内一律 `LOGIN_FAILED`。每账号的猜测次数因此仍受「`max_failures` 次 / `lock_duration`」约束。平台租户登录一律 `UNAVAILABLE`。
 - **锁内复核**：租户状态、用户状态、IP 白名单、口令过期与 argon2id 都在登录事务之外判定。登录事务 `SELECT iam_user FOR UPDATE` 之后重新读取 `state`、`deleted_at`、`password_hash`（或 `password_updated_at`）、`locked_until` 并与事务外的值比较，同时复核租户仍为 `active`；不一致时（期间被禁用、删除、重置口令或锁定）放弃签发，按对应状态错误返回（口令哈希变化按 `LOGIN_FAILED`）。并发的 `DisableUser` / `ResetUserPassword` 因此不会漏掉随后插入的新会话。
+- **补充规则**：
+  - 口令校验之前的拒绝（锁标记、验证码缺失或错误）同样写登录日志，`RATE_LIMITED` 与 `UNAVAILABLE` 不写（避免攻击时放大写入）；锁标记分支不读库，日志的 `user_id` 为空（存在与不存在对称）。
+  - IP 维度与登录名维度使用同一个 `failure_threshold` 判定是否需要验证码（任一维度达到即需要，计数取本次尝试之前的值）。
+  - Valkey 锁只由 Valkey 计数产生，不因库内计数达到上限而补写（保持存在与不存在的登录名在 Valkey 侧对称）。
+  - 需要重新哈希（`NeedsRehash`，例如上调 argon2id 参数后）时，rehash 放在全部拒绝判定之后、会话事务之前：库内锁定期内或状态拒绝时不会因口令正确而多做一次 argon2id（否则形成口令预言机）。
+  - 非「不可用」类的 Valkey 错误（例如锁标记格式非法）fail closed，原样返回，不按降级处理、不继续校验口令。
+  - `ChangeExpiredPassword` 的新口令与原口令相同按 `PASSWORD_POLICY_VIOLATED`（`rule = reused`）拒绝，不论 `history_count`。
+  - 平台超级管理员（`padm`）登录成功记告警级审计 `session.created`（`ChangeExpiredPassword` 另记 `user.password_changed`）。
+  - 认证成功之后的全部写入（会话、改密、吊销、审计、事件）以被认证用户为操作者（`user:<id>`），不使用匿名方法上可能携带的 apigw 服务主体；失败日志与刷新重放的吊销以 `system:iam` 为操作者。
 - argon2id 计算在事务外；登录事务只包含会话写入与日志，满足 PG-43。登录事务先锁 `iam_user` 行再统计会话数，并发登录不会超过会话上限。
 - 平台租户在生产环境必须配置登录 IP 白名单，否则平台租户登录一律 `LOGIN_IP_DENIED`；平台管理员（`padm`）登录成功产生告警级审计与指标（第 14 节）。
 - **`ChangeExpiredPassword`** 复用 Login 的**完整流水线**，判定顺序与对称处理都与 Login 相同：客户端信息可信判定与限流 → 锁标记预检 → 验证码 → argon2id 校验原口令（失败按口令错误计数、锁定，库内锁定期间一律 `LOGIN_FAILED`）→ 租户 / 用户状态 → 登录 IP 白名单（含平台租户强制白名单）→ **只有口令确实已过期或 `is_password_change_required` 为真时才受理**，否则按 `LOGIN_FAILED` 返回 → 新口令策略校验 → 与登录相同的事务（锁内复核、会话上限、登录日志 `event = change_expired_password`）→ `padm` 登录告警与审计。它只是「先改密再登录」，不是一条独立的、较弱的登录路径。
@@ -253,22 +266,28 @@ sequenceDiagram
   participant S as iam
   participant P as PostgreSQL
   C->>S: RefreshToken(rt1.kid.tenant.session.gen.mac)
-  S->>S: 解析格式与 kid；格式错误 → REFRESH_TOKEN_INVALID
-  S->>P: WithTenant(tenant) 事务：无锁读 session 取 user_id → SELECT iam_user FOR SHARE → SELECT session FOR UPDATE（锁序见第 5.3 节）
-  S->>S: 用 refresh_salt 重算 MAC（定长二进制输入），常量时间比较；不匹配 → REFRESH_TOKEN_INVALID
-  alt 会话已吊销 / 过期、用户禁用、租户停用，或会话早于 tenant.sessions_not_before
-    S-->>C: REFRESH_TOKEN_INVALID（或 TENANT_DISABLED / USER_DISABLED）
+  S->>S: 来源不可信时按「未知来源」限流；解析格式、kid 与规范形式；不合法 → REFRESH_TOKEN_INVALID
+  S->>P: WithTenant(tenant) 只读快照：无锁读 session 取 user_id 与 refresh_salt
+  S->>S: 用 refresh_salt 重算 MAC（定长二进制输入），常量时间比较；不匹配 → REFRESH_TOKEN_INVALID（不取任何行锁、不消耗会话限流额度）
+  S->>S: 按会话限流 iot:rl:iam:refresh:session（10 / 分钟）
+  S->>P: WithTenant(tenant) 事务：SELECT tenant FOR SHARE → SELECT iam_user FOR SHARE → SELECT session FOR UPDATE（锁序见第 5.3 节）
+  alt 会话已吊销 / 过期，或 gen 大于当前代数
+    S-->>C: REFRESH_TOKEN_INVALID
+  else gen 更旧，或 gen 等于当前代数 − 1 且超出宽限期（默认 5s）
+    S->>P: 以 system:iam 把 session 置为 revoked（refresh_token_reused）；INSERT login_log；写 outbox dom.iam.token.revoked（session_ids=[该会话]）；提交
+    S-->>C: REFRESH_TOKEN_REUSED（先于租户、用户与 IP 白名单判定）
+  else 租户停用、会话早于 sessions_not_before + 5s、用户不存在 / 禁用、登录 IP 不在白名单
+    S-->>C: TENANT_DISABLED / REFRESH_TOKEN_INVALID / USER_DISABLED / LOGIN_IP_DENIED
   else gen 等于当前代数
-    S->>P: UPDATE generation+1、refreshed_at、idle_expire_at
+    S->>P: UPDATE generation+1、refreshed_at、idle_expire_at、absolute_expire_at
     S->>P: 先读 perm_version，再读最新角色 / 数据范围 / uv（iam_user 已在本事务内 FOR SHARE）
     S-->>C: 新访问令牌 + 第 gen+1 代 refresh token
-  else gen 等于当前代数 − 1 且距上次轮换 ≤ 宽限期（默认 5s）
-    S-->>C: 新访问令牌 + 重新计算的当前代 refresh token（多页签并发刷新，不吊销）
-  else gen 更旧，或超出宽限期
-    S->>P: UPDATE session 为 revoked（refresh_token_reused）；INSERT login_log；写 outbox dom.iam.token.revoked（session_ids=[该会话]）
-    S-->>C: REFRESH_TOKEN_REUSED
+  else gen 等于当前代数 − 1 且距上次轮换 ≤ 宽限期
+    S-->>C: 新访问令牌 + 重新计算的当前代 refresh token（多页签并发刷新，不写库、不吊销）
   end
 ```
+
+加锁后的判定顺序固定：会话状态与过期 → 代数（重放以 `system:iam` 吊销会话族、写登录日志并提交后返回 `REFRESH_TOKEN_REUSED`；窃取者在白名单之外、或在租户停用 / 用户禁用期间重放旧代令牌，同样吊销并留下窃取信号）→ 租户停用 → `sessions_not_before`（比较时留 5 秒余量，吸收副本间时钟偏差）→ 用户 → 登录 IP 白名单（与登录相同的判定，含平台租户强制白名单与不可信来源；否则泄露的 refresh token 可在白名单之外续用到绝对超时）。会话策略在刷新时生效：空闲超时按租户当前策略计算，绝对超时取「登录时写入的值」与「创建时间 + 当前策略的绝对超时」中较早者（策略收紧时缩短，放宽时不延长）。
 
 refresh MAC 的输入为定长二进制：`"iot-rt1\x00"`（域分隔前缀）‖ 租户 ID 16 字节 ‖ 会话 ID 16 字节 ‖ 代数 uint64 大端 ‖ 盐 32 字节，消除拼接歧义（ADR-0026）。
 
@@ -298,7 +317,7 @@ sequenceDiagram
 - 并发正确性：刷新事务对 `session` 行 `FOR UPDATE`，与吊销的 `UPDATE session` 串行，刷新出的新令牌 sid 不变，仍被拒；登录对 `iam_user` 行 `FOR UPDATE`、刷新 `FOR SHARE`，与 `authz_version` 递增串行，读到旧角色的令牌必然带旧 `uv`。全部事务按第 5.3 节的全局锁顺序（`iam_user` 先于 `session`）取锁，刷新与禁用 / 改密、登录挤下线与刷新之间不形成死锁环。
 - 目标：吊销在 5 秒内（P99）对 apigw 生效；访问令牌最长 15 分钟，吊销表条目 TTL 取 20 分钟。
 - apigw 的 Valkey 丢失时，可新建 consumer `DeliverByStartTime(now − 20m)` 重放 DOMAIN 流重建吊销表（DOMAIN 保留 7 天）。
-- 停用租户不逐用户吊销：apigw 按 `dom.iam.tenant.disabled` 封禁整个租户（条目保存 `(state, aggregate_version)`，**只接受版本更大的租户状态事件**，保持到收到版本更大的 `enabled`；启动与封禁表丢失时经 `InternalService` 回源全量租户状态，第 9.3 节）；`tenant.sessions_not_before` 使停用前建立的会话即使在重新启用后也不能刷新，会话状态由清理任务分批（每批 ≤ 5000）落库。
+- 停用租户不逐用户吊销：apigw 按 `dom.iam.tenant.disabled` 封禁整个租户（条目保存 `(state, aggregate_version)`，**只接受版本更大的租户状态事件**，保持到收到版本更大的 `enabled`；启动与封禁表丢失时经 `InternalService` 回源全量租户状态，第 9.3 节）；`tenant.sessions_not_before` 使停用前建立的会话即使在重新启用后也不能刷新，会话状态由清理任务分批（每批 ≤ 5000）落库。清理任务（leader `cleanup.iam`，默认每 10 分钟）对每个租户依次执行三步：停用租户中早于 `sessions_not_before` 的有效会话分批（≤ 5000）置为 `revoked(tenant_disabled)` 且不发 `token.revoked`；已过期的有效会话落为 `expired`；结束 30 天后删除。三步都以 `FOR UPDATE SKIP LOCKED` 选取行（跳过正被登录、刷新、吊销持有的会话），每批之前校验 leader 的 fencing 令牌。
 
 ### 6.4 AK/SK 请求
 
@@ -692,14 +711,17 @@ iam 自己的用户、部门、会话接口同样按此过滤（部门表直接�
 |---|---|---|---|
 | `iot:iam:cap:{captcha_id}` | iam | `HMAC(captcha_key, 小写答案)`；`GETDEL` 一次性校验 | 120 秒 |
 | `iot:iam:lf:{tkey}:{uhash}` | iam | 登录名维度的失败计数（`INCR`，首次设置过期；写锁标记的同一步 `DEL`） | 锁定策略的统计窗口 |
-| `iot:iam:lfi:{iphash}` | iam | IP 维度的失败计数（只用于触发验证码） | 15 分钟 |
+| `iot:iam:lfi:{iphash}` | iam | IP 维度的失败计数（只用于触发验证码；阈值与登录名维度相同，取 `failure_threshold`） | 15 分钟 |
 | `iot:iam:lk:{tkey}:{uhash}` | iam | 锁定标记（值为解锁时间）；对不存在的登录名与不存在的租户编码同样写入 | 锁定时长（1 分钟～4 小时，与库内 `locked_until` 一致） |
-| `iot:rl:iam:{维度}:{键}` | iam（`pkg/ratelimit`，前缀 `iot:rl:iam:`） | GCRA 状态：`login:ip:*`、`login:user:*`、`captcha:ip:*`、`refresh:session:*` | 算法自动设置 |
+| `iot:rl:iam:{维度}:{键}` | iam（`pkg/ratelimit`，前缀 `iot:rl:iam:`） | GCRA 状态，键中只有哈希值：`login:ip:{iphash}`、`login:user:{tkey}:{uhash}`、`login:untrusted:{iphash}`（不可信来源按对端地址）、`captcha:ip:{iphash}`（20 / 分钟 / IP，协议常量）、`refresh:session:{sid32}`（10 / 分钟 / 会话，协议常量） | 算法自动设置 |
 
 - `tkey`：租户存在时为租户 ID 的 32 位紧凑十六进制；编码不存在时为 `HMAC(key_hash_key, "tenant-code:" ‖ 编码)` 的前 32 位十六进制；在租户使用默认锁定与验证码策略时，验证码与锁定行为与租户存在时一致，不能借此枚举租户编码（租户自定义策略后可被区分，见第 6.1 节与第 14 节已知缺口）。`uhash`、`iphash` 为 `HMAC-SHA256(key_hash_key, 用途标签 ‖ 小写值)` 的前 32 位十六进制，Valkey 中不出现明文登录名与 IP。`key_hash_key` 与 PII 盲索引密钥、验证码密钥分别配置（一钥一用，轮换互不牵连，第 11 节）。
 - ACL：新增用户 `iam`，`~iot:iam:* ~iot:rl:iam:*` + 通用命令集 `APP_CMDS`（需要 EVAL / EVALSHA / GETDEL / INCR / EXPIRE / DEL），与设计 §5.5 的登记一致。iam 不使用 `iot:ib:*`（审计幂等靠主键）与 `iot:nonce:*`（属于 apigw）。
 - 会话吊销表与 perm_ver 检查缓存属于 apigw 的 Valkey 前缀，由 apigw 设计登记；iam 不写入（LAY-41）。
 - Valkey 不可用时：iam 内部限流降级为进程内限额的 1/5（`ratelimit.Fallback`）；锁标记与 Valkey 失败计数不可用，失败计数改用进程内计数（按 `tkey:uhash`，对称、LRU 上限），库内 `locked_until` 照常写入并在锁定期内一律返回 `LOGIN_FAILED`（不论口令对错，第 6.1 节）；`CaptchaPolicy` 为 `ALWAYS`、或为 `AFTER_FAILURES` 且进程内计数达到阈值时返回 `UNAVAILABLE`（fail closed），未达阈值照常处理；平台租户登录一律 `UNAVAILABLE`。删除用户时同时删除其 `lf` / `lk` 键，避免登录名复用后新用户继承锁定状态。
+- 调用时限：认证路径的每次 Valkey 调用（登录状态各操作与认证限流的 Valkey 判定）有 250ms 上限（代码常量），超时按不可用降级；iam 的 `cache.read_timeout` / `write_timeout` 默认 250ms（iam 的 Valkey 只承载认证路径的小命令），覆盖已建立连接不响应的情形。否则 go-redis 在故障初期的建连重拨与命令重试会让单条命令耗时数秒，登录、验证码与刷新会超过调用方 5 秒的超时而不是降级。
+  - 降级期间的延迟：每次调用都被 250ms 截断，不会进入 go-redis 的快速失败状态，因此 Valkey 不可用期间认证路径的每次 Valkey 调用固定耗时约 250ms，一次登录尝试约 1 秒（约 3 次调用），客户端对 `UNAVAILABLE` 重试 3 次合计约 2.75 秒，仍在调用方超时之内。
+  - 偶发延迟同样触发降级：Valkey 单次延迟超过 250ms（例如 fork 持久化）时，该次调用也按不可用处理，限流与失败计数降级到进程内，平台租户登录和需要验证码的登录因此 fail closed 返回 `UNAVAILABLE`。这是让 Valkey 故障时认证仍能在调用方超时之前返回的取舍；降级可通过 `iot_iam_valkey_fallbacks_total` 观测（第 15 节）。
 - 解锁：`UnlockUser` 与 break-glass 子命令 `iam user unlock` 共用同一个 biz 端口，同时删除 `lk` / `lf` 键并清零库内 `locked_until` 与失败计数；只清库不清 Valkey 会让用户在锁标记 TTL 内仍被拒（`ACCOUNT_LOCKED`）。
 
 ### 8.6 资源授权（P1 只冻结模型，P4 迁移）
@@ -766,6 +788,15 @@ proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），�
 - 无实际变化不写库、不记审计；变化时记 `security_policy.updated`（Old / New 与变化的叶子路径）。不递增任何版本、不发领域事件：登录、刷新与改密每次读取策略，立即生效。
 
 **套餐**：`GetPlan` 可读取内部套餐（平台租户的 `plan` 引用内部套餐 `platform`）；`ListPlans` 不含内部套餐；`CreateTenant` / `UpdateTenant` 分配内部套餐返回 `INVALID_ARGUMENT`。
+
+**账号与会话**（`AccountService` 只作用于调用者本人；代租户主体操作的是平台租户中的本人）：
+
+- 本人已删除时，`AccountService` 的五个方法都返回 `USER_NOT_FOUND`（`ListAccountSessions` 与 `RevokeAccountSession` 在只读快照中先读一次本人）；`Logout` 不读本人，注销不因用户已删除而失败。
+- `GetAccount`：`etag` 为 `user.revision`；`permissions` 为全部角色权限的并集（升序去重），`role_codes` 与 `data_scope` 与令牌一致。菜单按权限过滤：节点可见要求其上级可见（结果不含孤立节点，例如只授予按钮、未授予其页面时按钮不返回），有权限码的节点还要求权限并集授予该权限码（`padm` 全部可见），目录只在有可见子节点时保留。
+- `UpdateAccount`：`update_mask` 只接受 `user.display_name`、`user.email`、`user.phone`（`user` 或 `*` 表示三者；空掩码只取非零字段，清空邮箱 / 手机号须显式掩码）。etag 依次取 `account.etag`、`account.user.etag`、`if-match`；事务内先校验 etag（不匹配 `CONFLICT`），再判定有无实际变化（无变化不写、不审计）。
+- 两个写方法（`UpdateAccount`、`ChangeAccountPassword`）在事务外读取与事务内 `iam_user FOR UPDATE` 之后都复核本人仍为有效状态（否则 `USER_DISABLED`）、当前会话仍有效（否则 `USER_SESSION_NOT_FOUND`）：apigw 吊销生效前约 5 秒内、或吊销表丢失期间，已禁用用户或已结束会话的访问令牌仍可能到达 iam。`ChangeAccountPassword` 与登录共用失败计数与锁定（锁定期内 `ACCOUNT_LOCKED`），原口令错误返回 `PASSWORD_MISMATCH`；成功后吊销除当前会话外的全部会话并返回吊销数。
+- `ListAccountSessions` 返回本人未过期的有效会话（`created_at` 降序，最多 50 个）；`current_session` 只在调用者的会话出现在 `sessions` 中时给出，否则为空。
+- `ListSessions` 的过滤只支持一次 `state = X`，X 取 `STATE_ACTIVE` / `STATE_REVOKED` / `STATE_EXPIRED`，也接受 `ACTIVE` / `REVOKED` / `EXPIRED`，默认 ACTIVE。语义：ACTIVE 为状态有效且两个过期时间都晚于当前时间；EXPIRED 为已落库的 `expired`，或状态仍为有效但已过期（清理任务尚未落库，`GetSession` 同样显示 EXPIRED）；REVOKED 为 `revoked`。目标用户不可见或不存在一律 `USER_SESSION_NOT_FOUND`。
 
 **主体类型**（不依赖 grpcx 的默认值，Q8：API-121 规定为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP，代码在 P-A1 收紧）：每个对外方法都显式声明 `principal_types`。
 
@@ -1003,7 +1034,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | `db_dek` | `db.Config` | 账号 `iam_app`，`max_conns=4` | DEKStore 专用连接池，独立于业务事务（第 8.3 节） |
 | `db_platform` | `db.Config` | 未配置即不启用 | `iam_platform`，`allow_platform=true`；只供 `iam dek rewrap` |
 | `migrate` | `db.Config` + `app_role` / `platform_role` | `iam_migrator`、`iam_app`、`iam_platform` | 迁移直连主库；partman 也用此账号 |
-| `cache` | `cache.Config` | 用户 `iam` | `password` 生产必填 |
+| `cache` | `cache.Config` | 用户 `iam`；`read_timeout` / `write_timeout` 250ms | `password` 生产必填；读写超时与认证路径单次 Valkey 调用的 250ms 上限一致（第 8.5 节） |
 | `nats` / `outbox` / `leader` | `mq.Config` / `outbox.RelayConfig` / `leader.Config` | pkg 默认 | — |
 | `kms` / `envelope` | `crypto.KMSConfig` / `crypto.EnvelopeConfig` | `local` / pkg 默认 | `Validate` 中显式调用 `kms.Validate(prod)` |
 | `password.hash` | `crypto.PasswordParams` | m=19456 KiB、t=2、p=1 | 不得低于 pkg 下限 |
@@ -1031,6 +1062,8 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | `audit.max_future_skew` / `audit.max_age` | duration | 5m / 30d（下限 15d，覆盖 DLQ 14 天重放窗口） | `occur_time` 相对接收时间的允许范围，超出进 DLQ |
 | `session.cleanup_interval` / `session.retention_after_end` | duration | 10m / 30d | 会话清理 |
 | `features` | `map[string]bool` | 全部 false | 平台级功能开关（`totp`、`oidc`、`ldap` 等 P4 能力） |
+
+验证码限额（每 IP 20 / 分钟）、刷新限额（每会话 10 / 分钟）、`sessions_not_before` 比较的 5 秒余量与认证路径 Valkey 调用的 250ms 上限为协议常量，不设配置键；IP 维度的验证码阈值沿用租户策略的 `failure_threshold`。
 
 生产检查：`conf.CheckSecrets` 覆盖全部 secret 字段；开发用 JWT 私钥、本地 KEK、开发 refresh / captcha / pii / key_hash 密钥与各开发内部令牌私钥的 SHA-256 指纹登记到 `SecretPolicy.DenySHA256`（L-16）；`staging` 环境同样执行 `CheckSecrets`。本地示例 `configs/iam.yaml`（不含口令）。
 
@@ -1060,7 +1093,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 |---|---|---|---|
 | PostgreSQL 不可用 | 登录、管理接口、内部 RPC 失败；已签发令牌在 apigw 继续有效（≤ 15 分钟） | `/readyz`、`iot_db_pool_*`、gRPC 5xx | 返回 `UNAVAILABLE`；各服务 authz 缓存（5 分钟）与 apigw AK 缓存（60 秒）吸收短时故障 |
 | NATS 不可用 | outbox 积压，吊销与权限广播延迟；审计落库延迟 | outbox lag 告警、`iot_mq_*` | 业务写入不受影响（outbox 已提交）；恢复后补发；relay 退避重试 |
-| Valkey 不可用 | 验证码、锁标记、Valkey 失败计数与分布式限流失效 | `/readyz`（非关键，只告警）、`iot_cache_*` | 进程内限额降为正常的 1/5；失败计数改用对称的进程内计数；库内 `locked_until` 照常写入，锁定期内不论口令对错一律 `LOGIN_FAILED`（无口令预言机，不 fail open）；需要验证码的登录与平台租户登录 fail closed（`UNAVAILABLE`）；故障注入测试覆盖 |
+| Valkey 不可用（含单次调用超过 250ms，第 8.5 节） | 验证码、锁标记、Valkey 失败计数与分布式限流失效 | `/readyz`（非关键，只告警）、`iot_cache_*`、`iot_iam_valkey_fallbacks_total` | 进程内限额降为正常的 1/5；失败计数改用对称的进程内计数；库内 `locked_until` 照常写入，锁定期内不论口令对错一律 `LOGIN_FAILED`（无口令预言机，不 fail open）；需要验证码的登录与平台租户登录 fail closed（`UNAVAILABLE`）；故障注入测试覆盖 |
 | NATS 断线重连 / slow consumer | 断线期间的 `permission.changed` 丢失 | `iot_mq_conn_events_total` | 订阅器在重连与 slow consumer 时 `Authorizer.Purge()` 并清空展开缓存（`pkg/mq` 新增钩子，P-A1）；集成测试：断开重连后旧令牌重新被判为陈旧 |
 | KMS 不可用 | 无法解密 SK / PII（DEK 未缓存时） | Envelope 错误率 | 已解密的 DEK 缓存 5 分钟；超时返回 `UNAVAILABLE`；apigw AK 缓存吸收 |
 | 审计消息格式错误 / 分区缺失 / 操作者租户非法 | 单条审计进入 DLQ | `IotIamAuditDLQ` | runbook：修复后经 data-api 从 DLQ 重放（`occur_time` 下限 30 天覆盖 DLQ 14 天保留期）；操作者租户非法按安全事件处置，不重放 |
@@ -1101,7 +1134,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 **用户枚举与定时攻击**
 
 - 登录：租户编码不存在、登录名不存在、口令错误都返回 `LOGIN_FAILED`，且都执行一次 argon2id（不存在时对启动时生成的固定假哈希校验），响应时间一致。
-- 锁定、验证码、限流以「租户键 + HMAC(登录名)」与 IP 为键，不依赖账号或租户是否存在（租户编码不存在时租户键为编码的 HMAC）；口令校验之前的锁定判定只看对称的 Valkey 锁标记；库内锁定期内不论口令对错都返回与口令错误相同的 `LOGIN_FAILED`，不构成口令预言机。
+- 锁定、验证码、限流以「租户键 + HMAC(登录名)」与 IP 为键，不依赖账号或租户是否存在（租户编码不存在时租户键为编码的 HMAC）；口令校验之前的锁定判定只看对称的 Valkey 锁标记；库内锁定期内不论口令对错都返回与口令错误相同的 `LOGIN_FAILED`，不构成口令预言机，且照常递增 Valkey（降级时进程内）与 IP 维度的失败计数，锁标记丢失或 Valkey 降级时验证码与锁标记的出现时机仍与不存在的登录名相同。锁标记命中时不读库（存在与不存在都是零次查询）；未知租户同样执行一次只读快照（两条查询），查询条数与存在时一致；rehash 只在全部判定通过后执行。
 - 失败登录在存在 / 不存在的租户下都写一条登录日志（后者写平台租户），DB 写入量对齐。
 - 状态类错误（租户停用、用户禁用、IP 白名单、口令过期）只在口令正确后返回。
 - refresh、AK：MAC / SK 比较用常量时间（`crypto.Equal`）；AK 不存在与 SK 错误在 apigw 统一为 `SIGNATURE_INVALID`。
@@ -1164,6 +1197,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 |---|---|---|---|
 | `iot_iam_login_attempts_total` | Counter | `result`（`succeeded`、`failed`、`locked`、`captcha_required`、`captcha_invalid`、`rate_limited`、`password_expired`、`denied`、`unavailable`）、`platform`（`true` / `false`，是否平台租户） | 登录结果（`locked` 只计 Valkey 锁标记命中；库内锁定期内的尝试计入 `failed` 并另记 `iot_iam_login_db_locked_total`） |
 | `iot_iam_login_db_locked_total` | Counter | — | 库内锁定期内被拒的尝试（Valkey 锁标记缺失时的兜底，持续增长说明 Valkey 锁标记丢失） |
+| `iot_iam_valkey_fallbacks_total` | Counter | `component`（`rate_limit`、`login_state`） | Valkey 不可用（含单次调用超过 250ms）时限流或登录状态降级的次数；iam 不把 Valkey 计入就绪，这是观测降级的唯一信号 |
 | `iot_iam_login_duration_seconds` | Histogram | `result` | 含 argon2id，带 exemplar |
 | `iot_iam_password_hash_duration_seconds` | Histogram | `op`（`hash`、`verify`） | argon2id 耗时 |
 | `iot_iam_password_hash_inflight` | Gauge | — | 并发中的哈希数 |
@@ -1229,9 +1263,10 @@ services/iam/
 │   ├── infra.go                   pools、cache、nats、kms/envelope、密钥集
 │   ├── wire.go                    两段式装配：newWireCtx（data → biz 的公共部分，含共享的 passwords / sealer，不依赖 gRPC，
 │   │                              serve 与运维子命令共用）→ wire（gRPC 与按子领域调用的 register_<domain>.go 钩子）
-│   │                              （T1 写定，T3 拆出 newWireCtx，其余任务不改）
+│   │                              （T1 写定，T3 拆出 newWireCtx，T4 追加 authKit 字段）
 │   ├── register_<domain>.go       各子领域的装配钩子：func(*wireCtx) ([]app.Component, error)，可注册 gRPC 服务并返回后台组件
-│   │                              （T1 提供返回 UNIMPLEMENTED 桩的版本，T2～T6 各自替换自己的文件）
+│   │                              （T1 提供返回 UNIMPLEMENTED 桩的版本，T2～T6 各自替换自己的文件；
+│   │                              Auth / Account / Session 三个钩子共用 authKit）
 │   ├── http.go                    JWKS 端点（T1 用 authn.JWKSHandler 实现）与中间件链
 │   ├── components.go              汇总 T1 自有组件（outbox relay、权限广播订阅、partman、目录同步）与各钩子返回的组件，不写具体组件
 │   ├── cmd_bootstrap.go           bootstrap、seed demo、user unlock 子命令（T1 提供桩并在 main 注册，T3 替换）；
@@ -1264,19 +1299,20 @@ services/iam/
 - biz 不引用 `pkg/crypto`、`pkg/authn`、`pkg/db`、`pkg/cache`、`pkg/mq`（LAY-22、depguard）：biz 定义 `Transactor`、各仓储、`PasswordHasher`、`SecretSealer`、`AccessTokenSigner`、`RefreshTokenCodec`、`CaptchaStore`、`FailureCounter`、`RateLimiter`、`Auditor`、`EventPublisher`、`Catalog` 等接口，由 data 实现。
 - 数据访问用 GORM（ADR-0029）：模型手写在 `internal/data`，显式列名（PG-71）；写入 `Select(列…).Create`、更新 `Updates(map…)`、`RETURNING` 显式列名（PG-72）；复杂语句用 `Raw` / `Exec` 且只用 `?` 占位符（PG-73）；列表的动态过滤、排序、分页用 `listing.go` 的 `applyFilter` / `applyOrder` / `applyPage`（列白名单，PG-39），公共过滤辅助归 T1。
 - 验证码图片用标准库 `image` + `golang.org/x/image/font/basicfont`（BSD-3-Clause），在 T4 登记。
+- T4 的 data 文件：`token.go`（访问令牌签发与 refresh 编解码）、`auth.go`（认证列与 `tenant` 行 `FOR SHARE`）、`captcha.go`、`auth_limit.go`、`auth_local.go`、`loginlog_write.go`、`session*.go`、`models_{session,login_log}.go`；service 的 `convert_{auth,account,session}.go`。
 
 ## 17. 测试策略
 
 | 层 | 内容 | 门禁 |
 |---|---|---|
-| biz 单测 | 表驱动；`clock.NewFake` 推进锁定窗口、令牌过期、宽限期、会话超时；mockgen 生成仓储 mock；数据范围合成、可授予性、目标可管理性（用户与应用、padm 豁免）、口令策略、refresh 代数判定、锁定状态机（写锁同步清零计数、锁定期内不计数）、perm_ver 递增时机全覆盖 | `services/iam/internal/biz` ≥ 70% |
+| biz 单测 | 表驱动；`clock.NewFake` 推进锁定窗口、令牌过期、宽限期、会话超时；mockgen 生成仓储 mock；数据范围合成、可授予性、目标可管理性（用户与应用、padm 豁免）、口令策略、refresh 代数判定、锁定状态机（写锁同步清零计数、锁标记命中不计数、库内锁定期内只在 Valkey 侧计数）、perm_ver 递增时机全覆盖 | `services/iam/internal/biz` ≥ 70% |
 | service 单测 | `errors_test.go`（哨兵与 proto 一致）；update_mask 白名单；**只带单个字段的 PATCH 通过 protovalidate**（每个 Update 方法一例）；AIP-160 过滤解析（附 fuzz）；**每个 RPC 的鉴权结果**（bufconn + 内部令牌，覆盖未声明 / 匿名 / 内部 / 权限码 / 受众不符）；`audit: true` 方法成功调用恰好一条审计（级联创建按每个被改动的资源各记一条：`CreateTenant` 记租户与初始管理员两条，`RotateAccessKey` 记旧密钥与新密钥两条，强制 `DeleteApp` 另为每个被删密钥记一条，在 biz 单测与装配集成测试中断言）、幂等无操作不记审计 | 变更行 ≥ 80% |
 | 平台目录 | 菜单、模板、套餐 YAML 的结构校验；与 proto 注册表的权限码对账（`iam:menu:read` 显式豁免）；模板覆盖关系（第 9.5 节） | — |
 | 模块内装配集成测试 | `services/iam/server/server_integration_test.go`（T1）：testcontainers 起 PG / Valkey / NATS，真实执行 `Migrate`、`Serve`（就绪后走一遍 `/readyz`、JWKS 与一个 gRPC 调用）与各子命令入口；T2～T6 在各自的 `register_<domain>_integration_test.go` 追加本子领域的装配用例。`server/`、`cmd/` 的变更行由这些模块内测试覆盖，计入 `services/iam` 的 cover-diff | `make test-integration` + `make cover-diff` |
 | data 集成测试（testcontainers） | 迁移在空库成功；全部表 / 列有 COMMENT；**每张租户表的 RLS 隔离**与「省略 tenant 条件仍隔离」（TEST-49）；唯一约束翻译；乐观锁；DEKStore 哨兵错误与平台策略（以 NOBYPASSRLS 平台账号验证）；审计表 UPDATE / DELETE 被拒；分区维护；创建租户中途失败整体回滚（孤儿 DEK 由 rewrap 清理）；目录同步只前进不回退；部门子树区间查询走索引 | `make test-integration` |
 | 消息集成测试 | `iam-audit` 重复投递幂等、永久错误进 DLQ（`id` 与 `ce-id` 不符、source 不符、租户不一致、`actor_tenant_id` 为第三个租户、`occur_time` 越界）、副本只写平台租户且幂等、跨租户主键冲突计为 `duplicate_tenant_mismatch`、29 天前的重放消息正常落库、drain 不丢；outbox → token.revoked / permission.changed / app.changed 发布；core 订阅广播到多个订阅者 | 同上 |
-| 安全用例 | 用户枚举（错误一致、耗时差 < 10%，含租户编码存在 / 不存在，默认策略下）；锁定对不存在的登录名与租户编码生效；锁定 24 小时后存在 / 不存在登录名响应一致；**Valkey 故障时与 `lk` 丢失时，库内锁定期内正确口令与错误口令的响应一致**（均为 `LOGIN_FAILED`、不签发令牌）；锁定到期后计数已清零（不再「每次错误即重新加锁」）；break-glass 解锁后立即可登录；refresh 重放吊销族；宽限期重发；越权授予被拒（权限、数据范围、`platform_super_admin`）；系统管理员重置审计管理员口令被拒；**低权限的应用管理员为高权限应用签发 / 轮换密钥、放宽白名单、启用被拒**；padm 代租户可重置被攻破的租户管理员；APP 主体调用凭据管理接口被拒；非 apigw 服务调用 `ResolveAccessKey` 被拒；**受众为 `iot-internal` 的 apigw 用户 / padm 令牌重放到 iam 被拒**；非 padm 主体携带 `X-Tenant-Id` 被拒（apigw 侧）；伪造 `x-iot-client-ip`、**伪造 `X-Forwarded-For`（apigw 侧）、集群内直连且对端地址落在白名单内**都不能绕过登录 IP 白名单；**经 `ChangeExpiredPassword` 绕过 IP 白名单 / 锁定被拒，口令未过期时受理被拒**；跨租户 BOLA | — |
-| 并发用例（集成） | 并发移动部门不成环；并发禁用两个系统管理员不会失去全部管理员；`DeleteRole` 与 `AssignUserRoles` 交错不留下悬空绑定；`DeleteDepartment` 与调入用户交错不留下挂在已删部门上的用户；`UpdateRole` 数据范围与 `UpdateUser` 调部门交错恰好一方被拒（`PERMISSION_NOT_GRANTABLE`）；登录名重叠、顺序相反的两个 `BatchCreateUsers` 恰好一方成功且不发生死锁重试；并发 `CreateAccessKey` 不超过 2 个；同一用户并发登录不超过会话上限；**登录与禁用 / 重置口令交错**不产生未被吊销的新会话；**`UpdateRole` 数据范围与登录交错**不签出「新 pv + 旧数据范围」；更新角色与 `ResolveRolePermissions`、**`MoveDepartment` 与 `ExpandDepartments`** 交错不产生「旧结果 + 新版本」；刷新与禁用、登录挤下线与刷新交错不发生死锁重试；同一用户连续吊销两个会话都生效 | `make test-integration` |
+| 安全用例 | 用户枚举（错误一致、耗时差 < 10%，含租户编码存在 / 不存在，默认策略下）；锁定对不存在的登录名与租户编码生效；锁定 24 小时后存在 / 不存在登录名响应一致；**Valkey 故障时与 `lk` 丢失时，库内锁定期内正确口令与错误口令的响应一致**（均为 `LOGIN_FAILED`、不签发令牌），且连续尝试时与不存在的登录名响应序列相同；锁定到期后计数已清零（不再「每次错误即重新加锁」）；break-glass 解锁后立即可登录；refresh 重放吊销族；宽限期重发；刷新的 IP 白名单（白名单外重放旧代令牌同样吊销）；越权授予被拒（权限、数据范围、`platform_super_admin`）；系统管理员重置审计管理员口令被拒；**低权限的应用管理员为高权限应用签发 / 轮换密钥、放宽白名单、启用被拒**；padm 代租户可重置被攻破的租户管理员；APP 主体调用凭据管理接口被拒；非 apigw 服务调用 `ResolveAccessKey` 被拒；**受众为 `iot-internal` 的 apigw 用户 / padm 令牌重放到 iam 被拒**；非 padm 主体携带 `X-Tenant-Id` 被拒（apigw 侧）；伪造 `x-iot-client-ip`、**伪造 `X-Forwarded-For`（apigw 侧）、集群内直连且对端地址落在白名单内**都不能绕过登录 IP 白名单；**经 `ChangeExpiredPassword` 绕过 IP 白名单 / 锁定被拒，口令未过期时受理被拒**；跨租户 BOLA | — |
+| 并发用例（集成） | 并发移动部门不成环；并发禁用两个系统管理员不会失去全部管理员；`DeleteRole` 与 `AssignUserRoles` 交错不留下悬空绑定；`DeleteDepartment` 与调入用户交错不留下挂在已删部门上的用户；`UpdateRole` 数据范围与 `UpdateUser` 调部门交错恰好一方被拒（`PERMISSION_NOT_GRANTABLE`）；登录名重叠、顺序相反的两个 `BatchCreateUsers` 恰好一方成功且不发生死锁重试；并发 `CreateAccessKey` 不超过 2 个；同一用户并发登录不超过会话上限；**登录与禁用 / 重置口令交错**不产生未被吊销的新会话；**`UpdateRole` 数据范围与登录交错**不签出「新 pv + 旧数据范围」；更新角色与 `ResolveRolePermissions`、**`MoveDepartment` 与 `ExpandDepartments`** 交错不产生「旧结果 + 新版本」；刷新与禁用、登录挤下线与刷新、刷新与停用租户、登录与停用租户交错不发生死锁重试；同一用户连续吊销两个会话都生效 | `make test-integration` |
 | 故障注入 | Valkey 不可用时登录不 fail open（进程内计数、库内锁定、平台租户 `UNAVAILABLE`）；NATS 断开重连后旧令牌重新被判为陈旧、AK 缓存被清空；外层事务回滚后 DEK 仍可用 | 同上 |
 | 事件样例 | `api/testdata/events/` 存每种 iam ce-type 与 `iot.audit.record.created.v1` 的二进制样例，由 api 模块测试 `api/events_sample_test.go` 逐个解码（TEST-37；本设计 0024 已提交，后续新增事件类型时同步补样例） | `make test` |
 | 服务级集成场景 | `test/integration/iam`（T7）：进程内启动 iam + PG / Valkey / NATS 容器，用测试签发的内部令牌经 gRPC 走通 bootstrap → 建租户 → 管理员登录 → 建部门 / 角色 / 用户 → 数据范围 → AK/SK 解析 → 审计可查。**只用作场景验收**：它在 `test` 模块中，覆盖率不计入 `services/iam` 的 cover-diff | apigw 落地前的端到端替代 |
@@ -1318,14 +1354,14 @@ flowchart LR
 | T1 骨架、共享端口与机制 | 0028 | P-A1、P-A2 | 模块（`go 1.27.3`）与 go.work；`cmd/iam/main.go`（注册全部子命令，之后不再改）、`conf`（完整）、`server`（`wire.go`、各子领域 `register_<domain>.go` 与 `cmd_bootstrap.go` / `cmd_dek.go` 桩、服务主体白名单 Authorizer 包装、权限广播订阅、`components.go` 汇总、JWKS 端点）；**全部迁移**（第 8 节全部表、RLS、COMMENT、GRANT / REVOKE、分区父表）与迁移集成测试；**partman 装配**（`login_log` / `audit_log` 的 `PartitionSpec`、`Maintainer` + `WithLeaderCheck(partman.iam)`、`iam migrate` 末尾执行一次）；GORM 模型（`models.go`，0029 由 sqlc 改写为 GORM）；`biz/errors.go` 全部哨兵 + `service/errors_test.go` + 中英文模板；平台目录（YAML + 加载 + 对账测试 + 模板覆盖测试 + `catalog_version` 摘要校验）与目录同步任务；Transactor、outbox、Auditor；三类版本递增与 `permission.changed` 写出；**共享只读端口**：tenant 只读仓储（按 ID / 编码查询、遍历租户）、`SecurityPolicy` 领域模型与默认值 / `policy_bounds` 合并的只读部分（读 `tenant_setting.security_policy`）、功能开关判定（套餐目录 + `feature_overrides`）；**共享写端口**：会话吊销（`UPDATE … RETURNING` + `token.revoked`）、用户授权版本递增、按负责人禁用应用（+ `app.changed`）、Valkey 登录状态（验证码、失败计数、锁标记、解锁）；service 公共辅助（fieldmask、AIP-160 过滤 + fuzz、分页、主体辅助）与 data 列表辅助（`listing.go`）；`InternalService` 结构体 + `ResolveRolePermissions`；本地 RoleProvider；DEKStore（`db_dek` 池，L-13）与 Envelope 装配；模块内装配集成测试 `server_integration_test.go` | `services/iam/{go.mod,cmd,conf}/**`、`server/{server,infra,wire,http,components,authorizer}.go`、`server/register_*.go` 与 `server/cmd_{bootstrap,dek}.go`（桩，后续任务各自替换）、`server/server_integration_test.go`、`internal/data/{data,tx,outbox,auditor,dek,valkey,versions,revoker,catalog_sync,partman,tenant_read,policy_read,features}*.go`、`internal/data/{catalog,migrations}/**`、`internal/data/{models,listing}.go`、`internal/biz/{errors,ports,versions,catalog,tenant_read,policy_read,features}*.go`、`internal/biz/mock/mock_ports.go`、`internal/service/{errors,fieldmask,filter,paging,principal,internal,perm_subscriber}*.go`、`go.work` | `20261111010000`～`20261111019999` |
 | T2 组织、角色、用户与数据权限 | 0030 | T1 | `DepartmentService`、`RoleService`、`MenuService`、`UserService`（全部方法，含重置口令、解锁、强制下线、分配角色）；数据范围合成、`ExpandDepartments`（区间查询、`REPEATABLE READ`）、可授予性与目标可管理性（用户；应用部分的判定函数也在 `grant` 中，供 T5 调用）；第 5.3 节的锁顺序；口令策略（弱口令表、历史）与 argon2id 适配；弱口令表来源与许可证登记 | `internal/{biz,service,data}/{department,role,menu,user,datascope,grant,password}*.go`、`internal/biz/{department,role,user}_ports.go`、`internal/biz/mock/mock_{department,role,user}.go`、`internal/service/internal_expand_departments.go`、`server/register_{department,role,menu,user}*.go`、`internal/data/models_{department,role,user}.go`、`internal/data/weakpw/**` | `2026111102xxxx`（仅需补充时） |
 | T3 租户、安全策略、引导与运维子命令 | 0031 | T2 | `TenantService` 写路径（单事务创建、`sessions_not_before`、跨租户审计、关闭 `open_api` 时发布租户级 `app.changed`）、`SecurityPolicyService`（平台租户白名单 / 更严边界）、套餐接口；`InternalService.ListTenantStates`（兼容性新增）；`iam bootstrap`（只在不存在时创建、生产口令校验、`--platform-login-cidrs`）、`iam seed demo`、`iam user unlock`（调用 T1 的解锁端口）；租户事件 | `internal/{biz,service,data}/{tenant,policy,plan,bootstrap,seed}*.go`（不含 T1 的 `*_read` 文件）、`internal/biz/tenant_ports.go`、`internal/biz/mock/mock_tenant.go`、`internal/service/internal_list_tenant_states.go`、`server/register_{tenant,policy}*.go`、`server/cmd_bootstrap.go`、`internal/data/models_tenant.go`；归属之外的最小改动（0031）：`server/wire.go`（拆出 `newWireCtx`，共享 `passwords` / `sealer`）、`server/register_user.go`（改用共享组件并抽出 `newUserUsecase`）、`internal/service/internal.go`（兼容增加字段）、`internal/service/principal.go`（删除无调用方的平台用户判定）、`internal/biz/generate.go`（mockgen 行）、`internal/biz/policy_read.go`（平台租户白名单拒绝 `/0` 条目）、`internal/biz/versions.go`（锁顺序注释）、`server/{server,testenv}_integration_test.go`；proto 注释与 `ListTenantStates` 兼容性新增 | `2026111103xxxx` |
-| T4 认证、会话与令牌 | 0032 | T2 | `AuthService`（含 `ChangeExpiredPassword` 复用登录流水线）、`AccountService`、`SessionService`；登录（对称计数与锁定、库内兜底与无预言机、Valkey 降级的进程内计数、锁内复核、未知租户日志、客户端信息可信判定、平台租户控制）、验证码图片、访问令牌签发（`uv`）、refresh 编解码（定长 MAC）、会话清理（含停用租户分批落库，返回 `app.Component`）、登录日志写入；`x/image` 依赖 | `internal/{biz,service,data}/{auth,account,session,captcha,token,loginlog_write}*.go`、`internal/biz/{auth,session}_ports.go`、`internal/biz/mock/mock_{auth,session}.go`、`server/register_{auth,account,session}*.go`、`internal/data/models_{session,auth,login_log}.go` | `2026111104xxxx` |
+| T4 认证、会话与令牌 | 0032 | T2 | `AuthService`（含 `ChangeExpiredPassword` 复用登录流水线）、`AccountService`、`SessionService`；登录（对称计数与锁定、库内兜底与无预言机、Valkey 降级的进程内计数、锁内复核、未知租户日志、客户端信息可信判定、平台租户控制）、验证码图片、访问令牌签发（`uv`）、refresh 编解码（定长 MAC）、会话清理（含停用租户分批落库，返回 `app.Component`）、登录日志写入；`golang.org/x/image v0.47.0` 依赖 | `internal/{biz,service,data}/{auth,account,session,captcha,token,loginlog_write}*.go`、`internal/biz/{auth,session}_ports.go`、`internal/biz/mock/mock_{auth,session}.go`、`server/register_{auth,account,session}*.go`、`internal/data/models_{session,login_log}.go`、`internal/service/convert_{auth,account,session}*.go`。归属之外的最小改动（0032）：`server/wire.go`（追加一个字段）、`internal/biz/generate.go`（mockgen 行）、`internal/biz/versions.go`（锁顺序注释）、`auth_service` / `account_service` / `session_service` 三个 proto 的注释、`internal/data/valkey.go`（认证路径 Valkey 调用的 250ms 上限）、`conf/conf.go`（`cache.read_timeout` / `write_timeout` 默认 250ms） | `2026111104xxxx` |
 | T5 应用与 AK/SK | 0033 | T2 | `AppService`（负责人移交、应用的目标可管理性、平台租户不开放）、`InternalService.ResolveAccessKey`（只放行 apigw、biz 复核、按调用方计数、`open_api` 判定）；SK 信封加密（事务外加密）；`app.changed`；`CreateAccessKey` 先锁应用行再计数；**过期访问密钥清理**（过期 30 天后删除，组件使用独立 leader `access-key-cleanup.iam`（自有 Elector），由 `register_app.go` 返回） | `internal/{biz,service,data}/app*.go`、`internal/biz/app_ports.go`、`internal/biz/mock/mock_app.go`、`internal/service/{internal_resolve_access_key,convert_app}*.go`、`server/register_app*.go`、`internal/data/models_app.go`；归属之外的最小改动（0033）：`internal/biz/{generate,versions,user}.go`、`internal/data/revoker.go`、`internal/service/internal.go`、`app_service.proto` 注释与生成代码 | `2026111105xxxx` |
 | T6 审计落库与查询、DEK 重新包装 | 0034 | T1、P-A2 | `iam-audit` 消费者（ID / 来源 / 租户 / 操作者租户 / 时间校验、平台租户副本、mismatch 判定）、`AuditService`（含按 `origin_tenant_id` 过滤、`GetAuditLog` ±1 天）、键集游标；保留期配置与分区不足告警的验证（partman 装配归 T1）；`iam dek rewrap`（平台任务，顺带清理孤儿 DEK） | `internal/{biz,service,data}/{audit,loginlog_query}*.go`、`internal/biz/audit_ports.go`、`internal/biz/mock/mock_audit.go`、`internal/service/audit_consumer.go`、`server/register_audit*.go`、`server/cmd_dek.go`、`internal/data/models_audit.go` | `2026111106xxxx` |
 | T7 部署接入与集成场景 | 0035 | T3～T6 | compose（`iam`、`iam-migrate`、`iam-bootstrap`、`iam-seed`、NATS stream 初始化）、`make up` / `make seed` 中 iam 的分段、`make e2e` 就绪检查加入 iam `/readyz`、Valkey ACL 用户 `iam`、NATS 用户授权（第 10 节、messaging-nats §13）、各服务内部令牌密钥与 kid 策略、`.env.example` 与 secret 文件、Prometheus DNS SD、看板、告警规则（含手写 SLO 燃烧率告警）+ runbook、Sloth 规格、`configs/iam.yaml`、iotctl（iam 地址、health、migrate；不持有内部私钥）、`test/integration/iam`、docs/ops 与 observability 规范登记 | **按文件或段落细化**（与 P1 其他服务任务按段合并）：`deploy/compose/` 中 iam 相关服务段、`deploy/valkey/start.sh` 的 iam 用户段、`deploy/nats/` 的 iam / apigw 授权段、`deploy/observability/grafana/dashboards/iot-iam.json`、`deploy/observability/prometheus/rules/iam.rules.yaml`、`deploy/observability/slo/iam.yaml`、Makefile 中 iam 的 seed / e2e 段、`configs/iam.yaml`、`.env.example` 的 iam 段、`apps/iotctl/` 中 iam 相关文件、`test/integration/iam/**`、`test/go.mod` 与 `test/go.sum`、`docs/ops/runbooks/iam/**`、`docs/standards/observability.md` 的 iam 指标段 | 无 |
 
 并行约束：
 
-- `cmd/iam/main.go`、`server/components.go`、`conf` 只在 T1 修改；`server/wire.go` 在 T1 写定，T3 拆出 `newWireCtx`（运维子命令复用），其余任务不改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），并为 `cmd_bootstrap.go`、`cmd_dek.go` 提供已在 `main.go` 注册的桩，T2～T6 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。
+- `cmd/iam/main.go`、`server/components.go`、`conf` 只在 T1 修改（例外：T4 调整 `cache` 读写超时的默认值）；`server/wire.go` 在 T1 写定，T3 拆出 `newWireCtx`（运维子命令复用），T4 追加 `authKit` 字段，其余任务不改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），并为 `cmd_bootstrap.go`、`cmd_dek.go` 提供已在 `main.go` 注册的桩，T2～T6 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。
 - **共享端口归 T1**：tenant 只读仓储、`SecurityPolicy` 读模型与边界合并、功能开关判定、会话吊销、用户授权版本、按负责人禁用应用、Valkey 登录状态、partman、service 公共辅助都由 T1 提供；T3 只做租户与安全策略的写路径和对外 RPC。T2 是 T3、T4、T5 的唯一业务前置（用户 / 角色 / 部门仓储、数据范围合成、可授予性与口令策略），T3、T4、T5 之间互不依赖，T2 也不反向依赖 T4 / T5。
 - **接口与 mock 按子领域分文件**：T1 的 `biz/ports.go` 只放共享端口，各任务在 `biz/<domain>_ports.go` 定义自己的仓储与端口，mockgen 按文件生成 `mock/mock_<domain>.go`，互不重写。
 - **InternalService**：T1 定义结构体（嵌入 `Unimplemented…`）并实现 `ResolveRolePermissions`；T2、T3、T5 分别在 `internal_expand_departments.go`、`internal_list_tenant_states.go`、`internal_resolve_access_key.go` 补方法。

@@ -127,7 +127,7 @@
     },
     "/api/v1/auth:refreshToken": {
       "post": {
-        "summary": "RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。\n匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。\n已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；\n为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。",
+        "summary": "RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。\n匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。\n已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；\n为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。\n错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、\nUSER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；\n平台租户未配置白名单）、RATE_LIMITED（每会话限额）。\n会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。",
         "operationId": "AuthService_RefreshToken",
         "responses": {
           "200": {

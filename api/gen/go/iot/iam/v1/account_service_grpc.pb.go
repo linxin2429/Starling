@@ -42,6 +42,8 @@ type AccountServiceClient interface {
 	UpdateAccount(ctx context.Context, in *UpdateAccountRequest, opts ...grpc.CallOption) (*Account, error)
 	// ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。
 	// 原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。
+	// 账号处于锁定期（连续失败锁定）时返回 ACCOUNT_LOCKED（retry_after_seconds）；
+	// 新口令与原口令相同返回 PASSWORD_POLICY_VIOLATED（rule = reused）。
 	ChangeAccountPassword(ctx context.Context, in *ChangeAccountPasswordRequest, opts ...grpc.CallOption) (*ChangeAccountPasswordResponse, error)
 	// ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。
 	ListAccountSessions(ctx context.Context, in *ListAccountSessionsRequest, opts ...grpc.CallOption) (*ListAccountSessionsResponse, error)
@@ -123,6 +125,8 @@ type AccountServiceServer interface {
 	UpdateAccount(context.Context, *UpdateAccountRequest) (*Account, error)
 	// ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。
 	// 原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。
+	// 账号处于锁定期（连续失败锁定）时返回 ACCOUNT_LOCKED（retry_after_seconds）；
+	// 新口令与原口令相同返回 PASSWORD_POLICY_VIOLATED（rule = reused）。
 	ChangeAccountPassword(context.Context, *ChangeAccountPasswordRequest) (*ChangeAccountPasswordResponse, error)
 	// ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。
 	ListAccountSessions(context.Context, *ListAccountSessionsRequest) (*ListAccountSessionsResponse, error)

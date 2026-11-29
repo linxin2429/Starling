@@ -12,3 +12,5 @@ package biz
 //go:generate mockgen -source=role_ports.go -destination=mock/mock_role.go -package=mock
 //go:generate mockgen -source=user_ports.go -destination=mock/mock_user.go -package=mock
 //go:generate mockgen -source=tenant_ports.go -destination=mock/mock_tenant.go -package=mock
+//go:generate mockgen -source=auth_ports.go -destination=mock/mock_auth.go -package=mock
+//go:generate mockgen -source=session_ports.go -destination=mock/mock_session.go -package=mock

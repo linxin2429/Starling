@@ -362,6 +362,10 @@ func DefaultConfig() Config {
 		Features: map[string]bool{},
 	}
 	c.PrincipalToken.Audience = authn.AudienceInternalIAM
+	// iam 的 Valkey 只承载认证路径的小命令（计数、锁标记、验证码、限流），不可用时按进程内计数降级：
+	// 读写超时取与单次调用上限（internal/data 的 authValkeyCallTimeout）相同的 250ms，使已建立连接不响应时同样快速降级。
+	c.Cache.ReadTimeout = 250 * time.Millisecond
+	c.Cache.WriteTimeout = 250 * time.Millisecond
 	c.DBDEK.MaxConns = 4
 	c.DBPlatform.MaxConns = 2
 	c.DBPlatform.AllowPlatform = true

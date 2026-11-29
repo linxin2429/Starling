@@ -34,7 +34,8 @@ type SessionServiceClient interface {
 	// GetSession 获取单个会话。
 	GetSession(ctx context.Context, in *GetSessionRequest, opts ...grpc.CallOption) (*Session, error)
 	// ListSessions 分页列出会话，按创建时间倒序。parent 为 users/- 时列出租户内全部用户的会话（受数据范围约束）。
-	// 可过滤字段：state（默认只返回 ACTIVE）。
+	// 可过滤字段：state，取 STATE_ACTIVE / STATE_REVOKED / STATE_EXPIRED（也接受 ACTIVE / REVOKED / EXPIRED），默认只返回 ACTIVE；
+	// ACTIVE 只含未过期的有效会话，EXPIRED 含已过期但尚未被清理任务落库的会话。
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
 	// RevokeSession 吊销指定会话（强制该会话下线）。已结束的会话幂等返回当前状态。
 	RevokeSession(ctx context.Context, in *RevokeSessionRequest, opts ...grpc.CallOption) (*Session, error)
@@ -88,7 +89,8 @@ type SessionServiceServer interface {
 	// GetSession 获取单个会话。
 	GetSession(context.Context, *GetSessionRequest) (*Session, error)
 	// ListSessions 分页列出会话，按创建时间倒序。parent 为 users/- 时列出租户内全部用户的会话（受数据范围约束）。
-	// 可过滤字段：state（默认只返回 ACTIVE）。
+	// 可过滤字段：state，取 STATE_ACTIVE / STATE_REVOKED / STATE_EXPIRED（也接受 ACTIVE / REVOKED / EXPIRED），默认只返回 ACTIVE；
+	// ACTIVE 只含未过期的有效会话，EXPIRED 含已过期但尚未被清理任务落库的会话。
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)
 	// RevokeSession 吊销指定会话（强制该会话下线）。已结束的会话幂等返回当前状态。
 	RevokeSession(context.Context, *RevokeSessionRequest) (*Session, error)

@@ -109,7 +109,7 @@
                     "type": "object",
                     "$ref": "#/definitions/iot.iam.v1.Menu"
                   },
-                  "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。",
+                  "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。非顶层节点的上级一定在列表中：上级不可见的节点\n不返回（如只有按钮的权限、没有其页面的权限时按钮不返回），没有可见子节点的目录不返回。",
                   "readOnly": true
                 },
                 "etag": {
@@ -155,7 +155,7 @@
     },
     "/api/v1/{name}:changePassword": {
       "post": {
-        "summary": "ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。\n原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。",
+        "summary": "ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。\n原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。\n账号处于锁定期（连续失败锁定）时返回 ACCOUNT_LOCKED（retry_after_seconds）；\n新口令与原口令相同返回 PASSWORD_POLICY_VIOLATED（rule = reused）。",
         "operationId": "AccountService_ChangeAccountPassword",
         "responses": {
           "200": {
@@ -278,7 +278,7 @@
             "type": "object",
             "$ref": "#/definitions/iot.iam.v1.Menu"
           },
-          "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。",
+          "title": "当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。非顶层节点的上级一定在列表中：上级不可见的节点\n不返回（如只有按钮的权限、没有其页面的权限时按钮不返回），没有可见子节点的目录不返回。",
           "readOnly": true
         },
         "etag": {
@@ -365,7 +365,7 @@
         },
         "currentSession": {
           "type": "string",
-          "title": "当前请求所用会话的资源名。"
+          "title": "当前请求所用会话的资源名；只在该会话出现在 sessions 中时给出，否则（会话已结束或不在前 50 个中）为空。"
         }
       },
       "title": "ListAccountSessionsResponse 列出本人会话的响应。"

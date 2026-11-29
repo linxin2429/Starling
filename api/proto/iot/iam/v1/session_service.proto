@@ -25,7 +25,8 @@ service SessionService {
   }
 
   // ListSessions 分页列出会话，按创建时间倒序。parent 为 users/- 时列出租户内全部用户的会话（受数据范围约束）。
-  // 可过滤字段：state（默认只返回 ACTIVE）。
+  // 可过滤字段：state，取 STATE_ACTIVE / STATE_REVOKED / STATE_EXPIRED（也接受 ACTIVE / REVOKED / EXPIRED），默认只返回 ACTIVE；
+  // ACTIVE 只含未过期的有效会话，EXPIRED 含已过期但尚未被清理任务落库的会话。
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
     option (google.api.http) = {get: "/api/v1/{parent=users/*}/sessions"};
     option (google.api.method_signature) = "parent";

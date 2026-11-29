@@ -46,7 +46,8 @@ type Account struct {
 	Permissions []string `protobuf:"bytes,7,rep,name=permissions,proto3" json:"permissions,omitempty"`
 	// 合成后的数据范围。
 	DataScope DataScope `protobuf:"varint,8,opt,name=data_scope,json=dataScope,proto3,enum=iot.iam.v1.DataScope" json:"data_scope,omitempty"`
-	// 当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。
+	// 当前可见的菜单节点（已按权限、功能开关与平台专用标记过滤）。非顶层节点的上级一定在列表中：上级不可见的节点
+	// 不返回（如只有按钮的权限、没有其页面的权限时按钮不返回），没有可见子节点的目录不返回。
 	// (-- api-linter: core::0122::embedded-resource=disabled
 	//     aip.dev/not-precedent: 菜单为只读目录，登录后一次取全以渲染导航。 --)
 	Menus []*Menu `protobuf:"bytes,9,rep,name=menus,proto3" json:"menus,omitempty"`
@@ -428,7 +429,7 @@ type ListAccountSessionsResponse struct {
 	// (-- api-linter: core::0132::response-unknown-fields=disabled
 	//     aip.dev/not-precedent: 非分页列表，字段名沿用资源复数。 --)
 	Sessions []*Session `protobuf:"bytes,1,rep,name=sessions,proto3" json:"sessions,omitempty"`
-	// 当前请求所用会话的资源名。
+	// 当前请求所用会话的资源名；只在该会话出现在 sessions 中时给出，否则（会话已结束或不在前 50 个中）为空。
 	// (-- api-linter: core::0132::response-unknown-fields=disabled
 	//     aip.dev/not-precedent: 标出当前会话，避免用户误踢自己。 --)
 	CurrentSession string `protobuf:"bytes,2,opt,name=current_session,json=currentSession,proto3" json:"current_session,omitempty"`

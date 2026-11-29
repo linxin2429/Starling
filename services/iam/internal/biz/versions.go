@@ -10,7 +10,7 @@ import (
 // 本文件是三类版本的递增（设计文档第 5.3 节）与令牌失效、负责人应用联动的编排（T1 共享写端口）。
 // 全部方法必须在调用方的 Transactor.InTx 事务内调用，并遵守全局锁顺序：
 // tenant → tenant_setting → 被引用的 role / department → iam_user → session → app / app_access_key。
-// tenant 行锁只由 TenantService 的写路径使用（该事务内不再取其他锁）。
+// tenant 行锁：TenantService 的写路径 FOR UPDATE（该事务内不再取其他锁）；登录、过期改密与刷新以 FOR SHARE 作为事务的第一把锁（T4）。
 
 // TenantSetting 是 tenant_setting 的版本部分。
 type TenantSetting struct {
