@@ -2,9 +2,12 @@ package data
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
 )
@@ -67,23 +70,72 @@ func (r *RevokerRepo) RevokeSessions(ctx context.Context, tenantID, userID uuid.
 	return out, nil
 }
 
-// DisableAppsByOwner 实现 biz.AppOwnerRepo。
+// DisableAppsByOwner 实现 biz.AppOwnerRepo：先对负责人的有效应用 FOR UPDATE 读出禁用前的值（按 ID 升序取锁），再一条
+// UPDATE … RETURNING 禁用并带回禁用后的值，一次查询补全角色（前后值的角色相同），供级联审计记录前后值。
+// 锁在调用方（DisableUser / DeleteUser）的 iam_user、session 之后。
 func (r *RevokerRepo) DisableAppsByOwner(ctx context.Context, tenantID, ownerID uuid.UUID) ([]biz.OwnedApp, error) {
-	var rows []appRef
-	err := r.d.conn(ctx).Model(&rows).Clauses(returning("id", "display_name")).
-		Where("tenant_id = ? AND owner_user_id = ? AND state = 'active'", tenantID, ownerID).
+	var before []appModel
+	err := r.d.conn(ctx).Select(appColumns).Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		Where("tenant_id = ? AND owner_user_id = ? AND state = 'active'", tenantID, ownerID).Order("id").
+		Find(&before).Error
+	if err != nil {
+		return nil, wrap("禁用负责人的应用", err)
+	}
+	if len(before) == 0 {
+		return []biz.OwnedApp{}, nil
+	}
+	ids := make([]uuid.UUID, len(before))
+	for i := range before {
+		ids[i] = before[i].ID
+	}
+	var after []appModel
+	err = r.d.conn(ctx).Model(&after).Clauses(returning(appColumns...)).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Updates(map[string]any{
-			"state": "disabled", "revision": gorm.Expr("revision + 1"), "updated_at": r.d.now(),
+			"state": string(biz.AppStateDisabled), "revision": gorm.Expr("revision + 1"), "updated_at": r.d.now(),
 			"updated_by": biz.CreatedBy(ctx),
 		}).Error
 	if err != nil {
 		return nil, wrap("禁用负责人的应用", err)
 	}
-	apps := make([]biz.OwnedApp, 0, len(rows))
-	for _, row := range rows {
-		apps = append(apps, biz.OwnedApp{AppID: row.ID, DisplayName: row.DisplayName, Disabled: true})
+	roles, err := NewRoleRepo(r.d).SubjectRoleIDs(ctx, tenantID, biz.SubjectApp, ids)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := ownedAppsWithValues(before, after, roles)
+	if err != nil {
+		return nil, err
 	}
 	return r.withKeys(ctx, tenantID, apps)
+}
+
+// ownedAppsWithValues 按 ID 对齐禁用前后的行，构造带前后值的 OwnedApp（顺序同 before）。
+func ownedAppsWithValues(before, after []appModel, roles map[uuid.UUID][]uuid.UUID) ([]biz.OwnedApp, error) {
+	updated := make(map[uuid.UUID]*appModel, len(after))
+	for i := range after {
+		updated[after[i].ID] = &after[i]
+	}
+	apps := make([]biz.OwnedApp, 0, len(before))
+	for i := range before {
+		row, ok := updated[before[i].ID]
+		if !ok {
+			return nil, fmt.Errorf("禁用负责人的应用: 应用 %s 已锁定却未被更新", before[i].ID)
+		}
+		old, err := appFromModel(&before[i])
+		if err != nil {
+			return nil, err
+		}
+		cur, err := appFromModel(row)
+		if err != nil {
+			return nil, err
+		}
+		ids := roles[old.ID]
+		apps = append(apps, biz.OwnedApp{
+			AppID: cur.ID, DisplayName: cur.DisplayName, Disabled: true,
+			Before: &biz.AppView{App: old, RoleIDs: slices.Clone(ids)}, After: &biz.AppView{App: cur, RoleIDs: ids},
+		})
+	}
+	return apps, nil
 }
 
 // ListAppsByOwner 实现 biz.AppOwnerRepo。

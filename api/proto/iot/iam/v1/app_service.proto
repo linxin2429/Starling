@@ -45,6 +45,9 @@ service AppService {
   }
 
   // CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。
+  // owner 默认为调用方本人；平台超级管理员代租户创建时必须指定 owner。owner 须为调用方数据范围内的有效用户
+  // （不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT）；角色与 scopes 须满足可授予性（见服务注释）。
+  // 每个租户最多 1000 个应用，超出返回 PRECONDITION_FAILED（metadata limit）。
   rpc CreateApp(CreateAppRequest) returns (App) {
     option (google.api.http) = {
       post: "/api/v1/apps"
@@ -60,6 +63,9 @@ service AppService {
 
   // UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。
   // 变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。
+  // 修改前与修改后的应用都须被调用方覆盖，例如清空 scopes、新增角色、把负责人移交到调用方不可见的部门都会被拒绝
+  // （PERMISSION_NOT_GRANTABLE）。新负责人不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT。
+  // rate_limit 只能整体替换，update_mask 不支持其子路径。
   rpc UpdateApp(UpdateAppRequest) returns (App) {
     option (google.api.http) = {
       patch: "/api/v1/{app.name=apps/*}"
@@ -74,6 +80,7 @@ service AppService {
   }
 
   // DeleteApp 删除应用及其全部访问密钥（立即失效）。
+  // force = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。
   rpc DeleteApp(DeleteAppRequest) returns (google.protobuf.Empty) {
     option (google.api.http) = {delete: "/api/v1/{name=apps/*}"};
     option (google.api.method_signature) = "name";
@@ -99,6 +106,7 @@ service AppService {
   }
 
   // EnableApp 启用应用。已启用时幂等返回。
+  // 负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。
   rpc EnableApp(EnableAppRequest) returns (App) {
     option (google.api.http) = {
       post: "/api/v1/{name=apps/*}:enable"
@@ -122,7 +130,8 @@ service AppService {
     };
   }
 
-  // ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。
+  // ListAccessKeys 列出应用的访问密钥（不含 SK），按创建时间倒序。每个应用最多 2 个有效密钥。
+  // 结果包含已过期、尚未清理的密钥（state = STATE_EXPIRED，过期 30 天后清理）。
   rpc ListAccessKeys(ListAccessKeysRequest) returns (ListAccessKeysResponse) {
     option (google.api.http) = {get: "/api/v1/{parent=apps/*}/accessKeys"};
     option (google.api.method_signature) = "parent";
@@ -135,6 +144,7 @@ service AppService {
   // CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。
   // 有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；
   // 应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。
+  // expire_time 与 ttl 二选一，都不填表示长期有效；过期时间须晚于当前时间且不超过 3 年。
   rpc CreateAccessKey(CreateAccessKeyRequest) returns (AccessKey) {
     option (google.api.http) = {
       post: "/api/v1/{parent=apps/*}/accessKeys"
@@ -160,6 +170,9 @@ service AppService {
   }
 
   // RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。
+  // 新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。
+  // 轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以
+  // grace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。
   rpc RotateAccessKey(RotateAccessKeyRequest) returns (RotateAccessKeyResponse) {
     option (google.api.http) = {
       post: "/api/v1/{name=apps/*/accessKeys/*}:rotate"
@@ -314,7 +327,8 @@ message AccessKey {
   ];
   // 状态。
   State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
-  // 过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥被设置为宽限期结束时间。
+  // 过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥的过期时间缩短为宽限期结束时间
+  // （原过期时间更早时保持不变）。
   google.protobuf.Timestamp expire_time = 5 [(google.api.field_behavior) = OPTIONAL];
   // 创建时间。
   google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
@@ -500,12 +514,13 @@ message CreateAccessKeyRequest {
     (google.api.resource_reference).child_type = "iam.iot/AccessKey",
     (buf.validate.field).string.pattern = "^apps/[0-9a-f-]{36}$"
   ];
-  // 要创建的访问密钥（只可指定 expire_time）。
+  // 要创建的访问密钥（只可指定 expire_time 或 ttl，二选一）。
   AccessKey access_key = 2 [
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).required = true
   ];
-  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复请求不会再次返回 SK 明文（返回 ALREADY_EXISTS 类结果需重新创建）。
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（去重位置由 apigw 设计决定，设计文档 Q6）；
+  // 重复提交会再创建一个密钥（受每个应用 2 个有效密钥的上限约束），SK 只在各自的响应中出现一次。
   string request_id = 3 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_info).format = UUID4,
@@ -540,7 +555,8 @@ message RotateAccessKeyRequest {
       lte: {seconds: 604800}
     }
   ];
-  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（设计文档 Q6）；
+  // 重复提交按新的轮换处理，受每个应用 2 个有效密钥的上限约束。
   string request_id = 3 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_info).format = UUID4,
@@ -553,6 +569,6 @@ message RotateAccessKeyRequest {
 message RotateAccessKeyResponse {
   // 新访问密钥（含一次性 SK 明文）。
   AccessKey new_access_key = 1;
-  // 旧访问密钥（expire_time 已设为宽限期结束时间）。
+  // 旧访问密钥（expire_time 为宽限期结束时间；原过期时间更早时保持原值）。
   AccessKey old_access_key = 2;
 }

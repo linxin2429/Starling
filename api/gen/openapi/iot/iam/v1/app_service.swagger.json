@@ -73,7 +73,7 @@
         ]
       },
       "post": {
-        "summary": "CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。",
+        "summary": "CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。\nowner 默认为调用方本人；平台超级管理员代租户创建时必须指定 owner。owner 须为调用方数据范围内的有效用户\n（不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT）；角色与 scopes 须满足可授予性（见服务注释）。\n每个租户最多 1000 个应用，超出返回 PRECONDITION_FAILED（metadata limit）。",
         "operationId": "AppService_CreateApp",
         "responses": {
           "200": {
@@ -108,7 +108,7 @@
     },
     "/api/v1/{app.name}": {
       "patch": {
-        "summary": "UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。\n变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。",
+        "summary": "UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。\n变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。\n修改前与修改后的应用都须被调用方覆盖，例如清空 scopes、新增角色、把负责人移交到调用方不可见的部门都会被拒绝\n（PERMISSION_NOT_GRANTABLE）。新负责人不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT。\nrate_limit 只能整体替换，update_mask 不支持其子路径。",
         "operationId": "AppService_UpdateApp",
         "responses": {
           "200": {
@@ -287,7 +287,7 @@
         ]
       },
       "delete": {
-        "summary": "DeleteApp 删除应用及其全部访问密钥（立即失效）。",
+        "summary": "DeleteApp 删除应用及其全部访问密钥（立即失效）。\nforce = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。",
         "operationId": "AppService_DeleteApp",
         "responses": {
           "200": {
@@ -364,7 +364,7 @@
     },
     "/api/v1/{name}:enable": {
       "post": {
-        "summary": "EnableApp 启用应用。已启用时幂等返回。",
+        "summary": "EnableApp 启用应用。已启用时幂等返回。\n负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。",
         "operationId": "AppService_EnableApp",
         "responses": {
           "200": {
@@ -399,7 +399,7 @@
     },
     "/api/v1/{name}:rotate": {
       "post": {
-        "summary": "RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。",
+        "summary": "RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。\n新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。\n轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以\ngrace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。",
         "operationId": "AppService_RotateAccessKey",
         "responses": {
           "200": {
@@ -434,7 +434,7 @@
     },
     "/api/v1/{parent}/accessKeys": {
       "get": {
-        "summary": "ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。",
+        "summary": "ListAccessKeys 列出应用的访问密钥（不含 SK），按创建时间倒序。每个应用最多 2 个有效密钥。\n结果包含已过期、尚未清理的密钥（state = STATE_EXPIRED，过期 30 天后清理）。",
         "operationId": "AppService_ListAccessKeys",
         "responses": {
           "200": {
@@ -474,7 +474,7 @@
         ]
       },
       "post": {
-        "summary": "CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。\n有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；\n应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。",
+        "summary": "CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。\n有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；\n应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。\nexpire_time 与 ttl 二选一，都不填表示长期有效；过期时间须晚于当前时间且不超过 3 年。",
         "operationId": "AppService_CreateAccessKey",
         "responses": {
           "200": {
@@ -495,7 +495,7 @@
           },
           {
             "name": "accessKey",
-            "description": "要创建的访问密钥（只可指定 expire_time）。",
+            "description": "要创建的访问密钥（只可指定 expire_time 或 ttl，二选一）。",
             "in": "body",
             "required": true,
             "schema": {
@@ -504,7 +504,7 @@
           },
           {
             "name": "requestId",
-            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复请求不会再次返回 SK 明文（返回 ALREADY_EXISTS 类结果需重新创建）。",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（去重位置由 apigw 设计决定，设计文档 Q6）；\n重复提交会再创建一个密钥（受每个应用 2 个有效密钥的上限约束），SK 只在各自的响应中出现一次。",
             "in": "query",
             "required": false,
             "type": "string"
@@ -542,7 +542,7 @@
         "expireTime": {
           "type": "string",
           "format": "date-time",
-          "title": "过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥被设置为宽限期结束时间。"
+          "title": "过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥的过期时间缩短为宽限期结束时间\n（原过期时间更早时保持不变）。"
         },
         "createTime": {
           "type": "string",
@@ -707,7 +707,7 @@
         },
         "requestId": {
           "type": "string",
-          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（设计文档 Q6）；\n重复提交按新的轮换处理，受每个应用 2 个有效密钥的上限约束。"
         }
       },
       "title": "RotateAccessKeyRequest 轮换访问密钥的请求。"
@@ -762,7 +762,7 @@
         },
         "oldAccessKey": {
           "$ref": "#/definitions/iot.iam.v1.AccessKey",
-          "title": "旧访问密钥（expire_time 已设为宽限期结束时间）。"
+          "title": "旧访问密钥（expire_time 为宽限期结束时间；原过期时间更早时保持原值）。"
         }
       },
       "title": "RotateAccessKeyResponse 轮换访问密钥的响应。"

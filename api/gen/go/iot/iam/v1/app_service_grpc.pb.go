@@ -54,27 +54,40 @@ type AppServiceClient interface {
 	// ListApps 分页列出应用。可过滤字段：state、display_name（前缀）。可排序字段：create_time、display_name。
 	ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*ListAppsResponse, error)
 	// CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。
+	// owner 默认为调用方本人；平台超级管理员代租户创建时必须指定 owner。owner 须为调用方数据范围内的有效用户
+	// （不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT）；角色与 scopes 须满足可授予性（见服务注释）。
+	// 每个租户最多 1000 个应用，超出返回 PRECONDITION_FAILED（metadata limit）。
 	CreateApp(ctx context.Context, in *CreateAppRequest, opts ...grpc.CallOption) (*App, error)
 	// UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。
 	// 变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。
+	// 修改前与修改后的应用都须被调用方覆盖，例如清空 scopes、新增角色、把负责人移交到调用方不可见的部门都会被拒绝
+	// （PERMISSION_NOT_GRANTABLE）。新负责人不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT。
+	// rate_limit 只能整体替换，update_mask 不支持其子路径。
 	UpdateApp(ctx context.Context, in *UpdateAppRequest, opts ...grpc.CallOption) (*App, error)
 	// DeleteApp 删除应用及其全部访问密钥（立即失效）。
+	// force = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。
 	DeleteApp(ctx context.Context, in *DeleteAppRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。
 	DisableApp(ctx context.Context, in *DisableAppRequest, opts ...grpc.CallOption) (*App, error)
 	// EnableApp 启用应用。已启用时幂等返回。
+	// 负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。
 	EnableApp(ctx context.Context, in *EnableAppRequest, opts ...grpc.CallOption) (*App, error)
 	// GetAccessKey 获取访问密钥（不含 SK）。
 	GetAccessKey(ctx context.Context, in *GetAccessKeyRequest, opts ...grpc.CallOption) (*AccessKey, error)
-	// ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。
+	// ListAccessKeys 列出应用的访问密钥（不含 SK），按创建时间倒序。每个应用最多 2 个有效密钥。
+	// 结果包含已过期、尚未清理的密钥（state = STATE_EXPIRED，过期 30 天后清理）。
 	ListAccessKeys(ctx context.Context, in *ListAccessKeysRequest, opts ...grpc.CallOption) (*ListAccessKeysResponse, error)
 	// CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。
 	// 有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；
 	// 应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。
+	// expire_time 与 ttl 二选一，都不填表示长期有效；过期时间须晚于当前时间且不超过 3 年。
 	CreateAccessKey(ctx context.Context, in *CreateAccessKeyRequest, opts ...grpc.CallOption) (*AccessKey, error)
 	// DeleteAccessKey 删除（吊销）访问密钥，立即失效。
 	DeleteAccessKey(ctx context.Context, in *DeleteAccessKeyRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。
+	// 新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。
+	// 轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以
+	// grace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。
 	RotateAccessKey(ctx context.Context, in *RotateAccessKeyRequest, opts ...grpc.CallOption) (*RotateAccessKeyResponse, error)
 }
 
@@ -226,27 +239,40 @@ type AppServiceServer interface {
 	// ListApps 分页列出应用。可过滤字段：state、display_name（前缀）。可排序字段：create_time、display_name。
 	ListApps(context.Context, *ListAppsRequest) (*ListAppsResponse, error)
 	// CreateApp 创建应用（不含访问密钥，密钥经 CreateAccessKey 创建）。
+	// owner 默认为调用方本人；平台超级管理员代租户创建时必须指定 owner。owner 须为调用方数据范围内的有效用户
+	// （不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT）；角色与 scopes 须满足可授予性（见服务注释）。
+	// 每个租户最多 1000 个应用，超出返回 PRECONDITION_FAILED（metadata limit）。
 	CreateApp(context.Context, *CreateAppRequest) (*App, error)
 	// UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。
 	// 变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。
+	// 修改前与修改后的应用都须被调用方覆盖，例如清空 scopes、新增角色、把负责人移交到调用方不可见的部门都会被拒绝
+	// （PERMISSION_NOT_GRANTABLE）。新负责人不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT。
+	// rate_limit 只能整体替换，update_mask 不支持其子路径。
 	UpdateApp(context.Context, *UpdateAppRequest) (*App, error)
 	// DeleteApp 删除应用及其全部访问密钥（立即失效）。
+	// force = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。
 	DeleteApp(context.Context, *DeleteAppRequest) (*emptypb.Empty, error)
 	// DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。
 	DisableApp(context.Context, *DisableAppRequest) (*App, error)
 	// EnableApp 启用应用。已启用时幂等返回。
+	// 负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。
 	EnableApp(context.Context, *EnableAppRequest) (*App, error)
 	// GetAccessKey 获取访问密钥（不含 SK）。
 	GetAccessKey(context.Context, *GetAccessKeyRequest) (*AccessKey, error)
-	// ListAccessKeys 列出应用的访问密钥（不含 SK）。每个应用最多 2 个有效密钥。
+	// ListAccessKeys 列出应用的访问密钥（不含 SK），按创建时间倒序。每个应用最多 2 个有效密钥。
+	// 结果包含已过期、尚未清理的密钥（state = STATE_EXPIRED，过期 30 天后清理）。
 	ListAccessKeys(context.Context, *ListAccessKeysRequest) (*ListAccessKeysResponse, error)
 	// CreateAccessKey 为应用创建访问密钥，响应中一次性返回 SK 明文（之后无法再次查看）。
 	// 有效密钥已达 2 个时返回 ACCESS_KEY_LIMIT_EXCEEDED；应用已禁用时返回 APP_DISABLED；
 	// 应用的有效权限或数据范围超出调用方时返回 PERMISSION_NOT_GRANTABLE（目标可管理性，见服务注释）。
+	// expire_time 与 ttl 二选一，都不填表示长期有效；过期时间须晚于当前时间且不超过 3 年。
 	CreateAccessKey(context.Context, *CreateAccessKeyRequest) (*AccessKey, error)
 	// DeleteAccessKey 删除（吊销）访问密钥，立即失效。
 	DeleteAccessKey(context.Context, *DeleteAccessKeyRequest) (*emptypb.Empty, error)
 	// RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。
+	// 新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。
+	// 轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以
+	// grace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。
 	RotateAccessKey(context.Context, *RotateAccessKeyRequest) (*RotateAccessKeyResponse, error)
 	mustEmbedUnimplementedAppServiceServer()
 }

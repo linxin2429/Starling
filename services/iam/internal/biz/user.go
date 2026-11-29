@@ -358,10 +358,18 @@ func userAudit(tid, id uuid.UUID, action string, before, after *UserView, change
 func ownedAppAudits(tid uuid.UUID, apps []OwnedApp) []AuditEntry {
 	out := make([]AuditEntry, 0, len(apps))
 	for _, a := range apps {
-		out = append(out, AuditEntry{
-			TenantID: tid, Entity: "app", Action: "disabled", ResourceType: "iam.iot/App",
+		e := AuditEntry{
+			TenantID: tid, Entity: auditEntityApp, Action: "disabled", ResourceType: AppResourceType,
 			ResourceName: "apps/" + a.AppID.String(), ChangedFields: []string{"state"},
-		})
+		}
+		// 只赋非 nil 的前后值：类型化的 nil 指针会被当作有值交给编码器。
+		if a.Before != nil {
+			e.Old = a.Before
+		}
+		if a.After != nil {
+			e.New = a.After
+		}
+		out = append(out, e)
 	}
 	return out
 }

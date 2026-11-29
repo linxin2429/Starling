@@ -21,6 +21,8 @@ type InternalService struct {
 	// tenants 与 tenantPager 供 ListTenantStates 使用（SetTenantStates 设置）。
 	tenants     *biz.TenantUsecase
 	tenantPager *Pager
+	// accessKeys 供 ResolveAccessKey 使用（SetAccessKeys 设置）。
+	accessKeys *biz.AccessKeyResolver
 }
 
 // NewInternalService 创建内部服务。

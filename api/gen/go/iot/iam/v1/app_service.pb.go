@@ -294,7 +294,8 @@ type AccessKey struct {
 	SecretAccessKey string `protobuf:"bytes,3,opt,name=secret_access_key,json=secretAccessKey,proto3" json:"secret_access_key,omitempty"`
 	// 状态。
 	State AccessKey_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.iam.v1.AccessKey_State" json:"state,omitempty"`
-	// 过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥被设置为宽限期结束时间。
+	// 过期时间；为空表示长期有效。创建时可指定（最长 3 年），轮换时旧密钥的过期时间缩短为宽限期结束时间
+	// （原过期时间更早时保持不变）。
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 创建时间。
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
@@ -1047,9 +1048,10 @@ type CreateAccessKeyRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 应用资源名。
 	Parent string `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
-	// 要创建的访问密钥（只可指定 expire_time）。
+	// 要创建的访问密钥（只可指定 expire_time 或 ttl，二选一）。
 	AccessKey *AccessKey `protobuf:"bytes,2,opt,name=access_key,json=accessKey,proto3" json:"access_key,omitempty"`
-	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复请求不会再次返回 SK 明文（返回 ALREADY_EXISTS 类结果需重新创建）。
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（去重位置由 apigw 设计决定，设计文档 Q6）；
+	// 重复提交会再创建一个密钥（受每个应用 2 个有效密钥的上限约束），SK 只在各自的响应中出现一次。
 	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1159,7 +1161,8 @@ type RotateAccessKeyRequest struct {
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// 旧密钥的宽限期，0～7 天，默认 24 小时；0 表示旧密钥立即失效。
 	GracePeriod *durationpb.Duration `protobuf:"bytes,2,opt,name=grace_period,json=gracePeriod,proto3" json:"grace_period,omitempty"`
-	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。iam 目前只接受、不去重（设计文档 Q6）；
+	// 重复提交按新的轮换处理，受每个应用 2 个有效密钥的上限约束。
 	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1221,7 +1224,7 @@ type RotateAccessKeyResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 新访问密钥（含一次性 SK 明文）。
 	NewAccessKey *AccessKey `protobuf:"bytes,1,opt,name=new_access_key,json=newAccessKey,proto3" json:"new_access_key,omitempty"`
-	// 旧访问密钥（expire_time 已设为宽限期结束时间）。
+	// 旧访问密钥（expire_time 为宽限期结束时间；原过期时间更早时保持原值）。
 	OldAccessKey  *AccessKey `protobuf:"bytes,2,opt,name=old_access_key,json=oldAccessKey,proto3" json:"old_access_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

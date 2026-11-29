@@ -50,6 +50,8 @@ type OwnedApp struct {
 	AccessKeyIDs []string
 	// Disabled 为 true 表示本次调用把它从 active 改为 disabled。
 	Disabled bool
+	// Before 与 After 为 DisableAppsByOwner 禁用前后的应用（含角色），供级联审计记录前后值；ListAppsByOwner 不填。
+	Before, After *AppView
 }
 
 // AppOwnerRepo 是按负责人联动应用的仓储（data 实现）。
