@@ -10,3 +10,4 @@ package biz
 //go:generate mockgen -source=department_ports.go -destination=mock/mock_department.go -package=mock
 //go:generate mockgen -source=role_ports.go -destination=mock/mock_role.go -package=mock
 //go:generate mockgen -source=user_ports.go -destination=mock/mock_user.go -package=mock
+//go:generate mockgen -source=tenant_ports.go -destination=mock/mock_tenant.go -package=mock

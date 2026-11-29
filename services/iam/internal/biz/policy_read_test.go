@@ -99,6 +99,39 @@ func TestValidatePolicy(t *testing.T) {
 	require.NoError(t, b.Validate(pp, true))
 }
 
+// 平台租户的白名单不得含前缀长度为 0 的条目（无论是否要求白名单）；普通租户不受此限。
+func TestValidatePlatformAllowlistMatchAll(t *testing.T) {
+	t.Parallel()
+	for _, requireAllowlist := range []bool{false, true} {
+		b := biz.DefaultPolicyBounds()
+		b.Platform.RequireLoginAllowlist = requireAllowlist
+		for _, tc := range []struct {
+			allow []string
+			ok    bool
+		}{
+			{[]string{"0.0.0.0/0"}, false},
+			{[]string{"::/0"}, false},
+			{[]string{"10.0.0.0/8", "0.0.0.0/0"}, false},
+			{[]string{"0.0.0.0/1", "128.0.0.0/1"}, true},
+			{[]string{"192.0.2.0/24"}, true},
+		} {
+			pfx, err := biz.ParseAllowlist(tc.allow)
+			assert.NoError(t, err)
+			p := b.Effective(nil, true)
+			p.LoginIPAllowlist = pfx
+			err = b.Validate(p, true)
+			if tc.ok {
+				assert.NoError(t, err, "%v", tc.allow)
+				continue
+			}
+			assert.Equal(t, "login_ip_allowlist", errorx.From(err).Metadata()["field"], "%v", tc.allow)
+			np := b.Effective(nil, false)
+			np.LoginIPAllowlist = pfx
+			assert.NoError(t, b.Validate(np, false), "普通租户允许 %v", tc.allow)
+		}
+	}
+}
+
 func TestAllowlist(t *testing.T) {
 	t.Parallel()
 	pfx, err := biz.ParseAllowlist([]string{"10.0.0.0/8", "192.168.1.7", "2001:db8::/32", "10.1.2.3/8"})

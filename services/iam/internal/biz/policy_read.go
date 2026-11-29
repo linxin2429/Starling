@@ -216,9 +216,11 @@ func (b PolicyBounds) tenantRules(p *SecurityPolicy) []policyRule {
 	}
 }
 
-// platformRules 是平台租户更严的边界（SEC-43 偏差的补偿控制）。
+// platformRules 是平台租户更严的边界（SEC-43 偏差的补偿控制）。白名单不得含前缀长度为 0 的条目（0.0.0.0/0、::/0），
+// 否则「全放行」条目会架空白名单强制。
 func (b PolicyBounds) platformRules(p *SecurityPolicy) []policyRule {
 	pb := b.Platform
+	matchAll := slices.ContainsFunc(p.LoginIPAllowlist, func(pfx netip.Prefix) bool { return pfx.Bits() == 0 })
 	return []policyRule{
 		{"lockout_policy.max_failures", p.Lockout.MaxFailures <= pb.MaxFailures},
 		{"lockout_policy.lock_duration", p.Lockout.LockDuration >= pb.MinLockDuration},
@@ -226,6 +228,7 @@ func (b PolicyBounds) platformRules(p *SecurityPolicy) []policyRule {
 		{"session_policy.idle_timeout", p.Session.IdleTimeout <= pb.MaxIdleTimeout},
 		{"session_policy.absolute_timeout", p.Session.AbsoluteTimeout <= pb.MaxAbsoluteTimeout},
 		{"login_ip_allowlist", !pb.RequireLoginAllowlist || len(p.LoginIPAllowlist) > 0},
+		{"login_ip_allowlist", !matchAll},
 	}
 }
 

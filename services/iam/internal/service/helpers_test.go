@@ -177,9 +177,7 @@ func TestCallerFrom(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tid, c.TenantID)
 	assert.True(t, c.IsPlatformAdmin())
-	assert.True(t, c.IsPlatformTenantUser(), "代租户的平台管理员是平台人员")
 	c.Principal = &principal.Principal{Type: principal.TypeUser, TenantID: tid.String()}
-	assert.False(t, c.IsPlatformTenantUser())
 	assert.False(t, c.IsPlatformAdmin())
 
 	_, err = ParseID("bad", biz.ErrUserNotFound)

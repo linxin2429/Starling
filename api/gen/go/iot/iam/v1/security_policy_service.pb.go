@@ -102,7 +102,10 @@ type SecurityPolicy struct {
 	SessionPolicy *SecurityPolicy_SessionPolicy `protobuf:"bytes,5,opt,name=session_policy,json=sessionPolicy,proto3" json:"session_policy,omitempty"`
 	// 登录 IP 白名单（CIDR，如 10.0.0.0/8）；为空表示不限制。只约束控制台登录，不约束 AK/SK（应用有自己的白名单）。
 	// 生产环境的平台租户不得为空（UpdateSecurityPolicy 返回 SECURITY_POLICY_INVALID；为空时平台租户登录一律 LOGIN_IP_DENIED）。
+	// 平台租户的白名单不得含前缀长度为 0 的条目（0.0.0.0/0、::/0），否则返回 SECURITY_POLICY_INVALID。
 	// 客户端 IP 只采信 apigw 设置的 x-iot-client-ip（须同时携带 apigw 的有效服务令牌），否则取连接对端地址。
+	// 自锁保护：调用方是本租户的用户（非代租户）且请求带有可信客户端 IP 时，修改后的非空白名单必须包含该 IP，
+	// 否则返回 INVALID_ARGUMENT（field 为 security_policy.login_ip_allowlist）；没有可信客户端 IP 时不做该检查。
 	LoginIpAllowlist []string `protobuf:"bytes,6,rep,name=login_ip_allowlist,json=loginIpAllowlist,proto3" json:"login_ip_allowlist,omitempty"`
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`

@@ -73,7 +73,7 @@ func TestServeEndToEnd(t *testing.T) {
 		&iamv1.ResolveRolePermissionsRequest{TenantId: tenant.String(), Role: "tenant_viewer"})
 	assert.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(grpcx.FromError(err)))
 
-	// 用户主体不能调用内部接口；对外服务在 T1 为 UNIMPLEMENTED（鉴权通过之后）。
+	// 用户主体不能调用内部接口；平台级接口只允许平台租户的用户（该 padm 属于普通租户且不是代租户，鉴权通过后由 biz 拒绝）。
 	user := e.apigw.token(t, &principal.Principal{
 		Type: principal.TypeUser, ID: "u1", TenantID: tenant.String(), PlatformAdmin: true,
 	})
@@ -82,7 +82,7 @@ func TestServeEndToEnd(t *testing.T) {
 	})
 	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
 	_, err = iamv1.NewTenantServiceClient(e.conn).ListPlans(withToken(user), &iamv1.ListPlansRequest{})
-	assert.Equal(t, errorx.CodeUnimplemented, errorx.CodeOf(grpcx.FromError(err)))
+	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
 	_, err = iamv1.NewTenantServiceClient(e.conn).ListPlans(context.Background(), &iamv1.ListPlansRequest{})
 	assert.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(grpcx.FromError(err)))
 }
@@ -154,7 +154,7 @@ func TestMigrateAndCommands(t *testing.T) {
 	for _, name := range []string{"bootstrap", "seed", "user", "dek"} {
 		code := cli.ExecuteArgs(context.Background(), cli.Spec{Name: "iam", Commands: Commands(), Out: &out},
 			[]string{name})
-		assert.Equal(t, 1, code, "%s 在 T1 为桩", name)
+		assert.Equal(t, 1, code, "%s 缺少配置或子命令时失败", name)
 	}
 }
 

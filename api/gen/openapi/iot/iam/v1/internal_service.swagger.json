@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "InternalService",
-      "description": "InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，\napigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。\n调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌\n（pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。\niam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。\niam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。\n租户 ID 由调用方从它正在处理的主体或消息中取出后传入；iam 只按传入租户读取，不做跨租户扫描。"
+      "description": "InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，\napigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。\n调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌\n（pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。\niam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。\niam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。\n租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，\niam 只按传入租户读取，不做跨租户扫描。"
     }
   ],
   "consumes": [

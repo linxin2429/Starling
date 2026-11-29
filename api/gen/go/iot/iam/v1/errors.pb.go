@@ -37,7 +37,7 @@ const (
 	IamErrorReason_IAM_ERROR_REASON_TENANT_CODE_DUPLICATED IamErrorReason = 2
 	// 租户已停用：拒绝登录、刷新令牌与该租户内的写操作。只在凭据校验通过后返回，避免泄露租户状态。metadata：无。
 	IamErrorReason_IAM_ERROR_REASON_TENANT_DISABLED IamErrorReason = 3
-	// 平台租户受保护，不能停用、修改套餐或档位。metadata：无。
+	// 平台租户受保护，不能停用、修改套餐或功能覆盖（显示名可改；档位对所有租户都不可修改）。metadata：无。
 	IamErrorReason_IAM_ERROR_REASON_PLATFORM_TENANT_PROTECTED IamErrorReason = 4
 	// 套餐不存在。metadata：plan。
 	IamErrorReason_IAM_ERROR_REASON_PLAN_NOT_FOUND IamErrorReason = 5
@@ -63,7 +63,8 @@ const (
 	// 验证码错误、已过期或已被使用（验证码一次性）。metadata：无。
 	IamErrorReason_IAM_ERROR_REASON_CAPTCHA_INVALID IamErrorReason = 23
 	// 新口令不满足租户口令策略。metadata：rule（min_length、character_classes、contains_username、max_length、
-	// weak_password（命中内嵌弱口令表）、reused（与最近 history_count 次口令相同））。
+	// weak_password（命中内嵌弱口令表）、reused（与最近 history_count 次口令相同）、
+	// deployment_secret（仅 iam bootstrap：生产环境的部署口令检查未通过，如开发前缀、占位符或已登记的开发口令））。
 	IamErrorReason_IAM_ERROR_REASON_PASSWORD_POLICY_VIOLATED IamErrorReason = 24
 	// 口令已过期或首次登录必须修改：凭据正确，但须先调用 ChangeExpiredPassword。metadata：无。
 	IamErrorReason_IAM_ERROR_REASON_PASSWORD_EXPIRED IamErrorReason = 25

@@ -62,7 +62,7 @@
 | `TENANT_NOT_FOUND` | `NOT_FOUND` | 404 | 租户不存在，或调用方无权访问该租户。metadata：tenant\_id。 |
 | `TENANT_CODE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户编码已被占用（编码全平台唯一，删除后也不复用）。metadata：code。 |
 | `TENANT_DISABLED` | `FAILED_PRECONDITION` | 400 | 租户已停用：拒绝登录、刷新令牌与该租户内的写操作。只在凭据校验通过后返回，避免泄露租户状态。metadata：无。 |
-| `PLATFORM_TENANT_PROTECTED` | `FAILED_PRECONDITION` | 400 | 平台租户受保护，不能停用、修改套餐或档位。metadata：无。 |
+| `PLATFORM_TENANT_PROTECTED` | `FAILED_PRECONDITION` | 400 | 平台租户受保护，不能停用、修改套餐或功能覆盖（显示名可改；档位对所有租户都不可修改）。metadata：无。 |
 | `PLAN_NOT_FOUND` | `NOT_FOUND` | 404 | 套餐不存在。metadata：plan。 |
 | `FEATURE_NOT_ENABLED` | `FAILED_PRECONDITION` | 400 | 租户未开通该功能（套餐与功能开关决定）。metadata：feature。 |
 | `SECURITY_POLICY_INVALID` | `INVALID_ARGUMENT` | 400 | 安全策略超出平台允许的范围（例如口令最小长度低于平台下限）。metadata：field。 |
@@ -74,7 +74,7 @@
 | `ACCOUNT_LOCKED` | `FAILED_PRECONDITION` | 400 | 账号因连续登录失败被锁定（锁定一律自动到期），只在口令校验之前由锁标记判定、与口令是否正确无关；对不存在的登录名同样可能返回（防枚举）。metadata：retry\_after\_seconds（距自动解锁的秒数）。 |
 | `CAPTCHA_REQUIRED` | `FAILED_PRECONDITION` | 400 | 本次登录需要验证码：客户端先调用 GenerateCaptcha，再携带 captcha\_id 与 captcha\_answer 重试。metadata：无。 |
 | `CAPTCHA_INVALID` | `INVALID_ARGUMENT` | 400 | 验证码错误、已过期或已被使用（验证码一次性）。metadata：无。 |
-| `PASSWORD_POLICY_VIOLATED` | `INVALID_ARGUMENT` | 400 | 新口令不满足租户口令策略。metadata：rule（min\_length、character\_classes、contains\_username、max\_length、weak\_password（命中内嵌弱口令表）、reused（与最近 history\_count 次口令相同））。 |
+| `PASSWORD_POLICY_VIOLATED` | `INVALID_ARGUMENT` | 400 | 新口令不满足租户口令策略。metadata：rule（min\_length、character\_classes、contains\_username、max\_length、weak\_password（命中内嵌弱口令表）、reused（与最近 history\_count 次口令相同）、deployment\_secret（仅 iam bootstrap：生产环境的部署口令检查未通过，如开发前缀、占位符或已登记的开发口令））。 |
 | `PASSWORD_EXPIRED` | `FAILED_PRECONDITION` | 400 | 口令已过期或首次登录必须修改：凭据正确，但须先调用 ChangeExpiredPassword。metadata：无。 |
 | `PASSWORD_MISMATCH` | `INVALID_ARGUMENT` | 400 | 修改口令时原口令不正确。metadata：无。 |
 | `LOGIN_IP_DENIED` | `PERMISSION_DENIED` | 403 | 登录来源 IP 不在租户安全策略的白名单内；只在凭据校验通过后返回。metadata：无。 |

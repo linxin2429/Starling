@@ -3,10 +3,26 @@ package server
 import (
 	iamv1 "github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1"
 	"github.com/dengxinlin/iot-platform/pkg/app"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/service"
 )
 
-// registerTenant 装配 TenantService（T1 桩：注册 Unimplemented 服务，所有方法返回 UNIMPLEMENTED；由对应的实现任务替换）。
+// registerTenant 装配 TenantService 与 InternalService.ListTenantStates 的依赖，并注册租户审计值的编码。
 func registerTenant(w *wireCtx) ([]app.Component, error) {
-	iamv1.RegisterTenantServiceServer(w.grpc.GRPC(), iamv1.UnimplementedTenantServiceServer{})
+	uc := newTenantUsecase(w)
+	service.RegisterTenantAudit(w.auditCodec)
+	iamv1.RegisterTenantServiceServer(w.grpc.GRPC(), service.NewTenantService(uc, w.pager))
+	w.internal.SetTenantStates(uc, w.pager)
 	return nil, nil
+}
+
+// newTenantUsecase 构造租户用例（serve 与运维子命令共用：建租户编排使用共享的口令与 PII 组件）。
+func newTenantUsecase(w *wireCtx) *biz.TenantUsecase {
+	return biz.NewTenantUsecase(biz.TenantDeps{
+		Tx: w.tx, Tenants: w.tenants, Repo: data.NewTenantRepo(w.data), Catalog: w.catalog, Features: w.features,
+		Templates: w.catalogSync, Roles: data.NewRoleRepo(w.data), Users: data.NewUserRepo(w.data),
+		Passwords: w.passwords, Sealer: w.sealer, Bounds: w.bounds, Events: w.events, Auditor: w.auditor,
+		Clock: w.clock, IDs: w.ids,
+	})
 }

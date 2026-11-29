@@ -427,12 +427,195 @@ func (x *ResolveAccessKeyResponse) GetExpireTime() *timestamppb.Timestamp {
 	return nil
 }
 
+// ListTenantStatesRequest 列出租户状态的请求。
+type ListTenantStatesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每页条数；0 或超过 1000 时按 1000 处理，负数报错。
+	PageSize int32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上一页响应中的 next_page_token。
+	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTenantStatesRequest) Reset() {
+	*x = ListTenantStatesRequest{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTenantStatesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTenantStatesRequest) ProtoMessage() {}
+
+func (x *ListTenantStatesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTenantStatesRequest.ProtoReflect.Descriptor instead.
+func (*ListTenantStatesRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ListTenantStatesRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListTenantStatesRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+// ListTenantStatesResponse 列出租户状态的响应。
+type ListTenantStatesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前页的租户状态，按 tenant_id 升序。
+	TenantStates []*TenantState `protobuf:"bytes,1,rep,name=tenant_states,json=tenantStates,proto3" json:"tenant_states,omitempty"`
+	// 下一页令牌，为空表示没有更多数据。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTenantStatesResponse) Reset() {
+	*x = ListTenantStatesResponse{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTenantStatesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTenantStatesResponse) ProtoMessage() {}
+
+func (x *ListTenantStatesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTenantStatesResponse.ProtoReflect.Descriptor instead.
+func (*ListTenantStatesResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ListTenantStatesResponse) GetTenantStates() []*TenantState {
+	if x != nil {
+		return x.TenantStates
+	}
+	return nil
+}
+
+func (x *ListTenantStatesResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// TenantState 是一个租户的状态快照。
+type TenantState struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID（UUID 标准形式）。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 租户状态。
+	State Tenant_State `protobuf:"varint,2,opt,name=state,proto3,enum=iot.iam.v1.Tenant_State" json:"state,omitempty"`
+	// 设备数据保留档位。
+	StorageTier StorageTier `protobuf:"varint,3,opt,name=storage_tier,json=storageTier,proto3,enum=iot.iam.v1.StorageTier" json:"storage_tier,omitempty"`
+	// 租户聚合版本（即 tenant.revision），与 dom.iam.tenant.* 事件的 aggregate_version 同源、单调递增。
+	AggregateVersion int64 `protobuf:"varint,4,opt,name=aggregate_version,json=aggregateVersion,proto3" json:"aggregate_version,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *TenantState) Reset() {
+	*x = TenantState{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantState) ProtoMessage() {}
+
+func (x *TenantState) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantState.ProtoReflect.Descriptor instead.
+func (*TenantState) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TenantState) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TenantState) GetState() Tenant_State {
+	if x != nil {
+		return x.State
+	}
+	return Tenant_STATE_UNSPECIFIED
+}
+
+func (x *TenantState) GetStorageTier() StorageTier {
+	if x != nil {
+		return x.StorageTier
+	}
+	return StorageTier_STORAGE_TIER_UNSPECIFIED
+}
+
+func (x *TenantState) GetAggregateVersion() int64 {
+	if x != nil {
+		return x.AggregateVersion
+	}
+	return 0
+}
+
 var File_iot_iam_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
 	"!iot/iam/v1/internal_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1ciot/iam/v1/app_service.proto\x1a\x16iot/iam/v1/types.proto\"\x81\x01\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1ciot/iam/v1/app_service.proto\x1a\x1fiot/iam/v1/tenant_service.proto\x1a\x16iot/iam/v1/types.proto\"\x81\x01\n" +
 	"\x1dResolveRolePermissionsRequest\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x125\n" +
 	"\x04role\x18\x02 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{1,63}$R\x04role\"e\n" +
@@ -463,14 +646,28 @@ const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"rate_limit\x18\n" +
 	" \x01(\v2\x19.iot.iam.v1.App.RateLimitR\trateLimit\x12;\n" +
 	"\vexpire_time\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"expireTime2\xb0\x03\n" +
+	"expireTime\"h\n" +
+	"\x17ListTenantStatesRequest\x12(\n" +
+	"\tpage_size\x18\x01 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12#\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tB\x04\xe2A\x01\x01R\tpageToken\"\x80\x01\n" +
+	"\x18ListTenantStatesResponse\x12<\n" +
+	"\rtenant_states\x18\x01 \x03(\v2\x17.iot.iam.v1.TenantStateR\ftenantStates\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc9\x01\n" +
+	"\vTenantState\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x124\n" +
+	"\x05state\x18\x02 \x01(\x0e2\x18.iot.iam.v1.Tenant.StateB\x04\xe2A\x01\x03R\x05state\x12:\n" +
+	"\fstorage_tier\x18\x03 \x01(\x0e2\x17.iot.iam.v1.StorageTierR\vstorageTier\x12+\n" +
+	"\x11aggregate_version\x18\x04 \x01(\x03R\x10aggregateVersion2\xb0\x04\n" +
 	"\x0fInternalService\x12\x96\x01\n" +
 	"\x16ResolveRolePermissions\x12).iot.iam.v1.ResolveRolePermissionsRequest\x1a*.iot.iam.v1.ResolveRolePermissionsResponse\"%\xc2\xf3\x18!\n" +
 	"\x1aiam:rolePermission:resolve\"\x01\x03(\x01\x12\x82\x01\n" +
 	"\x11ExpandDepartments\x12$.iot.iam.v1.ExpandDepartmentsRequest\x1a%.iot.iam.v1.ExpandDepartmentsResponse\" \xc2\xf3\x18\x1c\n" +
 	"\x15iam:department:expand\"\x01\x03(\x01\x12\x7f\n" +
 	"\x10ResolveAccessKey\x12#.iot.iam.v1.ResolveAccessKeyRequest\x1a$.iot.iam.v1.ResolveAccessKeyResponse\" \xc2\xf3\x18\x1c\n" +
-	"\x15iam:accessKey:resolve\"\x01\x03(\x01B\xb0\x01\n" +
+	"\x15iam:accessKey:resolve\"\x01\x03(\x01\x12~\n" +
+	"\x10ListTenantStates\x12#.iot.iam.v1.ListTenantStatesRequest\x1a$.iot.iam.v1.ListTenantStatesResponse\"\x1f\xc2\xf3\x18\x1b\n" +
+	"\x14iam:tenantState:read\"\x01\x03(\x01B\xb0\x01\n" +
 	"\x0ecom.iot.iam.v1B\x14InternalServiceProtoP\x01Z>github.com/dengxinlin/iot-platform/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
@@ -487,7 +684,7 @@ func file_iot_iam_v1_internal_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_internal_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_iot_iam_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_iot_iam_v1_internal_service_proto_goTypes = []any{
 	(*ResolveRolePermissionsRequest)(nil),  // 0: iot.iam.v1.ResolveRolePermissionsRequest
 	(*ResolveRolePermissionsResponse)(nil), // 1: iot.iam.v1.ResolveRolePermissionsResponse
@@ -495,25 +692,35 @@ var file_iot_iam_v1_internal_service_proto_goTypes = []any{
 	(*ExpandDepartmentsResponse)(nil),      // 3: iot.iam.v1.ExpandDepartmentsResponse
 	(*ResolveAccessKeyRequest)(nil),        // 4: iot.iam.v1.ResolveAccessKeyRequest
 	(*ResolveAccessKeyResponse)(nil),       // 5: iot.iam.v1.ResolveAccessKeyResponse
-	(DataScope)(0),                         // 6: iot.iam.v1.DataScope
-	(*App_RateLimit)(nil),                  // 7: iot.iam.v1.App.RateLimit
-	(*timestamppb.Timestamp)(nil),          // 8: google.protobuf.Timestamp
+	(*ListTenantStatesRequest)(nil),        // 6: iot.iam.v1.ListTenantStatesRequest
+	(*ListTenantStatesResponse)(nil),       // 7: iot.iam.v1.ListTenantStatesResponse
+	(*TenantState)(nil),                    // 8: iot.iam.v1.TenantState
+	(DataScope)(0),                         // 9: iot.iam.v1.DataScope
+	(*App_RateLimit)(nil),                  // 10: iot.iam.v1.App.RateLimit
+	(*timestamppb.Timestamp)(nil),          // 11: google.protobuf.Timestamp
+	(Tenant_State)(0),                      // 12: iot.iam.v1.Tenant.State
+	(StorageTier)(0),                       // 13: iot.iam.v1.StorageTier
 }
 var file_iot_iam_v1_internal_service_proto_depIdxs = []int32{
-	6, // 0: iot.iam.v1.ResolveAccessKeyResponse.data_scope:type_name -> iot.iam.v1.DataScope
-	7, // 1: iot.iam.v1.ResolveAccessKeyResponse.rate_limit:type_name -> iot.iam.v1.App.RateLimit
-	8, // 2: iot.iam.v1.ResolveAccessKeyResponse.expire_time:type_name -> google.protobuf.Timestamp
-	0, // 3: iot.iam.v1.InternalService.ResolveRolePermissions:input_type -> iot.iam.v1.ResolveRolePermissionsRequest
-	2, // 4: iot.iam.v1.InternalService.ExpandDepartments:input_type -> iot.iam.v1.ExpandDepartmentsRequest
-	4, // 5: iot.iam.v1.InternalService.ResolveAccessKey:input_type -> iot.iam.v1.ResolveAccessKeyRequest
-	1, // 6: iot.iam.v1.InternalService.ResolveRolePermissions:output_type -> iot.iam.v1.ResolveRolePermissionsResponse
-	3, // 7: iot.iam.v1.InternalService.ExpandDepartments:output_type -> iot.iam.v1.ExpandDepartmentsResponse
-	5, // 8: iot.iam.v1.InternalService.ResolveAccessKey:output_type -> iot.iam.v1.ResolveAccessKeyResponse
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	9,  // 0: iot.iam.v1.ResolveAccessKeyResponse.data_scope:type_name -> iot.iam.v1.DataScope
+	10, // 1: iot.iam.v1.ResolveAccessKeyResponse.rate_limit:type_name -> iot.iam.v1.App.RateLimit
+	11, // 2: iot.iam.v1.ResolveAccessKeyResponse.expire_time:type_name -> google.protobuf.Timestamp
+	8,  // 3: iot.iam.v1.ListTenantStatesResponse.tenant_states:type_name -> iot.iam.v1.TenantState
+	12, // 4: iot.iam.v1.TenantState.state:type_name -> iot.iam.v1.Tenant.State
+	13, // 5: iot.iam.v1.TenantState.storage_tier:type_name -> iot.iam.v1.StorageTier
+	0,  // 6: iot.iam.v1.InternalService.ResolveRolePermissions:input_type -> iot.iam.v1.ResolveRolePermissionsRequest
+	2,  // 7: iot.iam.v1.InternalService.ExpandDepartments:input_type -> iot.iam.v1.ExpandDepartmentsRequest
+	4,  // 8: iot.iam.v1.InternalService.ResolveAccessKey:input_type -> iot.iam.v1.ResolveAccessKeyRequest
+	6,  // 9: iot.iam.v1.InternalService.ListTenantStates:input_type -> iot.iam.v1.ListTenantStatesRequest
+	1,  // 10: iot.iam.v1.InternalService.ResolveRolePermissions:output_type -> iot.iam.v1.ResolveRolePermissionsResponse
+	3,  // 11: iot.iam.v1.InternalService.ExpandDepartments:output_type -> iot.iam.v1.ExpandDepartmentsResponse
+	5,  // 12: iot.iam.v1.InternalService.ResolveAccessKey:output_type -> iot.iam.v1.ResolveAccessKeyResponse
+	7,  // 13: iot.iam.v1.InternalService.ListTenantStates:output_type -> iot.iam.v1.ListTenantStatesResponse
+	10, // [10:14] is the sub-list for method output_type
+	6,  // [6:10] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_internal_service_proto_init() }
@@ -522,6 +729,7 @@ func file_iot_iam_v1_internal_service_proto_init() {
 		return
 	}
 	file_iot_iam_v1_app_service_proto_init()
+	file_iot_iam_v1_tenant_service_proto_init()
 	file_iot_iam_v1_types_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -529,7 +737,7 @@ func file_iot_iam_v1_internal_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_internal_service_proto_rawDesc), len(file_iot_iam_v1_internal_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

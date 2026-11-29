@@ -78,6 +78,7 @@ type UserServiceClient interface {
 	EnableUser(ctx context.Context, in *EnableUserRequest, opts ...grpc.CallOption) (*User, error)
 	// ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。
 	// 受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。
+	// 调用方不能重置自己的口令（返回 USER_PROTECTED），本人改密走 AccountService。
 	ResetUserPassword(ctx context.Context, in *ResetUserPasswordRequest, opts ...grpc.CallOption) (*User, error)
 	// UnlockUser 解除因连续登录失败造成的锁定（同时清除 Valkey 锁标记与库内锁定），并清零失败计数。未锁定时幂等返回。
 	// 只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。
@@ -274,6 +275,7 @@ type UserServiceServer interface {
 	EnableUser(context.Context, *EnableUserRequest) (*User, error)
 	// ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。
 	// 受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。
+	// 调用方不能重置自己的口令（返回 USER_PROTECTED），本人改密走 AccountService。
 	ResetUserPassword(context.Context, *ResetUserPasswordRequest) (*User, error)
 	// UnlockUser 解除因连续登录失败造成的锁定（同时清除 Valkey 锁标记与库内锁定），并清零失败计数。未锁定时幂等返回。
 	// 只要求目标在调用方数据范围内，不做目标可管理性的权限覆盖判定。

@@ -16,7 +16,8 @@ import "iot/common/v1/annotations.proto";
 // 每个租户恰好一份策略（单例资源），创建租户时按平台默认值初始化。取值不得超出平台部署配置给出的边界，
 // 否则返回 SECURITY_POLICY_INVALID。策略变更对后续登录、改密与刷新立即生效，不影响已签发的访问令牌。
 service SecurityPolicyService {
-  // GetSecurityPolicy 获取当前租户的安全策略。
+  // GetSecurityPolicy 获取当前租户的生效安全策略，即登录实际执行的策略：平台租户按更严的边界钳制；
+  // 平台禁止租户自定义登录策略（部署配置 allow_tenant_login_policy_override=false）时，锁定与验证码取平台默认值。
   rpc GetSecurityPolicy(GetSecurityPolicyRequest) returns (SecurityPolicy) {
     option (google.api.http) = {get: "/api/v1/{name=securityPolicy}"};
     option (google.api.method_signature) = "name";
@@ -28,6 +29,15 @@ service SecurityPolicyService {
 
   // UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、
   // captcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。
+  // 以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：
+  // - 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；
+  //   "*" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。
+  // - 省略 update_mask：只取请求中非零的字段（数值非 0、bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、白名单非空），零值视为未提供；
+  //   Duration 字段已设置即视为提供（含 0s），如 max_age 设为 0s 不需要显式掩码。
+  // - 平台禁止租户自定义登录策略时，普通租户的 lockout_policy、captcha_policy 只能取平台默认值（可原样提交 Get 的结果），
+  //   否则返回 SECURITY_POLICY_INVALID；保存时这两组一律写入平台默认值。
+  // - 平台部署配置收紧边界后，已存储的越界字段须在下一次更新中一并修正，否则返回 SECURITY_POLICY_INVALID（metadata field 指明该字段）。
+  // - 合并后与当前生效策略相同时幂等返回（etag 不变）。
   rpc UpdateSecurityPolicy(UpdateSecurityPolicyRequest) returns (SecurityPolicy) {
     option (google.api.http) = {
       patch: "/api/v1/{security_policy.name=securityPolicy}"
@@ -199,7 +209,10 @@ message SecurityPolicy {
   SessionPolicy session_policy = 5 [(google.api.field_behavior) = OPTIONAL];
   // 登录 IP 白名单（CIDR，如 10.0.0.0/8）；为空表示不限制。只约束控制台登录，不约束 AK/SK（应用有自己的白名单）。
   // 生产环境的平台租户不得为空（UpdateSecurityPolicy 返回 SECURITY_POLICY_INVALID；为空时平台租户登录一律 LOGIN_IP_DENIED）。
+  // 平台租户的白名单不得含前缀长度为 0 的条目（0.0.0.0/0、::/0），否则返回 SECURITY_POLICY_INVALID。
   // 客户端 IP 只采信 apigw 设置的 x-iot-client-ip（须同时携带 apigw 的有效服务令牌），否则取连接对端地址。
+  // 自锁保护：调用方是本租户的用户（非代租户）且请求带有可信客户端 IP 时，修改后的非空白名单必须包含该 IP，
+  // 否则返回 INVALID_ARGUMENT（field 为 security_policy.login_ip_allowlist）；没有可信客户端 IP 时不做该检查。
   repeated string login_ip_allowlist = 6 [
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).repeated = {

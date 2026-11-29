@@ -22,6 +22,7 @@ const (
 	InternalService_ResolveRolePermissions_FullMethodName = "/iot.iam.v1.InternalService/ResolveRolePermissions"
 	InternalService_ExpandDepartments_FullMethodName      = "/iot.iam.v1.InternalService/ExpandDepartments"
 	InternalService_ResolveAccessKey_FullMethodName       = "/iot.iam.v1.InternalService/ResolveAccessKey"
+	InternalService_ListTenantStates_FullMethodName       = "/iot.iam.v1.InternalService/ListTenantStates"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -34,7 +35,8 @@ const (
 // （pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
 // iam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。
-// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；iam 只按传入租户读取，不做跨租户扫描。
+// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
+// iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceClient interface {
 	// ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
@@ -61,6 +63,15 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveAccessKey(ctx context.Context, in *ResolveAccessKeyRequest, opts ...grpc.CallOption) (*ResolveAccessKeyResponse, error)
+	// ListTenantStates 分页列出全部租户（含平台租户）的状态、存储档位与版本，供 apigw 在启动或封禁表丢失时重建租户封禁表、
+	// data 服务重建 TDengine 档位路由；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
+	// page_token 为 iam 签名的游标（非法或已失效返回 INVALID_ARGUMENT，调用方从第一页重新查询）；
+	// 翻页期间新建的租户只要 ID 大于游标就会出现在后续页。
+	// 合并规则：调用方按 (tenant_id, aggregate_version) 取较大者，不得用较小版本覆盖本地状态
+	//（列表与事件可能交错到达）。调用方白名单：apigw、data。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ListTenantStates(ctx context.Context, in *ListTenantStatesRequest, opts ...grpc.CallOption) (*ListTenantStatesResponse, error)
 }
 
 type internalServiceClient struct {
@@ -101,6 +112,16 @@ func (c *internalServiceClient) ResolveAccessKey(ctx context.Context, in *Resolv
 	return out, nil
 }
 
+func (c *internalServiceClient) ListTenantStates(ctx context.Context, in *ListTenantStatesRequest, opts ...grpc.CallOption) (*ListTenantStatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTenantStatesResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListTenantStates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
@@ -111,7 +132,8 @@ func (c *internalServiceClient) ResolveAccessKey(ctx context.Context, in *Resolv
 // （pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
 // iam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。
-// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；iam 只按传入租户读取，不做跨租户扫描。
+// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
+// iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceServer interface {
 	// ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
@@ -138,6 +160,15 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveAccessKey(context.Context, *ResolveAccessKeyRequest) (*ResolveAccessKeyResponse, error)
+	// ListTenantStates 分页列出全部租户（含平台租户）的状态、存储档位与版本，供 apigw 在启动或封禁表丢失时重建租户封禁表、
+	// data 服务重建 TDengine 档位路由；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
+	// page_token 为 iam 签名的游标（非法或已失效返回 INVALID_ARGUMENT，调用方从第一页重新查询）；
+	// 翻页期间新建的租户只要 ID 大于游标就会出现在后续页。
+	// 合并规则：调用方按 (tenant_id, aggregate_version) 取较大者，不得用较小版本覆盖本地状态
+	//（列表与事件可能交错到达）。调用方白名单：apigw、data。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ListTenantStates(context.Context, *ListTenantStatesRequest) (*ListTenantStatesResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -156,6 +187,9 @@ func (UnimplementedInternalServiceServer) ExpandDepartments(context.Context, *Ex
 }
 func (UnimplementedInternalServiceServer) ResolveAccessKey(context.Context, *ResolveAccessKeyRequest) (*ResolveAccessKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveAccessKey not implemented")
+}
+func (UnimplementedInternalServiceServer) ListTenantStates(context.Context, *ListTenantStatesRequest) (*ListTenantStatesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTenantStates not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -232,6 +266,24 @@ func _InternalService_ResolveAccessKey_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ListTenantStates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTenantStatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListTenantStates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListTenantStates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListTenantStates(ctx, req.(*ListTenantStatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -250,6 +302,10 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveAccessKey",
 			Handler:    _InternalService_ResolveAccessKey_Handler,
+		},
+		{
+			MethodName: "ListTenantStates",
+			Handler:    _InternalService_ListTenantStates_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

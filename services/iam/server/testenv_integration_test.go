@@ -126,6 +126,7 @@ type testEnv struct {
 	handle *Handle
 	apigw  signer
 	device signer
+	data   signer // data 服务（internal.callers 中登记了 iam:tenantState:read）
 	rogue  signer // kid 已登记、但不在 internal.callers 中
 	conn   *grpc.ClientConn
 	cancel context.CancelFunc
@@ -174,17 +175,30 @@ func testConfig(t *testing.T, d *pkgtestutil.Database, signers map[string]signer
 	return &cfg
 }
 
-// startServer 迁移测试库并启动 iam，等待就绪。
+// startServer 迁移测试库并以默认测试配置启动 iam，等待就绪。
 func startServer(t *testing.T) *testEnv {
+	t.Helper()
+	return startServerWith(t, nil)
+}
+
+// startServerWith 与 startServer 相同，但在启动前用 mutate（可为 nil）调整配置；调整后的配置须仍能通过校验。
+func startServerWith(t *testing.T, mutate func(*conf.Config)) *testEnv {
 	t.Helper()
 	d := testutil.NewDB(t, pg, clock.Real())
 	e := &testEnv{
 		db:     d,
 		apigw:  newSigner(t, "apigw", []string{"user", "app", "service"}, authn.AudienceInternalIAM),
 		device: newSigner(t, "device", []string{"service"}, authn.AudienceInternalIAM),
+		data:   newSigner(t, "data", []string{"service"}, authn.AudienceInternalIAM),
 		rogue:  newSigner(t, "rogue", []string{"service"}, authn.AudienceInternalIAM),
 	}
-	e.cfg = testConfig(t, d.Database, map[string]signer{"gw-1": e.apigw, "device-1": e.device, "rogue-1": e.rogue})
+	e.cfg = testConfig(t, d.Database, map[string]signer{
+		"gw-1": e.apigw, "device-1": e.device, "data-1": e.data, "rogue-1": e.rogue,
+	})
+	if mutate != nil {
+		mutate(e.cfg)
+		require.NoError(t, e.cfg.Validate())
+	}
 	ctx := context.Background()
 	h, err := New(ctx, e.cfg)
 	require.NoError(t, err)

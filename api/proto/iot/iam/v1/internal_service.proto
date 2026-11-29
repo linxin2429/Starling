@@ -7,6 +7,7 @@ import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
 import "iot/iam/v1/app_service.proto";
+import "iot/iam/v1/tenant_service.proto";
 import "iot/iam/v1/types.proto";
 
 // InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
@@ -15,7 +16,8 @@ import "iot/iam/v1/types.proto";
 //（pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
 // iam 另按配置的调用方白名单（internal.callers）逐方法放行服务主体，不在白名单内返回 PERMISSION_DENIED。
-// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；iam 只按传入租户读取，不做跨租户扫描。
+// 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
+// iam 只按传入租户读取，不做跨租户扫描。
 service InternalService {
   // ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
   // 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
@@ -58,6 +60,22 @@ service InternalService {
   rpc ResolveAccessKey(ResolveAccessKeyRequest) returns (ResolveAccessKeyResponse) {
     option (iot.common.v1.auth) = {
       permission: "iam:accessKey:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ListTenantStates 分页列出全部租户（含平台租户）的状态、存储档位与版本，供 apigw 在启动或封禁表丢失时重建租户封禁表、
+  // data 服务重建 TDengine 档位路由；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
+  // page_token 为 iam 签名的游标（非法或已失效返回 INVALID_ARGUMENT，调用方从第一页重新查询）；
+  // 翻页期间新建的租户只要 ID 大于游标就会出现在后续页。
+  // 合并规则：调用方按 (tenant_id, aggregate_version) 取较大者，不得用较小版本覆盖本地状态
+  //（列表与事件可能交错到达）。调用方白名单：apigw、data。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ListTenantStates(ListTenantStatesRequest) returns (ListTenantStatesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenantState:read"
       internal: true
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
@@ -148,4 +166,35 @@ message ResolveAccessKeyResponse {
   App.RateLimit rate_limit = 10;
   // 访问密钥的过期时间；为空表示长期有效。apigw 缓存不得越过该时间。
   google.protobuf.Timestamp expire_time = 11;
+}
+
+// ListTenantStatesRequest 列出租户状态的请求。
+message ListTenantStatesRequest {
+  // 每页条数；0 或超过 1000 时按 1000 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListTenantStatesResponse 列出租户状态的响应。
+message ListTenantStatesResponse {
+  // 当前页的租户状态，按 tenant_id 升序。
+  repeated TenantState tenant_states = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// TenantState 是一个租户的状态快照。
+message TenantState {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1;
+  // 租户状态。
+  Tenant.State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备数据保留档位。
+  StorageTier storage_tier = 3;
+  // 租户聚合版本（即 tenant.revision），与 dom.iam.tenant.* 事件的 aggregate_version 同源、单调递增。
+  int64 aggregate_version = 4;
 }

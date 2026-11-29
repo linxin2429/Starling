@@ -365,7 +365,7 @@
     },
     "/api/v1/{name}:resetPassword": {
       "post": {
-        "summary": "ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。\n受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。",
+        "summary": "ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。\n受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。\n调用方不能重置自己的口令（返回 USER_PROTECTED），本人改密走 AccountService。",
         "operationId": "UserService_ResetUserPassword",
         "responses": {
           "200": {

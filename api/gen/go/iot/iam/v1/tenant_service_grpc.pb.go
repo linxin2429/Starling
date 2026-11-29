@@ -33,8 +33,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的主体调用（服务端另行校验调用方属于平台租户，
-// 租户内自定义角色即使配置了 iam:tenant:* 也无效；服务主体与应用主体一律拒绝）。tenant 表为平台级表，不受 RLS 约束（PG-27）。
+// TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的用户主体调用（服务端另行校验调用方属于平台租户，
+// 租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；
+// 不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。
 // 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
 // 租户删除（注销 saga）属于 P4，本版本不提供。
 type TenantServiceClient interface {
@@ -44,9 +45,13 @@ type TenantServiceClient interface {
 	ListTenants(ctx context.Context, in *ListTenantsRequest, opts ...grpc.CallOption) (*ListTenantsResponse, error)
 	// CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），
 	// 并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。
+	// 内部套餐（如平台租户引用的 platform）不能分配给普通租户（INVALID_ARGUMENT）；套餐不存在返回 PLAN_NOT_FOUND；
+	// 编码已被占用或为保留编码 platform 返回 TENANT_CODE_DUPLICATED。
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
-	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。
+	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。
+	// 内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。
+	// 更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。
 	UpdateTenant(ctx context.Context, in *UpdateTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled
 	//（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。
@@ -55,8 +60,9 @@ type TenantServiceClient interface {
 	// EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。
 	EnableTenant(ctx context.Context, in *EnableTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+	// 可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。
 	GetPlan(ctx context.Context, in *GetPlanRequest, opts ...grpc.CallOption) (*Plan, error)
-	// ListPlans 列出全部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
+	// ListPlans 按目录顺序列出可分配的套餐，不含内部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
 	ListPlans(ctx context.Context, in *ListPlansRequest, opts ...grpc.CallOption) (*ListPlansResponse, error)
 }
 
@@ -152,8 +158,9 @@ func (c *tenantServiceClient) ListPlans(ctx context.Context, in *ListPlansReques
 // All implementations must embed UnimplementedTenantServiceServer
 // for forward compatibility.
 //
-// TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的主体调用（服务端另行校验调用方属于平台租户，
-// 租户内自定义角色即使配置了 iam:tenant:* 也无效；服务主体与应用主体一律拒绝）。tenant 表为平台级表，不受 RLS 约束（PG-27）。
+// TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的用户主体调用（服务端另行校验调用方属于平台租户，
+// 租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；
+// 不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。
 // 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
 // 租户删除（注销 saga）属于 P4，本版本不提供。
 type TenantServiceServer interface {
@@ -163,9 +170,13 @@ type TenantServiceServer interface {
 	ListTenants(context.Context, *ListTenantsRequest) (*ListTenantsResponse, error)
 	// CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），
 	// 并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。
+	// 内部套餐（如平台租户引用的 platform）不能分配给普通租户（INVALID_ARGUMENT）；套餐不存在返回 PLAN_NOT_FOUND；
+	// 编码已被占用或为保留编码 platform 返回 TENANT_CODE_DUPLICATED。
 	CreateTenant(context.Context, *CreateTenantRequest) (*Tenant, error)
 	// UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
-	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。
+	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。
+	// 内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。
+	// 更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。
 	UpdateTenant(context.Context, *UpdateTenantRequest) (*Tenant, error)
 	// DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled
 	//（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。
@@ -174,8 +185,9 @@ type TenantServiceServer interface {
 	// EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。
 	EnableTenant(context.Context, *EnableTenantRequest) (*Tenant, error)
 	// GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+	// 可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。
 	GetPlan(context.Context, *GetPlanRequest) (*Plan, error)
-	// ListPlans 列出全部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
+	// ListPlans 按目录顺序列出可分配的套餐，不含内部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
 	ListPlans(context.Context, *ListPlansRequest) (*ListPlansResponse, error)
 	mustEmbedUnimplementedTenantServiceServer()
 }

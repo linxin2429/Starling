@@ -18,6 +18,9 @@ type InternalService struct {
 	roles *biz.RoleResolver
 	// departments 供 ExpandDepartments 使用（SetDepartments 设置）。
 	departments *biz.DepartmentUsecase
+	// tenants 与 tenantPager 供 ListTenantStates 使用（SetTenantStates 设置）。
+	tenants     *biz.TenantUsecase
+	tenantPager *Pager
 }
 
 // NewInternalService 创建内部服务。

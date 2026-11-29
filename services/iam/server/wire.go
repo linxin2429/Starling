@@ -19,11 +19,15 @@ import (
 	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/data/catalog"
+	"github.com/dengxinlin/iot-platform/services/iam/internal/data/weakpw"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/service"
 )
 
-// wireCtx 是公共装配的结果，供各子领域的 register_<domain>.go 钩子使用（设计第 16、19 节：本文件由 T1 写定，
-// T2～T6 只替换各自的钩子文件）。
+// 装配分两段（设计第 16、19 节）：newWireCtx 完成不依赖 gRPC 与 NATS 的公共装配（data、共享端口、口令与 PII 组件），
+// 供 iam serve 与运维子命令共用；wire 在其上创建 gRPC 服务端并调用各子领域的 register_<domain>.go 钩子。
+// 各子领域任务只替换自己的钩子文件。
+
+// wireCtx 是公共装配的结果，供各子领域的 register_<domain>.go 钩子与运维子命令使用。
 type wireCtx struct {
 	ctx   context.Context
 	app   *app.App
@@ -52,6 +56,10 @@ type wireCtx struct {
 	envelope   *crypto.Envelope
 	dekStore   *data.DEKStore
 
+	// 口令与 PII 组件（运维子命令与 serve 共用；argon2id 并发信号量全进程只有一个）。
+	passwords *biz.Passwords
+	sealer    biz.PIISealer
+
 	// 鉴权与内部接口。
 	authorizer  *authz.Authorizer
 	internal    *service.InternalService
@@ -74,43 +82,12 @@ var registers = []func(w *wireCtx) ([]app.Component, error){
 	registerAudit,
 }
 
-// wire 按 data → biz → service 的顺序完成公共装配，创建 gRPC 服务端并调用各子领域钩子，返回钩子提供的组件。
+// wire 在公共装配之上创建 gRPC 服务端并调用各子领域钩子，返回钩子提供的组件。
 func wire(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*wireCtx, []app.Component, error) {
-	w := &wireCtx{ctx: ctx, app: a, cfg: cfg, infra: in, clock: a.Clock(), ids: idgen.V7{}}
-	var err error
-	if w.catalog, err = catalog.Load(); err != nil {
-		return nil, nil, err
-	}
-	w.bounds = policyBounds(cfg)
-	if w.pager, err = service.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
-		return nil, nil, err
-	}
-
-	w.data = data.New(in.db, a.Clock(), w.ids)
-	w.tx = data.NewTransactor(w.data)
-	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: a.Clock(), IDs: idgen.V7{}})
-	w.events = data.NewEventPublisher(w.data, writer)
-	recorder, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(a.Clock()))
+	w, err := newWireCtx(ctx, a, cfg, in)
 	if err != nil {
 		return nil, nil, err
 	}
-	w.auditCodec = service.NewAuditCodec()
-	w.auditor = data.NewAuditor(w.data, recorder, w.auditCodec)
-	w.tenants = data.NewTenantReader(w.data)
-	w.policies = data.NewPolicyReader(w.data)
-	w.features = biz.NewFeatureGate(w.catalog, w.tenants, cfg.Features)
-	w.loginState = data.NewLoginState(in.cache, []byte(cfg.Login.KeyHashKey), []byte(cfg.Captcha.Key), a.Clock())
-	versionRepo := data.NewVersionRepo(w.data)
-	revoker := data.NewRevokerRepo(w.data)
-	w.versions = biz.NewVersions(versionRepo, revoker, revoker, w.events, in.metrics)
-	w.dekStore = data.NewDEKStore(in.dbDEK, in.dbPlatform, a.Clock(), w.ids)
-	if w.envelope, err = crypto.NewEnvelope(in.kms, w.dekStore, a.Clock(), cfg.Envelope); err != nil {
-		return nil, nil, fmt.Errorf("iam: 创建信封加密: %w", err)
-	}
-	w.roleResolve = biz.NewRoleResolver(w.tx, versionRepo, versionRepo)
-	w.catalogSync = biz.NewCatalogSyncer(w.tx, w.catalog, w.tenants, data.NewBuiltinRoleRepo(w.data), w.versions,
-		w.auditor, w.ids, in.metrics)
-
 	if err := w.newGRPC(); err != nil {
 		return nil, nil, err
 	}
@@ -125,6 +102,60 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*wireCt
 	}
 	registerInternal(w)
 	return w, comps, nil
+}
+
+// newWireCtx 按 data → biz → service 的顺序完成不依赖 gRPC 的公共装配。只使用 in 的 db、dbDEK、dbPlatform（可为 nil）、
+// cache、kms 与 metrics：运维子命令不打开 NATS、迁移连接与令牌密钥集。
+func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*wireCtx, error) {
+	w := &wireCtx{ctx: ctx, app: a, cfg: cfg, infra: in, clock: a.Clock(), ids: idgen.V7{}}
+	var err error
+	if w.catalog, err = catalog.Load(); err != nil {
+		return nil, err
+	}
+	w.bounds = policyBounds(cfg)
+	if w.pager, err = service.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
+		return nil, err
+	}
+
+	w.data = data.New(in.db, a.Clock(), w.ids)
+	w.tx = data.NewTransactor(w.data)
+	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: a.Clock(), IDs: idgen.V7{}})
+	w.events = data.NewEventPublisher(w.data, writer)
+	recorder, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(a.Clock()))
+	if err != nil {
+		return nil, err
+	}
+	w.auditCodec = service.NewAuditCodec()
+	w.auditor = data.NewAuditor(w.data, recorder, w.auditCodec)
+	w.tenants = data.NewTenantReader(w.data)
+	w.policies = data.NewPolicyReader(w.data)
+	w.features = biz.NewFeatureGate(w.catalog, w.tenants, cfg.Features)
+	w.loginState = data.NewLoginState(in.cache, []byte(cfg.Login.KeyHashKey), []byte(cfg.Captcha.Key), a.Clock())
+	versionRepo := data.NewVersionRepo(w.data)
+	revoker := data.NewRevokerRepo(w.data)
+	w.versions = biz.NewVersions(versionRepo, revoker, revoker, w.events, in.metrics)
+	w.dekStore = data.NewDEKStore(in.dbDEK, in.dbPlatform, a.Clock(), w.ids)
+	if w.envelope, err = crypto.NewEnvelope(in.kms, w.dekStore, a.Clock(), cfg.Envelope); err != nil {
+		return nil, fmt.Errorf("iam: 创建信封加密: %w", err)
+	}
+	w.roleResolve = biz.NewRoleResolver(w.tx, versionRepo, versionRepo)
+	w.catalogSync = biz.NewCatalogSyncer(w.tx, w.catalog, w.tenants, data.NewBuiltinRoleRepo(w.data), w.versions,
+		w.auditor, w.ids, in.metrics)
+
+	hasher, err := data.NewPasswordHasher(cfg.Password.Hash, cfg.Password.MaxConcurrency, cfg.Password.QueueTimeout,
+		a.Clock(), in.metrics)
+	if err != nil {
+		return nil, err
+	}
+	weak, err := weakpw.Load()
+	if err != nil {
+		return nil, fmt.Errorf("iam: 加载弱口令表: %w", err)
+	}
+	w.passwords = biz.NewPasswords(hasher, weak)
+	if w.sealer, err = data.NewPIISealer(w.envelope, []byte(cfg.PII.HMACKey)); err != nil {
+		return nil, err
+	}
+	return w, nil
 }
 
 // newGRPC 创建 gRPC 服务端：内部令牌按 kid 策略校验（受众 iot-internal-iam），鉴权器为调用方白名单包装器。

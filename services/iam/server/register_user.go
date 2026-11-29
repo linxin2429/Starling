@@ -10,43 +10,33 @@ import (
 	"github.com/dengxinlin/iot-platform/pkg/metrics"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/biz"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/data"
-	"github.com/dengxinlin/iot-platform/services/iam/internal/data/weakpw"
 	"github.com/dengxinlin/iot-platform/services/iam/internal/service"
 )
 
-// registerUser 装配 UserService：口令哈希（argon2id + 并发信号量）、内嵌弱口令表、PII 信封加密与盲索引、
-// 可授予性判定与调用方解析，并注册用户审计值的编码。
+// registerUser 装配 UserService：注册用户用例的指标与用户审计值的编码，并注册 gRPC 服务。
 func registerUser(w *wireCtx) ([]app.Component, error) {
-	cfg := w.cfg
-	hasher, err := data.NewPasswordHasher(cfg.Password.Hash, cfg.Password.MaxConcurrency, cfg.Password.QueueTimeout,
-		w.app.Clock(), w.infra.metrics)
-	if err != nil {
-		return nil, err
-	}
-	weak, err := weakpw.Load()
-	if err != nil {
-		return nil, fmt.Errorf("iam: 加载弱口令表: %w", err)
-	}
-	sealer, err := data.NewPIISealer(w.envelope, []byte(cfg.PII.HMACKey))
-	if err != nil {
-		return nil, err
-	}
 	userMetrics, err := newUserMetrics(w.app.Metrics())
 	if err != nil {
 		return nil, err
 	}
-	roles := data.NewRoleRepo(w.data)
-	departments := data.NewDepartmentRepo(w.data)
-	users := biz.NewUserUsecase(biz.UserDeps{
-		Tx: w.tx, Callers: biz.NewCallerResolver(w.tx, roles, departments), Grants: biz.NewGrantChecker(w.catalog),
-		Users: data.NewUserRepo(w.data), Roles: roles, Departments: departments, Versions: w.versions,
-		Events: w.events, Auditor: w.auditor, Policies: w.policies, Bounds: w.bounds,
-		Passwords: biz.NewPasswords(hasher, weak), Sealer: sealer, LoginState: w.loginState, Metrics: userMetrics,
-		Clock: w.clock, IDs: w.ids,
-	})
+	users := newUserUsecase(w, userMetrics)
 	service.RegisterUserAudit(w.auditCodec)
 	iamv1.RegisterUserServiceServer(w.grpc.GRPC(), service.NewUserService(users, w.pager))
 	return nil, nil
+}
+
+// newUserUsecase 构造用户用例：共享的口令与 PII 组件、可授予性判定与调用方解析（serve 与运维子命令共用；
+// m 为 nil 时不记录指标）。
+func newUserUsecase(w *wireCtx, m biz.UserMetrics) *biz.UserUsecase {
+	roles := data.NewRoleRepo(w.data)
+	departments := data.NewDepartmentRepo(w.data)
+	return biz.NewUserUsecase(biz.UserDeps{
+		Tx: w.tx, Callers: biz.NewCallerResolver(w.tx, roles, departments), Grants: biz.NewGrantChecker(w.catalog),
+		Users: data.NewUserRepo(w.data), Roles: roles, Departments: departments, Versions: w.versions,
+		Events: w.events, Auditor: w.auditor, Policies: w.policies, Bounds: w.bounds,
+		Passwords: w.passwords, Sealer: w.sealer, LoginState: w.loginState, Metrics: m,
+		Clock: w.clock, IDs: w.ids,
+	})
 }
 
 // userMetrics 实现 biz.UserMetrics。
