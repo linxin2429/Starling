@@ -126,10 +126,10 @@ func userKeySet(cfg conf.JWTConfig) (*authn.KeySet, error) {
 	return set, nil
 }
 
-// elector 创建选举参与者（key 如 outbox.iam）。
+// elector 创建选举参与者（key 如 outbox.iam）；各选举共用 app 注册表中的选主指标（iot_leader_*）。
 func (in *infra) elector(ctx context.Context, a *app.App, cfg leader.Config, key string) (*leader.Elector, error) {
 	e, err := leader.New(ctx, in.nats.JetStream(), cfg, key, in.identity,
-		leader.WithLogger(a.Logger()), leader.WithClock(a.Clock()))
+		leader.WithLogger(a.Logger()), leader.WithClock(a.Clock()), leader.WithMetrics(leader.NewMetrics(a.Metrics())))
 	if err != nil {
 		return nil, fmt.Errorf("iam: 创建选举 %s: %w", key, err)
 	}

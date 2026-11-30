@@ -148,7 +148,7 @@ func New(ctx context.Context, js jetstream.JetStream, cfg Config, key, identity 
 	if identity == "" {
 		return nil, errors.New("leader: identity 不能为空")
 	}
-	kv, err := ensureBucket(ctx, js, cfg)
+	kv, err := EnsureBucket(ctx, js, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +169,14 @@ func New(ctx context.Context, js jetstream.JetStream, cfg Config, key, identity 
 	return e, nil
 }
 
-// ensureBucket 获取或创建租约 bucket，并校验 TTL 与删除标记设置。
-func ensureBucket(ctx context.Context, js jetstream.JetStream, cfg Config) (jetstream.KeyValue, error) {
+// EnsureBucket 获取或创建租约 bucket（零值字段取默认配置），并校验 TTL 与删除标记设置。
+// 供 New 与部署流程（iotctl nats init 预建 bucket）共用，保证两处的 bucket 参数一致。
+// 已存在的 bucket 不做修改：TTL 不一致或未开启 LimitMarkerTTL 时返回错误。
+func EnsureBucket(ctx context.Context, js jetstream.JetStream, cfg Config) (jetstream.KeyValue, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	cfg = cfg.withDefaults()
 	kv, err := js.KeyValue(ctx, cfg.Bucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
 		kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
@@ -189,6 +195,25 @@ func ensureBucket(ctx context.Context, js jetstream.JetStream, cfg Config) (jets
 	if err != nil {
 		return nil, fmt.Errorf("leader: 获取租约 bucket %s: %w", cfg.Bucket, err)
 	}
+	return checkBucket(ctx, kv, cfg)
+}
+
+// VerifyBucket 校验租约 bucket 已存在且 TTL 与删除标记设置符合配置（零值字段取默认配置），不创建也不修改。
+// 供部署检查（iotctl nats status）使用。
+func VerifyBucket(ctx context.Context, js jetstream.JetStream, cfg Config) (jetstream.KeyValue, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	cfg = cfg.withDefaults()
+	kv, err := js.KeyValue(ctx, cfg.Bucket)
+	if err != nil {
+		return nil, fmt.Errorf("leader: 获取租约 bucket %s: %w", cfg.Bucket, err)
+	}
+	return checkBucket(ctx, kv, cfg)
+}
+
+// checkBucket 校验 bucket 的 TTL 等于租约时长且开启了 LimitMarkerTTL。
+func checkBucket(ctx context.Context, kv jetstream.KeyValue, cfg Config) (jetstream.KeyValue, error) {
 	st, err := kv.Status(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("leader: 读取租约 bucket %s 状态: %w", cfg.Bucket, err)

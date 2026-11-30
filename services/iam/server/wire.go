@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/audit"
@@ -68,6 +69,9 @@ type wireCtx struct {
 
 	// T4：认证组件，由 register_auth.go 的 authComponents 惰性创建，Auth / Account / Session 三个钩子共用。
 	authKit *authKit
+
+	// tracing 为 RPC 用例（gRPC 拦截器）与 leader 后台任务建立业务 span。
+	tracing *tracing
 }
 
 // registers 是各子领域的装配钩子：注册 gRPC 服务，并可返回需要由 app 管理的后台组件。
@@ -110,7 +114,9 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*wireCt
 // newWireCtx 按 data → biz → service 的顺序完成不依赖 gRPC 的公共装配。只使用 in 的 db、dbDEK、dbPlatform（可为 nil）、
 // cache、kms 与 metrics：运维子命令不打开 NATS、迁移连接与令牌密钥集。
 func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*wireCtx, error) {
-	w := &wireCtx{ctx: ctx, app: a, cfg: cfg, infra: in, clock: a.Clock(), ids: idgen.V7{}}
+	w := &wireCtx{
+		ctx: ctx, app: a, cfg: cfg, infra: in, clock: a.Clock(), ids: idgen.V7{}, tracing: newTracing(nil),
+	}
 	var err error
 	if w.catalog, err = catalog.Load(); err != nil {
 		return nil, err
@@ -161,7 +167,8 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	return w, nil
 }
 
-// newGRPC 创建 gRPC 服务端：内部令牌按 kid 策略校验（受众 iot-internal-iam），鉴权器为调用方白名单包装器。
+// newGRPC 创建 gRPC 服务端：内部令牌按 kid 策略校验（受众 iot-internal-iam），鉴权器为调用方白名单包装器；
+// 业务 span 拦截器追加在 grpcx 拦截器链之后（最内层）。
 func (w *wireCtx) newGRPC() error {
 	cfg := w.cfg
 	verifier, err := authn.NewPrincipalTokenVerifier(cfg.PrincipalToken.PrincipalTokenConfig, w.infra.verifierKeys,
@@ -186,7 +193,7 @@ func (w *wireCtx) newGRPC() error {
 		Logger: w.app.Logger(), Registry: w.app.Metrics(), Health: w.app.Health(), Verifier: verifier,
 		Authorizer: az, Catalog: messages, Domain: conf.Name + ".iot",
 		TrustedClientInfoIssuers: cfg.PrincipalToken.TrustedClientInfoIssuers,
-	})
+	}, grpc.ChainUnaryInterceptor(w.tracing.unary))
 	if err != nil {
 		return fmt.Errorf("iam: 创建 gRPC 服务端: %w", err)
 	}

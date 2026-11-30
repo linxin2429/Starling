@@ -3,8 +3,11 @@
 # profiles：
 #   infra          数据与中间件：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS、ZLMediaKit
 #   observability  可观测性：OTel Collector、Prometheus、Alertmanager、Loki、Tempo、Grafana、Mailpit、exporter
-#   tools          一次性工具：nats-box、aws-cli、telemetrygen（docker compose run --rm 使用）
-#   demo           示例服务 obsdemo（P0 验收，改动记录 0019）；后续的业务服务与模拟器也加入该 profile
+#   tools          一次性工具：nats-box、aws-cli、telemetrygen、iam-seed、iam-dek-rewrap（docker compose run --rm 使用）。
+#                  iam-seed、iam-dek-rewrap 依赖 infra 的服务，不能单独启用 --profile tools；直接 run 工具服务时无需带
+#                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
+#   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
+#                  iam-bootstrap）；后续的业务服务与模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
 # 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
@@ -41,6 +44,56 @@ x-aws-cli: &aws-cli
     # SeaweedFS 不要求 CRC 校验和，按需计算即可（0004 §3.6 踩坑记录 11）
     AWS_REQUEST_CHECKSUM_CALCULATION: when_required
     AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+
+# iam 镜像的公共部分（serve、migrate、bootstrap、seed 共用同一份配置与 secret）：
+# 非 secret 配置只来自挂载的 configs/iam.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
+# pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，与 configs/iam.yaml 中的键一致。
+# 平台连接（iam_platform，绕过 RLS）不在公共部分：只由一次性服务 iam-dek-rewrap 注入。
+x-iam: &iam
+  image: starling/iam:${COMPOSE_PROJECT_NAME:-starling}
+  pull_policy: never
+  logging: *logging
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    IOT_IAM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_IAM_DB_DEK__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+    IOT_IAM_CACHE__PASSWORD_FILE: /run/secrets/valkey_iam_password
+    IOT_IAM_NATS__PASSWORD_FILE: /run/secrets/nats_iam_password
+    IOT_IAM_KMS__LOCAL__KEYS_FILE: /run/secrets/iam_kek
+    IOT_IAM_JWT__KEYS__IAMDEV1__PRIVATE_KEY_FILE: /run/secrets/iam_jwt_iamdev1
+    IOT_IAM_REFRESH__KEYS__REFRESHDEV1__KEY_FILE: /run/secrets/iam_refresh_key
+    IOT_IAM_CAPTCHA__KEY_FILE: /run/secrets/iam_captcha_key
+    IOT_IAM_PII__HMAC_KEY_FILE: /run/secrets/iam_pii_hmac_key
+    IOT_IAM_LOGIN__KEY_HASH_KEY_FILE: /run/secrets/iam_key_hash_key
+    IOT_IAM_PAGINATION__KEY_FILE: /run/secrets/iam_pagination_key
+    # 各签发方的内部令牌公钥（服务名与主体类型策略在 configs/iam.yaml 的 principal_token.keys）
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__PRODUCTDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_productdev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__DEVICEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_devicedev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__PKIDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pkidev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
+  secrets:
+    - pg_app_password
+    - pg_migrator_password
+    - valkey_iam_password
+    - nats_iam_password
+    - iam_kek
+    - iam_jwt_iamdev1
+    - iam_refresh_key
+    - iam_captcha_key
+    - iam_pii_hmac_key
+    - iam_key_hash_key
+    - iam_pagination_key
+    - principal_apigwdev1_pub
+    - principal_productdev1_pub
+    - principal_devicedev1_pub
+    - principal_pkidev1_pub
+    - principal_datadev1_pub
+  volumes:
+    - ../../configs/iam.yaml:/etc/iot/iam.yaml:ro
 
 services:
   # ======================================================================
@@ -104,6 +157,7 @@ services:
       IOT_VALKEY_SCHEDULER_PASSWORD: ${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}
       IOT_VALKEY_READER_PASSWORD: ${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}
       IOT_VALKEY_MONITOR_PASSWORD: ${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}
+      IOT_VALKEY_IAM_PASSWORD: ${IOT_VALKEY_IAM_PASSWORD:?缺少 IOT_VALKEY_IAM_PASSWORD}
     volumes:
       - valkey-data:/data
       - ../valkey:/etc/valkey:ro
@@ -124,6 +178,8 @@ services:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
       IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
+      IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
+      IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
     volumes:
       - nats-data:/data
       - ../nats:/etc/nats:ro
@@ -485,6 +541,103 @@ services:
       # distroless 镜像没有 shell / wget，使用 pkg/app/cli 内置的 probe 子命令
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # ---- iam：发布顺序 nats-init / iam-migrate → iam-bootstrap → iam（设计文档 iam §18） ----
+  # 一次性前置服务由 iam 的 depends_on（service_completed_successfully）串联，docker compose up --wait 会等它们
+  # 成功退出后再启动 iam；任一失败时 up 以非零状态结束，iam 不会启动。每次 make up 都会重新执行（均幂等）。
+
+  nats-init:
+    # 按 pkg/mq 与 pkg/leader 的定义幂等创建 DOMAIN、AUDIT、DLQ 与 leader 租约 bucket（以 iotctl 用户连接）
+    image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: "no"
+    logging: *logging
+    command: ["nats", "init"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      IOT_IOTCTL_NATS__SERVERS: nats://nats:4222
+      IOT_IOTCTL_NATS__USER: iotctl
+      IOT_IOTCTL_NATS__PASSWORD_FILE: /run/secrets/nats_iotctl_password
+    secrets:
+      - nats_iotctl_password
+    depends_on:
+      nats:
+        condition: service_healthy
+
+  iam-migrate:
+    <<: *iam
+    profiles: [demo]
+    restart: "no"
+    command: ["migrate", "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  iam-bootstrap:
+    # 平台租户不存在时创建平台租户与超级管理员 admin（初始口令 IOT_IAM_BOOTSTRAP_PASSWORD，首次登录须修改）；已存在时直接成功
+    extends: iam-migrate
+    command: ["bootstrap", "--admin-password-file", "/run/secrets/iam_bootstrap_password"]
+    secrets:
+      - iam_bootstrap_password
+    depends_on:
+      iam-migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+
+  iam-seed:
+    # 演示租户 demo 与用户 admin、viewer（口令 IOT_IAM_SEED_PASSWORD），只由 make seed 执行（tools profile，make up 不会运行）
+    extends: iam-migrate
+    profiles: !override [tools]
+    command: ["seed", "demo", "--password-file", "/run/secrets/iam_seed_password"]
+    secrets:
+      - iam_seed_password
+    depends_on:
+      valkey:
+        condition: service_healthy
+
+  iam-dek-rewrap:
+    # KEK 轮换后重新包装 DEK（docs/ops/runbooks/iam/key-rotation.md），tools profile，只供手工执行。
+    # 这是唯一拿到平台连接（iam_platform，绕过 RLS）的 iam 容器：DSN 与口令只在这里注入，常驻的 serve 不打开平台连接池
+    extends: iam-migrate
+    profiles: !override [tools]
+    command: ["dek", "rewrap"]
+    environment:
+      IOT_IAM_DB_PLATFORM__DSN: postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable
+      IOT_IAM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+    secrets:
+      - pg_platform_password
+
+  iam:
+    <<: *iam
+    profiles: [demo]
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      # 管理端口（/metrics、/readyz）没有认证，全部只绑定 127.0.0.1
+      - 127.0.0.1:${IOT_IAM_HTTP_PORT:-18081}:8080
+      - 127.0.0.1:${IOT_IAM_GRPC_PORT:-19001}:9000
+      - 127.0.0.1:${IOT_IAM_ADMIN_PORT:-19091}:9090
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam-bootstrap:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   # ======================================================================
   # tools：一次性工具（docker compose run --rm <服务> ...）
   # ======================================================================
@@ -498,6 +651,7 @@ services:
       NATS_USER: iotctl
       NATS_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
       IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
+      IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
 
   aws-cli:
@@ -520,9 +674,52 @@ services:
     logging: *logging
 
 # secret 文件由 make env 根据 .env 生成（data/ 已被 git 忽略）。只读根文件系统的服务只支持 file 来源的 secret
+# keys/ 下的 Ed25519 密钥对（<kid>.key 为 PKCS#8 私钥，<kid>.pub 为 PKIX 公钥）由 make env 调用 iotctl jwt keypair 按需生成。
 secrets:
   obsdemo_api_token:
     file: ./data/secrets/obsdemo_api_token
+  pg_app_password:
+    file: ./data/secrets/pg_app_password
+  pg_platform_password:
+    file: ./data/secrets/pg_platform_password
+  pg_migrator_password:
+    file: ./data/secrets/pg_migrator_password
+  valkey_iam_password:
+    file: ./data/secrets/valkey_iam_password
+  nats_iam_password:
+    file: ./data/secrets/nats_iam_password
+  nats_iotctl_password:
+    file: ./data/secrets/nats_iotctl_password
+  iam_kek:
+    file: ./data/secrets/iam_kek
+  iam_refresh_key:
+    file: ./data/secrets/iam_refresh_key
+  iam_captcha_key:
+    file: ./data/secrets/iam_captcha_key
+  iam_pii_hmac_key:
+    file: ./data/secrets/iam_pii_hmac_key
+  iam_key_hash_key:
+    file: ./data/secrets/iam_key_hash_key
+  iam_pagination_key:
+    file: ./data/secrets/iam_pagination_key
+  iam_bootstrap_password:
+    file: ./data/secrets/iam_bootstrap_password
+  iam_seed_password:
+    file: ./data/secrets/iam_seed_password
+  # iam 用户访问令牌的签名私钥
+  iam_jwt_iamdev1:
+    file: ./data/secrets/keys/iamdev1.key
+  # 各签发方的内部令牌公钥（私钥留给对应服务与测试签发方，不挂载进 iam）
+  principal_apigwdev1_pub:
+    file: ./data/secrets/keys/apigwdev1.pub
+  principal_productdev1_pub:
+    file: ./data/secrets/keys/productdev1.pub
+  principal_devicedev1_pub:
+    file: ./data/secrets/keys/devicedev1.pub
+  principal_pkidev1_pub:
+    file: ./data/secrets/keys/pkidev1.pub
+  principal_datadev1_pub:
+    file: ./data/secrets/keys/datadev1.pub
 
 volumes:
   pg-data:

@@ -5,9 +5,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +87,19 @@ func TestServeEndToEnd(t *testing.T) {
 	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
 	_, err = iamv1.NewTenantServiceClient(e.conn).ListPlans(context.Background(), &iamv1.ListPlansRequest{})
 	assert.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(grpcx.FromError(err)))
+
+	// partman 当选即维护一次（不等下个周期），/metrics 随即出现分区余量与选主指标。
+	require.Eventually(t, func() bool {
+		resp, err := http.Get("http://" + e.handle.AdminAddr() + "/metrics") //nolint:noctx // 测试
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		return err == nil &&
+			strings.Contains(string(body), `iot_db_partman_future_partitions{table="audit_log"}`) &&
+			strings.Contains(string(body), `iot_leader_is_leader{election="partman.iam"} 1`)
+	}, 30*time.Second, 50*time.Millisecond, "partman 当选后未执行维护")
 }
 
 func TestCatalogSyncComponent(t *testing.T) {

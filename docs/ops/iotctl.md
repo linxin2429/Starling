@@ -5,9 +5,9 @@
 | 代码 | `apps/iotctl`（独立模块，依赖 `pkg`、`api`） |
 | 镜像 | `starling/iotctl:<版本>`（`make docker SVC=iotctl`，见 [容器镜像](container-images.md)） |
 | 配置 | `--config`（默认 `/etc/iot/iotctl.yaml`，可选）+ `IOT_IOTCTL_` 环境变量 + `*_FILE` secret 文件；示例 `configs/iotctl/dev.yaml` |
-| 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；改动记录 [0018](../0018-docker-build-and-iotctl.md) |
+| 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；[NATS 规范](../standards/messaging-nats.md) MQ-07、MQ-11；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0035](../0035-iam-deploy-observability-integration.md) |
 
-iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，TDengine 库初始化，种子数据，部署后健康检查，以及把数据库迁移透传给各服务。
+iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，TDengine 库与 NATS JetStream 资源的初始化，种子数据，部署后健康检查，以及把数据库迁移透传给各服务。
 
 ## 1. 命令总览
 
@@ -15,15 +15,17 @@ iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥
 flowchart LR
   CLI["iotctl"] --> V["version"]
   CLI --> KEK["kek<br/>init · rotate · retire · rewrap"]
-  CLI --> JWT["jwt<br/>init · rotate · activate · retire · status"]
+  CLI --> JWT["jwt<br/>init · rotate · activate · retire · status · keypair"]
   CLI --> CA["ca<br/>init · rotate · retire · verify · status"]
   CLI --> TD["tdengine<br/>init · status"]
+  CLI --> NATS["nats<br/>init · status"]
   CLI --> SEED["seed<br/>list · run"]
   CLI --> HC["health"]
   CLI --> MIG["migrate &lt;svc|all&gt; …"]
   KEK --> KMS["本地 keyring 文件 / OpenBao Transit"]
   CA --> KMS
   TD --> TDE["TDengine（taosAdapter）"]
+  NATS --> JS["NATS JetStream<br/>DOMAIN · AUDIT · DLQ · iot_leader"]
   HC --> DEPS["服务 /readyz · PostgreSQL · Valkey · NATS · TDengine · HTTP"]
   MIG --> BIN["服务二进制 migrate 子命令"]
 ```
@@ -33,9 +35,11 @@ flowchart LR
 | `version [--json]` | 版本信息 | 无 |
 | `kek init/rotate/retire` | KEK 初始化、轮换、移除旧版本 | `kms.provider`；Transit 时需 `kms.transit.*` |
 | `kek rewrap --pki-dir` | 把平台 CA 密钥库中的 wrapped DEK 升级到当前 KEK | `kms` |
-| `jwt …` | 用户访问令牌签名密钥（Ed25519） | 无（只操作 `--dir`） |
+| `jwt init/rotate/activate/retire/status` | 带清单与 JWKS 的签名密钥集（Ed25519，kid 为 JWK 指纹） | 无（只操作 `--dir`） |
+| `jwt keypair --kid` | 按指定的小写 kid 生成一对 Ed25519 密钥文件 | 无（只操作 `--dir`） |
 | `ca …` | 平台根 CA / 中间 CA | `kms`（`status`、`retire` 不需要） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
+| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ stream 和选主租约 bucket | `nats`（iotctl 账号） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
 | `health` | 探测服务与依赖 | `health` |
 | `migrate` | 透传服务的 `migrate` 子命令 | `migrate` |
@@ -57,9 +61,13 @@ kms:                      # 与服务的 kms 配置段相同（pkg/crypto.KMSCon
 tdengine:                 # 管理连接，root 账号（TD-52）；口令经 IOT_IOTCTL_TDENGINE__PASSWORD_FILE 注入
   endpoints: ["taosadapter-0:6041", "taosadapter-1:6041"]
   user: root
+nats:                     # 管理连接（pkg/mq.Config），iotctl 账号；口令经 IOT_IOTCTL_NATS__PASSWORD_FILE 注入
+  servers: ["nats://nats.iot.svc:4222"]
+  user: iotctl
 health:
   timeout: 5s
   services:
+    - { name: iam, url: "http://iam.iot.svc:9090/readyz" }
     - { name: device, url: "http://device.iot.svc:9090/readyz" }
   postgres:
     - { name: iot_device, dsn: "postgres://device_ro@pg-rw.iot.svc:5432/iot_device?sslmode=require" }
@@ -71,7 +79,7 @@ health:
     - { name: reader, endpoints: ["taosadapter-0:6041"], user: iot_reader }
   http:
     - { name: s3, url: "http://seaweedfs-s3.iot.svc:8333/healthz" }
-migrate:                  # 仅本地 / 裸机部署使用（见 §9）；容器与 K8s 中直接运行服务镜像的 migrate 子命令
+migrate:                  # 仅本地 / 裸机部署使用（见 §10）；容器与 K8s 中直接运行服务镜像的 migrate 子命令
   bin_dir: /opt/iot/bin   # 裸机部署时各服务二进制所在目录
   config_dir: /etc/iot
   services: [iam, product, device, pki]
@@ -121,7 +129,36 @@ sequenceDiagram
 
 ## 4. JWT 签名密钥
 
-目录布局：`jwt-keyset.json`（清单）、`jwt-<kid>.key`（PKCS#8 私钥，0600）、`jwt-<kid>.pub`、`jwks.json`（全部未退役公钥）。kid 为 RFC 7638 JWK 指纹。签发方（iam）把 active 密钥的私钥文件注入 `authn.KeyConfig.PrivateKey`，校验方使用 `jwks.json` 或远程 JWKS。
+`jwt` 子命令生成两种形式的 Ed25519 密钥，iotctl 只写文件，不保存也不使用私钥：
+
+| 形式 | 命令 | kid | 用途 |
+|---|---|---|---|
+| 独立密钥对 | `jwt keypair --kid` | 显式指定，`^[a-z0-9]{1,32}$` | iam 用户令牌签名密钥；各服务的内部主体令牌密钥 |
+| 密钥集 | `jwt init/rotate/activate/retire/status` | RFC 7638 JWK 指纹（大小写混合） | 需要清单与 `jwks.json` 的离线轮换流程 |
+
+**kid 必须小写**：配置加载会把环境变量键整体转为小写，kid 作为 map 键（`jwt.keys.<kid>`、`principal_token.keys.<kid>`）经环境变量注入时只剩小写形式，而 `jwt.active` 的取值保持原样，大小写不一致会导致配置校验失败、令牌 header 中的 kid 与校验方登记的 kid 不一致。因此 iam 使用的密钥一律用 `jwt keypair` 按小写 kid 生成；`jwt init` 生成的指纹 kid 不能用于 iam 配置。
+
+### 4.1 独立密钥对
+
+```bash
+iotctl jwt keypair --dir ./secrets/keys --kid iamdev1          # 写出 iamdev1.key（PKCS#8 PEM，0600）与 iamdev1.pub（PKIX PEM，0644）
+iotctl jwt keypair --dir ./secrets/keys --kid iamdev1 --force  # 替换已有的两个文件
+```
+
+任一文件已存在且未指定 `--force` 时报错退出，不写出任何文件。`--force` 先把两个文件都写成同目录的临时文件并 fsync，全部成功后再依次替换公钥、私钥：写入失败（磁盘满、权限不足等）或公钥替换失败时，已有的密钥对保持不变；只有公钥已替换而私钥替换失败时，目录中会是新公钥与旧私钥，报错会说明这一点，排除原因后重新执行即可。生成的文件按角色注入：
+
+| 密钥 | 持有方配置 | iam 配置 |
+|---|---|---|
+| iam 用户令牌签名密钥（如 `iamdev1`） | — | `jwt.active: iamdev1`；私钥经 `IOT_IAM_JWT__KEYS__IAMDEV1__PRIVATE_KEY_FILE` 注入 `jwt.keys.iamdev1.private_key`。只验签的旧密钥只配置 `public_key` |
+| 内部主体令牌密钥（如 `apigwdev1`、`productdev1`） | 签发方服务持有私钥 | 只登记公钥与签发策略：`principal_token.keys.<kid>.{public_key, service, principal_types}`；apigw 为 `user/app/service`，其余服务只允许 `service`。配置中出现私钥会被拒绝 |
+
+本地环境由 `make env` 调用 `jwt keypair` 在 `deploy/compose/data/secrets/keys/` 下按需生成（已存在则跳过）：`iamdev1`，以及 `apigwdev1`、`productdev1`、`devicedev1`、`pkidev1`、`datadev1`。
+
+轮换独立密钥对时生成新 kid（例如 `iamdev2`），按 iam 的[密钥轮换 runbook](runbooks/iam/key-rotation.md)先发布公钥、再切换签发方、旧令牌过期后移除旧 kid；不要对使用中的 kid 执行 `--force`。
+
+### 4.2 密钥集
+
+目录布局：`jwt-keyset.json`（清单）、`jwt-<kid>.key`（PKCS#8 私钥，0600）、`jwt-<kid>.pub`、`jwks.json`（全部未退役公钥）。kid 为 RFC 7638 JWK 指纹，校验方使用 `jwks.json` 或远程 JWKS。
 
 ```mermaid
 stateDiagram-v2
@@ -209,7 +246,30 @@ iotctl tdengine status
 
 生产环境（`env=prod`）检测到弱口令（如默认的 `taosdata`）时拒绝执行（TD-53）。业务账号 `iot_writer` / `iot_reader` 在本地由 compose 的 `tdengine-init` 创建。
 
-## 7. 种子数据
+## 7. NATS JetStream 初始化
+
+服务启动时只校验 stream（`mq.VerifyStreams`），不创建也不修改；收紧授权后服务也没有建流与建 bucket 的权限。因此下列资源由部署流程用 `iotctl nats init` 预建，再启动服务（MQ-11）：
+
+| 资源 | 定义来源 | 关键参数 |
+|---|---|---|
+| stream `DOMAIN` | `pkg/mq.DomainStream` | `dom.>`，Limits，7d，满时丢弃最旧，去重窗口 10m |
+| stream `AUDIT` | `pkg/mq.AuditStream` | `audit.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
+| stream `DLQ` | `pkg/mq.DLQStream` | `dlq.>`，Limits，14d，满时丢弃最旧，去重窗口 2m |
+| KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
+
+stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时只允许调整副本数；subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
+
+```bash
+iotctl nats init                  # 副本数默认：env=prod 为 3，其余为 1
+iotctl nats init --replicas 3     # 显式指定副本数（1～5）
+iotctl nats status                # 只校验；不一致时逐项报告，退出码非 0
+```
+
+- **init**：stream 按标准定义创建或更新（幂等），已存在 stream 中可更新的参数被纠正为标准值；保留策略、存储类型等不可更新的参数不一致时报错。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
+- **status**：校验三个 stream 存在且关键参数与服务启动校验一致（不比较副本数与容量上限），bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
+- **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
+
+## 8. 种子数据
 
 种子步骤实现 `seed.Step` 接口，注册后由 `seed run` 按依赖拓扑排序执行：
 
@@ -229,14 +289,16 @@ flowchart LR
   RUN --> OUT["输出每步结果与耗时"]
 ```
 
-约定：步骤从 `env.Config` 取服务地址等连接参数，只通过服务的 gRPC 生成客户端写入数据，不直接写其他服务的数据库；每次执行结果相同（先查后建或使用幂等键）。当前还没有业务服务，注册表为空；P1 起在 `apps/iotctl/internal/cli` 的 `defaultSeedSteps` 中注册（例如平台租户、超级管理员、演示产品与设备）。
+约定：步骤从 `env.Config` 取服务地址等连接参数，只通过服务的 gRPC 生成客户端写入数据，不直接写其他服务的数据库；每次执行结果相同（先查后建或使用幂等键）。步骤在 `apps/iotctl/internal/cli` 的 `defaultSeedSteps` 中注册，当前注册表为空。
+
+iam 的数据不经 iotctl 写入：平台租户与超级管理员由 `iam bootstrap` 创建，演示租户与用户由 `iam seed demo --password-file` 写入（`env=prod` 时拒绝执行）。调用 iam 内部接口需要内部主体令牌，iotctl 不持有任何内部令牌私钥，因此不提供 iam 的种子步骤。
 
 ```bash
 iotctl seed list
 iotctl seed run --only demo-devices --dry-run
 ```
 
-## 8. 健康检查
+## 9. 健康检查
 
 并行探测配置中的全部目标，单项超时 `health.timeout`；任一失败时退出码为 1，适合部署后验收或 Helm hook。依赖探测复用 `pkg/db`、`pkg/cache`、`pkg/mq`、`pkg/tdx` 的就绪检查，与服务自身 `/readyz` 的判定一致。
 
@@ -245,7 +307,7 @@ iotctl -c /etc/iot/iotctl.yaml health --wait 5m --interval 5s   # 等待全部�
 iotctl health --json
 ```
 
-## 9. 迁移透传
+## 10. 迁移透传
 
 服务模块不能被 iotctl 引用（AGENTS.md §3.1），因此迁移通过执行服务二进制的 `migrate` 子命令完成，生产保护（禁止 down / reset）与日志都在服务内部：
 
@@ -263,19 +325,24 @@ iotctl migrate --dry-run all up
 docker run --rm -v /etc/iot:/etc/iot:ro starling/device:<tag> migrate up -c /etc/iot/device.yaml
 ```
 
-## 10. 本地开发
+## 11. 本地开发
 
 ```bash
-make up          # 启动 compose 全栈
-make seed        # 构建 bin/iotctl，读取 deploy/compose/.env，执行 tdengine init 与 seed run
+make env         # 生成 deploy/compose/.env 与 secret 文件；调用 bin/iotctl jwt keypair 按需生成本地密钥对
+make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam
+make seed        # 构建 bin/iotctl，读取 deploy/compose/.env，执行 tdengine init、seed run 与 iam seed demo
 make e2e         # compose 依赖健康冒烟用例
 ```
 
-## 11. 故障排查
+## 12. 故障排查
 
 | 现象 | 处理 |
 |---|---|
-| `kek init` / `jwt init` 报「文件已存在 …（确认需要覆盖时使用 --force）」 | 默认不覆盖密钥文件；确认旧密钥不再使用后才加 `--force` |
+| `kek init` / `jwt init` / `jwt keypair` 报「文件已存在 …（确认需要覆盖时使用 --force）」 | 默认不覆盖密钥文件；确认旧密钥不再使用后才加 `--force` |
+| `jwt keypair` 报「kid … 非法」 | kid 只允许 1～32 位小写字母与数字（不含 `-`、`_` 与大写字母） |
+| `nats status` 报 `mq: stream 与期望配置不一致` | stream 不存在或关键参数被改动：执行 `nats init` 纠正；报保留策略或存储类型不一致时 init 无法原地更新，需评审后在维护窗口重建 stream |
+| `nats init` / `nats status` 报 bucket `iot_leader` 的 TTL「不一致」或缺少 LimitMarkerTTL | bucket 由旧版本服务或手工创建、参数不同：停止全部使用选主的服务，删除该 bucket（`nats kv del iot_leader`，只含租约，可安全重建）后重新执行 `nats init`，再启动服务 |
+| `nats init` 报 `replicas > 1 not supported in non-clustered mode` 或资源不足 | 副本数超过 NATS 集群节点数：单节点（本地开发）使用 `--replicas 1` 或 `env` 非 prod 的默认值 |
 | `读取 secret 文件 …kek.keys` | `IOT_IOTCTL_KMS__LOCAL__KEYS_FILE` 指向的文件不存在：先 `kek init`，再设置变量 |
 | `生产环境禁止使用本地 KEK` | `env=prod` 时必须使用 Transit |
 | `解密 CA … 的私钥失败（KEK 不匹配或文件被篡改）` | 检查 KMS 配置是否为初始化时的 KEK；KEK 轮换后是否保留了旧版本并执行了 `kek rewrap` |

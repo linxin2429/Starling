@@ -238,6 +238,7 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 	if err := spec.validate(); err != nil {
 		return nil, fmt.Errorf("mq: 消费者配置非法: %w", err)
 	}
+	preinitDLQ(conn.metrics, spec)
 	return &Consumer{
 		conn:   conn,
 		spec:   spec,
@@ -245,6 +246,21 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		pub:    NewPublisher(conn, PublisherOptions{Service: spec.Service}),
 		stream: make(map[string]jetstream.Stream, len(spec.Streams)),
 	}, nil
+}
+
+// preinitDLQ 把该消费者可能出现的 DLQ 原因分类预先输出为 0：首次转入 DLQ 时 increase() 才能观察到增长，
+// 告警可直接用 increase(...) > 0。未启用 DLQ 时没有任何原因；未订阅通告时没有 max_deliver_advisory。
+func preinitDLQ(m *Metrics, spec ConsumerSpec) {
+	if spec.DisableDLQ {
+		return
+	}
+	reasons := []string{DLQReasonPermanent, DLQReasonMaxDeliver}
+	if !spec.DisableAdvisory {
+		reasons = append(reasons, DLQReasonAdvisory)
+	}
+	for _, r := range reasons {
+		m.dlq.WithLabelValues(spec.Service, spec.Durable, r)
+	}
 }
 
 // Name 返回组件名。

@@ -59,7 +59,7 @@ type Config struct {
 	NATS mq.Config `koanf:"nats"`
 	// Outbox 为 outbox relay 配置。
 	Outbox outbox.RelayConfig `koanf:"outbox"`
-	// Leader 为选主配置（outbox.iam、partman.iam、catalog.iam、cleanup.iam）。
+	// Leader 为选主配置（outbox.iam、partman.iam、catalog.iam、cleanup.iam、access-key-cleanup.iam）。
 	Leader leader.Config `koanf:"leader"`
 	// KMS 为密钥加密密钥（KEK）配置。
 	KMS crypto.KMSConfig `koanf:"kms"`
@@ -557,9 +557,24 @@ func SecretPolicy() conf.SecretPolicy {
 	return conf.SecretPolicy{DenySHA256: DevSecretFingerprints}
 }
 
-// DevSecretFingerprints 是开发环境密钥（configs/iam.yaml 与 compose 中的开发值）的 SHA-256，生产环境检测到即拒绝启动。
-// 新增开发密钥时同步登记（T7 维护）。
-var DevSecretFingerprints = []string{}
+// DevSecretFingerprints 是 deploy/compose/.env.example 中 iam 用到的固定开发值的 SHA-256（对注入后的最终配置值计算，
+// 即 secret 文件去掉末尾换行后的内容），生产环境的配置密钥与 bootstrap 口令命中即拒绝。修改或新增这些开发值时同步登记，
+// 由 conf_test 与 .env.example 逐项比对。make env 随机生成的密钥（JWT 私钥等）不在此列。
+var DevSecretFingerprints = []string{
+	"b4749ad69caa0bf7b4c3e25144340eff8cfe3fa90b9b5ead3a8d9e6e208d7169", // IOT_PG_APP_PASSWORD（db / db_dek.password）
+	"68f9c993f2c0456c746090f3746231fd1086f27a96021dded78cee817dbff930", // IOT_PG_PLATFORM_PASSWORD（db_platform）
+	"70cfd531597dffc57d227c8fc43b87e69fe205bc28e812c09e89ca17fb82a4bb", // IOT_PG_MIGRATOR_PASSWORD（migrate.password）
+	"f8b0cca486c4b216ebf6b0732f0109bb2942031e7fbfbbd127cf99786673c3a8", // IOT_VALKEY_IAM_PASSWORD（cache.password）
+	"8547c74533b0ce33d581d26d816103e0a1e67137a0925ac4afb33004b5fc9949", // IOT_NATS_IAM_PASSWORD（nats.password）
+	"5ea08641fdb348391aa2bb3e1f51a6c4c808e81864c52a274e93f3674686c595", // IOT_IAM_KEK（kms.local.keys）
+	"49d6664803491e57ba907ee30241e9412531d2967caf7a1a2f524e0fb3ca6ebf", // IOT_IAM_REFRESH_KEY（refresh.keys.*.key）
+	"9fa90347cf53c1c2ec5f1d8e2cdee911530cbab841601188f66582305e1e3c02", // IOT_IAM_CAPTCHA_KEY（captcha.key）
+	"4e37f97bfb6f63a7d2c9cc7e750c3f833887751dfc1ef4fc8cf191c214a1d736", // IOT_IAM_PII_HMAC_KEY（pii.hmac_key）
+	"2cbedfb6d2e0febc515d4a49abc8396c0fdb98dbb876f614ca0a75da90188517", // IOT_IAM_KEY_HASH_KEY（login.key_hash_key）
+	"86232f9a85a482e7325a2593591083599d11e33f4592632d404f2619083a9bf7", // IOT_IAM_PAGINATION_KEY（pagination.key）
+	"1c1195c21e116797075096fd1183cc38ea1b00f41045065b88a1d7d13e51d6a6", // IOT_IAM_BOOTSTRAP_PASSWORD（bootstrap 口令）
+	"140bb8dcad6f51e5015612552b5ef951c654277837e73fb6b7444207d2c80279", // IOT_IAM_SEED_PASSWORD（seed demo 口令）
+}
 
 // LoadConfig 按「默认值 → YAML（可选）→ IOT_IAM_ 环境变量 → *_FILE」加载配置并校验。
 func LoadConfig(path string, opts ...conf.Option) (Config, error) {

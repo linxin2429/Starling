@@ -1,10 +1,14 @@
-// Package jwtkeys 管理用户访问令牌的 Ed25519 签名密钥（SEC-40）：初始化、两阶段轮换与退役。
+// Package jwtkeys 管理 Ed25519 签名密钥（SEC-40）：
 //
-// 输出目录布局（全部由清单 jwt-keyset.json 描述）：
+//   - 密钥集（Manager）：初始化、两阶段轮换与退役，kid 为 JWK 指纹，带清单与 JWKS；
+//   - 独立密钥对（WriteKeyPair）：按显式的小写 kid 生成一对密钥文件，用于 iam 用户令牌签名密钥
+//     （jwt.active + jwt.keys.<kid>）与各服务的内部令牌密钥（iam 只登记公钥）。
+//
+// 密钥集的输出目录布局（全部由清单 jwt-keyset.json 描述）：
 //
 //	jwt-keyset.json   清单（非秘密）：当前签名密钥 kid 与每把密钥的状态、创建时间、文件名
-//	jwt-<kid>.key     PKCS#8 PEM 私钥（0600），供签发方（iam）经 secret 文件注入 authn.KeyConfig.PrivateKey
-//	jwt-<kid>.pub     PKIX PEM 公钥（0644），供只验签的一方配置 authn.KeyConfig.PublicKey
+//	jwt-<kid>.key     PKCS#8 PEM 私钥（0600），供签发方经 secret 文件注入
+//	jwt-<kid>.pub     PKIX PEM 公钥（0644），供只验签的一方配置
 //	jwks.json         全部未退役密钥的 JWKS（0644），校验方经 JWKS 发布或远程拉取
 //
 // 轮换遵循 authn.KeySet 的发布顺序：Rotate 生成 pending 密钥并发布到 JWKS（尚不签名）；

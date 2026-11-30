@@ -50,14 +50,36 @@ COMPOSE_ENV := $(COMPOSE_DIR)/.env
 # compose secret 文件（由 make env 根据 .env 生成；位于已被 git 忽略的 data/ 下）。文件以只读方式挂载进容器，
 # 容器内以非 root 用户（65532）读取，因此文件权限为 0644，所在目录为 0700
 COMPOSE_SECRETS := $(COMPOSE_DIR)/data/secrets
+# secret 文件名=.env 变量名（文件内容为变量值，不含换行）
+COMPOSE_SECRET_VARS := \
+	obsdemo_api_token=IOT_DEMO_API_TOKEN \
+	pg_app_password=IOT_PG_APP_PASSWORD \
+	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
+	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
+	valkey_iam_password=IOT_VALKEY_IAM_PASSWORD \
+	nats_iam_password=IOT_NATS_IAM_PASSWORD \
+	nats_iotctl_password=IOT_NATS_IOTCTL_PASSWORD \
+	iam_kek=IOT_IAM_KEK \
+	iam_refresh_key=IOT_IAM_REFRESH_KEY \
+	iam_captcha_key=IOT_IAM_CAPTCHA_KEY \
+	iam_pii_hmac_key=IOT_IAM_PII_HMAC_KEY \
+	iam_key_hash_key=IOT_IAM_KEY_HASH_KEY \
+	iam_pagination_key=IOT_IAM_PAGINATION_KEY \
+	iam_bootstrap_password=IOT_IAM_BOOTSTRAP_PASSWORD \
+	iam_seed_password=IOT_IAM_SEED_PASSWORD
+# 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
+# iamdev1 为 iam 用户令牌签名密钥；其余为各服务的内部令牌密钥（iam 只挂载公钥）
+COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo
+DEMO_IMAGES := obsdemo iam iotctl
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
-# 一次性初始化服务：docker compose up --wait 会把「已退出」视为失败，因此先等待常驻服务 healthy，再用 run 逐个执行
+# 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
+# healthy，再用 run 逐个执行。被常驻服务以 service_completed_successfully 依赖的一次性服务（nats-init、iam-migrate、
+# iam-bootstrap）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
 COMPOSE_INIT_SERVICES := tdengine-init s3-init
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
@@ -240,10 +262,11 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 
 ##@ 测试
 
-# 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）
+# 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
+# private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
 TEST_TARGETS := test test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
-$(TEST_TARGETS): export TMPDIR := $(TEST_TMPDIR)
+$(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
 	@mkdir -p $@
@@ -367,13 +390,22 @@ $(COMPOSE_ENV):
 	@echo ">> 已由 .env.example 生成 $@（本地修改只改该文件，不要提交）"
 
 .PHONY: env
-env: $(COMPOSE_ENV) ## 生成 deploy/compose/.env（检查是否缺少 .env.example 中的新变量），并由它生成 compose secret 文件
+env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .env.example 中的新变量），并由它生成 compose secret 文件与本地密钥对
 	@missing=$$(comm -23 <(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_DIR)/.env.example | sort -u) \
 		<(grep -oE '^[A-Z0-9_]+=' $(COMPOSE_ENV) | sort -u) | tr -d '=' | tr '\n' ' '); \
 	if [ -n "$$missing" ]; then echo "✗ $(COMPOSE_ENV) 缺少变量：$$missing（参照 .env.example 补充）"; exit 1; fi
 	@umask 077; mkdir -p $(COMPOSE_SECRETS); set -a; . ./$(COMPOSE_ENV); set +a; \
-	printf '%s' "$${IOT_DEMO_API_TOKEN}" >$(COMPOSE_SECRETS)/obsdemo_api_token; \
-	chmod 0644 $(COMPOSE_SECRETS)/obsdemo_api_token
+	for pair in $(COMPOSE_SECRET_VARS); do \
+		file=$${pair%%=*}; var=$${pair#*=}; \
+		if [ -z "$${!var:-}" ]; then echo "✗ $(COMPOSE_ENV) 中 $$var 为空"; exit 1; fi; \
+		printf '%s' "$${!var}" >$(COMPOSE_SECRETS)/$$file; chmod 0644 $(COMPOSE_SECRETS)/$$file; \
+	done
+	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
+	for kid in $(COMPOSE_KEY_IDS); do \
+		if [ -f $(COMPOSE_SECRETS)/keys/$$kid.key ] && [ -f $(COMPOSE_SECRETS)/keys/$$kid.pub ]; then continue; fi; \
+		echo ">> 生成本地密钥对 $$kid"; $(BIN_DIR)/iotctl jwt keypair --dir $(COMPOSE_SECRETS)/keys --kid $$kid; \
+	done; \
+	for kid in $(COMPOSE_KEY_IDS); do chmod 0644 $(COMPOSE_SECRETS)/keys/$$kid.key $(COMPOSE_SECRETS)/keys/$$kid.pub; done
 
 .PHONY: docker-demo
 docker-demo: env ## 构建 demo profile 的镜像（标签为 .env 中的 COMPOSE_PROJECT_NAME，多套环境互不覆盖）
@@ -427,12 +459,14 @@ SEED_FLAGS ?=
 E2E_FLAGS ?=
 
 .PHONY: seed
-seed: env iotctl ## 初始化本地全栈的 TDengine 库并执行种子步骤（iotctl；需先 make up；SEED_FLAGS 透传给 seed run）
+seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤（iotctl；SEED_FLAGS 透传给 seed run），再写入 iam 演示数据（需先 make up）
 	@set -a; . ./$(COMPOSE_ENV); set +a; \
 	export IOT_IOTCTL_TDENGINE__ENDPOINTS="$(LOCAL_HOST):$${IOT_TDENGINE_REST_PORT}" \
 		IOT_IOTCTL_TDENGINE__PASSWORD="$${IOT_TDENGINE_ROOT_PASSWORD}"; \
 	$(BIN_DIR)/iotctl -c $(IOTCTL_CONFIG) tdengine init && \
 	$(BIN_DIR)/iotctl -c $(IOTCTL_CONFIG) seed run $(SEED_FLAGS)
+	@echo ">> iam seed demo（演示租户 demo 与用户 admin、viewer，口令为 .env 中的 IOT_IAM_SEED_PASSWORD）"
+	@$(COMPOSE) --profile infra --profile demo --profile tools run --rm --no-TTY iam-seed
 
 .PHONY: e2e
 e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由 deploy/compose/.env 映射为 IOT_E2E_*）
@@ -445,7 +479,7 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_TDENGINE_PASSWORD="$${IOT_TDENGINE_READER_PASSWORD}" \
 		IOT_E2E_ZLM_PORT="$${IOT_ZLM_HTTP_PORT}" IOT_E2E_ZLM_SECRET="$${IOT_ZLM_SECRET}" \
 		IOT_E2E_DEMO_URL="http://$$h:$${IOT_DEMO_HTTP_PORT}" IOT_E2E_DEMO_TOKEN="$${IOT_DEMO_API_TOKEN}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz"; \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录

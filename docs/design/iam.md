@@ -670,7 +670,7 @@ erDiagram
 | `login_log` | 租户，**按月分区** | `created_at` = 发生时间、`user_id`（可空）、`username`、`event`（`login`/`logout`/`change_expired_password`/`refresh_token_reused`）、`result`、`failure_reason`、`client_ip inet`（可空）、`user_agent`、`session_id`（可空）、`attempted_tenant_code text`（可空；只在平台租户中记录不存在的租户编码，≤ 32） | `pk_login_log (id, created_at)`；`idx_login_log_tenant_id_created_at_id`；`idx_login_log_tenant_id_user_id_created_at`；`idx_login_log_tenant_id_username_created_at` | 见第 12 节 |
 | `mq_outbox` / `mq_inbox` | 基础设施（PG-21 例外） | `pkg/mq/outbox.SchemaUp` | — | — |
 
-**分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池、`WithLeaderCheck` 接 leader `partman.iam`；`iam migrate` 末尾也执行一次。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 与导出能力一起实现。
+**分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池，只在 leader `partman.iam` 当选期间运行（当选即维护一次，之后每小时一次）；`iam migrate` 末尾也执行一次。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 与导出能力一起实现。
 
 **只追加**（SEC-120、T7）：迁移中对 `audit_log`、`login_log` 执行 `REVOKE UPDATE, DELETE, TRUNCATE … FROM <app_role>`，集成测试验证 `iam_app` 更新 / 删除被拒。已知缺口：partman 新建的分区经默认权限获得 DML，直接对分区表的 UPDATE 不受父表 REVOKE 约束（应用不直接访问分区），需要 `pkg/db.Partman` 增加分区创建后的权限钩子（登记为遗留 N-3）。
 
@@ -1057,11 +1057,11 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | `kms` / `envelope` | `crypto.KMSConfig` / `crypto.EnvelopeConfig` | `local` / pkg 默认 | `Validate` 中显式调用 `kms.Validate(prod)` |
 | `password.hash` | `crypto.PasswordParams` | m=19456 KiB、t=2、p=1 | 不得低于 pkg 下限 |
 | `password.max_concurrency` | int | `2 × GOMAXPROCS` | argon2id 并发上限（内存 = 并发 × m） |
-| `jwt.active` / `jwt.keys` | string / `map[string]{id, private_key, public_key}` | — | 用户访问令牌密钥集；**用 map 而非切片**（切片元素无法经环境变量注入）；`private_key` 为 secret，iam 校验 active 私钥必填 |
+| `jwt.active` / `jwt.keys` | string / `map[string]{private_key, public_key}`（键为 kid） | — | 用户访问令牌密钥集；**用 map 而非切片**（切片元素无法经环境变量注入）；kid 须为小写字母数字（环境变量键整体转小写，大写 kid 经环境变量注入后与 YAML 中的条目对不上），`jwt.active` 与之一致；`private_key` 为 PKCS#8 PEM、secret，iam 校验 active 私钥必填；只验签的旧密钥可只配 `public_key`（PKIX PEM） |
 | `user_token` | `authn.UserTokenConfig` | 15m、leeway 30s | — |
-| `principal_token` | `authn.PrincipalTokenConfig` + `keys`（map：kid → `{public_key, principal_types, service}`，**只含公钥**，配置校验拒绝私钥） | 60s；`audience = iot-internal-iam`（配置校验强制为该值） | 校验 apigw / 服务签发的内部令牌；kid 策略：每个 kid 登记允许的主体类型集合与服务名，P1 为 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于 `service` 的 SERVICE 主体）（ADR-0027，P-A1） |
+| `principal_token` | `authn.PrincipalTokenConfig` + `keys`（map：kid（小写）→ `{public_key, principal_types, service}`，**只含公钥**，配置校验拒绝私钥） | 60s；`audience = iot-internal-iam`（配置校验强制为该值） | 校验 apigw / 服务签发的内部令牌；kid 策略：每个 kid 登记允许的主体类型集合与服务名，P1 为 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于 `service` 的 SERVICE 主体）（ADR-0027，P-A1） |
 | `internal.callers` | `map[string][]string`（服务名 → 允许的权限码） | `apigw: [iam:rolePermission:resolve, iam:department:expand, iam:accessKey:resolve, iam:tenantState:read]`；`product` / `device` / `pki`: `[iam:rolePermission:resolve, iam:department:expand]`；`data: [iam:tenantState:read]` | 服务主体的调用方白名单（第 9.2 节）；权限码只能是内部方法的权限码，`iam:accessKey:resolve` 只能出现在 `apigw` 下，配置校验强制 |
-| `refresh.active` / `refresh.keys` | string / `map[string]{id, key}` | — | refresh MAC 密钥，`secret:"min=32"`，支持多版本轮换 |
+| `refresh.active` / `refresh.keys` | string / `map[string]{key}`（键为 kid，小写） | — | refresh MAC 密钥，`secret:"min=32"`，支持多版本轮换 |
 | `refresh.reuse_grace` | duration | 5s（0～30s） | 并发刷新宽限 |
 | `captcha.key` | string | — | `secret:"min=32"`；验证码答案 HMAC |
 | `pii.hmac_key` | string | — | `secret:"min=32"`；只用于邮箱 / 手机号盲索引 |
@@ -1112,7 +1112,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | PostgreSQL 不可用 | 登录、管理接口、内部 RPC 失败；已签发令牌在 apigw 继续有效（≤ 15 分钟） | `/readyz`、`iot_db_pool_*`、gRPC 5xx | 返回 `UNAVAILABLE`；各服务 authz 缓存（5 分钟）与 apigw AK 缓存（60 秒）吸收短时故障 |
 | NATS 不可用 | outbox 积压，吊销与权限广播延迟；审计落库延迟 | outbox lag 告警、`iot_mq_*` | 业务写入不受影响（outbox 已提交）；恢复后补发；relay 退避重试 |
 | Valkey 不可用（含单次调用超过 250ms，第 8.5 节） | 验证码、锁标记、Valkey 失败计数与分布式限流失效 | `/readyz`（非关键，只告警）、`iot_cache_*`、`iot_iam_valkey_fallbacks_total` | 进程内限额降为正常的 1/5；失败计数改用对称的进程内计数；库内 `locked_until` 照常写入，锁定期内不论口令对错一律 `LOGIN_FAILED`（无口令预言机，不 fail open）；需要验证码的登录与平台租户登录 fail closed（`UNAVAILABLE`）；故障注入测试覆盖 |
-| NATS 断线重连 / slow consumer | 断线期间的 `permission.changed` 丢失 | `iot_mq_conn_events_total` | 订阅器在重连与 slow consumer 时 `Authorizer.Purge()` 并清空展开缓存（`pkg/mq` 新增钩子，P-A1）；集成测试：断开重连后旧令牌重新被判为陈旧 |
+| NATS 断线重连 / slow consumer | 断线期间的 `permission.changed` 丢失 | `iot_mq_connection_events_total` | 订阅器在重连与 slow consumer 时 `Authorizer.Purge()` 并清空展开缓存（`pkg/mq` 新增钩子，P-A1）；集成测试：断开重连后旧令牌重新被判为陈旧 |
 | KMS 不可用 | 无法解密 SK / PII（DEK 未缓存时） | Envelope 错误率 | 已解密的 DEK 缓存 5 分钟；超时返回 `UNAVAILABLE`；apigw AK 缓存吸收 |
 | 审计消息格式错误 / 分区缺失 / 操作者租户非法 | 单条审计进入 DLQ | `IotIamAuditDLQ` | runbook：修复后经 data-api 从 DLQ 重放（`occur_time` 下限 30 天覆盖 DLQ 14 天保留期）；操作者租户非法按安全事件处置，不重放 |
 | 实例被杀 / 滚动升级 | 在途请求 | — | `pkg/app` 摘流 → 等在途 → drain；outbox 与 partman 的 leader 由其他副本接管 |
@@ -1162,7 +1162,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 
 | 密钥 | 持有 | 轮换方式 |
 |---|---|---|
-| 用户访问令牌签名密钥（Ed25519） | 仅 iam | `iotctl jwt rotate` 生成待用密钥 → 配置为验签公钥并发布到 JWKS → 切换 `jwt.active` → 15 分钟后移除旧密钥 |
+| 用户访问令牌签名密钥（Ed25519） | 仅 iam | `iotctl jwt keypair` 按新的小写 kid 生成待用密钥 → 配置为验签公钥并发布到 JWKS → 切换 `jwt.active` → 15 分钟后移除旧密钥 |
 | 内部主体令牌密钥 | 每个签发方各一把（apigw；product、device、pki 等需要服务身份的服务）；iam 与 iotctl 不持有 | 同上，宽限 60 秒；新 kid 先连同「主体类型 / 服务名」策略发布到全部服务，再切换签发方（ADR-0027） |
 | refresh MAC 密钥 | 仅 iam | `refresh.keys` 多版本，令牌带 kid；新令牌用 active，旧 kid 保留到会话绝对超时（最长 30 天） |
 | captcha / pii / key_hash / pagination 密钥 | 仅 iam，各自独立 | pagination 支持 `previous_key`；pii 密钥轮换需重建盲索引（P4 工具）；key_hash 轮换只使 Valkey 中的短期计数失效 |
@@ -1219,6 +1219,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `iot_iam_login_duration_seconds` | Histogram | `result` | 含 argon2id，带 exemplar |
 | `iot_iam_password_hash_duration_seconds` | Histogram | `op`（`hash`、`verify`） | argon2id 耗时 |
 | `iot_iam_password_hash_inflight` | Gauge | — | 并发中的哈希数 |
+| `iot_iam_password_hash_max_concurrency` | Gauge | — | 配置的 argon2id 并发上限（`password.max_concurrency`），供 `IotIamPasswordHashSaturation` 计算并发占用率 |
 | `iot_iam_tokens_issued_total` | Counter | `kind`（`access`、`refresh`） | 签发量 |
 | `iot_iam_token_refresh_total` | Counter | `result`（`rotated`、`grace_reissued`、`reused`、`invalid`） | 刷新结果 |
 | `iot_iam_sessions_revoked_total` | Counter | `reason` | 会话吊销 |
@@ -1229,44 +1230,53 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `iot_iam_platform_admin_logins_total` | Counter | — | 平台超级管理员登录 |
 | `iot_iam_catalog_syncs_total` | Counter | `result` | 平台目录同步（逐租户） |
 | `iot_iam_audit_mirrors_total` | Counter | — | 跨租户审计副本 |
-| `iot_iam_orphan_deks_deleted_total` | Counter | — | `iam dek rewrap` 删除的孤儿 DEK（第 6.6 节）；只在一次性进程内计数、采集不到，以 stdout 与审计新值 `orphans_deleted` 为准 |
+| `iot_iam_orphan_deks_deleted_total` | Counter | — | `iam dek rewrap` 删除的孤儿 DEK（第 6.6 节）；只在一次性进程内递增，serve 进程同样注册但值恒为 0，不用于看板与告警，删除数量以 stdout 与审计新值 `orphans_deleted` 为准 |
 | `iot_iam_audit_records_total` | Counter | `result`（`inserted`、`duplicate`、`duplicate_tenant_mismatch`、`rejected`） | 审计落库 |
 | `iot_iam_data_scope_truncated_total` | Counter | — | 数据范围合成超限退化（第 8.4 节） |
 | `iot_iam_login_state_cleanup_failures_total` | Counter | — | `DeleteUser` 提交后清理 Valkey 中该登录名的 `lf` / `lk` 键失败（键按 TTL 自行过期，锁定最长 4 小时；也可经 `UnlockUser` / `iam user unlock` 清除）；持续增长时检查 Valkey 可用性 |
-| pkg 提供 | — | — | `iot_grpc_*`、`iot_db_*`、`iot_db_partman_*`、`iot_mq_*`（含 outbox）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*` |
+| pkg 提供 | — | — | `grpc_server_handled_total`、`grpc_server_handling_seconds`（go-grpc-middleware 原名，`grpc_service` 为 `iot.iam.v1.<Service>`）、`iot_db_*`、`iot_db_partman_*`、`iot_mq_*`（含 outbox）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*`、`iot_leader_*` |
 
-新指标在 `docs/standards/observability.md` 的业务指标表登记（随实现任务 T7）。
+以上指标在 `docs/standards/observability.md` 第 2.3 节「iam 业务指标」登记。
 
-**日志与追踪**：span 名 `iam.<Usecase>`（如 `iam.Login`）；属性 `iot.tenant_id`；登录失败是预期内失败，不标 Error；口令、令牌、SK、refresh token 一律 `log.Secret`，登录名不进 msg；审计消费按批建 span 并 link 生产方 traceparent。
+**日志与追踪**：iam 的 gRPC unary 拦截器为每次调用建 span，名为 `iam.<RPC 方法名>`（如 `iam.Login`），属性 `iot.tenant_id`（Login、ChangeExpiredPassword 在解析出租户后补写）；`InvalidArgument`、`NotFound`、`AlreadyExists`、`FailedPrecondition`、`Unauthenticated`、`PermissionDenied`、`Aborted`、`OutOfRange`、`ResourceExhausted`、`Canceled` 是预期内失败（含登录失败），只记 `rpc.grpc.status_code` 与 `iot.reason`，不标 Error；iam 自有的 leader 后台任务（目录同步、会话清理、访问密钥清理）每轮执行各建一个 span `iam.<任务>`（`iam.CatalogSync`、`iam.SessionCleanup`、`iam.AccessKeyCleanup`），partman 与 outbox relay 的循环由 pkg 实现，不建业务 span，以指标与日志观察；口令、令牌、SK、refresh token 一律 `log.Secret`，登录名不进 msg；审计消费沿用 `pkg/mq` 为每条消息建立的 process span，以生产方 `traceparent` 为父（第 6.7 节），不另建批 span。
 
-**看板**：`deploy/observability/grafana/dashboards/iot-iam.json`（uid `iot-iam`）：RED、登录结果与耗时、argon2id 并发、刷新结果、吊销与权限版本、AK 解析、审计消费积压 / DLQ / outbox 延迟、分区余量、依赖（PG / Valkey / NATS / KMS）。
+**看板**：`deploy/observability/grafana/dashboards/iot-iam.json`（uid `iot-iam`）：RED 与 SLO 燃烧率、登录结果与耗时、argon2id 并发与上限、刷新结果、平台登录、吊销与权限版本、AK 解析与过期清理、内部接口调用、审计消费积压 / DLQ / outbox 延迟、分区余量、依赖（PG / Valkey / NATS / KMS）、Valkey 降级、运行时与选主。KMS 没有专用指标，看板以 DEK 专用连接池事务与 `ResolveAccessKey` 的服务端错误间接观察。
 
 **告警规则**（`deploy/observability/prometheus/rules/iam.rules.yaml`，runbook 在 `docs/ops/runbooks/iam/`）
 
 | 告警 | 表达式摘要 | 持续 | 级别 |
 |---|---|---|---|
-| `IotIamLoginFailureSpike` | 失败率 > 50% 且失败量 > 5/s | 10m | warning |
+| `IotIamLoginFailureSpike` | 失败（`failed`、`locked`、`captcha_invalid`）占比 > 50% 且失败量 > 5/s | 10m | warning |
 | `IotIamRefreshReuseSpike` | `reused` > 0.5/s | 10m | warning（可能的令牌窃取） |
-| `IotIamPasswordHashSaturation` | `inflight` 接近并发上限 | 5m | warning |
-| `IotIamAuditConsumerLagHigh` | `iam-audit` 积压持续增长 | 10m | warning |
-| `IotIamAuditDLQ` | `dlq.iam.iam-audit` 有新消息 | 0m | critical |
-| `IotIamOutboxLagHigh` | outbox 最老未发布 > 60s | 5m | critical |
-| `IotIamOutboxQuarantined` | outbox 隔离记录 > 0 | 0m | critical |
-| `IotIamPartitionShortage` | `iot_db_partman_future_partitions` < 2 | 1h | critical |
+| `IotIamPasswordHashSaturation` | 每实例 `iot_iam_password_hash_inflight / iot_iam_password_hash_max_concurrency >= 0.8` | 5m | warning |
+| `IotIamValkeyFallback` | `sum by (component) (rate(iot_iam_valkey_fallbacks_total[5m])) > 0` | 5m | warning（平台租户与需要验证码的登录 fail closed） |
+| `IotIamAuditConsumerLagHigh` | `max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer="iam-audit"})` > 1000 且 10 分钟内仍在增长 | 10m | warning |
+| `IotIamAuditDLQ` | `iot_mq_dlq_messages_total{consumer="iam-audit"}` 增长（按 `reason`） | 0m | critical |
+| `IotIamOutboxLagHigh` | `max by (svc) (iot_mq_outbox_lag_seconds{svc="iam"}) > 60` | 5m | critical |
+| `IotIamOutboxQuarantined` | `max by (svc) (iot_mq_outbox_dead_records{svc="iam"}) > 0` | 0m | critical |
+| `IotIamPartitionShortage` | `max by (table) (iot_db_partman_future_partitions{table=~"audit_log\|login_log"}) < 2` | 1h | critical |
+| `IotIamPartmanStalled` | `sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log\|login_log",result="ok"}[3h])) == 0`，或某张表的 `result="ok"` 序列不存在 | 2h | warning |
 | `IotIamAccessKeyResolveDenied` | `iot_iam_access_key_resolves_total{result="denied"}` 或 `iot_iam_internal_calls_total{result="denied"}` 增长 | 0m | critical（可能的横向移动） |
-| `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info（送安全值班，MFA 补偿控制） |
-| `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed|locked"}` 增长 | 0m | warning（送安全值班，MFA 补偿控制） |
+| `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info，带标签 `team: security`（MFA 补偿控制） |
+| `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed\|locked"}` 增长 | 0m | warning，带标签 `team: security`（MFA 补偿控制） |
 | `IotIamAuditTenantMismatch` | `iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}` 增长 | 0m | warning |
 | `IotIamLoginStateCleanupFailures` | `increase(iot_iam_login_state_cleanup_failures_total[15m]) > 0` | 0m | warning（被删用户的登录名在 TTL 内仍受锁定，检查 Valkey） |
 
-**SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中手写等价的多窗口燃烧率告警（1h/5m 与 6h/30m 两组）；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
+- outbox 指标在非 leader 副本上为 0、consumer 积压由各副本上报同值，因此按 `max` 聚合。
+- partman 指标只由 `partman.iam` 的 leader 写入，前任 leader 与维护失败时 `iot_db_partman_future_partitions` 停在旧值，`IotIamPartitionShortage` 因此可能不触发；维护停止由 `IotIamPartmanStalled` 发现（列出分区或预建分区出错都计为 `result="error"`）。
+- 「增长」类告警只用 `increase(...) > 0`：所用的固定标签组合在启动时预先输出为 0（iam：平台租户的 `failed` / `locked` 登录、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`、登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`pkg/mq`：消费者的 DLQ 原因 `permanent`、`max_deliver`、`max_deliver_advisory`），首次事件、进程重启后的计数与单次抓取失败都能正确判断。
+- 带 `team: security` 的两条平台登录告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
 
-| SLI | 目标 | 窗口 |
-|---|---|---|
-| 登录可用性（非 5xx 占比） | 99.9% | 30d |
-| 登录延迟（P99 < 500ms 占比） | 99% | 30d |
-| 内部 RPC 可用性 | 99.95% | 30d |
-| 内部 RPC 延迟（P99 < 50ms 占比） | 99% | 30d |
+**SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中按 Sloth 默认窗口（google-30d）手写多窗口燃烧率告警；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
+
+| SLI | 口径（gRPC 指标） | 目标 | 窗口 | 燃烧率告警 |
+|---|---|---|---|---|
+| 登录可用性 | `AuthService/Login` 未返回 `Unknown`、`Internal`、`Unavailable`、`DataLoss`、`DeadlineExceeded` 的占比 | 99.9% | 30d | `IotIamLoginAvailabilityBudgetBurn` |
+| 登录延迟 | `AuthService/Login` 耗时 ≤ 500ms（`le="0.5"`）的占比 | 99% | 30d | `IotIamLoginLatencyBudgetBurn` |
+| 内部 RPC 可用性 | `InternalService` 未返回上述错误码的占比 | 99.95% | 30d | `IotIamInternalAvailabilityBudgetBurn` |
+| 内部 RPC 延迟 | `InternalService` 耗时 ≤ 50ms（`le="0.05"`）的占比 | 99% | 30d | `IotIamInternalLatencyBudgetBurn` |
+
+每个燃烧率告警两条规则，长窗口与短窗口的错误比例同时超过阈值才触发，不设 `for`：critical（page）为 1h 与 5m 超过 14.4 倍预算或 6h 与 30m 超过 6 倍预算；warning（ticket）为 1d 与 2h 超过 3 倍预算或 3d 与 6h 超过 1 倍预算。错误比例由记录规则 `service:iam_<sli>:ratio_rate<窗口>` 预先计算，看板展示 1 小时燃烧率。
 
 **健康检查**：`/healthz` 只反映进程存活；`/readyz` 包含 PostgreSQL（app 池）、NATS；Valkey 与 KMS 只告警不影响就绪（降级见第 13 节）。
 

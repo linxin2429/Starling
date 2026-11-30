@@ -1,0 +1,17 @@
+# gitleaks 配置（make secrets、lefthook pre-commit、CI security job 共用）：保留默认规则，
+# 只排除已被 .gitignore 忽略、由本地命令生成的目录。gitleaks dir 按文件系统扫描、不读 .gitignore，
+# 这些目录中的本地密钥（例如 make env 生成的 deploy/compose/data/secrets/keys/*.key）不会进入版本控制。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "已被 git 忽略的本地生成目录"
+paths = [
+  '''^bin/''',
+  '''^dist/''',
+  '''^\.cache/''',
+  '''^tmp/''',
+  '''^deploy/compose/data/''',
+  '''^\.worktree/''',
+  '''^\.claude/worktrees/''',
+]

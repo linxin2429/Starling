@@ -18,13 +18,17 @@ func TestLoad(t *testing.T) {
 	path := filepath.Join(dir, "iotctl.yaml")
 	yaml := "env: staging\ntdengine:\n  endpoints: [td:6041]\n  user: root\n" +
 		"health:\n  timeout: 3s\n  services:\n    - name: device\n      url: http://device:9090/readyz\n" +
-		"migrate:\n  bin_dir: /usr/local/bin\n  services: [iam, device]\n"
+		"migrate:\n  bin_dir: /usr/local/bin\n  services: [iam, device]\n" +
+		"nats:\n  servers: [\"nats://nats:4222\"]\n  user: iotctl\n"
 	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
 	secret := filepath.Join(dir, "td-password")
 	require.NoError(t, os.WriteFile(secret, []byte("s3cret-Value-2026\n"), 0o600))
 
 	environ := func() []string {
-		return []string{"IOT_IOTCTL_TDENGINE__PASSWORD_FILE=" + secret, "IOT_IOTCTL_KMS__PROVIDER=transit"}
+		return []string{
+			"IOT_IOTCTL_TDENGINE__PASSWORD_FILE=" + secret, "IOT_IOTCTL_KMS__PROVIDER=transit",
+			"IOT_IOTCTL_NATS__PASSWORD=nats-Secret-2026",
+		}
 	}
 	cfg, err := config.Load(path, true, environ)
 	require.NoError(t, err)
@@ -36,6 +40,11 @@ func TestLoad(t *testing.T) {
 	assert.Equal(t, 3*time.Second, cfg.Health.Timeout)
 	assert.Equal(t, "device", cfg.Health.Services[0].Name)
 	assert.Equal(t, []string{"iam", "device"}, cfg.Migrate.Services)
+	assert.Equal(t, []string{"nats://nats:4222"}, cfg.NATS.Servers)
+	assert.Equal(t, "iotctl", cfg.NATS.User)
+	assert.Equal(t, "nats-Secret-2026", cfg.NATS.Password)
+	assert.Equal(t, "iotctl", cfg.NATS.Name, "连接名默认为 iotctl")
+	require.NoError(t, cfg.NATS.Validate())
 
 	cfg, err = config.Load(filepath.Join(dir, "missing.yaml"), false, func() []string { return nil })
 	require.NoError(t, err, "默认文件可以不存在")

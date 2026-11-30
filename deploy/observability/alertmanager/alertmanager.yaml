@@ -13,6 +13,10 @@ route:
   group_interval: 1m
   repeat_interval: 4h
   routes:
+    # 安全类告警（team="security"，如平台租户管理员登录与登录失败）送安全值班，包括 info 级别，
+    # 因此必须排在 info 黑洞路由之前
+    - matchers: ['team="security"']
+      receiver: security-oncall
     # info 级别只在看板展示，不通知
     - matchers: ['severity="info"']
       receiver: blackhole
@@ -22,10 +26,21 @@ receivers:
     email_configs:
       - to: oncall@iot.local
         send_resolved: true
+  # 安全值班：本地同样投递到 Mailpit，以收件人区分
+  - name: security-oncall
+    email_configs:
+      - to: security-oncall@iot.local
+        send_resolved: true
   - name: blackhole
 
-# 同一服务、同一实例存在 critical 告警时抑制其 warning，避免同一问题重复通知（OBS-74）
+# critical 抑制同一问题的 warning，避免重复通知（OBS-74）。equal 中缺失的标签按空值比较，因此第一条只对带 instance 的
+# critical 生效：否则服务级聚合告警（无 instance）中任意一条 critical 会抑制该服务的全部 warning（包括安全告警）
 inhibit_rules:
-  - source_matchers: ['severity="critical"']
+  # 同一服务、同一实例
+  - source_matchers: ['severity="critical"', 'instance=~".+"']
     target_matchers: ['severity="warning"']
     equal: [service, instance]
+  # 同一服务的同名告警（如 SLO 燃烧率告警的 1h 与 6h 两档）
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [service, alertname]

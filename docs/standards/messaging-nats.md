@@ -17,7 +17,7 @@
 |---|---|
 | subject 与消息头格式 | `pkg/mq` 的 subject 构造函数与发布器统一生成，缺少必填头时拒绝发布；单元测试覆盖 |
 | 事件契约兼容 | `make lint-proto`（buf lint、buf format）、`make lint-breaking`（buf breaking，对比 main 分支） |
-| stream、consumer、账号授权配置 | 配置即代码（`deploy/nats/`，后续改动记录建立）+ 代码评审 |
+| stream、consumer、账号授权配置 | stream 与 leader 租约 bucket 的定义在 `pkg/mq`、`pkg/leader`（单元测试 + `iotctl nats init` / `status`）；账号授权在 `deploy/nats/`（本地 `make smoke` 验证越权被拒）+ 代码评审 |
 | 幂等、重投、DLQ、drain | 集成测试（NATS testcontainer，`make test-integration`）+ 混沌测试（kill 节点、网络分区） |
 | 消费者登记、幂等手段 | 服务设计文档 + 代码评审（第 16 节速查表） |
 
@@ -36,7 +36,7 @@
 - **MQ-08 必须**：承载「尚未处理的数据」的 stream（UPLINK、EVENTS、TASKS、NOTIFY、AUDIT、SINK）在容量满时拒绝新消息（`Discard: new`），由发布失败把背压传回上游，禁止静默丢弃最旧的未处理消息。TRACE 是辅助数据，满时丢弃最旧消息，发布失败只计指标、不阻塞主链路。
 - **MQ-09 必须**：SINK 流设置 `MaxMsgsPerSubject` 与 `DiscardNewPerSubject`：某个「租户 × 目标」积压到上限时只拒绝该 subject 的新消息；rule-eval 把它记为转发失败（执行记录 + 指标 + 告警）并继续处理其他事件，不阻塞 EVENTS 的消费。
 - **MQ-10 必须**：MaxBytes 按容量评估设置并写入服务设计文档；「有效缓冲时长 = 剩余容量 ÷ 当前入流字节速率」作为指标持续监控，低于 TDengine 维护窗口等运维窗口时告警。
-- **MQ-11 必须**：stream 定义集中维护在 `deploy/nats/`（配置即代码，由部署流程或 `iotctl` 创建与更新）；服务启动时只校验 stream 存在且关键参数正确，不得自行创建或修改 stream。durable consumer 由所属服务在启动时幂等地创建或更新。
+- **MQ-11 必须**：stream 定义的唯一来源是 `pkg/mq`（`DomainStream`、`AuditStream`、`DLQStream` 等构造函数），`pkg/leader` 的租约 KV bucket（默认 `iot_leader`）同理；部署流程用 `iotctl nats init` 按这些定义幂等创建（本地为 compose 的一次性服务 `nats-init`），只允许按环境调整副本数，不得改动服务启动校验的参数（subject、保留策略、Discard、存储、MaxAge、去重窗口）；`iotctl nats status` 只校验。服务启动时只校验 stream 存在且关键参数正确，不得自行创建或修改 stream，NATS 账号也不授予服务建流权限。durable consumer 由所属服务在启动时幂等地创建或更新。
 - **MQ-12 必须**：分区数 P 在每个环境内固定（生产为 8）。变更 P 需要 ADR 与迁移方案（新建分区流、双消费、排空旧流）。
 
 | Stream | Subject | 保留策略 | MaxAge | Discard | 去重窗口 | 生产者 → 消费者 |
@@ -441,14 +441,15 @@ err := h.pub.Publish(ctx, mq.Event{
 - **MQ-67 必须**：链路加密由服务网格 mTLS 或 NATS TLS 提供。
 - MQ-65 的补充（领域事件与审计的发布权归属唯一）：`dom.{svc}.>` 只授予服务 `{svc}` 的 NATS 用户发布；`audit.{svc}.>` 只授予服务 `{svc}` 发布（各服务的 outbox relay 只发布自己前缀下的 subject）。消费端仍须校验消息体与 subject 一致（例如 iam-audit 校验 `source` 等于 subject 第 2 段），作为纵深防御。
   - **唯一例外：data-api 的 DLQ 重放**（MQ-59 / MQ-60）。重放必须发布回原 subject，因此 data-api 被授予 `dom.>`、`audit.>` 的发布权，但显式拒绝 MQ-19 的两个广播 subject（`dom.iam.permission.changed`、`dom.iam.app.changed`：它们没有 durable 消费者、不会进入 DLQ，也就无需重放）。重放保持原 `ce-id` 与消息体、带 `Iot-Replay` 头、每次写审计；消费端的校验对重放消息照常生效。这使 data-api 成为受信组件：它被攻破时可以伪造审计、吊销与租户状态事件，作为剩余风险登记在 iam 设计第 14 节，data-api 的设计须给出相应的访问控制与告警。
-  - 每个服务还需要：转发死信的 `dlq.{svc}.>` 发布权（MQ-58，由 `pkg/mq` 写入）；使用 `pkg/leader` 选主时对租约 KV 的访问（`$KV.<bucket>.>` 的发布与订阅，默认 bucket `iot_leader`，以及 KV 读取所需的 JetStream API，如 `$JS.API.DIRECT.GET.KV_<bucket>.>`、`$JS.API.STREAM.INFO.KV_<bucket>`，以 `deploy/nats/` 模板为准）。
+  - 每个服务还需要：转发死信的 `dlq.{svc}.>` 发布权（MQ-58，由 `pkg/mq` 写入）；使用 `pkg/leader` 选主时对租约 KV 的访问。租约 key 的形式是「用途.服务」（如 `outbox.iam`），按 key 逐个授权，不能写成 `$KV.<bucket>.<svc>.>`。以默认 bucket `iot_leader`、key `outbox.iam` 为例，publish 需要：`$JS.API.STREAM.INFO.KV_iot_leader`（获取 bucket 与校验 TTL）、`$KV.iot_leader.outbox.iam`（竞选、续约、让出）、`$JS.API.DIRECT.GET.KV_iot_leader.$KV.iot_leader.outbox.iam`（读取）、`$JS.API.CONSUMER.CREATE.KV_iot_leader.*.$KV.iot_leader.outbox.iam`（watch 的有序消费者，名称随机），以及 bucket 级的 `$JS.API.CONSUMER.DELETE.KV_iot_leader.*`（watch 结束时删除有序消费者）与 `$JS.FC.KV_iot_leader.>`（流控应答）；投递经 `_INBOX.>` 订阅。bucket 由 `iotctl nats init` 预建（MQ-11），服务不需要建 bucket 的权限。
+  - 拉取自己的 durable 所需的 JetStream API（以 AUDIT 上的 `iam-audit` 为例）：`$JS.API.INFO`、`$JS.API.STREAM.INFO.<启动时校验的 stream>`、`$JS.API.CONSUMER.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.DURABLE.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.INFO.AUDIT.iam-audit`、`$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit`、`$JS.ACK.AUDIT.iam-audit.>`、`$JS.API.STREAM.MSG.GET.AUDIT`（按 MAX_DELIVERIES 通告取回原消息转入 DLQ），并订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.AUDIT.iam-audit`。
 
-已登记的 iam 相关授权（P1，随部署任务落到 `deploy/nats/`）：
+已登记的 iam 相关授权（P1；本地落在 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS`、`APIGW_PERMISSIONS`，iam、apigw 使用独立口令，完整 subject 以该文件为准）：
 
 | NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
 |---|---|---|
-| iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`） | `dom.iam.permission.changed`（core 广播）；leader KV 所需的订阅 |
-| apigw | `audit.apigw.>`、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack；leader KV（若 apigw 设计使用） | `dom.iam.permission.changed`、`dom.iam.app.changed`（core 广播） |
+| iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`） | `dom.iam.permission.changed`（core 广播）；`iam-audit` 的 MAX_DELIVERIES 通告 |
+| apigw | `audit.apigw.>`、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack；leader KV（若 apigw 设计使用） | `dom.iam.permission.changed`、`dom.iam.app.changed`（core 广播）；两个 durable 的 MAX_DELIVERIES 通告 |
 | 其他使用 `pkg/authz` 的服务（product、device、pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
 | data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
 
@@ -509,7 +510,7 @@ processor: {
 |---|---|
 | 经 `pkg/mq` 收发，biz 不依赖 nats，消息体为 protobuf | MQ-02、MQ-04 |
 | subject 无设备级 token，由构造函数生成，已在表中登记 | MQ-05、MQ-13 至 MQ-20 |
-| stream 的保留策略、Discard、去重窗口与容量符合约定，配置在 `deploy/nats/` | MQ-06 至 MQ-12 |
+| stream 的保留策略、Discard、去重窗口与容量符合约定，定义在 `pkg/mq`，由 `iotctl nats init` 创建 | MQ-06 至 MQ-12 |
 | 消息头齐全，mid 只在源头生成，派生 mid 可重复推导 | MQ-26 至 MQ-28 |
 | ce-type 命名、版本号正确 | MQ-29 |
 | 消费者声明了幂等手段，有副作用的处理使用 inbox | MQ-32 至 MQ-35 |

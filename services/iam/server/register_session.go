@@ -43,9 +43,10 @@ func registerSession(w *wireCtx) ([]app.Component, error) {
 }
 
 // sessionCleanupComponent 返回会话清理组件：当选 leader 后立即执行一次，之后每 session.cleanup_interval 执行一次。
-// 每批之前校验 leader 租约（fencing）；部分租户失败时记 WARN 并等待下一轮，有改动时记 INFO 汇总。
+// 每批之前校验 leader 租约（fencing）；部分租户失败时记 WARN 并等待下一轮，有改动时记 INFO 汇总。每轮一个 span
+// iam.SessionCleanup。
 func sessionCleanupComponent(w *wireCtx, e *leader.Elector, c *biz.SessionCleaner) app.Component {
-	clk, logger, interval := w.app.Clock(), w.app.Logger(), w.cfg.Session.CleanupInterval
+	clk, logger, interval, tr := w.app.Clock(), w.app.Logger(), w.cfg.Session.CleanupInterval, w.tracing
 	guard := func(ctx context.Context) error {
 		_, err := e.FencingToken(ctx)
 		return err
@@ -53,7 +54,9 @@ func sessionCleanupComponent(w *wireCtx, e *leader.Elector, c *biz.SessionCleane
 	return app.ComponentFunc("session-cleanup", func(ctx context.Context) error {
 		return e.Run(ctx, func(ctx context.Context) error {
 			for {
-				stats, err := c.RunOnce(ctx, guard)
+				jobCtx, end := tr.startJob(ctx, "SessionCleanup")
+				stats, err := c.RunOnce(jobCtx, guard)
+				end(err)
 				if err != nil {
 					logger.WarnContext(ctx, "会话清理部分失败", "failed_tenants", stats.FailedTenants, log.Err(err))
 				}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/log"
@@ -345,8 +347,15 @@ func (uc *AuthUsecase) resolveSubject(ctx context.Context, att *authAttempt) err
 	att.subject = LoginSubject{TenantCode: att.code, Username: att.username}
 	if att.tenant != nil {
 		att.subject.TenantID = att.tenant.ID
+		traceTenant(ctx, att.tenant.ID)
 	}
 	return nil
+}
+
+// traceTenant 为当前 span（iam.<RPC 方法>）补充租户属性 iot.tenant_id（OBS-41）：匿名方法入口没有主体，
+// 由用例在可信地确定租户后补充。
+func traceTenant(ctx context.Context, tenantID uuid.UUID) {
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("iot.tenant_id", tenantID.String()))
 }
 
 // loadSnapshot 在只读快照中读取安全策略与用户，并计算生效策略。未知租户以 uuid.Nil 执行同样两条查询（RLS 下读不到

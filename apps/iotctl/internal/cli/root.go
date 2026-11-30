@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
@@ -22,6 +24,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/buildinfo"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
@@ -42,10 +45,27 @@ type Deps struct {
 	NewTransit func(cfg crypto.TransitConfig) (kek.TransitAdmin, error)
 	// OpenTDengine 打开 TDengine 管理连接，返回的关闭函数由调用方执行。
 	OpenTDengine func(ctx context.Context, cfg tdx.Config) (tdinit.Admin, func() error, error)
+	// ConnectNATS 建立 NATS 管理连接。
+	ConnectNATS NATSConnector
 	// SeedSteps 为种子步骤；nil 时使用 defaultSeedSteps。
 	SeedSteps []seed.Step
 	// HTTPClient 为健康检查使用的 HTTP 客户端；nil 时按超时创建。
 	HTTPClient *http.Client
+}
+
+// NATSConnector 建立 NATS 管理连接并返回 JetStream 客户端，返回的关闭函数由调用方执行。
+type NATSConnector func(ctx context.Context, cfg mq.Config) (jetstream.JetStream, func(context.Context) error, error)
+
+// defaultConnectNATS 经 pkg/mq 建立连接；连接期间的告警（断线、异步错误）写 errOut，与命令的错误输出一致。
+func defaultConnectNATS(errOut io.Writer) NATSConnector {
+	return func(ctx context.Context, cfg mq.Config) (jetstream.JetStream, func(context.Context) error, error) {
+		logger := slog.New(slog.NewTextHandler(errOut, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		c, err := mq.Connect(ctx, cfg, mq.WithLogger(logger))
+		if err != nil {
+			return nil, nil, err
+		}
+		return c.JetStream(), c.Close, nil
+	}
 }
 
 func (d *Deps) withDefaults() {
@@ -78,12 +98,16 @@ func (d *Deps) withDefaults() {
 			return c, c.Close, nil
 		}
 	}
+	if d.ConnectNATS == nil {
+		d.ConnectNATS = defaultConnectNATS(d.Err)
+	}
 	if d.SeedSteps == nil {
 		d.SeedSteps = defaultSeedSteps()
 	}
 }
 
-// defaultSeedSteps 返回内置的种子步骤。业务服务尚未落地，暂无步骤；新增步骤见 docs/ops/iotctl.md。
+// defaultSeedSteps 返回内置的种子步骤，当前为空：iam 的演示数据由 iam seed demo 负责（iotctl 不持有内部令牌私钥），
+// 新增步骤见 docs/ops/iotctl.md。
 func defaultSeedSteps() []seed.Step { return []seed.Step{} }
 
 // Execute 执行命令行并返回进程退出码。
@@ -109,7 +133,7 @@ func NewRoot(deps *Deps) *cobra.Command {
 	a := &app{deps: deps, configFile: config.DefaultFile}
 	root := &cobra.Command{
 		Use:           Name,
-		Short:         "IoT 平台运维命令行：密钥、平台 CA、TDengine 初始化、种子数据、健康检查与迁移",
+		Short:         "IoT 平台运维命令行：密钥、平台 CA、TDengine 与 NATS 初始化、种子数据、健康检查与迁移",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -119,7 +143,7 @@ func NewRoot(deps *Deps) *cobra.Command {
 		"配置文件路径（也可用环境变量 "+config.EnvPrefix+"CONFIG 指定；默认文件不存在时只使用默认值与环境变量）")
 	root.AddCommand(
 		a.versionCommand(), a.kekCommand(), a.jwtCommand(), a.caCommand(), a.tdengineCommand(),
-		a.seedCommand(), a.healthCommand(), a.migrateCommand(),
+		a.natsCommand(), a.seedCommand(), a.healthCommand(), a.migrateCommand(),
 	)
 	return root
 }

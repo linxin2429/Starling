@@ -45,16 +45,17 @@ func registerApp(w *wireCtx) ([]app.Component, error) {
 		return nil, err
 	}
 	cleaner := biz.NewAccessKeyCleaner(w.tx, w.tenants, data.NewAccessKeyRepo(w.data), m, w.clock)
-	return []app.Component{accessKeyCleanupComponent(e, cleaner, w.app.Clock(), w.app.Logger())}, nil
+	return []app.Component{accessKeyCleanupComponent(e, cleaner, w.app.Clock(), w.app.Logger(), w.tracing)}, nil
 }
 
 // accessKeyCleanupComponent 返回过期访问密钥清理组件：当选 leader 后立即清理一次，之后每 accessKeyCleanupInterval 清理一次。
 func accessKeyCleanupComponent(e *leader.Elector, cleaner *biz.AccessKeyCleaner, clk clock.Clock, logger *slog.Logger,
+	tr *tracing,
 ) app.Component {
 	return app.ComponentFunc("access-key-cleanup", func(ctx context.Context) error {
 		return e.Run(ctx, func(ctx context.Context) error {
 			for {
-				cleanupExpiredAccessKeys(ctx, cleaner, logger)
+				cleanupExpiredAccessKeys(ctx, cleaner, logger, tr)
 				select {
 				case <-ctx.Done():
 					return nil
@@ -65,9 +66,12 @@ func accessKeyCleanupComponent(e *leader.Elector, cleaner *biz.AccessKeyCleaner,
 	})
 }
 
-// cleanupExpiredAccessKeys 执行一轮清理：部分租户失败记 WARN（失败由下一轮重试），有删除时记 INFO；ctx 取消导致的中断不记录。
-func cleanupExpiredAccessKeys(ctx context.Context, cleaner *biz.AccessKeyCleaner, logger *slog.Logger) {
-	deleted, failed, err := cleaner.CleanupExpired(ctx)
+// cleanupExpiredAccessKeys 在 span iam.AccessKeyCleanup 内执行一轮清理：部分租户失败记 WARN（失败由下一轮重试），
+// 有删除时记 INFO；ctx 取消导致的中断不记录。
+func cleanupExpiredAccessKeys(ctx context.Context, cleaner *biz.AccessKeyCleaner, logger *slog.Logger, tr *tracing) {
+	jobCtx, end := tr.startJob(ctx, "AccessKeyCleanup")
+	deleted, failed, err := cleaner.CleanupExpired(jobCtx)
+	end(err)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		logger.WarnContext(ctx, "过期访问密钥清理部分失败", "deleted", deleted, "failed_tenants", failed, log.Err(err))

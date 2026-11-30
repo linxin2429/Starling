@@ -1,0 +1,93 @@
+# iam 本地全栈配置（docs/ops/local-environment.md；配置项说明见 services/iam/conf 与设计文档 iam §11）。
+#
+# - deploy/compose 以只读方式挂载为容器内的 /etc/iot/iam.yaml（serve、migrate、bootstrap、seed、dek rewrap 共用），
+#   主机名为 compose 服务名。在宿主机上直接运行时，用 IOT_IAM_ 环境变量覆盖地址，例如
+#   IOT_IAM_DB__DSN=postgres://iam_app@127.0.0.1:5432/iot_iam?sslmode=disable。
+# - 本文件只含非 secret 配置。口令与密钥全部经 *_FILE 环境变量注入（CFG-30），compose 中的映射为：
+#     db.password / db_dek.password            IOT_IAM_DB__PASSWORD_FILE、IOT_IAM_DB_DEK__PASSWORD_FILE（IOT_PG_APP_PASSWORD）
+#     migrate.password                         IOT_IAM_MIGRATE__PASSWORD_FILE（IOT_PG_MIGRATOR_PASSWORD）
+#     cache.password                           IOT_IAM_CACHE__PASSWORD_FILE（IOT_VALKEY_IAM_PASSWORD）
+#     nats.password                            IOT_IAM_NATS__PASSWORD_FILE（IOT_NATS_IAM_PASSWORD）
+#     kms.local.keys                           IOT_IAM_KMS__LOCAL__KEYS_FILE（IOT_IAM_KEK）
+#     jwt.keys.iamdev1.private_key             IOT_IAM_JWT__KEYS__IAMDEV1__PRIVATE_KEY_FILE（make env 生成的 keys/iamdev1.key）
+#     refresh.keys.refreshdev1.key             IOT_IAM_REFRESH__KEYS__REFRESHDEV1__KEY_FILE（IOT_IAM_REFRESH_KEY）
+#     captcha.key、pii.hmac_key、login.key_hash_key、pagination.key
+#                                              IOT_IAM_CAPTCHA__KEY_FILE 等（IOT_IAM_CAPTCHA_KEY 等）
+#     principal_token.keys.<kid>.public_key    IOT_IAM_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE（keys/<kid>.pub）
+# - pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，本文件中的 kid 与环境变量中的写法一致。
+
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+grpc:
+  addr: ":9000"
+http:
+  # 只提供 /.well-known/jwks.json
+  addr: ":8080"
+
+# 本地没有 PgBouncer，直连 PostgreSQL；账号见 deploy/postgres/initdb/10-iot-databases.sh
+db:
+  dsn: postgres://iam_app@postgres:5432/iot_iam?sslmode=disable
+db_dek:
+  dsn: postgres://iam_app@postgres:5432/iot_iam?sslmode=disable
+# 不配置 db_platform：平台连接（iam_platform，绕过 RLS）只供 iam dek rewrap，由 compose 的 iam-dek-rewrap
+# 以 IOT_IAM_DB_PLATFORM__DSN 与 IOT_IAM_DB_PLATFORM__PASSWORD_FILE 单独注入，serve 等其他子命令不持有
+migrate:
+  dsn: postgres://iam_migrator@postgres:5432/iot_iam?sslmode=disable
+
+# Valkey ACL 用户 iam：只能访问 iot:iam:*、iot:rl:iam:*（deploy/valkey/start.sh）
+cache:
+  addrs: ["valkey:6379"]
+  username: iam
+
+# NATS 用户 iam：最小授权见 deploy/nats/nats-server.conf 的 IAM_PERMISSIONS
+nats:
+  servers: ["nats://nats:4222"]
+  user: iam
+
+# leader 租约 bucket 与 TTL 取 pkg/leader 默认值（iot_leader、15s），由 iotctl nats init 预建
+leader: {}
+
+kms:
+  provider: local
+  local:
+    primary: 1
+
+# 用户访问令牌签名密钥：当前签名 kid
+jwt:
+  active: iamdev1
+
+# refresh token 的 MAC 密钥：当前 kid
+refresh:
+  active: refreshdev1
+
+# 内部主体令牌（受众 iot-internal-iam）的签发方策略：apigw 可代表用户、应用与服务，
+# 业务服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    productdev1:
+      service: product
+      principal_types: [service]
+    devicedev1:
+      service: device
+      principal_types: [service]
+    pkidev1:
+      service: pki
+      principal_types: [service]
+    datadev1:
+      service: data
+      principal_types: [service]
+
+# 本地不要求平台租户登录 IP 白名单（生产环境强制开启，并在 bootstrap 时传入 --platform-login-cidrs）
+platform:
+  require_login_allowlist: false

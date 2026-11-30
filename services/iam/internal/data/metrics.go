@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // Metrics 是 iam 的业务指标（设计文档第 15 节）：标签有界，不含租户与用户。实现各 biz 用例声明的指标接口。
@@ -18,6 +19,7 @@ type Metrics struct {
 	loginDuration      *prometheus.HistogramVec
 	hashDuration       *prometheus.HistogramVec
 	hashInflight       prometheus.Gauge
+	hashMaxConcurrency prometheus.Gauge
 	tokensIssued       *prometheus.CounterVec
 	tokenRefresh       *prometheus.CounterVec
 	sessionsRevoked    *prometheus.CounterVec
@@ -61,6 +63,10 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Namespace: metrics.Namespace, Subsystem: "iam", Name: "password_hash_inflight",
 			Help: "并发中的 argon2id 计算数。",
 		}),
+		hashMaxConcurrency: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: metrics.Namespace, Subsystem: "iam", Name: "password_hash_max_concurrency",
+			Help: "argon2id 计算的并发上限（password.max_concurrency），与 password_hash_inflight 相除得到并发占用率。",
+		}),
 		tokensIssued: counter("tokens_issued_total", "令牌签发次数，kind 为 access / refresh。", "kind"),
 		tokenRefresh: counter("token_refresh_total",
 			"刷新结果，result 为 rotated / grace_reissued / reused / invalid。", "result"),
@@ -75,14 +81,16 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		platformAdminLogin: single("platform_admin_logins_total", "平台超级管理员登录成功次数（MFA 偏差的补偿控制）。"),
 		catalogSyncs:       counter("catalog_syncs_total", "平台目录同步（逐租户），result 为 updated / skipped / error。", "result"),
 		auditMirrors:       single("audit_mirrors_total", "写入平台租户的跨租户审计副本数。"),
-		orphanDEKsDeleted:  single("orphan_deks_deleted_total", "iam dek rewrap 删除的孤儿 DEK 数（只在一次性 CLI 进程内计数，不被采集）。"),
+		orphanDEKsDeleted: single("orphan_deks_deleted_total",
+			"iam dek rewrap 删除的孤儿 DEK 数（只在一次性 CLI 进程内递增，serve 进程中恒为 0）。"),
 		auditRecords: counter("audit_records_total",
 			"审计落库结果，result 为 inserted / duplicate / duplicate_tenant_mismatch / rejected。", "result"),
 		dataScopeTruncated: single("data_scope_truncated_total", "数据范围合成时因超限或无法表达而收窄的次数。"),
 	}
 	if reg != nil {
 		for _, c := range []prometheus.Collector{
-			m.loginAttempts, m.loginDBLocked, m.loginDuration, m.hashDuration, m.hashInflight, m.tokensIssued,
+			m.loginAttempts, m.loginDBLocked, m.loginDuration, m.hashDuration, m.hashInflight, m.hashMaxConcurrency,
+			m.tokensIssued,
 			m.tokenRefresh, m.sessionsRevoked, m.versionBumps, m.accessKeyResolves, m.internalCalls,
 			m.platformAdminLogin, m.catalogSyncs, m.auditMirrors, m.orphanDEKsDeleted, m.auditRecords,
 			m.dataScopeTruncated,
@@ -92,7 +100,31 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			}
 		}
 	}
+	m.preinit()
 	return m, nil
+}
+
+// preinit 把告警按「增长」判断的固定标签组合预先输出为 0。带标签的计数器在首次计数时才出现，
+// 从无到 1 的变化 increase() 观察不到；预先输出后首次事件也能被 increase(...) > 0 捕获。
+func (m *Metrics) preinit() {
+	for _, result := range []string{biz.LoginResultFailed, biz.LoginResultLocked} {
+		m.loginAttempts.WithLabelValues(result, "true")
+	}
+	m.accessKeyResolves.WithLabelValues("denied")
+	m.auditRecords.WithLabelValues(biz.AuditIngestTenantMismatch)
+}
+
+// InitInternalCallDenials 为每个调用方与内部方法的组合预先输出 result="denied" 的计数（值为 0），
+// 使首次越权调用也能被 increase(...) > 0 捕获。
+func (m *Metrics) InitInternalCallDenials(callers, methods []string) {
+	if m == nil {
+		return
+	}
+	for _, caller := range callers {
+		for _, method := range methods {
+			m.internalCalls.WithLabelValues(caller, method, "denied")
+		}
+	}
 }
 
 // LoginAttempt 记录一次登录尝试的结果与耗时。
@@ -115,6 +147,13 @@ func (m *Metrics) LoginDBLocked() {
 func (m *Metrics) PasswordHashBegin() {
 	if m != nil {
 		m.hashInflight.Inc()
+	}
+}
+
+// PasswordHashMaxConcurrency 记录生效的 argon2id 并发上限。
+func (m *Metrics) PasswordHashMaxConcurrency(n int) {
+	if m != nil {
+		m.hashMaxConcurrency.Set(float64(n))
 	}
 }
 

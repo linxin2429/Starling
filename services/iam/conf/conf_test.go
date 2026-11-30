@@ -1,6 +1,10 @@
 package conf
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +119,137 @@ func TestLoadConfig(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig("", conf2Environ(map[string]string{}))
 	require.Error(t, err, "缺少必填配置")
-	assert.Empty(t, SecretPolicy().DenySHA256)
+	assert.Equal(t, DevSecretFingerprints, SecretPolicy().DenySHA256)
+}
+
+// 本地全栈的文件位置（相对本包目录）。
+const (
+	envExamplePath = "../../../deploy/compose/.env.example"
+	iamYAMLPath    = "../../../configs/iam.yaml"
+)
+
+// devSecretVars 是 .env.example 中注入 iam 的固定开发值（与 DevSecretFingerprints 一一对应）。
+var devSecretVars = []string{
+	"IOT_PG_APP_PASSWORD", "IOT_PG_PLATFORM_PASSWORD", "IOT_PG_MIGRATOR_PASSWORD", "IOT_VALKEY_IAM_PASSWORD",
+	"IOT_NATS_IAM_PASSWORD", "IOT_IAM_KEK", "IOT_IAM_REFRESH_KEY", "IOT_IAM_CAPTCHA_KEY", "IOT_IAM_PII_HMAC_KEY",
+	"IOT_IAM_KEY_HASH_KEY", "IOT_IAM_PAGINATION_KEY", "IOT_IAM_BOOTSTRAP_PASSWORD", "IOT_IAM_SEED_PASSWORD",
+}
+
+// readEnvExample 解析 .env.example 的 KEY=VALUE 行（忽略注释与空行）。
+func readEnvExample(t *testing.T) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(envExamplePath)
+	require.NoError(t, err)
+	vals := map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		require.True(t, ok, "非法的行：%s", line)
+		vals[k] = v
+	}
+	return vals
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestDevSecretFingerprintsMatchEnvExample(t *testing.T) {
+	t.Parallel()
+	vals := readEnvExample(t)
+	got := make([]string, 0, len(devSecretVars))
+	for _, name := range devSecretVars {
+		v, ok := vals[name]
+		require.True(t, ok, ".env.example 缺少 %s", name)
+		require.NotEmpty(t, v, name)
+		got = append(got, sha256Hex(v))
+	}
+	// 双向一致：.env.example 中的开发值都已登记，登记的指纹也都对应现存的开发值（没有过期条目）
+	assert.ElementsMatch(t, got, DevSecretFingerprints)
+}
+
+// composeEnviron 按 deploy/compose 中 x-iam 的写法以 *_FILE 注入 secret：值取自 .env.example，
+// 密钥对临时生成（对应 make env 调用 iotctl jwt keypair 生成的文件）。
+func composeEnviron(t *testing.T) map[string]string {
+	t.Helper()
+	vals := readEnvExample(t)
+	dir := t.TempDir()
+	files := map[string]string{
+		"DB__PASSWORD":                    vals["IOT_PG_APP_PASSWORD"],
+		"DB_DEK__PASSWORD":                vals["IOT_PG_APP_PASSWORD"],
+		"DB_PLATFORM__PASSWORD":           vals["IOT_PG_PLATFORM_PASSWORD"],
+		"MIGRATE__PASSWORD":               vals["IOT_PG_MIGRATOR_PASSWORD"],
+		"CACHE__PASSWORD":                 vals["IOT_VALKEY_IAM_PASSWORD"],
+		"NATS__PASSWORD":                  vals["IOT_NATS_IAM_PASSWORD"],
+		"KMS__LOCAL__KEYS":                vals["IOT_IAM_KEK"],
+		"REFRESH__KEYS__REFRESHDEV1__KEY": vals["IOT_IAM_REFRESH_KEY"],
+		"CAPTCHA__KEY":                    vals["IOT_IAM_CAPTCHA_KEY"],
+		"PII__HMAC_KEY":                   vals["IOT_IAM_PII_HMAC_KEY"],
+		"LOGIN__KEY_HASH_KEY":             vals["IOT_IAM_KEY_HASH_KEY"],
+		"PAGINATION__KEY":                 vals["IOT_IAM_PAGINATION_KEY"],
+	}
+	k, err := authn.GenerateSigningKey()
+	require.NoError(t, err)
+	priv, err := k.MarshalPEM()
+	require.NoError(t, err)
+	files["JWT__KEYS__IAMDEV1__PRIVATE_KEY"] = string(priv)
+	for _, kid := range []string{"APIGWDEV1", "PRODUCTDEV1", "DEVICEDEV1", "PKIDEV1", "DATADEV1"} {
+		sk, err := authn.GenerateSigningKey()
+		require.NoError(t, err)
+		pub, err := authn.MarshalPublicKeyPEM(sk.Public().Key)
+		require.NoError(t, err)
+		files["PRINCIPAL_TOKEN__KEYS__"+kid+"__PUBLIC_KEY"] = string(pub)
+	}
+	environ := map[string]string{}
+	for key, v := range files {
+		path := filepath.Join(dir, strings.ToLower(key))
+		require.NoError(t, os.WriteFile(path, []byte(v), 0o600))
+		environ[EnvPrefix+key+"_FILE"] = path
+	}
+	return environ
+}
+
+func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(iamYAMLPath, conf2Environ(composeEnviron(t)))
+	require.NoError(t, err, "configs/iam.yaml 与 compose 注入的 secret 应能通过开发环境校验")
+	assert.False(t, cfg.IsProd())
+	assert.NotEmpty(t, cfg.JWT.Keys[cfg.JWT.Active].PrivateKey)
+	assert.Contains(t, cfg.Refresh.Keys, cfg.Refresh.Active)
+	require.Len(t, cfg.PrincipalToken.Keys, 5)
+	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
+	assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys["datadev1"].PrincipalTypes)
+	assert.NotEmpty(t, cfg.PrincipalToken.Keys["datadev1"].PublicKey)
+
+	// 生产环境由 conf.Load 执行同样的检查：.env.example 的开发值全部被拒绝。KEK 没有开发前缀，只能由指纹拦截
+	err = pkgconf.CheckSecrets(cfg, SecretPolicy())
+	require.Error(t, err)
+	for _, path := range []string{
+		"db.password", "db_dek.password", "db_platform.password", "migrate.password", "cache.password", "nats.password",
+		"kms.local.keys", "refresh.keys.refreshdev1.key", "captcha.key", "pii.hmac_key", "login.key_hash_key",
+		"pagination.key",
+	} {
+		assert.Contains(t, err.Error(), path+": ", path)
+	}
+	assert.Contains(t, err.Error(), "kms.local.keys: 命中禁止使用的密钥指纹")
+
+	// bootstrap 在生产环境以同一策略检查初始口令（server.prodPasswordGuard）
+	vals := readEnvExample(t)
+	for _, name := range []string{"IOT_IAM_BOOTSTRAP_PASSWORD", "IOT_IAM_SEED_PASSWORD"} {
+		err := pkgconf.CheckSecrets(struct {
+			AdminPassword string `koanf:"admin_password" secret:"min=12"`
+		}{vals[name]}, SecretPolicy())
+		assert.Error(t, err, name)
+	}
+	// 对照：随机 KEK 不会被指纹拦截
+	cfg.KMS.Local.Keys = crypto.FormatKeyringEntry(1, crypto.GenerateKey())
+	err = pkgconf.CheckSecrets(cfg, SecretPolicy())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "kms.local.keys")
 }
 
 // conf2Environ 返回只包含给定变量的环境（隔离测试进程的真实环境变量）。

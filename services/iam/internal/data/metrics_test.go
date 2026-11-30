@@ -1,0 +1,40 @@
+package data
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMetricsPreinitAlertSeries(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	m, err := NewMetrics(reg)
+	require.NoError(t, err)
+	m.InitInternalCallDenials([]string{"apigw", "unknown"}, []string{"/iot.iam.v1.InternalService/ResolveAccessKey"})
+	var nilM *Metrics
+	nilM.InitInternalCallDenials([]string{"apigw"}, []string{"/m"})
+
+	want := `
+# HELP iot_iam_access_key_resolves_total AK 解析次数，result 为 found / not_found / denied。
+# TYPE iot_iam_access_key_resolves_total counter
+iot_iam_access_key_resolves_total{result="denied"} 0
+# HELP iot_iam_audit_records_total 审计落库结果，result 为 inserted / duplicate / duplicate_tenant_mismatch / rejected。
+# TYPE iot_iam_audit_records_total counter
+iot_iam_audit_records_total{result="duplicate_tenant_mismatch"} 0
+# HELP iot_iam_internal_calls_total 服务主体调用内部接口的次数，caller 为登记的服务名或 unknown，result 为 allowed / denied。
+# TYPE iot_iam_internal_calls_total counter
+iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="denied"} 0
+iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="denied"} 0
+`
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want),
+		"iot_iam_access_key_resolves_total", "iot_iam_audit_records_total", "iot_iam_internal_calls_total"))
+
+	// 平台租户的 failed、locked 两个组合预先为 0，其他组合仍按需创建。
+	require.Equal(t, 2, testutil.CollectAndCount(m.loginAttempts))
+	require.InDelta(t, 0, testutil.ToFloat64(m.loginAttempts.WithLabelValues("failed", "true")), 0)
+	require.InDelta(t, 0, testutil.ToFloat64(m.loginAttempts.WithLabelValues("locked", "true")), 0)
+}

@@ -305,6 +305,7 @@ func TestMetrics(t *testing.T) {
 	var nilM *Metrics
 	nilM.LoginAttempt("succeeded", false, time.Second)
 	nilM.LoginDBLocked()
+	nilM.PasswordHashMaxConcurrency(4)
 	nilM.PasswordHashBegin()
 	nilM.PasswordHashEnd("hash", time.Millisecond)
 	nilM.TokenIssued("access")
@@ -339,6 +340,8 @@ func TestMetrics(t *testing.T) {
 	m.OrphanDEKsDeleted(3)
 	m.AuditRecord("duplicate")
 	m.DataScopeTruncated()
+	m.PasswordHashMaxConcurrency(8)
+	assert.InDelta(t, 8, testutil.ToFloat64(m.hashMaxConcurrency), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.loginAttempts.WithLabelValues("failed", "true")), 0)
 	assert.InDelta(t, 2, testutil.ToFloat64(m.sessionsRevoked.WithLabelValues("logout")), 0)
 	assert.InDelta(t, 3, testutil.ToFloat64(m.orphanDEKsDeleted), 0)

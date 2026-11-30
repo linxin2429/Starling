@@ -35,37 +35,62 @@ func EnsureDir(dir string) error {
 	return nil
 }
 
-// WriteFile 原子地写入文件：先在同一目录写临时文件（权限 perm）并 fsync，再落到目标路径。
-// overwrite 为 false 时用硬链接落盘，目标已存在则返回 ErrExists（不存在竞态窗口）；
-// 为 true 时用 rename 原子替换。读者只会看到完整的旧文件或完整的新文件。
+// WriteFile 原子地写入文件：先在同一目录写临时文件（权限 perm）并 fsync，再落到目标路径（语义见 StagedFile.Commit）。
 func WriteFile(path string, data []byte, perm fs.FileMode, overwrite bool) error {
+	st, err := StageFile(path, data, perm)
+	if err != nil {
+		return err
+	}
+	defer st.Discard()
+	return st.Commit(overwrite)
+}
+
+// StagedFile 是已写入并 fsync、尚未落到目标路径的临时文件（与目标同目录）。
+// 需要多个文件一起替换时，先全部 StageFile 成功再依次 Commit，写入失败不会改动任何已有文件。
+type StagedFile struct {
+	tmp  string
+	path string
+}
+
+// StageFile 在 path 所在目录（不存在时以 DirPerm 创建）写临时文件（权限 perm）并 fsync。
+// 调用方须在结束时调用 Discard 清理未提交的临时文件。
+func StageFile(path string, data []byte, perm fs.FileMode) (*StagedFile, error) {
 	dir := filepath.Dir(path)
 	if err := EnsureDir(dir); err != nil {
-		return err
+		return nil, err
 	}
 	tmp, err := os.CreateTemp(dir, ".iotctl-*.tmp")
 	if err != nil {
-		return fmt.Errorf("创建临时文件: %w", err)
+		return nil, fmt.Errorf("创建临时文件: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
+	st := &StagedFile{tmp: tmp.Name(), path: path}
 	if err := writeAndSync(tmp, data, perm); err != nil {
-		return fmt.Errorf("写入 %s: %w", path, err)
+		st.Discard()
+		return nil, fmt.Errorf("写入 %s: %w", path, err)
 	}
+	return st, nil
+}
+
+// Commit 把临时文件落到目标路径。overwrite 为 false 时用硬链接落盘，目标已存在则返回 ErrExists（不存在竞态窗口）；
+// 为 true 时用 rename 原子替换。读者只会看到完整的旧文件或完整的新文件。
+func (s *StagedFile) Commit(overwrite bool) error {
 	if overwrite {
-		if err := os.Rename(tmpName, path); err != nil {
-			return fmt.Errorf("替换 %s: %w", path, err)
+		if err := os.Rename(s.tmp, s.path); err != nil {
+			return fmt.Errorf("替换 %s: %w", s.path, err)
 		}
 		return nil
 	}
-	if err := os.Link(tmpName, path); err != nil {
+	if err := os.Link(s.tmp, s.path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrExists, path)
+			return fmt.Errorf("%w: %s", ErrExists, s.path)
 		}
-		return fmt.Errorf("落盘 %s: %w", path, err)
+		return fmt.Errorf("落盘 %s: %w", s.path, err)
 	}
 	return nil
 }
+
+// Discard 删除临时文件：rename 提交后临时文件已不存在，硬链接提交后只删除临时文件名，不影响目标文件。
+func (s *StagedFile) Discard() { _ = os.Remove(s.tmp) }
 
 func writeAndSync(f *os.File, data []byte, perm fs.FileMode) error {
 	if err := f.Chmod(perm); err != nil {

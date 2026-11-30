@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
@@ -38,6 +39,9 @@ type Config struct {
 	KMS crypto.KMSConfig `koanf:"kms"`
 	// TDengine 为 TDengine 管理连接（root 账号，TD-52），用于 tdengine 子命令。
 	TDengine tdx.Config `koanf:"tdengine"`
+	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；
+	// 口令经 IOT_IOTCTL_NATS__PASSWORD（或 _FILE）注入。
+	NATS mq.Config `koanf:"nats"`
 	// Health 为 health 子命令的探测目标。
 	Health healthcheck.Config `koanf:"health"`
 	// Migrate 为 migrate 子命令的透传配置。
@@ -46,10 +50,13 @@ type Config struct {
 
 // Default 返回默认配置。
 func Default() Config {
+	natsCfg := mq.DefaultConfig()
+	natsCfg.Name = "iotctl"
 	return Config{
 		Env:      EnvDev,
 		KMS:      crypto.DefaultKMSConfig(),
 		TDengine: tdx.DefaultConfig(),
+		NATS:     natsCfg,
 		Health:   healthcheck.DefaultConfig(),
 	}
 }

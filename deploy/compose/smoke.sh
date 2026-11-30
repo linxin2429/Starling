@@ -83,13 +83,14 @@ prom_value() {
 # ---------------------------------------------------------------------------
 # 1. 容器状态
 # ---------------------------------------------------------------------------
+# 一次性服务（*-init、*-migrate、*-bootstrap）须成功退出，其余须 running 且 healthy。
 check_containers() {
   local rows bad
   rows=$("${compose_obs[@]}" ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
   echo "$rows"
   [[ -n $rows ]] || return 1
   bad=$(awk -F'|' '
-    $1 ~ /-init$/ { if ($2 != "exited" || $4 != "0") print; next }
+    $1 ~ /-(init|migrate|bootstrap)$/ { if ($2 != "exited" || $4 != "0") print; next }
     { if ($2 != "running" || $3 != "healthy") print }
   ' <<<"$rows")
   [[ -z $bad ]]
@@ -253,7 +254,7 @@ check_valkey_acl() {
   "${compose[@]}" exec -T \
     -e P_DEFAULT="$IOT_VALKEY_PASSWORD" -e P_CONNECTOR="$IOT_VALKEY_CONNECTOR_PASSWORD" \
     -e P_DATA="$IOT_VALKEY_DATA_WRITER_PASSWORD" -e P_READER="$IOT_VALKEY_READER_PASSWORD" \
-    -e P_MONITOR="$IOT_VALKEY_MONITOR_PASSWORD" \
+    -e P_MONITOR="$IOT_VALKEY_MONITOR_PASSWORD" -e P_IAM="$IOT_VALKEY_IAM_PASSWORD" \
     valkey bash -s <<'SH'
 set -uo pipefail
 fails=0
@@ -287,7 +288,13 @@ expect 'NOPERM' reader "$P_READER" SCAN 0
 expect 'NOPERM' reader "$P_READER" RANDOMKEY
 expect 'redis_version|valkey_version' monitor "$P_MONITOR" INFO server
 expect 'NOPERM' monitor "$P_MONITOR" GET iot:sess:smoke
-valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke >/dev/null
+# iam 只能访问 iot:iam:* 与 iot:rl:iam:*
+expect '^OK$' iam "$P_IAM" SET iot:iam:smoke 1 EX 60
+expect '^OK$' iam "$P_IAM" SET iot:rl:iam:smoke 1 EX 60
+expect 'NOPERM' iam "$P_IAM" GET iot:sess:smoke
+expect 'NOPERM' iam "$P_IAM" SET iot:rl:apigw:smoke 1 EX 60
+expect 'NOPERM' iam "$P_IAM" SCAN 0
+valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke >/dev/null
 exit "$fails"
 SH
 }
@@ -324,6 +331,28 @@ if nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" stream rm -f "$str
   echo "FAIL device 用户竟然可以删除 stream"; exit 1
 fi
 echo "ok   device: 删除 stream 被拒绝"
+
+# iam 使用独立口令与最小授权（deploy/nats/nats-server.conf 的 IAM_PERMISSIONS）：只读 JetStream 账号信息作为正向对照，
+# 不向 dom.iam / audit.iam 发布（会进入 DOMAIN / AUDIT 并被消费）
+iam() { nats --user iam --password "$IOT_NATS_IAM_PASSWORD" "$@"; }
+iam req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+echo "ok   iam: 以独立口令连接，可调用已授权的 JetStream API"
+for subj in "dom.device.smoke.${S}" "audit.device.smoke.${S}" "$subject"; do
+  if iam pub "$subj" "from-iam" >/dev/null 2>&1; then
+    echo "FAIL iam 竟然可以发布 ${subj}"; exit 1
+  fi
+done
+echo "ok   iam: 发布其他服务的领域事件、审计与未授权 subject 被拒绝"
+# 授权通过时 nats sub 会一直等待消息，用 timeout 限时，并以服务端返回的 Permissions Violation 判定被拒绝
+out=$(timeout 5 nats --user iam --password "$IOT_NATS_IAM_PASSWORD" sub "dom.device.>" 2>&1 || true)
+case "$out" in
+  *"Permissions Violation for Subscription"*) echo "ok   iam: 订阅未授权 subject 被拒绝" ;;
+  *) echo "FAIL iam 订阅 dom.device.> 未被拒绝：${out}"; exit 1 ;;
+esac
+if iam stream rm -f "$stream" >/dev/null 2>&1; then
+  echo "FAIL iam 用户竟然可以删除 stream"; exit 1
+fi
+echo "ok   iam: 删除 stream 被拒绝"
 
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"
@@ -509,7 +538,7 @@ check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"
 check "Prometheus 全部抓取目标 up" check_prom_targets
 check "Prometheus 已加载基础告警规则" check_prom_rules
-check "Grafana 数据源 health 正常" check_grafana_datasources
+check "Grafana 数据源 health 正常" eventually check_grafana_datasources
 check "Grafana 基础设施看板已加载" check_grafana_dashboard
 check "telemetrygen 发送追踪与日志" send_telemetry
 check "Tempo 可查到 telemetrygen 的追踪" eventually tempo_has_trace

@@ -52,6 +52,7 @@ func (uc *AuthUsecase) Refresh(ctx context.Context, raw string, client ClientMet
 		uc.d.Metrics.TokenRefreshed(RefreshResultInvalid)
 		return nil, ErrRefreshTokenInvalid
 	}
+	traceTenant(ctx, tok.TenantID)
 	if err := uc.d.Limiter.AllowRefresh(ctx, tok.SessionID); err != nil {
 		return nil, uc.refreshLimited(err)
 	}

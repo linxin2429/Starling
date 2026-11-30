@@ -21,7 +21,7 @@ func (a *app) jwtCommand() *cobra.Command {
 	j := &jwtCmd{a: a}
 	cmd := &cobra.Command{
 		Use:   "jwt",
-		Short: "用户访问令牌的 Ed25519 签名密钥：初始化、两阶段轮换、退役",
+		Short: "Ed25519 签名密钥：密钥集的初始化、两阶段轮换、退役，以及按指定 kid 生成独立密钥对",
 		PersistentPreRunE: func(*cobra.Command, []string) error {
 			if j.dir == "" {
 				return errors.New("请用 --dir 指定 JWT 密钥目录")
@@ -30,8 +30,34 @@ func (a *app) jwtCommand() *cobra.Command {
 		},
 	}
 	cmd.PersistentFlags().StringVar(&j.dir, "dir", "", "JWT 密钥目录（私钥 0600，公钥、JWKS 与清单 0644）")
-	cmd.AddCommand(j.initCommand(), j.rotateCommand(), j.activateCommand(), j.retireCommand(), j.statusCommand())
+	cmd.AddCommand(j.initCommand(), j.rotateCommand(), j.activateCommand(), j.retireCommand(), j.statusCommand(),
+		j.keypairCommand())
 	return cmd
+}
+
+func (j *jwtCmd) keypairCommand() *cobra.Command {
+	var (
+		kid   string
+		force bool
+	)
+	keypairCmd := &cobra.Command{
+		Use:   "keypair",
+		Short: "按指定 kid 生成一对 Ed25519 密钥：<dir>/<kid>.key（PKCS#8 PEM，0600）与 <dir>/<kid>.pub（PKIX PEM）",
+		Long: "生成 iam 用户令牌签名密钥（配置为 jwt.active + jwt.keys.<kid>）或服务内部令牌密钥（iam 只登记公钥）。\n" +
+			"iotctl 只写文件，不保存也不使用私钥；kid 只允许 1～32 位小写字母与数字。",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			kp, err := jwtkeys.WriteKeyPair(j.dir, kid, force)
+			if err != nil {
+				return err
+			}
+			return printf(cmd.OutOrStdout(), "密钥对已生成：kid=%s，私钥 %s（0600），公钥 %s\n",
+				kid, kp.PrivateKeyFile, kp.PublicKeyFile)
+		},
+	}
+	keypairCmd.Flags().StringVar(&kid, "kid", "", "密钥 ID（必填，^[a-z0-9]{1,32}$）")
+	keypairCmd.Flags().BoolVar(&force, "force", false, "覆盖已有的同名密钥文件（使用旧密钥的签发方与校验方须同步更新，慎用）")
+	return keypairCmd
 }
 
 func (j *jwtCmd) initCommand() *cobra.Command {

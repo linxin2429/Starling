@@ -1,0 +1,123 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/spf13/cobra"
+
+	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/natsinit"
+)
+
+// 副本数默认值（MQ-07）：生产 3，其余环境 1。
+const (
+	natsDevReplicas  = 1
+	natsProdReplicas = 3
+)
+
+// natsCmd 是 nats 子命令共享的状态。
+type natsCmd struct{ a *app }
+
+func (a *app) natsCommand() *cobra.Command {
+	n := &natsCmd{a: a}
+	cmd := &cobra.Command{
+		Use:   "nats",
+		Short: "NATS JetStream 部署初始化：DOMAIN / AUDIT / DLQ stream（定义见 pkg/mq）与选主租约 bucket（见 pkg/leader）",
+	}
+	cmd.AddCommand(n.initCommand(), n.statusCommand())
+	return cmd
+}
+
+// loadConfig 加载配置并校验 nats 管理连接段。
+func (n *natsCmd) loadConfig(cmd *cobra.Command) (config.Config, error) {
+	cfg, err := n.a.loadConfig(cmd)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if err := cfg.NATS.Validate(); err != nil {
+		return config.Config{}, fmt.Errorf("nats 配置非法: %w", err)
+	}
+	return cfg, nil
+}
+
+// exec 建立管理连接执行 fn 并输出每个资源的结果；连接关闭失败一并返回。
+func (n *natsCmd) exec(cmd *cobra.Command, cfg config.Config,
+	fn func(js jetstream.JetStream) ([]natsinit.Result, error),
+) (err error) {
+	js, closeFn, err := n.a.deps.ConnectNATS(cmd.Context(), cfg.NATS)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := closeFn(cmd.Context()); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("关闭 NATS 连接: %w", cerr))
+		}
+	}()
+	results, err := fn(js)
+	for _, r := range results {
+		status := "就绪"
+		if r.Err != nil {
+			status = "失败（原因见错误输出）"
+		}
+		if perr := printf(cmd.OutOrStdout(), "  %-6s %-12s %s\n", r.Kind, r.Name, status); perr != nil {
+			return fmt.Errorf("输出结果: %w", perr)
+		}
+	}
+	return err
+}
+
+func (n *natsCmd) initCommand() *cobra.Command {
+	var replicas int
+	cmd := &cobra.Command{
+		Use:   "init",
+		Short: "幂等创建或更新标准 stream，并预建选主租约 bucket（已存在的 bucket 只校验）",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := n.loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			r := replicas
+			if !cmd.Flags().Changed("replicas") {
+				r = natsDevReplicas
+				if cfg.IsProd() {
+					r = natsProdReplicas
+				}
+			}
+			if err := natsinit.ValidateReplicas(r); err != nil {
+				return err
+			}
+			if err := printf(cmd.OutOrStdout(), "NATS JetStream 初始化（副本数 %d）\n", r); err != nil {
+				return err
+			}
+			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
+				return natsinit.Init(cmd.Context(), js, r)
+			})
+		},
+	}
+	cmd.Flags().IntVar(&replicas, "replicas", 0,
+		fmt.Sprintf("副本数（1～%d）；未指定时 env=prod 为 %d，其余为 %d", natsinit.MaxReplicas, natsProdReplicas, natsDevReplicas))
+	return cmd
+}
+
+func (n *natsCmd) statusCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "校验标准 stream 与选主租约 bucket 存在且关键参数一致（不修改），不一致时退出码非 0",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := n.loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			if err := printf(cmd.OutOrStdout(), "NATS JetStream 资源校验\n"); err != nil {
+				return err
+			}
+			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
+				return natsinit.Status(cmd.Context(), js)
+			})
+		},
+	}
+}

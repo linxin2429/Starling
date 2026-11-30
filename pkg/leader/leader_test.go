@@ -267,6 +267,62 @@ func TestNewErrors(t *testing.T) {
 	require.ErrorContains(t, err, "LimitMarkerTTL")
 }
 
+func TestEnsureAndVerifyBucket(t *testing.T) {
+	t.Parallel()
+	js := connect(t, mqtest.RunServer(t))
+	ctx := t.Context()
+
+	// 尚未创建：只校验时报错，不会顺带创建。
+	_, err := VerifyBucket(ctx, js, Config{})
+	require.ErrorIs(t, err, jetstream.ErrBucketNotFound)
+	_, err = js.KeyValue(ctx, DefaultBucket)
+	require.ErrorIs(t, err, jetstream.ErrBucketNotFound)
+
+	// 零值配置取默认 bucket 与 TTL；重复执行幂等。
+	for range 2 {
+		kv, err := EnsureBucket(ctx, js, Config{})
+		require.NoError(t, err)
+		assert.Equal(t, DefaultBucket, kv.Bucket())
+	}
+	kv, err := VerifyBucket(ctx, js, Config{})
+	require.NoError(t, err)
+	st, err := kv.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, DefaultTTL, st.TTL())
+	assert.Equal(t, DefaultTTL, st.LimitMarkerTTL())
+	s, err := js.Stream(ctx, "KV_"+DefaultBucket)
+	require.NoError(t, err)
+	assert.Equal(t, 1, s.CachedInfo().Config.Replicas)
+
+	// 预建的 bucket 可被 New 直接使用。
+	_, err = New(ctx, js, Config{}, "outbox.iam", "a")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{name: "TTL 不一致", cfg: Config{TTL: 2 * DefaultTTL}, want: "不一致"},
+		{name: "TTL 过短", cfg: Config{TTL: time.Millisecond}, want: "不能小于"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := EnsureBucket(ctx, js, tt.cfg)
+			require.ErrorContains(t, err, tt.want)
+			_, err = VerifyBucket(ctx, js, tt.cfg)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+
+	// 手工创建、未开启删除标记的 bucket 校验失败。
+	_, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "manual", TTL: DefaultTTL})
+	require.NoError(t, err)
+	_, err = VerifyBucket(ctx, js, Config{Bucket: "manual"})
+	require.ErrorContains(t, err, "LimitMarkerTTL")
+}
+
 func TestRunCanceledWhileWaiting(t *testing.T) {
 	t.Parallel()
 	js := connect(t, mqtest.RunServer(t))

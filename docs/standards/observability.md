@@ -87,9 +87,42 @@ flowchart LR
 | 定时器 | `iot_scheduler_timers_pending`、`iot_scheduler_fire_delay_seconds` |
 | 出站 | `iot_egress_requests_total{result}`、`iot_egress_blocked_total{reason}` |
 | 鉴权与限流 | `iot_authz_decisions_total{result}`、`iot_authz_cache_requests_total{result}`、`iot_ratelimit_requests_total{limiter,result}` |
+| 身份与访问（iam） | `iot_iam_login_attempts_total{result,platform}`、`iot_iam_password_hash_inflight`、`iot_iam_token_refresh_total{result}`、`iot_iam_audit_records_total{result}`（完整清单见下文「iam 业务指标」） |
 
 - **OBS-14 必须**：延迟类 histogram 默认使用 `metrics.DurationBuckets`（gRPC、HTTP 标准指标同样使用）；数据面的处理延迟根据 SLO（P99 < 1s）在 1s 附近加密桶；自定义桶在指标的帮助文本中说明。
 - **OBS-15 必须**：消费积压指标是扩缩容的依据（KEDA 按 NATS 积压扩缩 processor、data-writer 等），必须准确、及时。
+
+#### iam 业务指标
+
+iam 的业务指标注册到 `app.Metrics()`，子系统为 `iam`，标签有界，不含租户与用户（[iam 设计文档](../design/iam.md) §15）。看板 `iot-iam.json`、告警 `iam.rules.yaml` 只使用本表与 pkg 提供的指标。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_iam_login_attempts_total` | counter | `result`（`succeeded` / `failed` / `locked` / `captcha_required` / `captcha_invalid` / `rate_limited` / `password_expired` / `denied` / `unavailable`）、`platform`（`true` / `false`） | 登录结果；`platform` 表示是否平台租户 |
+| `iot_iam_login_db_locked_total` | counter | — | 库内锁定期内被拒的尝试（Valkey 锁标记缺失时的兜底） |
+| `iot_iam_valkey_fallbacks_total` | counter | `component`（`rate_limit` / `login_state`） | Valkey 不可用（含单次调用超过 250ms）时限流或登录状态降级的次数；Valkey 不计入就绪，这是观测降级的唯一信号 |
+| `iot_iam_login_duration_seconds` | histogram（带 exemplar） | `result` | 登录耗时，含 argon2id |
+| `iot_iam_password_hash_duration_seconds` | histogram | `op`（`hash` / `verify`） | argon2id 计算耗时 |
+| `iot_iam_password_hash_inflight` | gauge | — | 并发中的 argon2id 计算数 |
+| `iot_iam_password_hash_max_concurrency` | gauge | — | 配置的 argon2id 并发上限（`password.max_concurrency`）；与 `inflight` 相除得到并发占用率 |
+| `iot_iam_tokens_issued_total` | counter | `kind`（`access` / `refresh`） | 令牌签发量 |
+| `iot_iam_token_refresh_total` | counter | `result`（`rotated` / `grace_reissued` / `reused` / `invalid`） | 刷新结果；`reused` 表示 refresh token 重放 |
+| `iot_iam_sessions_revoked_total` | counter | `reason` | 会话吊销 |
+| `iot_iam_perm_version_bumps_total` | counter | `reason`、`version`（`perm` / `org_tree` / `user`） | 三类版本递增 |
+| `iot_iam_access_key_resolves_total` | counter | `result`（`found` / `not_found` / `denied`） | AK 解析 |
+| `iot_iam_expired_access_keys_deleted_total` | counter | — | 过期访问密钥清理删除的密钥数 |
+| `iot_iam_internal_calls_total` | counter | `caller`（登记的服务名或 `unknown`）、`method`（完整 gRPC 方法名）、`result`（`allowed` / `denied`） | 服务主体调用内部接口的结果 |
+| `iot_iam_platform_admin_logins_total` | counter | — | 平台超级管理员登录成功次数（MFA 补偿控制） |
+| `iot_iam_catalog_syncs_total` | counter | `result`（`updated` / `skipped` / `error`） | 平台目录逐租户同步 |
+| `iot_iam_audit_mirrors_total` | counter | — | 写入平台租户的跨租户审计副本数 |
+| `iot_iam_audit_records_total` | counter | `result`（`inserted` / `duplicate` / `duplicate_tenant_mismatch` / `rejected`） | 审计落库结果 |
+| `iot_iam_data_scope_truncated_total` | counter | — | 数据范围合成超限或无法表达而收窄的次数 |
+| `iot_iam_login_state_cleanup_failures_total` | counter | — | 删除用户后清理 Valkey 中该登录名的失败计数与锁标记失败的次数 |
+| `iot_iam_orphan_deks_deleted_total` | counter | — | `iam dek rewrap` 删除的孤儿 DEK 数 |
+
+- `iot_iam_orphan_deks_deleted_total` 只由一次性 CLI 进程（`iam dek rewrap`）递增；serve 进程同样注册该计数器，Prometheus 采集到的值恒为 0，不用于看板与告警；删除数量以命令输出与审计新值 `orphans_deleted` 为准。
+- 告警按「增长」判断的固定标签组合在 iam 启动时预先输出为 0：`login_attempts{platform="true",result="failed"|"locked"}`、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`，以及登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`。
+- iam 依赖的 pkg 指标：`grpc_server_*`（服务名为 `iot.iam.v1.<Service>`）、`iot_db_*`（含 `iot_db_partman_*`）、`iot_mq_*`（含 outbox，`svc="iam"`；审计消费者 `consumer="iam-audit"`）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*`、`iot_leader_*`。
 
 ### 2.4 exemplar
 
@@ -194,7 +227,7 @@ startupProbe:
 
 | 交付物 | 位置（随部署相关改动记录落地） | 要求 |
 |---|---|---|
-| Grafana 看板 | `deploy/observability/grafana/dashboards/<svc>.json` | 看板即代码；`uid` 固定为 `iot-<svc>`；分区：概览（RED）、依赖、运行时、业务；变量只用环境、命名空间、实例，不提供租户变量 |
+| Grafana 看板 | `deploy/observability/grafana/dashboards/iot-<svc>.json` | 看板即代码；`uid` 固定为 `iot-<svc>`；分区：概览（RED）、依赖、运行时、业务；变量只用环境、命名空间、实例，不提供租户变量 |
 | 告警规则 | `deploy/observability/prometheus/rules/<svc>.rules.yaml` | 见 6.1；Helm Chart 将其包装为 PrometheusRule |
 | SLO | `deploy/observability/slo/<svc>.yaml`（Sloth 规格） | 生成的规则文件 `<svc>.slo.rules.yaml` 不手改 |
 | runbook | `docs/ops/runbooks/<svc>/<告警名 kebab-case>.md` | 每条告警一份，使用 [runbook 模板](../templates/runbook.md) |

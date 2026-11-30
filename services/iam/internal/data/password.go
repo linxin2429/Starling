@@ -11,8 +11,9 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// PasswordHashMetrics 记录 argon2id 计算的并发数与耗时（Metrics 实现）。
+// PasswordHashMetrics 记录 argon2id 计算的并发上限、并发数与耗时（Metrics 实现）。
 type PasswordHashMetrics interface {
+	PasswordHashMaxConcurrency(n int)
 	PasswordHashBegin()
 	PasswordHashEnd(op string, d time.Duration)
 }
@@ -30,7 +31,8 @@ type PasswordHasher struct {
 
 var _ biz.PasswordHasher = (*PasswordHasher)(nil)
 
-// NewPasswordHasher 创建口令哈希适配器；maxConcurrency ≥ 1、queueTimeout > 0（conf 已校验）。metrics 可为 nil。
+// NewPasswordHasher 创建口令哈希适配器；maxConcurrency ≥ 1、queueTimeout > 0（conf 已校验）。metrics 可为 nil，
+// 非 nil 时记录生效的并发上限。
 func NewPasswordHasher(params crypto.PasswordParams, maxConcurrency int, queueTimeout time.Duration,
 	clk clock.Clock, metrics PasswordHashMetrics,
 ) (*PasswordHasher, error) {
@@ -40,6 +42,9 @@ func NewPasswordHasher(params crypto.PasswordParams, maxConcurrency int, queueTi
 	h, err := crypto.NewPasswordHasher(params)
 	if err != nil {
 		return nil, fmt.Errorf("iam: 创建口令哈希器: %w", err)
+	}
+	if metrics != nil {
+		metrics.PasswordHashMaxConcurrency(maxConcurrency)
 	}
 	return &PasswordHasher{
 		hasher: h, slots: make(chan struct{}, maxConcurrency), timeout: queueTimeout, clock: clk, metrics: metrics,

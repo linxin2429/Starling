@@ -17,8 +17,15 @@ import (
 // hashMetrics 记录 argon2id 指标调用。
 type hashMetrics struct {
 	mu       sync.Mutex
+	limit    int
 	inflight int
 	ops      []string
+}
+
+func (m *hashMetrics) PasswordHashMaxConcurrency(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.limit = n
 }
 
 func (m *hashMetrics) PasswordHashBegin() {
@@ -62,6 +69,7 @@ func TestPasswordHasherRoundTrip(t *testing.T) {
 	assert.True(t, h.NeedsRehash("not-a-hash"))
 	assert.Equal(t, []string{"hash", "verify", "verify", "verify"}, m.ops)
 	assert.Zero(t, m.inflight)
+	assert.Equal(t, 2, m.limit, "创建时记录生效的并发上限")
 
 	noMetrics, _ := newTestHasher(t, 1, nil)
 	_, err = noMetrics.Hash(ctx, "x")

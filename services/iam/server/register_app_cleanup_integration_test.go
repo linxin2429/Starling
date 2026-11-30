@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,7 +112,7 @@ func TestAccessKeyCleanupComponent(t *testing.T) {
 	m, err := newAppMetrics(prometheus.NewRegistry())
 	require.NoError(t, err)
 	cleaner := biz.NewAccessKeyCleaner(x.tx, data.NewTenantReader(dd), data.NewAccessKeyRepo(dd), m, fake)
-	comp := accessKeyCleanupComponent(e, cleaner, fake, slog.New(slog.DiscardHandler))
+	comp := accessKeyCleanupComponent(e, cleaner, fake, slog.New(slog.DiscardHandler), newTracing(nil))
 	require.Equal(t, "access-key-cleanup", comp.Name())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -176,6 +177,16 @@ func appITCleanupWiring(t *testing.T, e *testEnv) {
 		entry, err := kv.Get(t.Context(), "access-key-cleanup.iam")
 		return err == nil && len(entry.Value()) > 0
 	}, 30*time.Second, 50*time.Millisecond, "清理组件未在 leader bucket 中竞选")
+	// 选主指标注册在 iam 的 /metrics 上（本环境只有这一个实例竞选，当选后出现该序列）
+	require.Eventually(t, func() bool {
+		resp, err := http.Get("http://" + e.handle.AdminAddr() + "/metrics") //nolint:noctx // 测试
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		return err == nil && strings.Contains(string(body), `iot_leader_is_leader{election="access-key-cleanup.iam"}`)
+	}, 30*time.Second, 50*time.Millisecond, "/metrics 缺少选主指标")
 }
 
 // timePtrIT 返回 t 的指针。

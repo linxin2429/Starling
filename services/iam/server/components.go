@@ -48,8 +48,7 @@ func components(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
-	maintainer, err := db.NewMaintainer(partman, partmanInterval, a.Logger(),
-		db.WithLeaderCheck(func(context.Context) bool { return partmanElector.IsLeader() }))
+	maintainer, err := db.NewMaintainer(partman, partmanInterval, a.Logger())
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +60,7 @@ func components(w *wireCtx) ([]app.Component, error) {
 	return []app.Component{
 		relay,
 		broadcast,
-		maintainer,
-		campaign("leader-partman", partmanElector),
+		leaderScoped("partman", partmanElector, maintainer.Run),
 		catalogSyncComponent(w, catalogElector),
 	}, nil
 }
@@ -80,23 +78,26 @@ func newPartman(w *wireCtx) (*db.Partman, error) {
 	return pm, nil
 }
 
-// campaign 返回只参与选举的组件：当选后保持 leadership，供 IsLeader 判定的组件（partman）使用。
-func campaign(name string, e *leader.Elector) app.Component {
+// leaderScoped 返回只在当选期间运行 run 的组件：当选后立即执行（例如 partman 当选即维护一次，不等下个周期），
+// 失去 leadership 时 run 的 ctx 取消，之后重新竞选。
+func leaderScoped(name string, e *leader.Elector, run func(ctx context.Context) error) app.Component {
 	return app.ComponentFunc(name, func(ctx context.Context) error {
-		return e.Run(ctx, func(ctx context.Context) error {
-			<-ctx.Done()
-			return nil
-		})
+		return e.Run(ctx, run)
 	})
 }
 
-// catalogSyncComponent 返回平台目录同步组件：当选 leader 后立即同步一次，之后每 catalog.sync_interval 同步一次。
+// catalogSyncComponent 返回平台目录同步组件：当选 leader 后立即同步一次，之后每 catalog.sync_interval 同步一次；
+// 每轮一个 span iam.CatalogSync。
 func catalogSyncComponent(w *wireCtx, e *leader.Elector) app.Component {
 	syncer, clk, logger, interval := w.catalogSync, w.app.Clock(), w.app.Logger(), w.cfg.Catalog.SyncInterval
+	tr := w.tracing
 	return app.ComponentFunc("catalog-sync", func(ctx context.Context) error {
 		return e.Run(ctx, func(ctx context.Context) error {
 			for {
-				if failed, err := syncer.SyncAll(ctx); err != nil && ctx.Err() == nil {
+				jobCtx, end := tr.startJob(ctx, "CatalogSync")
+				failed, err := syncer.SyncAll(jobCtx)
+				end(err)
+				if err != nil && ctx.Err() == nil {
 					logger.WarnContext(ctx, "平台目录同步部分失败", "failed_tenants", failed, log.Err(err))
 				}
 				select {

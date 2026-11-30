@@ -13,6 +13,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -80,7 +81,16 @@ func TestCleanupExpiredAccessKeysLogging(t *testing.T) {
 			logger := slog.New(slog.NewJSONHandler(&buf, nil))
 			cleaner := biz.NewAccessKeyCleaner(directTx{}, tenants, keys, m, clock.NewFake(time.Now()))
 
-			cleanupExpiredAccessKeys(ctx, cleaner, logger)
+			tr, rec := newTestTracing()
+			cleanupExpiredAccessKeys(ctx, cleaner, logger, tr)
+			spans := rec.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, "iam.AccessKeyCleanup", spans[0].Name())
+			wantStatus := otelcodes.Unset
+			if tc.err != nil {
+				wantStatus = otelcodes.Error
+			}
+			assert.Equal(t, wantStatus, spans[0].Status().Code, "部分失败标 Error，ctx 取消导致的中断不标")
 			if len(tc.wantLogs) == 0 {
 				assert.Empty(t, buf.String())
 			}

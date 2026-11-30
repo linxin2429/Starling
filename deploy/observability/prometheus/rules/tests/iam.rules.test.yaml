@@ -1,0 +1,110 @@
+# iam 告警规则的 promtool 单元测试（不在 Prometheus 的 rule_files 通配范围内，只供 promtool test rules 使用）：
+#   docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /rules/tests/iam.rules.test.yaml
+# 断言查询 ALERTS 序列，只比较告警是否处于 firing 及其标签，不比较注解文本。
+rule_files:
+  - ../iam.rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # 「增长」类告警：序列在启动时预先输出为 0。抓取失败（stale）与无新增的重启都不触发，首次事件触发。
+  - interval: 15s
+    input_series:
+      # 0～10m 为 0，10m15s 抓取失败，之后仍为 0；20m45s 起新增 1 条
+      - series: 'iot_mq_dlq_messages_total{svc="iam",consumer="iam-audit",reason="permanent"}'
+        values: '0x40 stale 0x40 1x40'
+      # 进程重启：旧进程累计 3，重启（stale）后新进程从 0 开始，15m45s 起新增 1 次
+      - series: 'iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}'
+        values: '3x40 stale 0x20 1x40'
+      - series: 'iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="denied"}'
+        values: '0x40 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotIamAuditDLQ|IotIamAuditTenantMismatch|IotIamAccessKeyResolveDenied"})
+        eval_time: 15m15s
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditTenantMismatch"})
+        eval_time: 12m
+        exp_samples: []
+      - expr: count by (alertname, reason) (ALERTS{alertstate="firing", alertname="IotIamAuditDLQ"})
+        eval_time: 21m
+        exp_samples:
+          - labels: '{alertname="IotIamAuditDLQ", reason="permanent"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditTenantMismatch"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotIamAuditTenantMismatch"}'
+            value: 1
+      - expr: count by (check, caller, method) (ALERTS{alertstate="firing", alertname="IotIamAccessKeyResolveDenied"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{check="allowlist", caller="unknown", method="/iot.iam.v1.InternalService/ResolveAccessKey"}'
+            value: 1
+
+  # 分区维护：audit_log 持续成功；login_log 首次部署后第一小时计数不变，之后每小时成功一次，4h 起停止。
+  - interval: 1m
+    input_series:
+      - series: 'iot_db_partman_runs_total{table="audit_log",result="ok"}'
+        values: '1+1x720'
+      - series: 'iot_db_partman_runs_total{table="login_log",result="ok"}'
+        values: '1x59 2x59 3x59 4x59 5x480'
+    promql_expr_test:
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 1h30m
+        exp_samples: []
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 8h
+        exp_samples: []
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 9h30m
+        exp_samples:
+          - labels: '{table="login_log"}'
+            value: 1
+
+  # 分区维护从未成功：成功计数缺失 2 小时后两张表都告警。
+  - interval: 1m
+    input_series:
+      - series: 'iot_db_partman_runs_total{table="audit_log",result="error"}'
+        values: '1+1x180'
+    promql_expr_test:
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 1h50m
+        exp_samples: []
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 2h10m
+        exp_samples:
+          - labels: '{table="audit_log"}'
+            value: 1
+          - labels: '{table="login_log"}'
+            value: 1
+
+  # 燃烧率：Login 错误比例 0.4%（4 倍预算）只触发 warning（1d/2h 超过 3 倍）。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.iam.v1.AuthService",grpc_method="Login",grpc_code="OK"}'
+        values: '0+996x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.iam.v1.AuthService",grpc_method="Login",grpc_code="Internal"}'
+        values: '0+4x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotIamLoginAvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+
+  # 燃烧率：Login 错误比例 1.5%（15 倍预算）同时触发 critical 与 warning。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.iam.v1.AuthService",grpc_method="Login",grpc_code="OK"}'
+        values: '0+985x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.iam.v1.AuthService",grpc_method="Login",grpc_code="Internal"}'
+        values: '0+15x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotIamLoginAvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+          - labels: '{severity="warning"}'
+            value: 1
