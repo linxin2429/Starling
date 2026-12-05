@@ -1,0 +1,359 @@
+package conf
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/authn"
+	pkgconf "github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
+)
+
+func signingKeyPEM(t *testing.T) string {
+	t.Helper()
+	k, err := authn.GenerateSigningKey()
+	require.NoError(t, err)
+	pem, err := k.MarshalPEM()
+	require.NoError(t, err)
+	return string(pem)
+}
+
+// validConfig 返回能通过校验的开发配置。
+func validConfig(t *testing.T) Config {
+	t.Helper()
+	c := DefaultConfig()
+	c.JWKS.URL = "http://iam:8080/.well-known/jwks.json"
+	c.NATS.Servers = []string{"nats://localhost:4222"}
+	c.PrincipalToken.Keys = map[string]SigningKeyConfig{"apigwdev1": {PrivateKey: signingKeyPEM(t)}}
+	return c
+}
+
+func TestDefaultsAndValid(t *testing.T) {
+	t.Parallel()
+	d := DefaultConfig()
+	assert.Equal(t, Name, d.App.Name)
+	assert.Equal(t, ":8080", d.HTTP.Addr)
+	assert.Equal(t, "dns:///iam:9000", d.Backends["iam"].Target)
+	assert.Equal(t, 1, d.Backends["iam"].MaxAttempts, "北向不重试")
+	assert.Equal(t, time.Second, d.IAMInternal.Timeout)
+	assert.Equal(t, 3, d.IAMInternal.MaxAttempts)
+	assert.Equal(t, 200*time.Millisecond, d.Cache.ReadTimeout)
+	assert.Equal(t, Name, d.Cache.Username)
+	assert.Equal(t, Name, d.NATS.User)
+	assert.Equal(t, int64(4*MiB), d.Gateway.MaxBodyBytes)
+	assert.Equal(t, ratelimit.Limit{Rate: 60, Burst: 20, Period: time.Minute}, d.RateLimit.AnonymousIP)
+	assert.Contains(t, d.Gateway.CORS.AllowedHeaders, "X-Tenant-Id")
+	assert.Contains(t, d.Gateway.CORS.ExposedHeaders, "Idempotent-Replayed")
+	require.Error(t, d.Validate(), "默认配置缺少 JWKS 地址与签名密钥，不能通过校验")
+
+	c := validConfig(t)
+	require.NoError(t, c.Validate())
+	assert.False(t, c.IsProd())
+	c.Revocation.Consumer.HandleTimeout = 24 * time.Second
+	require.NoError(t, c.Validate(), "handle_timeout 恰为 ack_wait 的 80%")
+	c.PrincipalToken.Keys["apigwold1"] = SigningKeyConfig{PublicKey: "pem"}
+	require.NoError(t, c.Validate(), "轮换过渡期的旧 kid 可只有公钥")
+
+	// 恰在取值边界上的配置通过校验
+	b := validConfig(t)
+	b.Gateway.RequestTimeout = 30 * time.Second
+	b.HTTP.WriteTimeout = time.Minute
+	b.Gateway.MaxBodyBytes = KiB
+	b.StateStore.WAITAOFTimeout = 1100 * time.Millisecond
+	require.NoError(t, b.Validate(), "request_timeout 30s、max_body_bytes 1 KiB、waitaof_timeout 1100ms 都在范围内")
+
+	// 生产环境：开启持久性要求与可信代理后通过
+	p := validConfig(t)
+	p.App.Env = app.EnvProd
+	p.StateStore.DurableReplicas = 1
+	p.Gateway.TrustedProxies = []string{"10.0.0.0/8"}
+	p.Gateway.CORS.AllowedOrigins = []string{"https://console.example.com"}
+	require.NoError(t, p.Validate())
+	assert.True(t, p.IsProd())
+}
+
+func TestMinRetryWindow(t *testing.T) {
+	t.Parallel()
+	d := DefaultConfig()
+	// 0.5 + 1 + 2 + 2.5 × 496 = 1243.5 秒 ≥ entry_ttl（20 分钟）
+	assert.Equal(t, 1243500*time.Millisecond, d.Revocation.Consumer.MinRetryWindow())
+	// apigw-dom-tenant：0.5 + 1 + 2 + 4 + 8 + 15 × 234 = 3525.5 秒（名义约 2 小时）
+	assert.Equal(t, 3525500*time.Millisecond, d.TenantState.Consumer.MinRetryWindow())
+	assert.Zero(t, ConsumerConfig{MaxDeliver: 1, RetryBase: time.Second, RetryMax: time.Second}.MinRetryWindow())
+
+	// 默认退避与 entry_ttl（20 分钟）下的边界：482 次为 1198.5 秒，不通过；483 次为 1201 秒，通过
+	c := validConfig(t)
+	c.Revocation.Consumer.MaxDeliver = 482
+	assert.Equal(t, 1198500*time.Millisecond, c.Revocation.Consumer.MinRetryWindow())
+	assert.ErrorContains(t, c.Validate(), "累计重投退避")
+	c.Revocation.Consumer.MaxDeliver = 483
+	assert.Equal(t, 1201*time.Second, c.Revocation.Consumer.MinRetryWindow())
+	assert.NoError(t, c.Validate())
+}
+
+// TestValidateErrors 逐项触发校验：want 只出现在目标校验的错误信息中，用例之间不会互相掩盖。
+func TestValidateErrors(t *testing.T) {
+	t.Parallel()
+	const (
+		reqTimeout  = "gateway.request_timeout 须在"
+		maxBody     = "gateway.max_body_bytes"
+		backend     = "backends.iam："
+		iamInternal = "iam_internal："
+		jwks        = "jwks：url"
+		userToken   = "user_token："
+		principal   = "principal_token：issuer"
+		replicas    = "state_store.durable_replicas"
+		waitaof     = "state_store.waitaof_timeout"
+		epochSkew   = "revocation.epoch_skew"
+		pageSize    = "tenant_state.page_size"
+		unknownWait = "tenant_state.unknown_wait"
+		resync      = "tenant_state.resync_interval"
+		akCache     = "access_key_cache"
+		revConsumer = "revocation.consumer 参数非法"
+		tenConsumer = "tenant_state.consumer 参数非法"
+		limitParams = "ratelimit.valkey_timeout"
+		idemTTL     = "idempotency.ttl"
+		idemResp    = "idempotency.max_response_bytes"
+		idemBudgets = "idempotency：tenant_budget"
+	)
+	setBackend := func(c *Config, f func(b *grpcx.ClientConfig)) {
+		b := c.Backends["iam"]
+		f(&b)
+		c.Backends["iam"] = b
+	}
+	type tc struct {
+		mutate func(c *Config)
+		want   string
+	}
+	cases := map[string]tc{
+		"缺少监听地址":     {func(c *Config) { c.HTTP.Addr = "" }, "http.addr"},
+		"写超时不大于截止时间": {func(c *Config) { c.HTTP.WriteTimeout = c.Gateway.RequestTimeout }, "须大于 gateway.request_timeout"},
+		"截止时间超过上限": {func(c *Config) {
+			c.Gateway.RequestTimeout = 31 * time.Second
+			c.HTTP.WriteTimeout = 2 * time.Minute
+		}, reqTimeout},
+		"截止时间低于下限":          {func(c *Config) { c.Gateway.RequestTimeout = 500 * time.Millisecond }, reqTimeout},
+		"请求体上限过大":           {func(c *Config) { c.Gateway.MaxBodyBytes = 64 * MiB }, maxBody},
+		"请求体上限略超上限":         {func(c *Config) { c.Gateway.MaxBodyBytes = 33 * MiB }, maxBody},
+		"请求体上限过小":           {func(c *Config) { c.Gateway.MaxBodyBytes = 512 }, maxBody},
+		"可信代理不是 CIDR":       {func(c *Config) { c.Gateway.TrustedProxies = []string{"10.0.0.1"} }, "gateway.trusted_proxies 含非法"},
+		"允许携带凭据":            {func(c *Config) { c.Gateway.CORS.AllowCredentials = true }, "gateway.cors.allow_credentials"},
+		"没有后端":              {func(c *Config) { c.Backends = nil }, "backends 不能为空"},
+		"后端重试":              {func(c *Config) { setBackend(c, func(b *grpcx.ClientConfig) { b.MaxAttempts = 3 }) }, backend},
+		"后端缺少地址":            {func(c *Config) { c.Backends["iam"] = grpcx.ClientConfig{} }, backend},
+		"后端超时为负":            {func(c *Config) { setBackend(c, func(b *grpcx.ClientConfig) { b.Timeout = -1 }) }, backend},
+		"iam_internal 缺少地址": {func(c *Config) { c.IAMInternal.Target = "" }, iamInternal},
+		"iam_internal 超时为零": {func(c *Config) { c.IAMInternal.Timeout = 0 }, iamInternal},
+		"iam_internal 不尝试":  {func(c *Config) { c.IAMInternal.MaxAttempts = 0 }, iamInternal},
+		"缺少 JWKS 地址":        {func(c *Config) { c.JWKS.URL = "" }, jwks},
+		"JWKS 刷新周期为零":       {func(c *Config) { c.JWKS.RefreshInterval = 0 }, jwks},
+		"JWKS 最小间隔为零":       {func(c *Config) { c.JWKS.MinRefreshInterval = 0 }, jwks},
+		"JWKS 最长沿用为零":       {func(c *Config) { c.JWKS.MaxStale = 0 }, jwks},
+		"JWKS 超时为零":         {func(c *Config) { c.JWKS.Timeout = 0 }, jwks},
+		"JWKS 缓存时长":         {func(c *Config) { c.JWKSMaxAge = 0 }, "jwks_max_age"},
+		"用户令牌 ttl 过长": {func(c *Config) {
+			// 同时放大 entry_ttl，使「entry_ttl ≥ ttl + leeway」不报错；累计重投校验会报错，want 只匹配目标校验
+			c.UserToken.TTL = 2 * time.Hour
+			c.Revocation.EntryTTL = c.UserToken.TTL + time.Hour
+		}, userToken},
+		"用户令牌缺少签发者":       {func(c *Config) { c.UserToken.Issuer = "" }, userToken},
+		"用户令牌缺少受众":        {func(c *Config) { c.UserToken.Audience = "" }, userToken},
+		"用户令牌 ttl 为零":     {func(c *Config) { c.UserToken.TTL = 0 }, userToken},
+		"用户令牌 leeway 为负":  {func(c *Config) { c.UserToken.Leeway = -1 }, userToken},
+		"内部令牌 ttl 超过 60s": {func(c *Config) { c.PrincipalToken.TTL = 2 * time.Minute }, principal},
+		"内部令牌 ttl 为零":     {func(c *Config) { c.PrincipalToken.TTL = 0 }, principal},
+		"内部令牌缺少签发者":       {func(c *Config) { c.PrincipalToken.Issuer = "" }, principal},
+		"内部令牌 leeway 为负":  {func(c *Config) { c.PrincipalToken.Leeway = -1 }, principal},
+		"active 没有私钥":     {func(c *Config) { c.PrincipalToken.Active = "none" }, "principal_token.active"},
+		"kid 含大写": {
+			func(c *Config) { c.PrincipalToken.Keys["Old"] = SigningKeyConfig{PublicKey: "x"} }, "principal_token.keys 的 kid",
+		},
+		"密钥为空":         {func(c *Config) { c.PrincipalToken.Keys["old"] = SigningKeyConfig{} }, "principal_token.keys.old"},
+		"签名时间窗过长":      {func(c *Config) { c.AKSK.Window = time.Hour }, "aksk.window"},
+		"签名时间窗过短":      {func(c *Config) { c.AKSK.Window = 30 * time.Second }, "aksk.window"},
+		"副本数过多":        {func(c *Config) { c.StateStore.DurableReplicas = 6 }, replicas},
+		"副本数为负":        {func(c *Config) { c.StateStore.DurableReplicas = -1 }, replicas},
+		"WAITAOF 超时过短": {func(c *Config) { c.StateStore.WAITAOFTimeout = time.Second }, waitaof},
+		"WAITAOF 超时过长": {func(c *Config) { c.StateStore.WAITAOFTimeout = 6 * time.Second }, waitaof},
+		"吊销条目短于令牌寿命":   {func(c *Config) { c.Revocation.EntryTTL = 10 * time.Minute }, "须 ≥ user_token.ttl"},
+		"纪元余量过大":       {func(c *Config) { c.Revocation.EpochSkew = time.Minute }, epochSkew},
+		"纪元余量为负":       {func(c *Config) { c.Revocation.EpochSkew = -1 }, epochSkew},
+		"连接池过小":        {func(c *Config) { c.Cache.PoolSize = 3 }, "cache.pool_size"},
+		"页大小过大":        {func(c *Config) { c.TenantState.PageSize = 2000 }, pageSize},
+		"页大小为零":        {func(c *Config) { c.TenantState.PageSize = 0 }, pageSize},
+		"重建间隔为零":       {func(c *Config) { c.TenantState.RebuildMinInterval = 0 }, pageSize},
+		"未知租户等待过长":     {func(c *Config) { c.TenantState.UnknownWait = 5 * time.Second }, unknownWait},
+		"未知租户等待过短":     {func(c *Config) { c.TenantState.UnknownWait = 50 * time.Millisecond }, unknownWait},
+		"对账间隔过短":       {func(c *Config) { c.TenantState.ResyncInterval = time.Second }, resync},
+		"对账间隔过长":       {func(c *Config) { c.TenantState.ResyncInterval = 2 * time.Hour }, resync},
+		"跳变上限":         {func(c *Config) { c.TenantState.MaxVersionJump = 0 }, resync},
+		"AK 缓存 ttl 过长": {func(c *Config) { c.AccessKeyCache.TTL = 2 * time.Minute }, akCache},
+		"AK 缓存 ttl 过短": {func(c *Config) { c.AccessKeyCache.TTL = 500 * time.Millisecond }, akCache},
+		"AK 缓存容量为零":    {func(c *Config) { c.AccessKeyCache.MaxEntries = 0 }, akCache},
+		// 消费者用例改 tenant_state 一侧，不影响 revocation.consumer 的累计重投校验
+		"消费者处理超时超过 80%":     {func(c *Config) { c.Revocation.Consumer.HandleTimeout = 25 * time.Second }, revConsumer},
+		"消费者 ack_wait 为零":   {func(c *Config) { c.TenantState.Consumer.AckWait = 0 }, tenConsumer},
+		"消费者处理超时为零":         {func(c *Config) { c.TenantState.Consumer.HandleTimeout = 0 }, tenConsumer},
+		"消费者投递次数为零":         {func(c *Config) { c.TenantState.Consumer.MaxDeliver = 0 }, tenConsumer},
+		"消费者批量为零":           {func(c *Config) { c.TenantState.Consumer.BatchSize = 0 }, tenConsumer},
+		"消费者并发为零":           {func(c *Config) { c.TenantState.Consumer.Concurrency = 0 }, tenConsumer},
+		"在途上限过小":            {func(c *Config) { c.TenantState.Consumer.MaxAckPending = 1 }, tenConsumer},
+		"退避起点为零":            {func(c *Config) { c.TenantState.Consumer.RetryBase = 0 }, tenConsumer},
+		"退避上限小于起点":          {func(c *Config) { c.TenantState.Consumer.RetryMax = 500 * time.Millisecond }, tenConsumer},
+		"退避上限超过 5 分钟":       {func(c *Config) { c.TenantState.Consumer.RetryMax = 10 * time.Minute }, tenConsumer},
+		"累计重投不覆盖 entry_ttl": {func(c *Config) { c.Revocation.Consumer.MaxDeliver = 10 }, "累计重投退避"},
+		"限额非法":              {func(c *Config) { c.RateLimit.User.Rate = 0 }, "ratelimit.user"},
+		"降级除数为零":            {func(c *Config) { c.RateLimit.DegradedDivisor = 0 }, limitParams},
+		"Valkey 限流超时为零":     {func(c *Config) { c.RateLimit.ValkeyTimeout = 0 }, limitParams},
+		"进程内限流容量为零":         {func(c *Config) { c.RateLimit.LocalCapacity = 0 }, limitParams},
+		"幂等 ttl 过短":         {func(c *Config) { c.Idempotency.TTL = time.Minute }, idemTTL},
+		"幂等 ttl 过长":         {func(c *Config) { c.Idempotency.TTL = 73 * time.Hour }, idemTTL},
+		"响应体上限过大":           {func(c *Config) { c.Idempotency.MaxResponseBytes = MiB }, idemResp},
+		"响应体上限过小":           {func(c *Config) { c.Idempotency.MaxResponseBytes = 512 }, idemResp},
+		"租户预算过小":            {func(c *Config) { c.Idempotency.TenantBudget = 512 * KiB }, idemBudgets},
+		"全局预算过大":            {func(c *Config) { c.Idempotency.GlobalBudget = 4 * GiB }, idemBudgets},
+		"全局预算小于租户预算": {func(c *Config) {
+			c.Idempotency.TenantBudget = 64 * MiB
+			c.Idempotency.GlobalBudget = 32 * MiB
+		}, idemBudgets},
+		"租户预算过大": {func(c *Config) {
+			c.Idempotency.TenantBudget = 300 * MiB
+			c.Idempotency.GlobalBudget = GiB
+		}, idemBudgets},
+		"缓存配置非法":    {func(c *Config) { c.Cache.Addrs = nil }, "cache.addrs"},
+		"NATS 配置非法": {func(c *Config) { c.NATS.Servers = nil }, "nats.servers"},
+		"生产信任全部地址": {func(c *Config) {
+			c.App.Env = app.EnvProd
+			c.StateStore.DurableReplicas = 1
+			c.Gateway.TrustedProxies = []string{"0.0.0.0/0"}
+		}, "生产环境 gateway.trusted_proxies"},
+		"生产 CORS 通配": {func(c *Config) {
+			c.App.Env = app.EnvProd
+			c.StateStore.DurableReplicas = 1
+			c.Gateway.CORS.AllowedOrigins = []string{"*"}
+		}, "生产环境 gateway.cors.allowed_origins"},
+		"生产未要求副本落盘": {func(c *Config) { c.App.Env = app.EnvProd }, replicas},
+	}
+	for name, tc := range cases {
+		c := validConfig(t)
+		tc.mutate(&c)
+		assert.ErrorContains(t, c.Validate(), tc.want, name)
+	}
+}
+
+// conf2Environ 返回只包含给定变量的环境（隔离测试进程的真实环境变量）。
+func conf2Environ(vars map[string]string) pkgconf.Option {
+	return pkgconf.WithEnviron(func() []string {
+		out := make([]string, 0, len(vars))
+		for k, v := range vars {
+			out = append(out, k+"="+v)
+		}
+		return out
+	})
+}
+
+func TestLoadConfig(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig("", conf2Environ(map[string]string{}))
+	require.Error(t, err, "缺少必填配置")
+	assert.Equal(t, DevSecretFingerprints, SecretPolicy().DenySHA256)
+
+	keyFile := filepath.Join(t.TempDir(), "apigwdev1.key")
+	require.NoError(t, os.WriteFile(keyFile, []byte(signingKeyPEM(t)+"\n"), 0o600))
+	cfg, err := LoadConfig("", conf2Environ(map[string]string{
+		"IOT_APIGW_JWKS__URL":                                          "http://iam:8080/.well-known/jwks.json",
+		"IOT_APIGW_NATS__SERVERS":                                      "nats://nats:4222",
+		"IOT_APIGW_BACKENDS__IAM__TARGET":                              "dns:///iam.iot.svc:9000",
+		"IOT_APIGW_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY_FILE": keyFile,
+		"IOT_APIGW_GATEWAY__TRUSTED_PROXIES":                           "10.0.0.0/8,192.168.0.0/16",
+		"IOT_APIGW_RATELIMIT__USER__RATE":                              "20",
+	}))
+	require.NoError(t, err)
+	iam, ok := cfg.Backend("iam")
+	require.True(t, ok)
+	def, _ := DefaultConfig().Backend("iam")
+	assert.Equal(t, "dns:///iam.iot.svc:9000", iam.Target)
+	assert.Equal(t, 1, iam.MaxAttempts, "只覆盖 target 时由 Backend 补齐其余默认值")
+	assert.Equal(t, def.Timeout, iam.Timeout)
+	assert.Equal(t, def.KeepaliveTime, iam.KeepaliveTime)
+	_, ok = cfg.Backend("device")
+	assert.False(t, ok)
+	assert.Equal(t, []string{"10.0.0.0/8", "192.168.0.0/16"}, cfg.Gateway.TrustedProxies)
+	assert.Equal(t, 20, cfg.RateLimit.User.Rate)
+	assert.Equal(t, 100, cfg.RateLimit.User.Burst)
+	assert.NotEmpty(t, cfg.PrincipalToken.Keys["apigwdev1"].PrivateKey)
+}
+
+// 本地全栈的文件位置（相对本包目录）。
+const envExamplePath = "../../../deploy/compose/.env.example"
+
+// devSecretVars 是注入 apigw 的固定开发值：变量名 → 约定值（与 DevSecretFingerprints 一一对应）。
+// .env.example 中已有该变量时须与约定值一致；尚未加入时（IOT_VALKEY_APIGW_PASSWORD 由 T6 加入）按约定值比对。
+var devSecretVars = map[string]string{
+	"IOT_NATS_APIGW_PASSWORD":   "dev-nats-apigw",
+	"IOT_VALKEY_APIGW_PASSWORD": "dev-valkey-apigw",
+}
+
+// readEnvExample 解析 .env.example 的 KEY=VALUE 行（忽略注释与空行）。
+func readEnvExample(t *testing.T) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(envExamplePath)
+	require.NoError(t, err)
+	vals := map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		require.True(t, ok, "非法的行：%s", line)
+		vals[k] = v
+	}
+	return vals
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestDevSecretFingerprintsMatchEnvExample(t *testing.T) {
+	t.Parallel()
+	env := readEnvExample(t)
+	vals := make(map[string]string, len(devSecretVars))
+	got := make([]string, 0, len(devSecretVars))
+	for name, want := range devSecretVars {
+		v, ok := env[name]
+		if ok {
+			assert.Equal(t, want, v, ".env.example 中 %s 的取值须与 conf 登记的约定值一致", name)
+		} else {
+			v = want
+		}
+		vals[name] = v
+		got = append(got, sha256Hex(v))
+	}
+	// 双向一致：开发值都已登记，登记的指纹也都对应现存的开发值（没有过期条目）
+	assert.ElementsMatch(t, got, DevSecretFingerprints)
+
+	// 生产环境由 conf.Load 执行同样的检查：开发口令被拒绝
+	for field, set := range map[string]func(c *Config){
+		"nats.password: ":  func(c *Config) { c.NATS.Password = vals["IOT_NATS_APIGW_PASSWORD"] },
+		"cache.password: ": func(c *Config) { c.Cache.Password = vals["IOT_VALKEY_APIGW_PASSWORD"] },
+	} {
+		c := validConfig(t)
+		set(&c)
+		err := pkgconf.CheckSecrets(c, SecretPolicy())
+		require.Error(t, err, field)
+		assert.Contains(t, err.Error(), field)
+	}
+}

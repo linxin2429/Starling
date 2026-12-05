@@ -455,7 +455,7 @@ sequenceDiagram
   end
   G->>V: 同一连接的 pipeline：每个 sid SET iot:apigw:{rev}:sid:租户:会话 1 PX 20m，refresh_allowed 时 Lua 令 uv 取最大值，最后 WAITAOF 1 durable_replicas 超时
   alt Valkey 失败，或 WAITAOF 的本地或副本计数不足
-    G->>N: Nak（退避 1s 起、上限 5s，MaxDeliver 260，累计重投覆盖 entry_ttl）
+    G->>N: Nak（退避 1s 起、上限 5s，MaxDeliver 500，累计重投覆盖 entry_ttl）
   else 成功
     G->>N: Ack，观测 iot_apigw_revocation_lag_seconds（现在 − occur_time）
   end
@@ -803,8 +803,8 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 
 | 名称 | 类型 | Stream / 过滤 | DeliverPolicy | AckWait / 处理超时 | MaxDeliver / DLQ | 批量 / 并发 / MaxAckPending | 幂等与合并 |
 |---|---|---|---|---|---|---|---|
-| `apigw-dom-token` | durable pull | `DOMAIN` / `dom.iam.token.revoked` | `DeliverNew`（将新建或有序号缺口时覆盖纪元，ADR-0031） | 30s / 10s | 260（退避 1s 起、上限 5s，累计重投约 21 分钟，覆盖 `revocation.entry_ttl`；超过 `entry_ttl` 的事件视为已过期并跳过）/ `dlq.apigw.apigw-dom-token`，转入 DLQ 时自动覆盖纪元 | 64 / 2 / 512（≥ 3 副本 × 2 × 64） | sid 取并集（`SET PX`），uv 取最大值（Lua），ack 前 `WAITAOF`；不比较 `iat`、不按 `aggregate_version`（恒为 0）丢弃 |
-| `apigw-dom-tenant` | durable pull | `DOMAIN` / `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | `DeliverNew`（将新建或有序号缺口时删除 `_synced` 与 `_gen`，启动后异步全量重建） | 30s / 10s | 240（退避 1s 起、上限 30s，约 2 小时，覆盖 Valkey 的恢复时间）/ `dlq.apigw.apigw-dom-tenant`，转入 DLQ 时自动触发全量重建 | 64 / 1 / 256 | 按 `aggregate_version`（`tenant.revision`）只接受更大版本，跳变超过上限不写入并触发重建；`created` 写「正常」；ack 前 `WAITAOF` |
+| `apigw-dom-token` | durable pull | `DOMAIN` / `dom.iam.token.revoked` | `DeliverNew`（将新建或有序号缺口时覆盖纪元，ADR-0031） | 30s / 10s | 500（退避 1s 起、上限 5s，按抖动下限累计重投约 20.7 分钟（名义约 41 分钟），覆盖 `revocation.entry_ttl`；超过 `entry_ttl` 的事件视为已过期并跳过）/ `dlq.apigw.apigw-dom-token`，转入 DLQ 时自动覆盖纪元 | 64 / 2 / 512（≥ 3 副本 × 2 × 64） | sid 取并集（`SET PX`），uv 取最大值（Lua），ack 前 `WAITAOF`；不比较 `iat`、不按 `aggregate_version`（恒为 0）丢弃 |
+| `apigw-dom-tenant` | durable pull | `DOMAIN` / `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | `DeliverNew`（将新建或有序号缺口时删除 `_synced` 与 `_gen`，启动后异步全量重建） | 30s / 10s | 240（退避 1s 起、上限 30s，约 1～2 小时，覆盖 Valkey 的恢复时间）/ `dlq.apigw.apigw-dom-tenant`，转入 DLQ 时自动触发全量重建 | 64 / 1 / 256 | 按 `aggregate_version`（`tenant.revision`）只接受更大版本，跳变超过上限不写入并触发重建；`created` 写「正常」；ack 前 `WAITAOF` |
 | `dom.iam.app.changed` | core 订阅（每副本、无队列组；MQ-19 第二项受控例外） | `DOMAIN` 的 subject | — | — | 不适用（至多一次） | `iamclient.NewBroadcast` 默认缓冲 | 失效列出的 AK；`app_id` 为空或 `CHANGE_TENANT_APPS_DISABLED` 失效该租户全部 AK；重连 / slow consumer 清空；60 秒 TTL 兜底 |
 
 - handler 经 `mq.Route` 按 ce-type 分发，未知类型 `ErrSkip`（MQ-51）；`DomainEvent.tenant_id` 必须非空且等于 `ce-tenant`，解码失败或字段缺失 `mq.Permanent` 进 DLQ 并告警（`IotApigwConsumerDLQ`）。
@@ -839,7 +839,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 | `state_store.waitaof_timeout` | duration | 1500ms | 1100ms～5s（大于 everysec 的 1 秒刷盘周期） | — |
 | `revocation.entry_ttl` | duration | 20m | ≥ `user_token.ttl` + `user_token.leeway`；与 `Verify` 的寿命校验一起，保证每个被接受的令牌都先于吊销条目与纪元窗口过期 | — |
 | `revocation.epoch_skew` | duration | 2s | 0～30s | — |
-| `revocation.consumer` / `tenant_state.consumer` | `mq.ConsumerSpec` 子集 | 见第 9 节 | `handle_timeout` ≤ `ack_wait` × 80%；`max_ack_pending` ≥ `batch_size` × `concurrency`；`revocation.consumer` 的累计重投退避 ≥ `revocation.entry_ttl` | — |
+| `revocation.consumer` / `tenant_state.consumer` | `mq.ConsumerSpec` 子集 | 见第 9 节 | `handle_timeout` ≤ `ack_wait` × 80%；`max_ack_pending` ≥ `batch_size` × `concurrency`；`revocation.consumer` 按退避抖动下限（名义延迟的 50%）计算的累计重投退避 ≥ `revocation.entry_ttl` | — |
 | `tenant_state.page_size` / `rebuild_min_interval` | int / duration | 1000 / 5s | 1～1000 | — |
 | `tenant_state.unknown_wait` | duration | 1s | 100ms～2s；运行时另取不超过请求剩余截止时间的 20% | — |
 | `tenant_state.resync_interval` | duration | 10m | 1m～1h | — |
@@ -879,7 +879,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 
 | 故障场景 | 影响 | 检测 | 处置与降级 |
 |---|---|---|---|
-| Valkey 不可用 | 已认证请求在约 500ms 内 503（吊销 / 封禁 / nonce / 幂等存储不可读，fail closed）；匿名路由（登录、刷新）可用；限流降级进程内 | `iot_apigw_state_store_errors_total`、`IotApigwStateStoreUnavailable` | Valkey **不**计入就绪：全部副本摘流会让匿名路由也不可用。吊销事件重投覆盖 `entry_ttl`，超过即视为已过期并跳过；租户事件 MaxDeliver 覆盖约 2 小时，仍失败转入 DLQ 后自动触发重建 |
+| Valkey 不可用 | 已认证请求在约 500ms 内 503（吊销 / 封禁 / nonce / 幂等存储不可读，fail closed）；匿名路由（登录、刷新）可用；限流降级进程内 | `iot_apigw_state_store_errors_total`、`IotApigwStateStoreUnavailable` | Valkey **不**计入就绪：全部副本摘流会让匿名路由也不可用。吊销事件重投覆盖 `entry_ttl`，超过即视为已过期并跳过；租户事件 MaxDeliver 覆盖约 1～2 小时，仍失败转入 DLQ 后自动触发重建 |
 | Valkey 数据丢失（实例重建、清空；无持久化的主节点重启后以空数据接管 slot） | 吊销条目、纪元、封禁表丢失；nonce 记录丢失（时间窗内的签名可被重放）；幂等记录丢失 | 纪元缺失、`_synced` 缺失 | 纪元重新初始化：用户令牌强制刷新 20 分钟，AK 签名在 2 × 时间窗内拒绝纪元前的时间戳；封禁表 503 → 自动重建（ADR-0031）；`IotApigwRevocationEpochReset` 通知 |
 | Valkey 节点宕机（AOF everysec，主机或内核层故障） | 未 fsync 的写入丢失（最近约 1 秒）；纪元与 `_synced` 仍在 | — | 自动恢复：两个消费者与纪元覆盖在 ack 前等待 `WAITAOF` 本地落盘，丢失的只会是还没 ack 的消息，由 NATS 重投补齐；请求路径写入的 nonce 与幂等记录的部分丢失见第 13 节 R-6、R-5 |
 | Valkey 主从切换（异步复制） | 在 `WAITAOF`（`durable_replicas` ≥ 1）保证下，已 ack 的吊销、封禁条目与纪元覆盖不会丢；未 ack 的消息重投；nonce 与幂等记录最近的写入可能丢失 | Sentinel / 集群事件；副本不足时 `WAITAOF` 计数不足、消费停滞，由 `IotApigwDomainConsumerStuck` 发现 | 自动恢复；生产配置校验要求 `durable_replicas` ≥ 1。`apigw revocation reset-epoch` 只在自动处置失败时使用（第 19 节 Q1 只剩配置与拓扑不一致的风险） |
@@ -904,7 +904,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 | Valkey 状态读取 / 写入 | 每次调用由 data 层代码常量 `stateValkeyCallTimeout = 200ms` 的 context 限定，覆盖取连接、建连重拨和命令重试；`cache.read_timeout` / `write_timeout` 200ms 约束已建立连接上的读写；消费者写入另加 `state_store.waitaof_timeout` | 不重试，超时与其他错误一律按 `UNAVAILABLE` 处理（请求 503；消费者退避重投） | 写入幂等 |
 | Valkey 限流 | 100ms | 不重试，降级进程内 | — |
 | 代租户审计发布 | 请求剩余截止时间与 `nats.publish_timeout` 的较小者 | 不重试（503） | `Nats-Msg-Id` 去重 |
-| 事件消费 | AckWait 30s，处理 10s | `apigw-dom-token` 退避 1s～5s、260 次；`apigw-dom-tenant` 退避 1s～30s、240 次；之后 DLQ 并自动处置 | 合并幂等 |
+| 事件消费 | AckWait 30s，处理 10s | `apigw-dom-token` 退避 1s～5s、500 次；`apigw-dom-tenant` 退避 1s～30s、240 次；之后 DLQ 并自动处置 | 合并幂等 |
 
 go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_timeout` + 1s）会让 Valkey 黑洞或连接池耗尽时单条命令耗时数秒，因此必须由 context 截断。
 
@@ -1034,7 +1034,8 @@ services/apigw/
 ├── conf/conf.go, conf_test.go     Config、DefaultConfig、Validate、SecretPolicy、DevSecretFingerprints、LoadConfig
 ├── server/                        公开：装配（供 allinone 复用）
 │   ├── server.go                  Serve、New、Register、Run、HTTPAddr、AdminAddr
-│   ├── infra.go                   Valkey、NATS（VerifyStreams DOMAIN、DLQ）、内部令牌密钥集与两个受众的签发器、RemoteJWKS
+│   ├── infra.go                   Valkey 客户端、内部令牌密钥集与两个受众的签发器、RemoteJWKS、iam_internal 连接（不连接 NATS：
+│   │                              NATS 连接与 VerifyStreams DOMAIN、DLQ 由 T2 的后台组件在 Run 内退避建立，不阻塞启动与就绪）
 │   ├── backends.go                后端登记表的值（类型见 service.BackendSpec）
 │   ├── wire.go                    data → biz → service；BuildRoutes 后逐个 Dial 与 Register；stages 结构体由 register_<阶段>.go 钩子填充
 │   ├── register_{revocation,aksk,limits,docs}.go   T2～T5 各自的装配钩子（T1 提供 fail closed 的桩）

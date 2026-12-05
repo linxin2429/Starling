@@ -1,0 +1,57 @@
+package server
+
+import (
+	"log/slog"
+	"net/http"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
+
+	"github.com/linxin2429/Starling/pkg/httpx"
+	"github.com/linxin2429/Starling/services/apigw/conf"
+	"github.com/linxin2429/Starling/services/apigw/internal/service"
+)
+
+// northboundBuckets 是北向 HTTP 耗时 histogram 的桶（秒，设计第 11 节）：5 秒截止时间全链路传递，10s / 30s 永远不会命中；
+// 含网络与认证往返的网关用不到 1ms 与 2.5ms；保留 1 秒桶供延迟 SLO 使用。每个 (method, route) 组合 13 条序列（OBS-12）。
+var northboundBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
+
+// newHTTPServer 创建北向 HTTP 服务端（设计第 4 节请求处理管线，httpx.Chain 第一个为最外层）：
+// RequestID → Tracing（只续接 traceparent，不续接客户端的 baggage）→ Metrics → AccessLog（不采样，INFO）→ Recover →
+// SecurityHeaders → CORS → ClientIP → IP 层限流（T4）→ BodyLimit → Deadline → ServeMux。
+func newHTTPServer(w *wireCtx) (*httpx.Server, error) {
+	a, cfg, ew := w.app, w.cfg, w.errors
+	trusted, err := service.ParseTrustedProxies(cfg.Gateway.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle(service.JWKSPath, service.JWKSHandler(w.infra.jwks, cfg.JWKSMaxAge, ew))
+	mux.Handle("/api/", w.gateway)
+	if w.stages.docs != nil {
+		if err := w.stages.docs(mux); err != nil {
+			return nil, err
+		}
+	}
+	mux.Handle("/", service.NotFound(ew))
+
+	metricsMW, err := httpx.Metrics(a.Metrics(), "api", httpx.WithDurationBuckets(northboundBuckets))
+	if err != nil {
+		return nil, err
+	}
+	mws := []httpx.Middleware{
+		httpx.RequestID(),
+		httpx.Tracing(conf.Name, otelhttp.WithPropagators(propagation.TraceContext{})),
+		metricsMW,
+		httpx.AccessLog(a.AccessLogger(), slog.LevelInfo),
+		httpx.Recover(a.Logger(), ew),
+		httpx.SecurityHeaders(),
+		httpx.CORS(cfg.Gateway.CORS),
+		service.ClientIP(trusted),
+	}
+	if w.stages.ipLimit != nil {
+		mws = append(mws, w.stages.ipLimit)
+	}
+	mws = append(mws, httpx.BodyLimit(cfg.Gateway.MaxBodyBytes), service.Deadline(cfg.Gateway.RequestTimeout))
+	return httpx.NewServer("api", cfg.HTTP, httpx.Chain(mux, mws...), a.Logger()), nil
+}

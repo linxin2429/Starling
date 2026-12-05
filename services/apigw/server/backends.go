@@ -1,0 +1,30 @@
+package server
+
+import (
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/services/apigw/internal/service"
+)
+
+// backends 返回后端登记表（设计第 8.2 节、D1）：后端名、受众、各服务的描述符全名与生成的 grpc-gateway 注册函数。
+// 新服务接入只追加一项，并在配置 backends.<名> 中给出地址，同时在该服务的 principal_token.keys 登记 apigw 公钥。
+// iam 的 InternalService 没有 google.api.http，不在此登记。返回值而不是包级变量（GO-71）。
+func backends() []service.BackendSpec {
+	return []service.BackendSpec{{
+		Name:     "iam",
+		Audience: authn.AudienceInternalIAM,
+		Services: []service.ServiceSpec{
+			{FullName: "iot.iam.v1.AuthService", Register: iamv1.RegisterAuthServiceHandler},
+			{FullName: "iot.iam.v1.AccountService", Register: iamv1.RegisterAccountServiceHandler},
+			{FullName: "iot.iam.v1.TenantService", Register: iamv1.RegisterTenantServiceHandler},
+			{FullName: "iot.iam.v1.SecurityPolicyService", Register: iamv1.RegisterSecurityPolicyServiceHandler},
+			{FullName: "iot.iam.v1.UserService", Register: iamv1.RegisterUserServiceHandler},
+			{FullName: "iot.iam.v1.SessionService", Register: iamv1.RegisterSessionServiceHandler},
+			{FullName: "iot.iam.v1.DepartmentService", Register: iamv1.RegisterDepartmentServiceHandler},
+			{FullName: "iot.iam.v1.RoleService", Register: iamv1.RegisterRoleServiceHandler},
+			{FullName: "iot.iam.v1.MenuService", Register: iamv1.RegisterMenuServiceHandler},
+			{FullName: "iot.iam.v1.AppService", Register: iamv1.RegisterAppServiceHandler},
+			{FullName: "iot.iam.v1.AuditService", Register: iamv1.RegisterAuditServiceHandler},
+		},
+	}}
+}
