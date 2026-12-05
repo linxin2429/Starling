@@ -8,6 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
+	_ "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2/options"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -527,7 +528,7 @@ var File_iot_iam_v1_role_service_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_role_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1diot/iam/v1/role_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x16iot/iam/v1/types.proto\"\xda\x05\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x16iot/iam/v1/types.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xda\x05\n" +
 	"\x04Role\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x129\n" +
 	"\x04code\x18\x02 \x01(\tB%\xe2A\x02\x02\x05\xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9_]{1,63}$R\x04code\x12.\n" +
@@ -588,7 +589,16 @@ const file_iot_iam_v1_role_service_proto_rawDesc = "" +
 	"\x0fiam:role:update\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02#:\x04role2\x1b/api/v1/{role.name=roles/*}\x12\x84\x01\n" +
 	"\n" +
 	"DeleteRole\x12\x1d.iot.iam.v1.DeleteRoleRequest\x1a\x16.google.protobuf.Empty\"?\xdaA\x04name\xc2\xf3\x18\x16\n" +
-	"\x0fiam:role:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18*\x16/api/v1/{name=roles/*}B\xa8\x01\n" +
+	"\x0fiam:role:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18*\x16/api/v1/{name=roles/*}B\xf5\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
+	"\xed\x01\n" +
+	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
+	"\xa9\x01\n" +
+	"\n" +
+	"BearerAuth\x12\x9a\x01\b\x02\x12\x84\x01用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。\x1a\rAuthorization \x02b\x10\n" +
+	"\x0e\n" +
+	"\n" +
+	"BearerAuth\x12\x00\n" +
 	"\x0ecom.iot.iam.v1B\x10RoleServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"

@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/account_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -17,24 +17,31 @@
     "application/json"
   ],
   "paths": {
-    "/api/v1/account/sessions": {
+    "/api/v1/account": {
       "get": {
-        "summary": "ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。",
-        "operationId": "AccountService_ListAccountSessions",
+        "summary": "GetAccount 获取当前账号：用户信息（邮箱、手机号为完整值）、租户、有效权限、数据范围与可见菜单。",
+        "operationId": "AccountService_GetAccount",
         "responses": {
           "200": {
             "description": "A successful response.",
             "schema": {
-              "$ref": "#/definitions/iot.iam.v1.ListAccountSessionsResponse"
+              "$ref": "#/definitions/iot.iam.v1.Account"
             }
           }
         },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 account。",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
         "tags": [
           "AccountService"
         ]
-      }
-    },
-    "/api/v1/{account.name}": {
+      },
       "patch": {
         "summary": "UpdateAccount 按 update_mask 更新本人信息。可更新字段：user.display_name、user.email、user.phone。",
         "operationId": "AccountService_UpdateAccount",
@@ -52,8 +59,7 @@
             "description": "资源名，固定为 account。",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "account"
+            "type": "string"
           },
           {
             "name": "account",
@@ -126,34 +132,24 @@
         ]
       }
     },
-    "/api/v1/{name}": {
+    "/api/v1/account/sessions": {
       "get": {
-        "summary": "GetAccount 获取当前账号：用户信息（邮箱、手机号为完整值）、租户、有效权限、数据范围与可见菜单。",
-        "operationId": "AccountService_GetAccount",
+        "summary": "ListAccountSessions 列出本人的有效会话（最多 50 个，按创建时间倒序，不分页）。",
+        "operationId": "AccountService_ListAccountSessions",
         "responses": {
           "200": {
             "description": "A successful response.",
             "schema": {
-              "$ref": "#/definitions/iot.iam.v1.Account"
+              "$ref": "#/definitions/iot.iam.v1.ListAccountSessionsResponse"
             }
           }
         },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "资源名，固定为 account。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "account"
-          }
-        ],
         "tags": [
           "AccountService"
         ]
       }
     },
-    "/api/v1/{name}:changePassword": {
+    "/api/v1/account:changePassword": {
       "post": {
         "summary": "ChangeAccountPassword 修改本人口令：校验原口令，新口令须满足租户口令策略；成功后吊销本人的其他会话（保留当前会话）。\n原口令错误返回 PASSWORD_MISMATCH，并计入登录失败次数（防止借已登录会话暴力猜测口令）。\n账号处于锁定期（连续失败锁定）时返回 ACCOUNT_LOCKED（retry_after_seconds）；\n新口令与原口令相同返回 PASSWORD_POLICY_VIOLATED（rule = reused）。",
         "operationId": "AccountService_ChangeAccountPassword",
@@ -171,8 +167,7 @@
             "description": "资源名，固定为 account。",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "account"
+            "type": "string"
           },
           {
             "name": "body",
@@ -188,7 +183,7 @@
         ]
       }
     },
-    "/api/v1/{name}:revokeSession": {
+    "/api/v1/account:revokeSession": {
       "post": {
         "summary": "RevokeAccountSession 吊销本人的某个会话（如在其他设备上登出）；吊销当前会话等同于 Logout。已结束的会话幂等返回成功。",
         "operationId": "AccountService_RevokeAccountSession",
@@ -206,8 +201,7 @@
             "description": "资源名，固定为 account。",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "account"
+            "type": "string"
           },
           {
             "name": "body",
@@ -646,5 +640,24 @@
       "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用。",
       "title": "State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

@@ -8,6 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
+	_ "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2/options"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -587,7 +588,7 @@ var File_iot_iam_v1_account_service_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_account_service_proto_rawDesc = "" +
 	"\n" +
 	" iot/iam/v1/account_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1diot/iam/v1/menu_service.proto\x1a iot/iam/v1/session_service.proto\x1a\x16iot/iam/v1/types.proto\x1a\x1diot/iam/v1/user_service.proto\"\xe0\x03\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1diot/iam/v1/menu_service.proto\x1a iot/iam/v1/session_service.proto\x1a\x16iot/iam/v1/types.proto\x1a\x1diot/iam/v1/user_service.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xe0\x03\n" +
 	"\aAccount\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12*\n" +
 	"\x04user\x18\x02 \x01(\v2\x10.iot.iam.v1.UserB\x04\xe2A\x01\x01R\x04user\x12/\n" +
@@ -644,7 +645,16 @@ const file_iot_iam_v1_account_service_proto_rawDesc = "" +
 	"\rUpdateAccount\x12 .iot.iam.v1.UpdateAccountRequest\x1a\x13.iot.iam.v1.Account\"N\xdaA\x13account,update_mask\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\aaccount2\x1e/api/v1/{account.name=account}\x12\xc4\x01\n" +
 	"\x15ChangeAccountPassword\x12(.iot.iam.v1.ChangeAccountPasswordRequest\x1a).iot.iam.v1.ChangeAccountPasswordResponse\"V\xdaA\x1aname,password,new_password\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=account}:changePassword\x12\x8f\x01\n" +
 	"\x13ListAccountSessions\x12&.iot.iam.v1.ListAccountSessionsRequest\x1a'.iot.iam.v1.ListAccountSessionsResponse\"'\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x1a\x12\x18/api/v1/account/sessions\x12\xb2\x01\n" +
-	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSessionB\xab\x01\n" +
+	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSessionB\xf8\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
+	"\xed\x01\n" +
+	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
+	"\xa9\x01\n" +
+	"\n" +
+	"BearerAuth\x12\x9a\x01\b\x02\x12\x84\x01用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。\x1a\rAuthorization \x02b\x10\n" +
+	"\x0e\n" +
+	"\n" +
+	"BearerAuth\x12\x00\n" +
 	"\x0ecom.iot.iam.v1B\x13AccountServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"

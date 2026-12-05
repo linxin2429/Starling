@@ -671,7 +671,7 @@ enum PrincipalType {
 
 ## 17. OpenAPI
 
-- **API-150 必须**：OpenAPI 由 protoc-gen-openapiv2 从 proto 生成到 `api/gen/openapi`（每个 proto 文件一份 `*.swagger.json`，选项 `json_names_for_fields=true`、`openapi_naming_strategy=fqn`、`disable_default_errors=true`），与 Go 生成代码一起入库；`make check-generated` 重新生成并检查无差异（CI 使用）。
+- **API-150 必须**：OpenAPI 由 protoc-gen-openapiv2 从 proto 生成到 `api/gen/openapi`（每个 proto 文件一份 `*.swagger.json`，选项 `json_names_for_fields=true`、`openapi_naming_strategy=fqn`、`disable_default_errors=true`、`expand_slashed_path_patterns=true`（`{name=users/*}` 展开为 `users/{user}`，不同资源的路径在聚合文档中不冲突）），与 Go 生成代码一起入库；`make check-generated` 重新生成并检查无差异（CI 使用）。
 - **API-151 必须**：apigw 聚合各服务的 OpenAPI 文档并提供 Swagger UI；文件级 `openapiv2_swagger` 选项声明标题、版本与安全方案（Bearer JWT、AK/SK 签名）。
 - **API-152 必须**：proto 注释就是 API 文档，注释要说明业务含义、取值范围、错误场景；禁止在 OpenAPI 文件上手工修改。
 - 已知限制：protoc-gen-openapiv2 只能输出 OpenAPI 2.0（Swagger）；需要 OpenAPI 3 时在发布流程中转换，不改变 proto 事实来源。

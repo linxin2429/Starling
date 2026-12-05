@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/menu_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -58,7 +58,7 @@
         ]
       }
     },
-    "/api/v1/{name}": {
+    "/api/v1/menus/{menu}": {
       "get": {
         "summary": "GetMenu 获取单个菜单节点。",
         "operationId": "MenuService_GetMenu",
@@ -72,12 +72,10 @@
         },
         "parameters": [
           {
-            "name": "name",
-            "description": "菜单资源名。",
+            "name": "menu",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "menus/[^/]+"
+            "type": "string"
           }
         ],
         "tags": [
@@ -173,5 +171,24 @@
       "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_DIRECTORY: 目录（只用于分组）。\n - KIND_PAGE: 页面（路由）。\n - KIND_ACTION: 操作（按钮），对应一个权限码。",
       "title": "Kind 节点类型。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

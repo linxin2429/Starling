@@ -8,6 +8,7 @@ package iamv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
+	_ "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2/options"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -672,7 +673,7 @@ var File_iot_iam_v1_auth_service_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_auth_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1diot/iam/v1/auth_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\"\xcd\x03\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xcd\x03\n" +
 	"\n" +
 	"AuthTokens\x12+\n" +
 	"\faccess_token\x18\x01 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\vaccessToken\x12#\n" +
@@ -722,7 +723,16 @@ const file_iot_iam_v1_auth_service_proto_rawDesc = "" +
 	"\x05Login\x12\x18.iot.iam.v1.LoginRequest\x1a\x19.iot.iam.v1.LoginResponse\"#\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x17:\x01*\"\x12/api/v1/auth:login\x12}\n" +
 	"\fRefreshToken\x12\x1f.iot.iam.v1.RefreshTokenRequest\x1a .iot.iam.v1.RefreshTokenResponse\"*\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x1e:\x01*\"\x19/api/v1/auth:refreshToken\x12h\n" +
 	"\x06Logout\x12\x19.iot.iam.v1.LogoutRequest\x1a\x1a.iot.iam.v1.LogoutResponse\"'\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/api/v1/auth:logout\x12\xa3\x01\n" +
-	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPasswordB\xa8\x01\n" +
+	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPasswordB\xf5\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
+	"\xed\x01\n" +
+	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
+	"\xa9\x01\n" +
+	"\n" +
+	"BearerAuth\x12\x9a\x01\b\x02\x12\x84\x01用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。\x1a\rAuthorization \x02b\x10\n" +
+	"\x0e\n" +
+	"\n" +
+	"BearerAuth\x12\x00\n" +
 	"\x0ecom.iot.iam.v1B\x10AuthServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"

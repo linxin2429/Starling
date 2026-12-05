@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/audit_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -58,6 +58,31 @@
         ]
       }
     },
+    "/api/v1/auditLogs/{auditLog}": {
+      "get": {
+        "summary": "GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。\nID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。",
+        "operationId": "AuditService_GetAuditLog",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AuditLog"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "auditLog",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AuditService"
+        ]
+      }
+    },
     "/api/v1/loginLogs": {
       "get": {
         "summary": "ListLoginLogs 按发生时间倒序分页列出登录日志。\n可过滤字段：occur_time（\u003e=、\u003c；窗口规则见服务注释）、user、username、event、result、client_ip。",
@@ -99,7 +124,7 @@
         ]
       }
     },
-    "/api/v1/{name_1}": {
+    "/api/v1/loginLogs/{loginLog}": {
       "get": {
         "summary": "GetLoginLog 获取单条登录日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。\nID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。",
         "operationId": "AuditService_GetLoginLog",
@@ -113,39 +138,10 @@
         },
         "parameters": [
           {
-            "name": "name_1",
-            "description": "登录日志资源名。",
+            "name": "loginLog",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "loginLogs/[^/]+"
-          }
-        ],
-        "tags": [
-          "AuditService"
-        ]
-      }
-    },
-    "/api/v1/{name}": {
-      "get": {
-        "summary": "GetAuditLog 获取单条审计日志（按 ID 中的时间前缀 ±1 天定位分区，最多查询两个相邻分区）。\nID 不是 UUIDv7、记录不存在或当前租户不可见时返回 NOT_FOUND。",
-        "operationId": "AuditService_GetAuditLog",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.AuditLog"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "审计日志资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "auditLogs/[^/]+"
+            "type": "string"
           }
         ],
         "tags": [
@@ -443,5 +439,24 @@
       "description": "- RESULT_UNSPECIFIED: 未指定。\n - RESULT_SUCCEEDED: 成功。\n - RESULT_FAILED: 失败。",
       "title": "Result 结果。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

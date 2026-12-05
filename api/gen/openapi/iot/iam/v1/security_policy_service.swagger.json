@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/security_policy_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -17,7 +17,7 @@
     "application/json"
   ],
   "paths": {
-    "/api/v1/{name}": {
+    "/api/v1/securityPolicy": {
       "get": {
         "summary": "GetSecurityPolicy 获取当前租户的生效安全策略，即登录实际执行的策略：平台租户按更严的边界钳制；\n平台禁止租户自定义登录策略（部署配置 allow_tenant_login_policy_override=false）时，锁定与验证码取平台默认值。",
         "operationId": "SecurityPolicyService_GetSecurityPolicy",
@@ -35,16 +35,13 @@
             "description": "资源名，固定为 securityPolicy。",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "securityPolicy"
+            "type": "string"
           }
         ],
         "tags": [
           "SecurityPolicyService"
         ]
-      }
-    },
-    "/api/v1/{securityPolicy.name}": {
+      },
       "patch": {
         "summary": "UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、\ncaptcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。\n以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：\n- 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；\n  \"*\" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。\n- 省略 update_mask：只取请求中非零的字段（数值非 0、bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、白名单非空），零值视为未提供；\n  Duration 字段已设置即视为提供（含 0s），如 max_age 设为 0s 不需要显式掩码。\n- 平台禁止租户自定义登录策略时，普通租户的 lockout_policy、captcha_policy 只能取平台默认值（可原样提交 Get 的结果），\n  否则返回 SECURITY_POLICY_INVALID；保存时这两组一律写入平台默认值。\n- 平台部署配置收紧边界后，已存储的越界字段须在下一次更新中一并修正，否则返回 SECURITY_POLICY_INVALID（metadata field 指明该字段）。\n- 合并后与当前生效策略相同时幂等返回（etag 不变）。",
         "operationId": "SecurityPolicyService_UpdateSecurityPolicy",
@@ -62,8 +59,7 @@
             "description": "资源名，固定为 securityPolicy。",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "securityPolicy"
+            "type": "string"
           },
           {
             "name": "securityPolicy",
@@ -255,5 +251,24 @@
       },
       "title": "SessionPolicy 会话策略。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

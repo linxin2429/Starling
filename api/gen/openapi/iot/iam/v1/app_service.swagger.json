@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/app_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -106,7 +106,68 @@
         ]
       }
     },
-    "/api/v1/{app.name}": {
+    "/api/v1/apps/{app}": {
+      "get": {
+        "summary": "GetApp 获取单个应用。",
+        "operationId": "AppService_GetApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteApp 删除应用及其全部访问密钥（立即失效）。\nforce = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。",
+        "operationId": "AppService_DeleteApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "force",
+            "description": "为 true 时连同全部访问密钥一并删除；为 false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（防止误删在用应用）。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
       "patch": {
         "summary": "UpdateApp 按 update_mask 更新应用。可更新字段：display_name、description、roles、scopes、ip_allowlist、rate_limit、owner。\n变更会发布 dom.iam.app.changed，apigw 各副本据此使访问密钥缓存失效。任何字段的修改都要求目标可管理性（见服务注释）。\n修改前与修改后的应用都须被调用方覆盖，例如清空 scopes、新增角色、把负责人移交到调用方不可见的部门都会被拒绝\n（PERMISSION_NOT_GRANTABLE）。新负责人不存在或不可见返回 USER_NOT_FOUND，不是有效用户返回 INVALID_ARGUMENT。\nrate_limit 只能整体替换，update_mask 不支持其子路径。",
         "operationId": "AppService_UpdateApp",
@@ -120,12 +181,10 @@
         },
         "parameters": [
           {
-            "name": "app.name",
-            "description": "资源名，格式 apps/{app}，{app} 为 UUIDv7。",
+            "name": "app",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
+            "type": "string"
           },
           {
             "name": "app",
@@ -167,7 +226,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在验签前校验。"
+                  "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在签名校验通过后判定。"
                 },
                 "rateLimit": {
                   "$ref": "#/definitions/iot.iam.v1.App.RateLimit",
@@ -207,232 +266,7 @@
         ]
       }
     },
-    "/api/v1/{name_1}": {
-      "get": {
-        "summary": "GetAccessKey 获取访问密钥（不含 SK）。",
-        "operationId": "AppService_GetAccessKey",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.AccessKey"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name_1",
-            "description": "访问密钥资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+/accessKeys/[^/]+"
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      },
-      "delete": {
-        "summary": "DeleteAccessKey 删除（吊销）访问密钥，立即失效。",
-        "operationId": "AppService_DeleteAccessKey",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "type": "object",
-              "properties": {}
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name_1",
-            "description": "访问密钥资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+/accessKeys/[^/]+"
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      }
-    },
-    "/api/v1/{name}": {
-      "get": {
-        "summary": "GetApp 获取单个应用。",
-        "operationId": "AppService_GetApp",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.App"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "应用资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      },
-      "delete": {
-        "summary": "DeleteApp 删除应用及其全部访问密钥（立即失效）。\nforce = false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（metadata access_keys）；强制删除时密钥立即失效。",
-        "operationId": "AppService_DeleteApp",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "type": "object",
-              "properties": {}
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "应用资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
-          },
-          {
-            "name": "etag",
-            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
-            "in": "query",
-            "required": false,
-            "type": "string"
-          },
-          {
-            "name": "force",
-            "description": "为 true 时连同全部访问密钥一并删除；为 false 且仍有未过期的访问密钥时返回 PRECONDITION_FAILED（防止误删在用应用）。",
-            "in": "query",
-            "required": false,
-            "type": "boolean"
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      }
-    },
-    "/api/v1/{name}:disable": {
-      "post": {
-        "summary": "DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。",
-        "operationId": "AppService_DisableApp",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.App"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "应用资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.AppService.DisableAppBody"
-            }
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      }
-    },
-    "/api/v1/{name}:enable": {
-      "post": {
-        "summary": "EnableApp 启用应用。已启用时幂等返回。\n负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。",
-        "operationId": "AppService_EnableApp",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.App"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "应用资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.AppService.EnableAppBody"
-            }
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      }
-    },
-    "/api/v1/{name}:rotate": {
-      "post": {
-        "summary": "RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。\n新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。\n轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以\ngrace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。",
-        "operationId": "AppService_RotateAccessKey",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.RotateAccessKeyResponse"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "要轮换的访问密钥资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+/accessKeys/[^/]+"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.AppService.RotateAccessKeyBody"
-            }
-          }
-        ],
-        "tags": [
-          "AppService"
-        ]
-      }
-    },
-    "/api/v1/{parent}/accessKeys": {
+    "/api/v1/apps/{app}/accessKeys": {
       "get": {
         "summary": "ListAccessKeys 列出应用的访问密钥（不含 SK），按创建时间倒序。每个应用最多 2 个有效密钥。\n结果包含已过期、尚未清理的密钥（state = STATE_EXPIRED，过期 30 天后清理）。",
         "operationId": "AppService_ListAccessKeys",
@@ -446,12 +280,10 @@
         },
         "parameters": [
           {
-            "name": "parent",
-            "description": "应用资源名。",
+            "name": "app",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
+            "type": "string"
           },
           {
             "name": "pageSize",
@@ -486,12 +318,10 @@
         },
         "parameters": [
           {
-            "name": "parent",
-            "description": "应用资源名。",
+            "name": "app",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "apps/[^/]+"
+            "type": "string"
           },
           {
             "name": "accessKey",
@@ -508,6 +338,172 @@
             "in": "query",
             "required": false,
             "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/apps/{app}/accessKeys/{accessKey}": {
+      "get": {
+        "summary": "GetAccessKey 获取访问密钥（不含 SK）。",
+        "operationId": "AppService_GetAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccessKey"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "accessKey",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteAccessKey 删除（吊销）访问密钥，立即失效。",
+        "operationId": "AppService_DeleteAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "accessKey",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/apps/{app}/accessKeys/{accessKey}:rotate": {
+      "post": {
+        "summary": "RotateAccessKey 轮换访问密钥：创建新密钥（响应中一次性返回 SK），旧密钥在宽限期后自动失效。\n新密钥长期有效；旧密钥的过期时间设为「当前时间 + grace_period」，不会延长旧密钥已有的过期时间。\n轮换后有效密钥（含宽限中的旧密钥）不得超过 2 个，否则返回 ACCESS_KEY_LIMIT_EXCEEDED（已有 2 个有效密钥时只能以\ngrace_period = 0 轮换）。已过期的密钥不能轮换（ACCESS_KEY_NOT_FOUND）；应用已禁用时返回 APP_DISABLED。",
+        "operationId": "AppService_RotateAccessKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RotateAccessKeyResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "accessKey",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.RotateAccessKeyBody"
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/apps/{app}:disable": {
+      "post": {
+        "summary": "DisableApp 禁用应用：其全部访问密钥立即不可用（apigw 缓存经事件失效）。已禁用时幂等返回。",
+        "operationId": "AppService_DisableApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.DisableAppBody"
+            }
+          }
+        ],
+        "tags": [
+          "AppService"
+        ]
+      }
+    },
+    "/api/v1/apps/{app}:enable": {
+      "post": {
+        "summary": "EnableApp 启用应用。已启用时幂等返回。\n负责人已被禁用或删除时返回 PRECONDITION_FAILED（metadata owner），须先经 UpdateApp 移交给有效负责人。",
+        "operationId": "AppService_EnableApp",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.App"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppService.EnableAppBody"
+            }
           }
         ],
         "tags": [
@@ -607,7 +603,7 @@
           "items": {
             "type": "string"
           },
-          "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在验签前校验。"
+          "title": "调用来源 IP 白名单（CIDR）；为空表示不限制。由 apigw 在签名校验通过后判定。"
         },
         "rateLimit": {
           "$ref": "#/definitions/iot.iam.v1.App.RateLimit",
@@ -767,5 +763,24 @@
       },
       "title": "RotateAccessKeyResponse 轮换访问密钥的响应。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

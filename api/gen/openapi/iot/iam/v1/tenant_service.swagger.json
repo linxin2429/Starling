@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/tenant_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -43,6 +43,31 @@
             "description": "上一页响应中的 next_page_token。",
             "in": "query",
             "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/plans/{plan}": {
+      "get": {
+        "summary": "GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。\n可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。",
+        "operationId": "TenantService_GetPlan",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Plan"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan",
+            "in": "path",
+            "required": true,
             "type": "string"
           }
         ],
@@ -140,34 +165,7 @@
         ]
       }
     },
-    "/api/v1/{name_1}": {
-      "get": {
-        "summary": "GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。\n可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。",
-        "operationId": "TenantService_GetPlan",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.Plan"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name_1",
-            "description": "套餐资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "plans/[^/]+"
-          }
-        ],
-        "tags": [
-          "TenantService"
-        ]
-      }
-    },
-    "/api/v1/{name}": {
+    "/api/v1/tenants/{tenant}": {
       "get": {
         "summary": "GetTenant 获取单个租户。",
         "operationId": "TenantService_GetTenant",
@@ -181,90 +179,16 @@
         },
         "parameters": [
           {
-            "name": "name",
-            "description": "租户资源名。",
+            "name": "tenant",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "tenants/[^/]+"
+            "type": "string"
           }
         ],
         "tags": [
           "TenantService"
         ]
-      }
-    },
-    "/api/v1/{name}:disable": {
-      "post": {
-        "summary": "DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled\n（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。\n平台租户不能停用。已停用时幂等返回。",
-        "operationId": "TenantService_DisableTenant",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.Tenant"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "租户资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "tenants/[^/]+"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.TenantService.DisableTenantBody"
-            }
-          }
-        ],
-        "tags": [
-          "TenantService"
-        ]
-      }
-    },
-    "/api/v1/{name}:enable": {
-      "post": {
-        "summary": "EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。",
-        "operationId": "TenantService_EnableTenant",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.Tenant"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "租户资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "tenants/[^/]+"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.TenantService.EnableTenantBody"
-            }
-          }
-        ],
-        "tags": [
-          "TenantService"
-        ]
-      }
-    },
-    "/api/v1/{tenant.name}": {
+      },
       "patch": {
         "summary": "UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。\nstorage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。\n内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。\n更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。",
         "operationId": "TenantService_UpdateTenant",
@@ -278,12 +202,10 @@
         },
         "parameters": [
           {
-            "name": "tenant.name",
-            "description": "资源名，格式 tenants/{tenant}，{tenant} 为 UUIDv7（即令牌中的 tid）；平台租户为固定 ID（见设计文档）。",
+            "name": "tenant",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "tenants/[^/]+"
+            "type": "string"
           },
           {
             "name": "tenant",
@@ -367,6 +289,72 @@
                 "displayName",
                 "plan"
               ]
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}:disable": {
+      "post": {
+        "summary": "DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled\n（apigw 拒绝该租户的全部请求，接入服务据此踢线）；会话状态由后台任务分批落库，不逐用户发令牌失效事件。\n平台租户不能停用。已停用时幂等返回。",
+        "operationId": "TenantService_DisableTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantService.DisableTenantBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}:enable": {
+      "post": {
+        "summary": "EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。",
+        "operationId": "TenantService_EnableTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantService.EnableTenantBody"
             }
           }
         ],
@@ -611,5 +599,24 @@
       },
       "title": "EnableTenantRequest 启用租户的请求。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }

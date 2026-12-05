@@ -1,8 +1,8 @@
 {
   "swagger": "2.0",
   "info": {
-    "title": "iot/iam/v1/department_service.proto",
-    "version": "version not set"
+    "title": "Starling IAM API",
+    "version": "v1"
   },
   "tags": [
     {
@@ -99,7 +99,61 @@
         ]
       }
     },
-    "/api/v1/{department.name}": {
+    "/api/v1/departments/{department}": {
+      "get": {
+        "summary": "GetDepartment 获取单个部门。",
+        "operationId": "DepartmentService_GetDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Department"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "department",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDepartment 删除部门；仍有下级部门或成员时返回 DEPARTMENT_NOT_EMPTY。\n其他服务中归属该部门的资源此后只对 DATA_SCOPE_ALL 可见，由 dom.iam.department.deleted 通知各服务按需处理。",
+        "operationId": "DepartmentService_DeleteDepartment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "department",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DepartmentService"
+        ]
+      },
       "patch": {
         "summary": "UpdateDepartment 按 update_mask 更新部门。可更新字段：display_name、sort_order、leader。",
         "operationId": "DepartmentService_UpdateDepartment",
@@ -113,12 +167,10 @@
         },
         "parameters": [
           {
-            "name": "department.name",
-            "description": "资源名，格式 departments/{department}，{department} 为 UUIDv7。",
+            "name": "department",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "departments/[^/]+"
+            "type": "string"
           },
           {
             "name": "department",
@@ -192,67 +244,7 @@
         ]
       }
     },
-    "/api/v1/{name}": {
-      "get": {
-        "summary": "GetDepartment 获取单个部门。",
-        "operationId": "DepartmentService_GetDepartment",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/iot.iam.v1.Department"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "部门资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "departments/[^/]+"
-          }
-        ],
-        "tags": [
-          "DepartmentService"
-        ]
-      },
-      "delete": {
-        "summary": "DeleteDepartment 删除部门；仍有下级部门或成员时返回 DEPARTMENT_NOT_EMPTY。\n其他服务中归属该部门的资源此后只对 DATA_SCOPE_ALL 可见，由 dom.iam.department.deleted 通知各服务按需处理。",
-        "operationId": "DepartmentService_DeleteDepartment",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "type": "object",
-              "properties": {}
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "name",
-            "description": "部门资源名。",
-            "in": "path",
-            "required": true,
-            "type": "string",
-            "pattern": "departments/[^/]+"
-          },
-          {
-            "name": "etag",
-            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
-            "in": "query",
-            "required": false,
-            "type": "string"
-          }
-        ],
-        "tags": [
-          "DepartmentService"
-        ]
-      }
-    },
-    "/api/v1/{name}:move": {
+    "/api/v1/departments/{department}:move": {
       "post": {
         "summary": "MoveDepartment 把部门（连同整棵子树）移动到新的上级部门之下。\n不能移动到自身或其下级之下，移动后层级不能超过 10；违反时返回 DEPARTMENT_TREE_INVALID。\n被移动的部门与新上级都必须在调用方数据范围内，否则返回 DEPARTMENT_NOT_FOUND（不能借移动扩大自己可见的子树）。",
         "operationId": "DepartmentService_MoveDepartment",
@@ -266,12 +258,10 @@
         },
         "parameters": [
           {
-            "name": "name",
-            "description": "要移动的部门资源名。",
+            "name": "department",
             "in": "path",
             "required": true,
-            "type": "string",
-            "pattern": "departments/[^/]+"
+            "type": "string"
           },
           {
             "name": "body",
@@ -408,5 +398,24 @@
       },
       "title": "ListDepartmentsResponse 列出部门的响应。"
     }
-  }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
 }
