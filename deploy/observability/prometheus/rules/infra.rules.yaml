@@ -36,6 +36,33 @@ groups:
           description: "redis-exporter 已连续 1 分钟无法连接 Valkey（实例 {{ $labels.instance }}）"
           runbook_url: "docs/ops/runbooks/infra/iot-infra-valkey-down.md"
 
+      # Valkey 为 noeviction：写满后全部写入失败、读取仍然成功，redis_up 不变（apigw 设计文档 §12）。
+      # 未设置 maxmemory（值为 0）时没有上限，不参与计算。
+      - alert: IotInfraValkeyMemoryHigh
+        expr: |
+          max by (instance) (redis_memory_used_bytes)
+            / max by (instance) (redis_memory_max_bytes > 0) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "Valkey 内存使用率过高"
+          description: "实例 {{ $labels.instance }} 的内存使用率为 {{ $value | humanizePercentage }}（maxmemory，noeviction），已持续 5 分钟；写满后全部写入失败"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-valkey-memory-high.md"
+      - alert: IotInfraValkeyMemoryHigh
+        expr: |
+          max by (instance) (redis_memory_used_bytes)
+            / max by (instance) (redis_memory_max_bytes > 0) > 0.95
+        for: 5m
+        labels:
+          severity: critical
+          service: infra
+        annotations:
+          summary: "Valkey 内存即将写满"
+          description: "实例 {{ $labels.instance }} 的内存使用率为 {{ $value | humanizePercentage }}（maxmemory，noeviction），已持续 5 分钟；写满后吊销、封禁、幂等等全部写入失败"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-valkey-memory-high.md"
+
       - alert: IotInfraNatsJetstreamStorageHigh
         expr: |
           max by (instance) (gnatsd_varz_jetstream_stats_storage)

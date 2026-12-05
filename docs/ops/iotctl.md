@@ -68,6 +68,7 @@ health:
   timeout: 5s
   services:
     - { name: iam, url: "http://iam.iot.svc:9090/readyz" }
+    - { name: apigw, url: "http://apigw.iot.svc:9090/readyz" }
     - { name: device, url: "http://device.iot.svc:9090/readyz" }
   postgres:
     - { name: iot_device, dsn: "postgres://device_ro@pg-rw.iot.svc:5432/iot_device?sslmode=require" }
@@ -329,9 +330,10 @@ docker run --rm -v /etc/iot:/etc/iot:ro starling/device:<tag> migrate up -c /etc
 
 ```bash
 make env         # 生成 deploy/compose/.env 与 secret 文件；调用 bin/iotctl jwt keypair 按需生成本地密钥对
-make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam
+make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam → apigw
 make seed        # 构建 bin/iotctl，读取 deploy/compose/.env，执行 tdengine init、seed run 与 iam seed demo
-make e2e         # compose 依赖健康冒烟用例
+make e2e         # e2e：依赖健康冒烟、obsdemo REST，以及经 apigw 的 iam REST 与安全用例
+bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、apigw 的 /readyz（宿主管理端口 19091、19092）
 ```
 
 ## 12. 故障排查

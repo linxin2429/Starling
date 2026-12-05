@@ -295,14 +295,14 @@ func TestLoadConfig(t *testing.T) {
 }
 
 // 本地全栈的文件位置（相对本包目录）。
-const envExamplePath = "../../../deploy/compose/.env.example"
+const (
+	envExamplePath = "../../../deploy/compose/.env.example"
+	apigwYAMLPath  = "../../../configs/apigw.yaml"
+	iamYAMLPath    = "../../../configs/iam.yaml"
+)
 
-// devSecretVars 是注入 apigw 的固定开发值：变量名 → 约定值（与 DevSecretFingerprints 一一对应）。
-// .env.example 中已有该变量时须与约定值一致；尚未加入时（IOT_VALKEY_APIGW_PASSWORD 由 T6 加入）按约定值比对。
-var devSecretVars = map[string]string{
-	"IOT_NATS_APIGW_PASSWORD":   "dev-nats-apigw",
-	"IOT_VALKEY_APIGW_PASSWORD": "dev-valkey-apigw",
-}
+// devSecretVars 是 .env.example 中注入 apigw 的固定开发值（与 DevSecretFingerprints 一一对应）。
+var devSecretVars = []string{"IOT_NATS_APIGW_PASSWORD", "IOT_VALKEY_APIGW_PASSWORD"}
 
 // readEnvExample 解析 .env.example 的 KEY=VALUE 行（忽略注释与空行）。
 func readEnvExample(t *testing.T) map[string]string {
@@ -329,31 +329,78 @@ func sha256Hex(s string) string {
 
 func TestDevSecretFingerprintsMatchEnvExample(t *testing.T) {
 	t.Parallel()
-	env := readEnvExample(t)
-	vals := make(map[string]string, len(devSecretVars))
+	vals := readEnvExample(t)
 	got := make([]string, 0, len(devSecretVars))
-	for name, want := range devSecretVars {
-		v, ok := env[name]
-		if ok {
-			assert.Equal(t, want, v, ".env.example 中 %s 的取值须与 conf 登记的约定值一致", name)
-		} else {
-			v = want
-		}
-		vals[name] = v
+	for _, name := range devSecretVars {
+		v, ok := vals[name]
+		require.True(t, ok, ".env.example 缺少 %s", name)
+		require.NotEmpty(t, v, name)
 		got = append(got, sha256Hex(v))
 	}
-	// 双向一致：开发值都已登记，登记的指纹也都对应现存的开发值（没有过期条目）
+	// 双向一致：.env.example 中的开发值都已登记，登记的指纹也都对应现存的开发值（没有过期条目）
 	assert.ElementsMatch(t, got, DevSecretFingerprints)
+}
 
-	// 生产环境由 conf.Load 执行同样的检查：开发口令被拒绝
-	for field, set := range map[string]func(c *Config){
-		"nats.password: ":  func(c *Config) { c.NATS.Password = vals["IOT_NATS_APIGW_PASSWORD"] },
-		"cache.password: ": func(c *Config) { c.Cache.Password = vals["IOT_VALKEY_APIGW_PASSWORD"] },
-	} {
-		c := validConfig(t)
-		set(&c)
-		err := pkgconf.CheckSecrets(c, SecretPolicy())
-		require.Error(t, err, field)
-		assert.Contains(t, err.Error(), field)
+// composeEnviron 按 deploy/compose 中 apigw 服务的写法以 *_FILE 注入 secret：口令取自 .env.example，
+// 内部令牌私钥临时生成（对应 make env 调用 iotctl jwt keypair 生成的 apigwdev1.key）。
+func composeEnviron(t *testing.T) map[string]string {
+	t.Helper()
+	vals := readEnvExample(t)
+	files := map[string]string{
+		"CACHE__PASSWORD": vals["IOT_VALKEY_APIGW_PASSWORD"],
+		"NATS__PASSWORD":  vals["IOT_NATS_APIGW_PASSWORD"],
+		"PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY": signingKeyPEM(t),
 	}
+	dir := t.TempDir()
+	environ := map[string]string{}
+	for key, v := range files {
+		path := filepath.Join(dir, strings.ToLower(key))
+		require.NoError(t, os.WriteFile(path, []byte(v), 0o600))
+		environ[EnvPrefix+key+"_FILE"] = path
+	}
+	return environ
+}
+
+func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(apigwYAMLPath, conf2Environ(composeEnviron(t)))
+	require.NoError(t, err, "configs/apigw.yaml 与 compose 注入的 secret 应能通过开发环境校验")
+	assert.False(t, cfg.IsProd())
+	assert.Equal(t, "http://iam:8080/.well-known/jwks.json", cfg.JWKS.URL)
+	iam, ok := cfg.Backend("iam")
+	require.True(t, ok)
+	assert.Equal(t, "dns:///iam:9000", iam.Target)
+	assert.Equal(t, "dns:///iam:9000", cfg.IAMInternal.Target)
+	assert.Equal(t, time.Second, cfg.IAMInternal.Timeout, "只覆盖 target 时其余字段保持默认值")
+	assert.Equal(t, Name, cfg.Cache.Username)
+	assert.Equal(t, Name, cfg.NATS.User)
+	assert.Equal(t, int64(32*MiB), cfg.Idempotency.GlobalBudget, "本地 512 MB 共享 Valkey 取 32 MiB（设计第 10、11 节）")
+	assert.True(t, cfg.Features.APIDocs)
+	assert.Zero(t, cfg.StateStore.DurableReplicas, "本地单节点 Valkey")
+	assert.NotEmpty(t, cfg.PrincipalToken.Keys[cfg.PrincipalToken.Active].PrivateKey)
+
+	// 生产环境由 conf.Load 执行同样的检查：.env.example 的开发口令全部被拒绝
+	err = pkgconf.CheckSecrets(cfg, SecretPolicy())
+	require.Error(t, err)
+	for _, path := range []string{"cache.password", "nats.password"} {
+		assert.Contains(t, err.Error(), path+": ", path)
+	}
+	assert.NotContains(t, err.Error(), "principal_token", "随机生成的私钥不会被拦截")
+}
+
+// TestUserTokenTTLNotBelowIAM 校验本地全栈的令牌寿命配置（设计第 17 节发布清单）：apigw 拒绝 exp − iat 超过自身
+// user_token.ttl 的令牌，因此 iam 签发的寿命不得超过它。服务模块之间不能互相 import，这里只加载 configs/iam.yaml 的
+// user_token 段，底值取 iam DefaultConfig 同样使用的 authn.DefaultUserTokenConfig()。
+func TestUserTokenTTLNotBelowIAM(t *testing.T) {
+	t.Parallel()
+	apigw, err := LoadConfig(apigwYAMLPath, conf2Environ(composeEnviron(t)))
+	require.NoError(t, err)
+	iam := struct {
+		UserToken authn.UserTokenConfig `koanf:"user_token"`
+	}{UserToken: authn.DefaultUserTokenConfig()}
+	require.NoError(t, pkgconf.Load(&iam, pkgconf.WithFile(iamYAMLPath)))
+	assert.LessOrEqual(t, iam.UserToken.TTL, apigw.UserToken.TTL,
+		"configs/iam.yaml 的 user_token.ttl 不得超过 configs/apigw.yaml 的 user_token.ttl")
+	assert.Equal(t, iam.UserToken.Issuer, apigw.UserToken.Issuer)
+	assert.Equal(t, iam.UserToken.Audience, apigw.UserToken.Audience)
 }

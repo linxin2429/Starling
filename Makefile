@@ -58,6 +58,8 @@ COMPOSE_SECRET_VARS := \
 	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
 	valkey_iam_password=IOT_VALKEY_IAM_PASSWORD \
 	nats_iam_password=IOT_NATS_IAM_PASSWORD \
+	valkey_apigw_password=IOT_VALKEY_APIGW_PASSWORD \
+	nats_apigw_password=IOT_NATS_APIGW_PASSWORD \
 	nats_iotctl_password=IOT_NATS_IOTCTL_PASSWORD \
 	iam_kek=IOT_IAM_KEK \
 	iam_refresh_key=IOT_IAM_REFRESH_KEY \
@@ -68,13 +70,13 @@ COMPOSE_SECRET_VARS := \
 	iam_bootstrap_password=IOT_IAM_BOOTSTRAP_PASSWORD \
 	iam_seed_password=IOT_IAM_SEED_PASSWORD
 # 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
-# iamdev1 为 iam 用户令牌签名密钥；其余为各服务的内部令牌密钥（iam 只挂载公钥）
+# iamdev1 为 iam 用户令牌签名密钥；其余为各服务的内部令牌密钥（iam 只挂载公钥，apigw 挂载自己的 apigwdev1 私钥）
 COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam iotctl
+DEMO_IMAGES := obsdemo iam apigw iotctl
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
@@ -468,6 +470,8 @@ seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤�
 	@echo ">> iam seed demo（演示租户 demo 与用户 admin、viewer，口令为 .env 中的 IOT_IAM_SEED_PASSWORD）"
 	@$(COMPOSE) --profile infra --profile demo --profile tools run --rm --no-TTY iam-seed
 
+# iam 与 apigw 的用例（test/e2e/iam_test.go、test/e2e/security）经 apigw 访问；平台租户的验证码恒为 ALWAYS，平台超级
+# 管理员的访问令牌由测试以本地用户令牌签名密钥 iamdev1 签发（IOT_E2E_IAM_JWT_KEY_FILE），demo 租户用户需先 make seed
 .PHONY: e2e
 e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由 deploy/compose/.env 映射为 IOT_E2E_*）
 	@set -a; . ./$(COMPOSE_ENV); set +a; h=$(LOCAL_HOST); \
@@ -479,7 +483,10 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_TDENGINE_PASSWORD="$${IOT_TDENGINE_READER_PASSWORD}" \
 		IOT_E2E_ZLM_PORT="$${IOT_ZLM_HTTP_PORT}" IOT_E2E_ZLM_SECRET="$${IOT_ZLM_SECRET}" \
 		IOT_E2E_DEMO_URL="http://$$h:$${IOT_DEMO_HTTP_PORT}" IOT_E2E_DEMO_TOKEN="$${IOT_DEMO_API_TOKEN}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz"; \
+		IOT_E2E_APIGW_URL="http://$$h:$${IOT_APIGW_HTTP_PORT}" IOT_E2E_IAM_SEED_PASSWORD="$${IOT_IAM_SEED_PASSWORD}" \
+		IOT_E2E_APIGW_ADMIN_URL="http://$$h:$${IOT_APIGW_ADMIN_PORT}" \
+		IOT_E2E_IAM_JWT_KEY_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/keys/iamdev1.key" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录

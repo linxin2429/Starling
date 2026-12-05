@@ -1,0 +1,386 @@
+# apigw 告警规则的 promtool 单元测试（不在 Prometheus 的 rule_files 通配范围内，只供 promtool test rules 使用）：
+#   docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /rules/tests/apigw.rules.test.yaml
+# 断言查询 ALERTS 序列，只比较告警是否处于 firing 及其标签，不比较注解文本。最后一组覆盖看板引用、告警没有用到的
+# iot_apigw_* 指标，使规则与看板引用的每个 iot_apigw_* 指标都有输入序列。
+rule_files:
+  - ../apigw.rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # 「增长」类告警（无 for）：序列在启动时预先输出为 0。抓取失败（stale）与无新增的重启都不触发，首次事件触发；
+  # 其他服务的同名 mq 指标不触发 apigw 告警。
+  - interval: 15s
+    input_series:
+      # 0～10m 为 0，10m15s 起新增 1 条
+      - series: 'iot_apigw_tenant_state_events_total{instance="apigw-1:9090",result="rejected_jump"}'
+        values: '0x40 1x40'
+      - series: 'iot_apigw_auth_requests_total{instance="apigw-1:9090",auth="jwt",result="tenant_unknown"}'
+        values: '0x40 1x40'
+      - series: 'iot_mq_dlq_messages_total{instance="apigw-1:9090",svc="apigw",consumer="apigw-dom-token",reason="permanent"}'
+        values: '0x40 1x40'
+      - series: 'iot_mq_dlq_messages_total{instance="iam-1:9090",svc="iam",consumer="iam-audit",reason="permanent"}'
+        values: '0x40 5x40'
+      - series: 'iot_apigw_revocation_epoch_resets_total{instance="apigw-1:9090",reason="dlq"}'
+        values: '0x40 1x40'
+      # 10m15s 抓取失败，之后仍为 0
+      - series: 'iot_apigw_revocation_epoch_resets_total{instance="apigw-1:9090",reason="consumer_gap"}'
+        values: '0x40 stale 0x40'
+      - series: 'iot_apigw_delegation_audit_total{instance="apigw-1:9090",result="error"}'
+        values: '0x40 1x40'
+      - series: 'iot_apigw_idempotency_requests_total{instance="apigw-1:9090",result="record_failed"}'
+        values: '0x40 1x40'
+      # 进程重启：旧进程累计 3，重启（stale）后新进程从 0 开始，15m45s 起新增 1 次
+      - series: 'iot_apigw_outbound_token_errors_total{instance="apigw-1:9090",reason="no_auth_result"}'
+        values: '3x40 stale 0x20 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 10m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotApigwTenantStateVersionJump"}'
+            value: 1
+          - labels: '{alertname="IotApigwUnknownTenant"}'
+            value: 1
+          - labels: '{alertname="IotApigwConsumerDLQ"}'
+            value: 1
+          - labels: '{alertname="IotApigwRevocationEpochReset"}'
+            value: 1
+          - labels: '{alertname="IotApigwDelegationAuditFailing"}'
+            value: 1
+          - labels: '{alertname="IotApigwIdempotencyRecordFailed"}'
+            value: 1
+      - expr: count by (consumer, reason) (ALERTS{alertstate="firing", alertname="IotApigwConsumerDLQ"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{consumer="apigw-dom-token", reason="permanent"}'
+            value: 1
+      - expr: count by (reason, team) (ALERTS{alertstate="firing", alertname="IotApigwRevocationEpochReset"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{reason="dlq", team="security"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotApigwOutboundTokenMissing"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count by (alertname, severity, team) (ALERTS{alertstate="firing", alertname="IotApigwOutboundTokenMissing"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotApigwOutboundTokenMissing", severity="critical", team="security"}'
+            value: 1
+
+  # 带 for 的告警：10m15s 起持续增长或积压，按各自的 for 依次触发。
+  - interval: 15s
+    input_series:
+      - series: 'iot_apigw_state_store_errors_total{instance="apigw-1:9090",op="write"}'
+        values: '0x40 1+1x80'
+      - series: 'iot_apigw_state_store_errors_total{instance="apigw-1:9090",op="read"}'
+        values: '0x120'
+      - series: 'iot_apigw_access_key_resolves_total{instance="apigw-1:9090",result="unavailable"}'
+        values: '0x40 1+1x80'
+      - series: 'iot_apigw_access_key_resolves_total{instance="apigw-1:9090",result="throttled"}'
+        values: '0x40 1+1x80'
+      - series: 'iot_apigw_ratelimit_fallbacks_total{instance="apigw-1:9090",limiter="apigw_ip"}'
+        values: '0x40 1+1x80'
+      # apigw-dom-tenant：两个副本上报同一个积压值；apigw-dom-token：durable 确保持续失败
+      - series: 'iot_mq_consumer_pending_messages{instance="apigw-1:9090",stream="DOMAIN",consumer="apigw-dom-tenant"}'
+        values: '0x40 1x80'
+      - series: 'iot_mq_consumer_pending_messages{instance="apigw-2:9090",stream="DOMAIN",consumer="apigw-dom-tenant"}'
+        values: '0x40 1x80'
+      - series: 'iot_mq_consumer_ack_pending_messages{instance="apigw-1:9090",stream="DOMAIN",consumer="apigw-dom-tenant"}'
+        values: '0x120'
+      - series: 'iot_mq_consumer_ack_pending_messages{instance="apigw-2:9090",stream="DOMAIN",consumer="apigw-dom-tenant"}'
+        values: '0x120'
+      - series: 'iot_mq_consumer_pending_messages{instance="apigw-1:9090",stream="DOMAIN",consumer="apigw-dom-token"}'
+        values: '0x120'
+      - series: 'iot_mq_consumer_ack_pending_messages{instance="apigw-1:9090",stream="DOMAIN",consumer="apigw-dom-token"}'
+        values: '0x120'
+      - series: 'iot_mq_consumer_ensure_errors_total{instance="apigw-1:9090",consumer="apigw-dom-token"}'
+        values: '0x40 1+1x80'
+      - series: 'iot_mq_consumer_ensure_errors_total{instance="apigw-1:9090",consumer="apigw-dom-tenant"}'
+        values: '0x120'
+      # nak 计数没有预置：10m15s 首次出现，10m30s 起增长
+      - series: 'iot_mq_messages_handled_total{instance="apigw-1:9090",consumer="apigw-dom-tenant",result="nak"}'
+        values: '_x40 1+1x80'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 10m45s
+        exp_samples:
+          - labels: '{alertname="IotApigwDomainConsumerNak"}'
+            value: 1
+      - expr: count by (alertname, op) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotApigwDomainConsumerNak"}'
+            value: 1
+          - labels: '{alertname="IotApigwStateStoreUnavailable", op="write"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 13m
+        exp_samples:
+          - labels: '{alertname="IotApigwDomainConsumerNak"}'
+            value: 1
+          - labels: '{alertname="IotApigwStateStoreUnavailable"}'
+            value: 1
+          - labels: '{alertname="IotApigwDomainConsumerStuck"}'
+            value: 2
+          - labels: '{alertname="IotApigwAccessKeyResolveUnavailable"}'
+            value: 1
+      - expr: count by (consumer) (ALERTS{alertstate="firing", alertname="IotApigwDomainConsumerStuck"})
+        eval_time: 13m
+        exp_samples:
+          - labels: '{consumer="apigw-dom-tenant"}'
+            value: 1
+          - labels: '{consumer="apigw-dom-token"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigwAccessKeyResolveThrottled|IotApigwRateLimitFallback"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigwAccessKeyResolveThrottled|IotApigwRateLimitFallback"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotApigwAccessKeyResolveThrottled"}'
+            value: 1
+          - labels: '{alertname="IotApigwRateLimitFallback"}'
+            value: 1
+
+  # 幂等预算：11m 起持续耗尽，15 分钟后触发。JWKS：apigw-1 停在 600 秒，70 分钟后超过 1 小时，再过 5 分钟触发；
+  # apigw-2 持续刷新；其他服务的同名指标不参与。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_idempotency_requests_total{instance="apigw-1:9090",result="over_quota"}'
+        values: '0x10 1+1x100'
+      - series: 'iot_apigw_idempotency_requests_total{instance="apigw-1:9090",result="bytes_over_quota"}'
+        values: '0x110'
+      - series: 'iot_authn_jwks_last_success_timestamp_seconds{service="apigw",instance="apigw-1:9090"}'
+        values: '600x110'
+      - series: 'iot_authn_jwks_last_success_timestamp_seconds{service="apigw",instance="apigw-2:9090"}'
+        values: '0+60x110'
+      - series: 'iot_authn_jwks_last_success_timestamp_seconds{service="product",instance="product-1:9090"}'
+        values: '0x110'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 20m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*"})
+        eval_time: 27m
+        exp_samples:
+          - labels: '{alertname="IotApigwIdempotencyQuotaExceeded"}'
+            value: 1
+      - expr: count by (instance) (ALERTS{alertstate="firing", alertname="IotApigwJWKSStale"})
+        eval_time: 74m
+        exp_samples: []
+      - expr: count by (instance) (ALERTS{alertstate="firing", alertname="IotApigwJWKSStale"})
+        eval_time: 77m
+        exp_samples:
+          - labels: '{instance="apigw-1:9090"}'
+            value: 1
+
+  # 全量重建：apigw-1 在全新部署时以 lost 结束一次（缺口回调删除 _gen），随后成功，不告警；
+  # apigw-2 持续失败（每分钟 2 次），10 分钟后告警。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_tenant_state_rebuilds_total{instance="apigw-1:9090",trigger="startup",result="lost"}'
+        values: '0x10 1x50'
+      - series: 'iot_apigw_tenant_state_rebuilds_total{instance="apigw-1:9090",trigger="unsynced",result="ok"}'
+        values: '_x10 1x50'
+      - series: 'iot_apigw_tenant_state_rebuilds_total{instance="apigw-2:9090",trigger="startup",result="error"}'
+        values: '0x10 1+2x50'
+    promql_expr_test:
+      - expr: count by (instance) (ALERTS{alertstate="firing", alertname="IotApigwTenantStateRebuildFailing"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count by (instance) (ALERTS{alertstate="firing", alertname="IotApigwTenantStateRebuildFailing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{instance="apigw-2:9090"}'
+            value: 1
+      - expr: count by (instance) (ALERTS{alertstate="firing", alertname="IotApigwTenantStateRebuildFailing"})
+        eval_time: 40m
+        exp_samples:
+          - labels: '{instance="apigw-2:9090"}'
+            value: 1
+
+  # 生效延迟：吊销与租户状态每分钟各 1 条，都落在 5 秒以上的桶，P99 超过 5 秒；8 分钟时 for 未满不告警，20 分钟时两条告警都触发。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="0.1"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="0.25"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="0.5"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="1"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="2"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="5"}'
+        values: '0x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="10"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="30"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="60"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="300"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="1200"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_revocation_lag_seconds_bucket{le="+Inf"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_tenant_state_lag_seconds_bucket{le="0.1"}'
+        values: '0x60'
+      - series: 'iot_apigw_tenant_state_lag_seconds_bucket{le="5"}'
+        values: '0x60'
+      - series: 'iot_apigw_tenant_state_lag_seconds_bucket{le="1200"}'
+        values: '0+1x60'
+      - series: 'iot_apigw_tenant_state_lag_seconds_bucket{le="+Inf"}'
+        values: '0+1x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*LagHigh"})
+        eval_time: 8m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotApigw.*LagHigh"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertname="IotApigwRevocationLagHigh"}'
+            value: 1
+          - labels: '{alertname="IotApigwTenantStateLagHigh"}'
+            value: 1
+
+  # 签名失败：AK 请求 16 次/秒中 6 次失败（37.5%），持续 10 分钟后告警；JWT 流量不进入分母。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_auth_requests_total{auth="aksk",result="ok"}'
+        values: '0+600x30'
+      - series: 'iot_apigw_auth_requests_total{auth="aksk",result="signature_invalid"}'
+        values: '0+300x30'
+      - series: 'iot_apigw_auth_requests_total{auth="aksk",result="nonce_replayed"}'
+        values: '0+60x30'
+      - series: 'iot_apigw_auth_requests_total{auth="jwt",result="ok"}'
+        values: '0+60000x30'
+    promql_expr_test:
+      - expr: count by (alertname, team) (ALERTS{alertstate="firing", alertname="IotApigwSignatureFailureSpike"})
+        eval_time: 8m
+        exp_samples: []
+      - expr: count by (alertname, team) (ALERTS{alertstate="firing", alertname="IotApigwSignatureFailureSpike"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="IotApigwSignatureFailureSpike", team="security"}'
+            value: 1
+
+  # 签名失败：6 次/秒但只占 AK 请求的约 5.7%，不告警。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_auth_requests_total{auth="aksk",result="ok"}'
+        values: '0+6000x30'
+      - series: 'iot_apigw_auth_requests_total{auth="aksk",result="signature_invalid"}'
+        values: '0+360x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotApigwSignatureFailureSpike"})
+        eval_time: 20m
+        exp_samples: []
+
+  # 燃烧率：北向 5xx 比例 0.4%（4 倍预算）只触发 warning（1d/2h 超过 3 倍）；obsdemo 同名指标（server="api"）不参与。
+  - interval: 1m
+    input_series:
+      - series: 'iot_http_requests_total{service="apigw",server="api",method="GET",route="/api/v1/{name=account}",code="200"}'
+        values: '0+996x240'
+      - series: 'iot_http_requests_total{service="apigw",server="api",method="GET",route="/api/v1/{name=account}",code="503"}'
+        values: '0+4x240'
+      - series: 'iot_http_requests_total{service="obsdemo",server="api",method="GET",route="/v1/hello",code="500"}'
+        values: '0+1000x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotApigwAvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+      - expr: service:apigw_api_errors:ratio_rate1h
+        eval_time: 3h
+        exp_samples:
+          - labels: '{__name__="service:apigw_api_errors:ratio_rate1h", service="apigw"}'
+            value: 0.004
+
+  # 燃烧率：北向请求超过 1 秒的比例 15%（15 倍预算）同时触发 critical 与 warning。
+  - interval: 1m
+    input_series:
+      - series: 'iot_http_request_duration_seconds_bucket{service="apigw",server="api",method="POST",route="/api/v1/auth:login",le="1"}'
+        values: '0+850x240'
+      - series: 'iot_http_request_duration_seconds_count{service="apigw",server="api",method="POST",route="/api/v1/auth:login"}'
+        values: '0+1000x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotApigwLatencyBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+          - labels: '{severity="warning"}'
+            value: 1
+
+  # 看板引用、告警没有用到的 iot_apigw_* 指标：按看板中的查询计算，确认名称、标签与聚合方式。
+  - interval: 1m
+    input_series:
+      - series: 'iot_apigw_access_key_cache_requests_total{instance="apigw-1:9090",result="hit"}'
+        values: '0+180x10'
+      - series: 'iot_apigw_access_key_cache_requests_total{instance="apigw-1:9090",result="miss"}'
+        values: '0+60x10'
+      - series: 'iot_apigw_access_key_cache_entries{instance="apigw-1:9090"}'
+        values: '100x10'
+      - series: 'iot_apigw_access_key_cache_entries{instance="apigw-2:9090"}'
+        values: '50x10'
+      - series: 'iot_apigw_access_key_cache_invalidations_total{instance="apigw-1:9090",scope="tenant"}'
+        values: '0+6x10'
+      - series: 'iot_apigw_principal_tokens_issued_total{instance="apigw-1:9090",audience="iam",type="user",result="ok"}'
+        values: '0+120x10'
+      - series: 'iot_apigw_principal_tokens_issued_total{instance="apigw-1:9090",audience="internal",type="service",result="ok"}'
+        values: '0+60x10'
+      - series: 'iot_apigw_revocation_events_total{instance="apigw-1:9090",kind="session",result="applied"}'
+        values: '0+30x10'
+      - series: 'iot_apigw_auth_duration_seconds_bucket{instance="apigw-1:9090",auth="jwt",le="0.005"}'
+        values: '0+60x10'
+      - series: 'iot_apigw_auth_duration_seconds_count{instance="apigw-1:9090",auth="jwt"}'
+        values: '0+60x10'
+      - series: 'iot_apigw_tenant_state_rebuild_duration_seconds_count{instance="apigw-1:9090"}'
+        values: '0+6x10'
+    promql_expr_test:
+      - expr: sum(rate(iot_apigw_access_key_cache_requests_total{result="hit"}[5m])) / sum(rate(iot_apigw_access_key_cache_requests_total[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.75
+      - expr: sum(iot_apigw_access_key_cache_entries)
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 150
+      - expr: sum by (scope) (rate(iot_apigw_access_key_cache_invalidations_total[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{scope="tenant"}'
+            value: 0.1
+      - expr: sum by (audience, type, result) (rate(iot_apigw_principal_tokens_issued_total[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{audience="iam", type="user", result="ok"}'
+            value: 2
+          - labels: '{audience="internal", type="service", result="ok"}'
+            value: 1
+      - expr: sum by (kind, result) (rate(iot_apigw_revocation_events_total[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{kind="session", result="applied"}'
+            value: 0.5
+      - expr: sum by (auth) (rate(iot_apigw_auth_duration_seconds_bucket{le="0.005"}[5m])) / sum by (auth) (rate(iot_apigw_auth_duration_seconds_count[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{auth="jwt"}'
+            value: 1
+      - expr: sum(rate(iot_apigw_tenant_state_rebuild_duration_seconds_count[5m]))
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.1

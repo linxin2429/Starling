@@ -1,0 +1,61 @@
+# apigw 本地全栈配置（docs/ops/local-environment.md；配置项说明见 services/apigw/conf 与设计文档 apigw §10）。
+#
+# - deploy/compose 以只读方式挂载为容器内的 /etc/iot/apigw.yaml，主机名为 compose 服务名。在宿主机上直接运行时，
+#   用 IOT_APIGW_ 环境变量覆盖地址，例如 IOT_APIGW_CACHE__ADDRS=127.0.0.1:6379。
+# - 本文件只含非 secret 配置。口令与密钥全部经 *_FILE 环境变量注入（CFG-30），compose 中的映射为：
+#     cache.password                                  IOT_APIGW_CACHE__PASSWORD_FILE（IOT_VALKEY_APIGW_PASSWORD）
+#     nats.password                                   IOT_APIGW_NATS__PASSWORD_FILE（IOT_NATS_APIGW_PASSWORD）
+#     principal_token.keys.apigwdev1.private_key      IOT_APIGW_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY_FILE
+#                                                     （make env 生成的 keys/apigwdev1.key；公钥已登记在 configs/iam.yaml）
+# - pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，本文件中的 kid 与环境变量中的写法一致。
+
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+# 北向 REST（宿主 127.0.0.1:IOT_APIGW_HTTP_PORT）；本地直连，没有可信代理
+http:
+  addr: ":8080"
+
+# 后端登记表中的服务（北向调用不重试）与 iam 内部接口（ResolveAccessKey、ListTenantStates）
+backends:
+  iam:
+    target: dns:///iam:9000
+iam_internal:
+  target: dns:///iam:9000
+
+# iam 用户令牌公钥集；JWKS 首次拉取成功是 /readyz 的条件之一
+jwks:
+  url: http://iam:8080/.well-known/jwks.json
+
+# 用户令牌可接受的最长寿命取默认值 15m，不得小于 iam 的 user_token.ttl（发布顺序见设计第 17 节，
+# services/apigw/conf 的单测比较 configs/iam.yaml 与本文件）
+
+# 内部主体令牌的当前签名 kid（私钥经 *_FILE 注入）
+principal_token:
+  active: apigwdev1
+
+# Valkey ACL 用户 apigw：只能访问 iot:apigw:*、iot:rl:apigw:*、iot:nonce:apigw:*（deploy/valkey/start.sh）。
+# 本地单节点（valkey.conf 开启 AOF），WAITAOF 不要求副本落盘，state_store.durable_replicas 取默认值 0
+cache:
+  addrs: ["valkey:6379"]
+  username: apigw
+
+# NATS 用户 apigw：最小授权见 deploy/nats/nats-server.conf 的 APIGW_PERMISSIONS
+nats:
+  servers: ["nats://nats:4222"]
+  user: apigw
+
+# 本地 Valkey 为 512 MB 共享实例：幂等记录全局预算取 32 MiB（常驻量 ≤ 2 × 32 MiB，设计第 11 节）
+idempotency:
+  global_budget: 33554432
+
+# 提供 /docs/openapi.json 与 Swagger UI（生产默认关闭，设计第 19 节 Q3）
+features:
+  api_docs: true

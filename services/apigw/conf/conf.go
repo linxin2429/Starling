@@ -571,12 +571,10 @@ func SecretPolicy() conf.SecretPolicy {
 
 // DevSecretFingerprints 是 deploy/compose/.env.example 中 apigw 用到的固定开发值的 SHA-256（对注入后的最终配置值计算，
 // 即 secret 文件去掉末尾换行后的内容），生产环境命中即拒绝。修改或新增这些开发值时同步登记，由 conf_test 与
-// .env.example 逐项比对。Valkey 口令先按命名约定 dev-valkey-<user> 登记（.env.example 由 T6 加入），conf_test 在该变量
-// 出现之前用约定值比对、出现之后要求实际值与约定值一致。make env 随机生成的内部令牌私钥（apigwdev1.key）不在此列。
+// .env.example 逐项比对。make env 随机生成的内部令牌私钥（apigwdev1.key）不在此列。
 var DevSecretFingerprints = []string{
 	"ebef68513910b3fbe7ed233343b5181a5fd5d407a104947fc932a059561e6b0b", // IOT_NATS_APIGW_PASSWORD（nats.password）
-	// IOT_VALKEY_APIGW_PASSWORD（cache.password），约定值 dev-valkey-apigw，由 T6 写入 .env.example，取值须与此一致
-	"ea76fbe7578e4e813f3ee380a53a4a587171f6257825812055437209b2f47cfb",
+	"ea76fbe7578e4e813f3ee380a53a4a587171f6257825812055437209b2f47cfb", // IOT_VALKEY_APIGW_PASSWORD（cache.password）
 }
 
 // LoadConfig 按「默认值 → YAML（可选）→ IOT_APIGW_ 环境变量 → *_FILE」加载配置并校验。

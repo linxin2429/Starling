@@ -1,0 +1,416 @@
+{
+  "uid": "iot-apigw",
+  "title": "IoT 平台 / API 网关 apigw",
+  "description": "apigw 的北向 RED 与 SLO 燃烧率、认证与内部令牌、吊销与租户状态、AK/SK、限流与幂等、依赖与运行时（deploy/observability/grafana/dashboards/iot-apigw.json，改动记录 0044）。指标不带租户标签，按租户定位用访问日志的 tenant_id 与 idempotency 字段",
+  "tags": ["iot", "apigw"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "links": [],
+  "panels": [
+    {"type": "row", "title": "概览（RED 与 SLO）", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {
+      "type": "stat", "title": "实例在线", "description": "apigw 各实例的抓取状态（1 在线 / 0 离线）", "id": 2,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 1},
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}}],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "color": {"mode": "thresholds"}
+        },
+        "overrides": []
+      },
+      "options": {"colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "value_and_name", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "up{service=\"apigw\"}", "legendFormat": "{{instance}}", "instant": true}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "北向请求速率（按路由）", "description": "iot_http_requests_total{server=\"api\"}，路由为模板（route=\"unmatched\" 为未登记路径）", "id": 3,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 6, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method, route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\"}[5m]))", "legendFormat": "{{method}} {{route}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "5xx 比例", "description": "北向请求中 5xx 的比例（可用性 SLI，含 Valkey 故障时 fail closed 的 503 与后端超时的 504）", "id": 4,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 15, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:apigw_api_errors:ratio_rate5m", "legendFormat": "全部路由"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\", code=~\"5..\"}[5m])) / sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\"}[5m])) > 0", "legendFormat": "{{route}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "状态码", "description": "北向响应状态码分布；4xx 的原因见访问日志 error_reason", "id": 5,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (code) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\"}[5m]))", "legendFormat": "{{code}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "P99 耗时（按路由）", "description": "北向专用桶（5ms～5s，保留 1s 桶供延迟 SLI 使用），含认证与后端处理", "id": 6,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, route) (rate(iot_http_request_duration_seconds_bucket{service=\"apigw\", server=\"api\"}[5m])))", "legendFormat": "{{route}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "SLO 燃烧率（1 小时）", "description": "最近 1 小时错误比例 ÷ 错误预算；1 表示恰好按 30 天预算消耗。告警按长短两个窗口同时判断（slo/apigw.yaml）：1h/5m 超过 14.4 或 6h/30m 超过 6 为 critical，1d/2h 超过 3 或 3d/6h 超过 1 为 warning", "id": 7,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:apigw_api_errors:ratio_rate1h / 0.001", "legendFormat": "可用性（99.9%）"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "service:apigw_api_slow:ratio_rate1h / 0.01", "legendFormat": "延迟 ≤ 1s（99%）"}
+      ]
+    },
+
+    {"type": "row", "title": "认证与内部令牌", "id": 8, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 17}, "panels": []},
+    {
+      "type": "timeseries", "title": "认证结果", "description": "按认证方式（jwt / aksk / anonymous）与结果；限流拒绝不计入，见「限流拒绝」", "id": 9,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (auth, result) (rate(iot_apigw_auth_requests_total[5m])) > 0", "legendFormat": "{{auth}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "认证耗时 P99", "description": "认证中间件耗时（含 Valkey 往返与 AK 回源）", "id": 10,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, auth) (rate(iot_apigw_auth_duration_seconds_bucket[5m])))", "legendFormat": "{{auth}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "内部令牌签发", "description": "按受众（iam / internal）、主体类型与结果；缺少认证结果的出站调用是实现缺陷（IotApigwOutboundTokenMissing）", "id": 11,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (audience, type, result) (rate(iot_apigw_principal_tokens_issued_total[5m]))", "legendFormat": "{{audience}} {{type}} {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (reason) (rate(iot_apigw_outbound_token_errors_total[5m]))", "legendFormat": "缺少认证结果 {{reason}}"}
+      ]
+    },
+
+    {"type": "row", "title": "吊销与租户状态", "id": 12, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 26}, "panels": []},
+    {
+      "type": "timeseries", "title": "吊销事件", "description": "apigw-dom-token 处理结果；expired 为超过 revocation.entry_ttl 后跳过", "id": 13,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 27},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind, result) (rate(iot_apigw_revocation_events_total[5m]))", "legendFormat": "{{kind}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "吊销与封禁生效延迟 P99", "description": "生效时刻 − occur_time，目标 P99 ≤ 5 秒（含 iam outbox 发布延迟与 WAITAOF）", "id": 14,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 27},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_apigw_revocation_lag_seconds_bucket[10m])))", "legendFormat": "吊销"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_apigw_tenant_state_lag_seconds_bucket[10m])))", "legendFormat": "租户状态"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "纪元写入", "description": "missing（读到缺失后初始化）、consumer_gap（durable 新建或有缺口）、dlq（吊销消息转入 DLQ）；manual 只在 reset-epoch 子命令内计数，不出现在这里", "id": 15,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 27},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "drawStyle": "bars"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reason) (increase(iot_apigw_revocation_epoch_resets_total[5m])) > 0", "legendFormat": "{{reason}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "租户状态事件", "description": "apigw-dom-tenant 合并结果；rejected_jump 为版本跳变超过上限被拒（可能是伪造事件）", "id": 16,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_apigw_tenant_state_events_total[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "全量重建", "description": "按触发原因与结果；lost 为重建中途表被删除（durable 新建时缺口回调删除 _gen 会出现一次），按失败退避重试", "id": 17,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "drawStyle": "bars"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (trigger, result) (increase(iot_apigw_tenant_state_rebuilds_total[5m])) > 0", "legendFormat": "{{trigger}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "重建耗时 P99", "description": "一次全量重建（分页调用 iam ListTenantStates 并合并）的耗时", "id": 18,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_apigw_tenant_state_rebuild_duration_seconds_bucket[30m])))", "legendFormat": "P99"}
+      ]
+    },
+
+    {"type": "row", "title": "AK/SK", "id": 19, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 43}, "panels": []},
+    {
+      "type": "timeseries", "title": "AK 缓存命中率与条目", "description": "命中率（左）与各实例的缓存条目数（右，上限 access_key_cache.max_entries）", "id": 20,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 44},
+      "fieldConfig": {
+        "defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}},
+        "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "short"}, {"id": "custom.axisPlacement", "value": "right"}]}]
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(rate(iot_apigw_access_key_cache_requests_total{result=\"hit\"}[5m])) / sum(rate(iot_apigw_access_key_cache_requests_total[5m]))", "legendFormat": "命中率"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (iot_apigw_access_key_cache_entries)", "legendFormat": "{{instance}} 条目"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "AK 回源", "description": "ResolveAccessKey 回源结果；precheck_rejected 为租户段预过滤拒绝，throttled 为超过每副本全局限额（503），unavailable 为 iam 或 KMS 不可用（503）；按 IP 的回源限额（apigw_akres）超出返回 429", "id": 21,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 44},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_apigw_access_key_resolves_total[5m]))", "legendFormat": "{{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~\"apigw_akres.*\", result!=\"allowed\"}[5m]))", "legendFormat": "回源限额 {{limiter}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "签名失败与缓存失效", "description": "AK/SK 认证失败结果（左）与 dom.iam.app.changed 引起的缓存失效（右）", "id": 22,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 44},
+      "fieldConfig": {
+        "defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}},
+        "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "ops"}, {"id": "custom.axisPlacement", "value": "right"}]}]
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_apigw_auth_requests_total{auth=\"aksk\", result!=\"ok\"}[5m])) > 0", "legendFormat": "{{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (scope) (rate(iot_apigw_access_key_cache_invalidations_total[5m]))", "legendFormat": "失效 {{scope}}"}
+      ]
+    },
+
+    {"type": "row", "title": "限流、幂等与代租户", "id": 23, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 52}, "panels": []},
+    {
+      "type": "timeseries", "title": "限流拒绝与降级", "description": "各限流层的拒绝速率（429）；降级为 Valkey 故障时改用进程内限额（IotApigwRateLimitFallback）", "id": 24,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (limiter) (rate(iot_ratelimit_requests_total{limiter=~\"apigw_.*\", result=\"limited\"}[5m])) > 0", "legendFormat": "拒绝 {{limiter}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (limiter) (rate(iot_apigw_ratelimit_fallbacks_total[5m]))", "legendFormat": "降级 {{limiter}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "幂等结果", "description": "带 Idempotency-Key 的请求的处理结果（访问日志 idempotency 字段同值）", "id": 25,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_apigw_idempotency_requests_total[5m])) > 0", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "幂等新建与预算", "description": "新建记录速率（acquired，对应 Valkey 幂等键的增长）与预算耗尽次数（over_quota 返回 429，bytes_over_quota 改记不可回放）；共用 Valkey 的余量见「Valkey 内存」", "id": 26,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(rate(iot_apigw_idempotency_requests_total{result=\"acquired\"}[5m]))", "legendFormat": "新建（次/秒）"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (result) (increase(iot_apigw_idempotency_requests_total{result=~\"over_quota|bytes_over_quota\"}[5m]))", "legendFormat": "{{result}}（5 分钟次数）"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "代租户审计", "description": "padm 代租户请求中后端不审计的方法由 apigw 发布审计（ADR-0032）；error 时请求返回 503", "id": 27,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 61},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_apigw_delegation_audit_total[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "租户相关拒绝", "description": "已停用租户、未知租户与 X-Tenant-Id 被拒（tenant_mismatch）的认证结果", "id": 28,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 61},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (auth, result) (rate(iot_apigw_auth_requests_total{result=~\"tenant_.*\"}[5m])) > 0", "legendFormat": "{{auth}} {{result}}"}
+      ]
+    },
+
+    {"type": "row", "title": "依赖", "id": 29, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 69}, "panels": []},
+    {
+      "type": "timeseries", "title": "Valkey 状态读写错误", "description": "状态读写失败、超过 200ms 或 WAITAOF 计数不足（fail closed）；只有 write 增长时先查 Valkey 内存", "id": 30,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (op) (rate(iot_apigw_state_store_errors_total[5m]))", "legendFormat": "{{op}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Valkey 连接池", "description": "valkey 为请求路径客户端（读超时 200ms），valkey-state-writer 为等待 WAITAOF 的写入客户端", "id": 31,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (pool) (iot_cache_pool_total_conns{service=\"apigw\"})", "legendFormat": "{{pool}} 连接"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (pool) (rate(iot_cache_pool_timeouts_total{service=\"apigw\"}[5m]))", "legendFormat": "{{pool}} 取连接超时/秒"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Valkey 内存", "description": "共用 Valkey 的内存使用率（noeviction，写满后全部写入失败；IotInfraValkeyMemoryHigh 80% / 95%）。apigw 自身的增长由幂等全局预算限定", "id": 32,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (redis_memory_used_bytes) / max by (instance) (redis_memory_max_bytes > 0)", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "NATS 连接与消费积压", "description": "两个 durable 的未投递（pending）与未确认（ack pending）消息；正常为 0（IotApigwDomainConsumerStuck）", "id": 33,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "min by (instance) (iot_mq_connected{service=\"apigw\"})", "legendFormat": "{{instance}} 已连接"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (consumer) (iot_mq_consumer_pending_messages{consumer=~\"apigw-dom-.*\"})", "legendFormat": "{{consumer}} 未投递"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "max by (consumer) (iot_mq_consumer_ack_pending_messages{consumer=~\"apigw-dom-.*\"})", "legendFormat": "{{consumer}} 未确认"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "消费处理、DLQ 与 durable 确保", "description": "按 consumer 的处理结果、转入 DLQ 的消息与 durable 确保失败（5 分钟增量）", "id": 34,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (consumer, result) (increase(iot_mq_messages_handled_total{consumer=~\"apigw-dom-.*\"}[5m]))", "legendFormat": "{{consumer}} {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{consumer=~\"apigw-dom-.*\"}[5m])) > 0", "legendFormat": "DLQ {{consumer}} {{reason}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer=~\"apigw-dom-.*\"}[5m])) > 0", "legendFormat": "确保失败 {{consumer}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "iam 后端延迟 P99", "description": "iam 服务端 gRPC 耗时：对外服务只经 apigw 调用；InternalService 只看 apigw 调用的 ResolveAccessKey 与 ListTenantStates（其他服务的调用也计入）", "id": 35,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, grpc_service) (rate(grpc_server_handling_seconds_bucket{grpc_service=~\"iot[.]iam[.]v1[.].+\", grpc_service!=\"iot.iam.v1.InternalService\"}[5m])))", "legendFormat": "{{grpc_service}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=\"iot.iam.v1.InternalService\", grpc_method=~\"ResolveAccessKey|ListTenantStates\"}[5m])))", "legendFormat": "InternalService {{grpc_method}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "JWKS 新鲜度", "description": "距上次成功拉取 iam JWKS 的时间（左，超过 1 小时告警，超过 24 小时缓存失效）与拉取失败（右）", "id": 36,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 86},
+      "fieldConfig": {
+        "defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}},
+        "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "short"}, {"id": "custom.axisPlacement", "value": "right"}]}]
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "time() - max by (instance) (iot_authn_jwks_last_success_timestamp_seconds{service=\"apigw\"})", "legendFormat": "{{instance}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (instance) (increase(iot_authn_jwks_fetches_total{service=\"apigw\", result=\"error\"}[5m]))", "legendFormat": "{{instance}} 拉取失败"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "iam 广播（app.changed）", "description": "AK 缓存失效广播的处理结果与本地缓存重置（重连、slow consumer）", "id": 37,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 86},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_iamclient_broadcast_messages_total{service=\"apigw\"}[5m]))", "legendFormat": "消息 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (reason) (increase(iot_iamclient_broadcast_resets_total{service=\"apigw\"}[5m]))", "legendFormat": "重置 {{reason}}"}
+      ]
+    },
+
+    {"type": "row", "title": "运行时", "id": 38, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 94}, "panels": []},
+    {
+      "type": "timeseries", "title": "CPU", "id": 39,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 95},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (instance) (rate(process_cpu_seconds_total{service=\"apigw\"}[5m]))", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "内存", "id": 40,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 95},
+      "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_resident_memory_bytes{service=\"apigw\"})", "legendFormat": "{{instance}} RSS"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (go_memstats_heap_inuse_bytes{service=\"apigw\"})", "legendFormat": "{{instance}} heap"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "goroutine", "id": 41,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 95},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (go_goroutines{service=\"apigw\"})", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "文件句柄", "id": 42,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 95},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_open_fds{service=\"apigw\"})", "legendFormat": "{{instance}} 已打开"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (process_max_fds{service=\"apigw\"})", "legendFormat": "{{instance}} 上限"}
+      ]
+    }
+  ]
+}

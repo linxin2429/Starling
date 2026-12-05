@@ -30,7 +30,8 @@
 
 - 触发条件：redis-exporter 连续 1 分钟无法连接 Valkey（`redis_up == 0`）。
 - 阈值依据：Valkey 承载会话、最新值、离线指令队列与定时器，不可用会影响设备上线与指令下发。
-- 常见原因：容器退出、`maxmemory`（512MB，noeviction）写满导致写入被拒、`monitor` 账号口令与 `.env` 不一致。
+- 常见原因：容器退出、`monitor` 账号口令与 `.env` 不一致。
+- 内存写满不会触发本告警：`maxmemory`（512MB，noeviction）写满后写入被拒（`OOM command not allowed`），但读取与 exporter 的连接仍然成功，`redis_up` 保持为 1。写满由 [IotInfraValkeyMemoryHigh](iot-infra-valkey-memory-high.md) 提前告警，此时 apigw 的吊销与封禁写入全部失败（[IotApigwStateStoreUnavailable](../apigw/iot-apigw-state-store-unavailable.md) 的 `op="write"`）。
 
 ## 3. 影响
 
@@ -87,8 +88,8 @@ flowchart TD
 
 ### 6.1 缓解
 
-- 容器退出：`make up` 重新拉起，数据从 AOF 恢复。
-- 内存写满：用 `--bigkeys` 找出异常增长的前缀，定位写入方；本地可临时调大 `deploy/valkey/valkey.conf` 中的 `maxmemory` 后重启。
+- 容器退出：`make up` 重新拉起，数据从 AOF 恢复。Valkey 恢复后 apigw 自动回到正常路径；若以空数据恢复（AOF 丢失），apigw 会初始化纪元并重建封禁表（[IotApigwRevocationEpochReset](../apigw/iot-apigw-revocation-epoch-reset.md)）。
+- 同时有写入被拒（`OOM command not allowed`）：按 [IotInfraValkeyMemoryHigh](iot-infra-valkey-memory-high.md) 处置。
 - ACL 拒绝（`ACL LOG` 中有记录）：核对服务使用的用户与 key 前缀是否符合 `deploy/valkey/start.sh` 中的授权。
 
 ### 6.2 修复
@@ -114,5 +115,6 @@ flowchart TD
 ## 9. 相关链接
 
 - 本地环境说明：[docs/ops/local-environment.md](../../local-environment.md)
+- 关联告警：[IotInfraValkeyMemoryHigh](iot-infra-valkey-memory-high.md)
 - 告警规则文件：`deploy/observability/prometheus/rules/infra.rules.yaml`
 - [可观测性规范](../../../standards/observability.md)

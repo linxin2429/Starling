@@ -833,7 +833,7 @@ proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），�
 
 | RPC | 调用方白名单（`internal.callers`） | 超时 | 缓存要求 | 说明 |
 |---|---|---|---|---|
-| `ResolveRolePermissions(tenant_id, role)` | 全部登记的服务（P1：apigw、product、device、pki） | 1s（authz `LoadTimeout` 3s 内） | authz 内置：(租户, 角色, pv)，5 分钟 | 全部角色从 `role_permission` 读取；权限与版本同一快照 |
+| `ResolveRolePermissions(tenant_id, role)` | 全部登记的业务服务（P1：product、device、pki） | 1s（authz `LoadTimeout` 3s 内） | authz 内置：(租户, 角色, pv)，5 分钟 | 全部角色从 `role_permission` 读取；权限与版本同一快照 |
 | `ExpandDepartments(tenant_id, department_ids ≤ 100)` | 同上 | 1s | `pkg/iamclient.OrgExpander`：(租户, 部门集合) + `org_tree_version` | 结果 ≤ 5000 个 ID；展开结果与版本同一快照（`REPEATABLE READ`） |
 | `ResolveAccessKey(access_key_id)` | **只有 apigw** | 1s | ≤ 60s，`dom.iam.app.changed` 提前失效，不越过 `expire_time` | 含 SK 明文；不存在 / 过期 / 应用禁用 / 租户停用 / 租户未开通 `open_api` 统一 `ACCESS_KEY_NOT_FOUND`；biz 层再校验一次调用方 |
 | `ListTenantStates(page_size, page_token)`（权限码 `iam:tenantState:read`） | apigw、data | 1s | 调用方全量对账：按 `(租户, aggregate_version)` 取较大者合并，不得用较小版本覆盖本地状态 | 平台级列表，含平台租户；只返回路由与封禁所需的字段（租户 ID、`state`、`storage_tier`、`aggregate_version` = `tenant.revision`），供 apigw 启动与封禁表丢失时重建、data 回源。页大小默认与上限均为 1000（0 或超过 1000 按 1000）；按租户 ID 升序的键集分页，`page_token` 为 `pkg/pagination` 签名的游标（非法返回 `INVALID_ARGUMENT`）；事务外读 `tenant` 表 |
@@ -1061,7 +1061,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | `jwt.active` / `jwt.keys` | string / `map[string]{private_key, public_key}`（键为 kid） | — | 用户访问令牌密钥集；**用 map 而非切片**（切片元素无法经环境变量注入）；kid 须为小写字母数字（环境变量键整体转小写，大写 kid 经环境变量注入后与 YAML 中的条目对不上），`jwt.active` 与之一致；`private_key` 为 PKCS#8 PEM、secret，iam 校验 active 私钥必填；只验签的旧密钥可只配 `public_key`（PKIX PEM） |
 | `user_token` | `authn.UserTokenConfig` | 15m、leeway 30s | `ttl` 不得超过 apigw 的 `user_token.ttl`（apigw 拒绝 `exp − iat` 超过自身 `ttl` 的令牌，吊销条目 TTL 与纪元窗口据此成立）；降低 TTL 先改 iam 再改 apigw，提高 TTL 先改 apigw（同时提高其 `revocation.entry_ttl`）再改 iam（apigw 设计第 17 节） |
 | `principal_token` | `authn.PrincipalTokenConfig` + `keys`（map：kid（小写）→ `{public_key, principal_types, service}`，**只含公钥**，配置校验拒绝私钥） | 60s；`audience = iot-internal-iam`（配置校验强制为该值） | 校验 apigw / 服务签发的内部令牌；kid 策略：每个 kid 登记允许的主体类型集合与服务名，P1 为 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于 `service` 的 SERVICE 主体）（ADR-0027，P-A1） |
-| `internal.callers` | `map[string][]string`（服务名 → 允许的权限码） | `apigw: [iam:rolePermission:resolve, iam:department:expand, iam:accessKey:resolve, iam:tenantState:read]`；`product` / `device` / `pki`: `[iam:rolePermission:resolve, iam:department:expand]`；`data: [iam:tenantState:read]` | 服务主体的调用方白名单（第 9.2 节）；权限码只能是内部方法的权限码，`iam:accessKey:resolve` 只能出现在 `apigw` 下，配置校验强制 |
+| `internal.callers` | `map[string][]string`（服务名 → 允许的权限码） | `apigw: [iam:accessKey:resolve, iam:tenantState:read]`；`product` / `device` / `pki`: `[iam:rolePermission:resolve, iam:department:expand]`；`data: [iam:tenantState:read]` | 服务主体的调用方白名单（第 9.2 节）；权限码只能是内部方法的权限码，`iam:accessKey:resolve` 只能出现在 `apigw` 下，配置校验强制 |
 | `refresh.active` / `refresh.keys` | string / `map[string]{key}`（键为 kid，小写） | — | refresh MAC 密钥，`secret:"min=32"`，支持多版本轮换 |
 | `refresh.reuse_grace` | duration | 5s（0～30s） | 并发刷新宽限 |
 | `captcha.key` | string | — | `secret:"min=32"`；验证码答案 HMAC |
@@ -1345,7 +1345,7 @@ services/iam/
 | 故障注入 | Valkey 不可用时登录不 fail open（进程内计数、库内锁定、平台租户 `UNAVAILABLE`）；NATS 断开重连后旧令牌重新被判为陈旧、AK 缓存被清空；外层事务回滚后 DEK 仍可用 | 同上 |
 | 事件样例 | `api/testdata/events/` 存每种 iam ce-type 与 `iot.audit.record.created.v1` 的二进制样例，由 api 模块测试 `api/events_sample_test.go` 逐个解码（TEST-37；本设计 0024 已提交，后续新增事件类型时同步补样例） | `make test` |
 | 服务级集成场景 | `test/integration/iam`（T7）：进程内启动 iam + PG / Valkey / NATS 容器，用测试签发的内部令牌经 gRPC 走通 bootstrap → 建租户 → 管理员登录 → 建部门 / 角色 / 用户 → 数据范围 → AK/SK 解析 → 审计可查。**只用作场景验收**：它在 `test` 模块中，覆盖率不计入 `services/iam` 的 cover-diff | apigw 落地前的端到端替代 |
-| e2e | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量由 apigw 实现任务交付（遗留 N-14，前置条件 T7 完成；REST：登录、RBAC、数据权限、BOLA、AK/SK、限流）；清理方式为「停用租户 + 测试专用编码前缀」（Q5 已定）；T7 先在 `make e2e` 的就绪检查中加入 iam `/readyz` | `make e2e` |
+| e2e | `test/e2e/iam_test.go`（apigw T6 交付，N-14；全部 REST 经 apigw：登录、RBAC、数据权限、BOLA、AK/SK、限流、吊销、停用与代租户）；清理方式为「停用租户 + 测试专用编码前缀 `e2e-`」（Q5 已定）；`make e2e` 的就绪检查包含 iam 与 apigw 的 `/readyz` | `make e2e` |
 
 ## 18. 发布与回滚
 
@@ -1400,7 +1400,7 @@ flowchart LR
 - 迁移按段编号；若合并顺序与编号顺序不一致，已执行过较高版本的开发库需 `make clean-data` 重建（goose 拒绝缺失版本），生产首发一次性执行全部版本，不受影响。
 - **覆盖率落点**：`server/`、`cmd/` 的变更行由模块内的装配集成测试覆盖（T1 的 `server_integration_test.go` 与各任务的 `register_<domain>_integration_test.go`）；`test/integration/iam` 在 `test` 模块，不计入 `services/iam` 的 cover-diff，只用作场景验收。
 - 每个任务一份改动记录、一个本地提交，提交前 `make ci`；有 data 改动时先 `make test-integration` 再跑 `cover-diff`。
-- 跨服务配套（不在 iam 任务内）：apigw 设计须落实第 9.3 节全部契约（N-7）并交付 iam e2e（N-14）；product / device / pki 一律经 `pkg/iamclient` 调用 iam、订阅权限广播，并落实 N-13。
+- 跨服务配套（不在 iam 任务内）：apigw 落实第 9.3 节全部契约（N-7）并交付 iam e2e（N-14），均已完成（0044）；product / device / pki 一律经 `pkg/iamclient` 调用 iam、订阅权限广播，并落实 N-13。
 
 ## 20. 开放问题
 
@@ -1441,13 +1441,13 @@ flowchart LR
 | N-4 | `pkg/authn.PrincipalTokenVerifier` 按 kid 限定主体类型与服务名（原定 P4 前，现前移） | P-A1 |
 | N-5 | iotctl：NATS stream 初始化（L-22）；iam 种子改由 `iam seed demo`，iotctl 不持有内部私钥 | T7 |
 | N-6 | Sloth 生成工具链（引入后由规格生成 SLO 告警并删除 T7 手写的燃烧率告警） | P5（规格文件与手写告警在 T7） |
-| N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | **设计已覆盖（0037）**：apigw 设计第 5～9 节逐项落实（吊销表恢复改为 ADR-0031；AK 来源 IP 白名单移到签名校验之后，见 apigw 设计 D7）；实现为 apigw T1～T4 |
+| N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | **设计已覆盖（0037）**：apigw 设计第 5～9 节逐项落实（吊销表恢复改为 ADR-0031；AK 来源 IP 白名单移到签名校验之后，见 apigw 设计 D7）。**已完成（0039～0044）**：apigw T1～T4 实现，T6 经 `test/integration/apigw` 与 `test/e2e/iam_test.go` 验收 |
 | N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | **规范部分已完成（0025）**：`api-design.md` §2 摘录与仓库文件一致、API-121 写明默认主体类型、PG-15 改为 `app:<应用 ID>` 与 `system:<svc>`；代码部分（grpcx 默认值收紧、`annotations.proto` 注释、`pkg/principal` 的 `ID` 注释）在 P-A1 |
 | N-9 | （已完成，T3）`InternalService.ListTenantStates` | T3（P1，0031） |
 | N-10 | 审计哈希链 / WORM 摘要（防篡改） | P4 |
 | N-11 | （已完成）SEC-41 条文已随 0024 修订 | — |
 | N-12 | （已完成，0025）规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | API-121 三种形态与 AGENTS.md §6 例外、API-113 与 Device 模板（0025）；0024 登记的自助方法偏差随之关闭 |
 | N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；其余由 P1 各业务服务设计（product、device、pki 起）落实 |
-| N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | apigw T6（改动记录 0044，场景清单见 apigw 设计第 16 节；REST 入口变量为 `IOT_E2E_APIGW_URL`） |
+| N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
 | N-15 | iam 的 Helm 模板（DoD §5.5 偏差，已登记） | P5（`starling` Chart） |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |

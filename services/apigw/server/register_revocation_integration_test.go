@@ -141,6 +141,20 @@ func (f *fakeInternal) set(id uuid.UUID, state iamv1.Tenant_State, version int64
 	f.states[id] = &iamv1.TenantState{TenantId: id.String(), State: state, AggregateVersion: version}
 }
 
+// block 使之后的 ListTenantStates 阻塞，返回放行函数。
+func (f *fakeInternal) block() (release func()) {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	return func() {
+		f.mu.Lock()
+		f.gate = nil
+		f.mu.Unlock()
+		close(gate)
+	}
+}
+
 func (f *fakeInternal) ListTenantStates(ctx context.Context, _ *iamv1.ListTenantStatesRequest,
 ) (*iamv1.ListTenantStatesResponse, error) {
 	f.mu.Lock()
@@ -336,6 +350,16 @@ func (e *t2Env) waitDurable(t *testing.T, name string) {
 	}, 45*time.Second, 50*time.Millisecond, "durable %s 未创建", name)
 }
 
+// waitSettled 等待启动阶段的后台处理结束：两个 durable 已创建（durable 只在缺口回调成功之后创建，apigw-dom-token 的
+// 回调覆盖纪元，apigw-dom-tenant 的回调删除 _synced 与 _gen），之后以 headers 访问 usersPath 得到 200（表已重新同步）。
+// 只等一次 200 不够：负载高时缺口回调的写入（新建连与 WAITAOF）可能晚于启动重建落地，表随后短暂回到未同步。
+func (e *t2Env) waitSettled(t *testing.T, headers map[string]string) {
+	t.Helper()
+	e.waitDurable(t, durableRevocations)
+	e.waitDurable(t, durableTenantStates)
+	e.eventually(t, usersPath, headers, http.StatusOK, "")
+}
+
 // metric 返回名为 name、标签包含全部 labels（形如 result="ok"）的序列之和。
 func (e *t2Env) metric(t *testing.T, name string, labels ...string) float64 {
 	t.Helper()
@@ -383,8 +407,7 @@ func TestRevocationEvents(t *testing.T) {
 	home := idgen.New()
 	e.internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
 	a, b, c := newIdent(home), newIdent(home), newIdent(home)
-	e.eventually(t, usersPath, e.auth(t, a), http.StatusOK, "")
-	e.waitDurable(t, durableRevocations)
+	e.waitSettled(t, e.auth(t, a))
 	e.waitMetric(t, 1, "iot_apigw_revocation_epoch_resets_total", `reason="consumer_gap"`)
 
 	// 强制下线：会话吊销条目写入后旧令牌被拒（同用户的其他会话不受影响）
@@ -432,8 +455,7 @@ func TestTenantStateEvents(t *testing.T) {
 	home, other := idgen.New(), idgen.New()
 	e.internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
 	u := newIdent(home)
-	e.eventually(t, usersPath, e.auth(t, u), http.StatusOK, "")
-	e.waitDurable(t, durableTenantStates)
+	e.waitSettled(t, e.auth(t, u))
 	e.waitMetric(t, 1, "iot_apigw_tenant_state_rebuilds_total", `result="ok"`, `trigger="startup"`)
 
 	e.tenantEvent(t, home, "disabled", 2)
@@ -441,10 +463,12 @@ func TestTenantStateEvents(t *testing.T) {
 	e.tenantEvent(t, home, "enabled", 3)
 	e.eventually(t, usersPath, e.auth(t, u), http.StatusOK, "")
 
-	// 伪造的极大版本 enabled 被跳变上限拦截（并触发对账），之后真实的 disabled 仍然生效
+	// 伪造的极大版本 enabled 被跳变上限拦截（并触发对账），之后真实的 disabled 仍然生效。跳变触发的重建可能并入已排队的
+	// 重建（设计第 5.7 节的合并语义），这里只断言之后有一次成功的重建，触发原因由 biz 单测覆盖
+	rebuilds := e.metric(t, "iot_apigw_tenant_state_rebuilds_total", `result="ok"`)
 	e.tenantEvent(t, home, "enabled", 1_000_000)
 	e.waitMetric(t, 1, "iot_apigw_tenant_state_events_total", `result="rejected_jump"`)
-	e.waitMetric(t, 1, "iot_apigw_tenant_state_rebuilds_total", `result="ok"`, `trigger="version_jump"`)
+	e.waitMetric(t, rebuilds+1, "iot_apigw_tenant_state_rebuilds_total", `result="ok"`)
 	e.tenantEvent(t, home, "disabled", 4)
 	e.eventually(t, usersPath, e.auth(t, u), http.StatusBadRequest, "TENANT_DISABLED")
 
@@ -471,14 +495,16 @@ func TestStateLossRecovery(t *testing.T) {
 	home := idgen.New()
 	e.internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
 	u := newIdent(home)
-	e.eventually(t, usersPath, e.auth(t, u), http.StatusOK, "")
-	e.waitDurable(t, durableTenantStates)
+	e.waitSettled(t, e.auth(t, u))
 
-	// 删除封禁哈希：已认证请求 503 并触发重建，重建后恢复
+	// 删除封禁哈希：已认证请求 503 并触发重建，重建后恢复。删除前阻塞 ListTenantStates，排队中的重建（缺口回调或此前
+	// 未同步的请求触发）不能在断言之前写回 _synced
+	release := e.internal.block()
 	require.NoError(t, e.rdb.Del(ctx, data.KeyTenantStates).Err())
 	r := e.do(t, http.MethodGet, usersPath, "", e.auth(t, u))
 	assert.Equal(t, http.StatusServiceUnavailable, r.status, r.raw)
 	assert.Equal(t, "1", r.header.Get("Retry-After"))
+	release()
 	e.eventually(t, usersPath, e.auth(t, u), http.StatusOK, "")
 	e.waitMetric(t, 1, "iot_apigw_tenant_state_rebuilds_total", `result="ok"`, `trigger="unsynced"`)
 
@@ -507,7 +533,7 @@ func TestDelegation(t *testing.T) {
 	as := func(tenant uuid.UUID) map[string]string {
 		return merge(e.auth(t, padm), map[string]string{"X-Tenant-Id": tenant.String()})
 	}
-	e.eventually(t, usersPath, e.auth(t, padm), http.StatusOK, "")
+	e.waitSettled(t, e.auth(t, padm))
 	audits := func() uint64 {
 		s, err := e.js.Stream(context.Background(), mq.StreamAudit)
 		require.NoError(t, err)
@@ -687,8 +713,7 @@ func TestReplicas(t *testing.T) {
 	home := idgen.New()
 	a.internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
 	u := newIdent(home)
-	a.eventually(t, usersPath, a.auth(t, u), http.StatusOK, "")
-	a.waitDurable(t, durableRevocations)
+	a.waitSettled(t, a.auth(t, u))
 
 	blocked := newFakeInternal()
 	blocked.set(home, iamv1.Tenant_STATE_ACTIVE, 1)

@@ -89,7 +89,7 @@ flowchart TD
    ```
 
    从 trace 找到上游调用方的实例与请求，确认是哪个 pod / 容器发起。
-3. **核对配置**：`internal.callers`（默认 apigw 可调用全部四个内部方法；product、device、pki 可调用 `ResolveRolePermissions`、`ExpandDepartments`；data 可调用 `ListTenantStates`）与 `principal_token.keys` 中各 kid 的 `service` / `principal_types`。
+3. **核对配置**：`internal.callers`（默认 apigw 可调用 `ResolveAccessKey`、`ListTenantStates`；product、device、pki 可调用 `ResolveRolePermissions`、`ExpandDepartments`；data 可调用 `ListTenantStates`）与 `principal_token.keys` 中各 kid 的 `service` / `principal_types`。
 
 ## 6. 处置
 

@@ -327,7 +327,7 @@ func DefaultConfig() Config {
 			TrustedClientInfoIssuers: []string{"apigw"},
 		},
 		Internal: InternalConfig{Callers: map[string][]string{
-			"apigw":   {PermResolveRolePermissions, PermExpandDepartments, PermResolveAccessKey, PermListTenantStates},
+			"apigw":   {PermResolveAccessKey, PermListTenantStates},
 			"product": {PermResolveRolePermissions, PermExpandDepartments},
 			"device":  {PermResolveRolePermissions, PermExpandDepartments},
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},

@@ -449,7 +449,7 @@ err := h.pub.Publish(ctx, mq.Event{
 | NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
 |---|---|---|
 | iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`） | `dom.iam.permission.changed`（core 广播）；`iam-audit` 的 MAX_DELIVERIES 通告 |
-| apigw | `audit.apigw.>`（代租户读操作审计，ADR-0032）、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack（apigw 不使用 leader；`nats-server.conf` 中多余的 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅授权随 apigw T6 删除） | `dom.iam.app.changed`（core 广播；apigw 不做 `perm_ver` 早期拒绝，不订阅 `dom.iam.permission.changed`，ADR-0031）；两个 durable 的 MAX_DELIVERIES 通告 |
+| apigw | `audit.apigw.>`（代租户读操作审计，ADR-0032）、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的查询、创建、拉取与 ack；只校验 DOMAIN、DLQ（不需要 AUDIT 的 stream 查询）；apigw 不使用 leader | `dom.iam.app.changed`（core 广播；apigw 不做 `perm_ver` 早期拒绝，不订阅 `dom.iam.permission.changed`，ADR-0031）；两个 durable 的 MAX_DELIVERIES 通告 |
 | 其他使用 `pkg/authz` 的服务（product、device、pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
 | data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
 
@@ -492,6 +492,7 @@ processor: {
 | `iot_mq_handler_duration_seconds` | histogram | `consumer` | 单条消息处理耗时 |
 | `iot_mq_redelivered_messages_total` | counter | `consumer` | 重投次数（`NumDelivered` 大于 1） |
 | `iot_mq_dlq_messages_total` | counter | `svc`、`consumer`、`reason` | 转入 DLQ 的消息数 |
+| `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败次数，失败后退避重试 |
 | `iot_mq_publish_duration_seconds` | histogram | `stream` | 发布到收到 PubAck 的耗时 |
 | `iot_mq_publish_errors_total` | counter | `stream`、`kind` | 发布失败次数 |
 | `iot_mq_outbox_pending_records` | gauge | `svc` | 未发布的 outbox 记录数（不含被隔离的记录） |

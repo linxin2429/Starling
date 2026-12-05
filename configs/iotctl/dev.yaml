@@ -30,6 +30,8 @@ health:
   services:
     - name: iam
       url: http://127.0.0.1:19091/readyz
+    - name: apigw
+      url: http://127.0.0.1:19092/readyz
   http:
     - name: s3
       url: http://127.0.0.1:8333/healthz

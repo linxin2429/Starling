@@ -255,6 +255,7 @@ check_valkey_acl() {
     -e P_DEFAULT="$IOT_VALKEY_PASSWORD" -e P_CONNECTOR="$IOT_VALKEY_CONNECTOR_PASSWORD" \
     -e P_DATA="$IOT_VALKEY_DATA_WRITER_PASSWORD" -e P_READER="$IOT_VALKEY_READER_PASSWORD" \
     -e P_MONITOR="$IOT_VALKEY_MONITOR_PASSWORD" -e P_IAM="$IOT_VALKEY_IAM_PASSWORD" \
+    -e P_APIGW="$IOT_VALKEY_APIGW_PASSWORD" \
     valkey bash -s <<'SH'
 set -uo pipefail
 fails=0
@@ -294,7 +295,22 @@ expect '^OK$' iam "$P_IAM" SET iot:rl:iam:smoke 1 EX 60
 expect 'NOPERM' iam "$P_IAM" GET iot:sess:smoke
 expect 'NOPERM' iam "$P_IAM" SET iot:rl:apigw:smoke 1 EX 60
 expect 'NOPERM' iam "$P_IAM" SCAN 0
-valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke >/dev/null
+expect 'NOPERM' iam "$P_IAM" GET iot:apigw:smoke
+# apigw 只能访问 iot:apigw:*、iot:rl:apigw:*、iot:nonce:apigw:*；消费者 ack 前的 WAITAOF 可用（依赖 AOF 已开启，
+# 返回本地落盘数 1 与副本数 0）
+expect '^OK$' apigw "$P_APIGW" SET iot:apigw:smoke 1 EX 60
+expect '^OK$' apigw "$P_APIGW" SET iot:rl:apigw:smoke 1 EX 60
+expect '^OK$' apigw "$P_APIGW" SET iot:nonce:apigw:smoke 1 EX 60
+expect '^1$' apigw "$P_APIGW" EVAL "return redis.call('EXISTS', KEYS[1])" 1 iot:apigw:smoke
+expect '^1$' apigw "$P_APIGW" WAITAOF 1 0 1000
+expect 'NOPERM' apigw "$P_APIGW" GET iot:iam:smoke
+expect 'NOPERM' apigw "$P_APIGW" SET iot:rl:iam:smoke 1 EX 60
+expect 'NOPERM' apigw "$P_APIGW" SET iot:nonce:smoke 1 EX 60
+expect 'NOPERM' apigw "$P_APIGW" SCAN 0
+expect 'NOPERM' apigw "$P_APIGW" FLUSHALL
+expect '^yes$' default "$P_DEFAULT" CONFIG GET appendonly
+valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke \
+  iot:apigw:smoke iot:rl:apigw:smoke iot:nonce:apigw:smoke >/dev/null
 exit "$fails"
 SH
 }
@@ -353,6 +369,32 @@ if iam stream rm -f "$stream" >/dev/null 2>&1; then
   echo "FAIL iam 用户竟然可以删除 stream"; exit 1
 fi
 echo "ok   iam: 删除 stream 被拒绝"
+
+# apigw 使用独立口令与最小授权（APIGW_PERMISSIONS）：正向只读 JetStream 账号信息与 DOMAIN 状态，不发布 audit.apigw
+# （会进入 AUDIT 并被 iam-audit 消费）；伪造 iam 的领域事件、发布他人审计、查询 AUDIT stream 都被拒绝
+apigw() { nats --user apigw --password "$IOT_NATS_APIGW_PASSWORD" "$@"; }
+apigw req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+apigw req '$JS.API.STREAM.INFO.DOMAIN' '' --raw | grep -q 'stream_info_response'
+echo "ok   apigw: 以独立口令连接，可调用已授权的 JetStream API"
+for subj in "dom.iam.token.revoked" "dom.iam.tenant.enabled" "audit.iam.smoke.${S}" "dlq.iam.smoke.${S}" \
+  '$JS.API.STREAM.INFO.AUDIT' "$subject"; do
+  if apigw pub "$subj" "from-apigw" >/dev/null 2>&1; then
+    echo "FAIL apigw 竟然可以发布 ${subj}"; exit 1
+  fi
+done
+echo "ok   apigw: 伪造 iam 领域事件、发布他人审计与死信、查询 AUDIT stream 被拒绝"
+for subj in "dom.iam.permission.changed" "dom.iam.>"; do
+  out=$(timeout 5 nats --user apigw --password "$IOT_NATS_APIGW_PASSWORD" sub "$subj" 2>&1 || true)
+  case "$out" in
+    *"Permissions Violation for Subscription"*) ;;
+    *) echo "FAIL apigw 订阅 ${subj} 未被拒绝：${out}"; exit 1 ;;
+  esac
+done
+echo "ok   apigw: 订阅权限变更广播与 dom.iam.> 被拒绝"
+if apigw stream rm -f "$stream" >/dev/null 2>&1; then
+  echo "FAIL apigw 用户竟然可以删除 stream"; exit 1
+fi
+echo "ok   apigw: 删除 stream 被拒绝"
 
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"

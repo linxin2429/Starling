@@ -1,0 +1,411 @@
+# apigw 告警规则（observability.md §6.1、apigw 设计文档 §14）。每条告警都有 runbook：docs/ops/runbooks/apigw/。
+#
+# 标签约定：iot_apigw_*、apigw 消费者（consumer="apigw-dom-*"）与限流器（limiter="apigw_*"）的指标只由 apigw 输出，
+# 表达式只用指标自身的标签；iot_http_*、iot_authn_jwks_* 由 pkg 提供、其他服务也可能输出（obsdemo 同样有
+# server="api"），这些表达式按抓取任务附加的 service="apigw" 过滤（Prometheus 的 apigw 任务与 Helm 的 ServiceMonitor
+# 都必须保留该标签）。
+# 多副本约定：两个 durable 的积压 gauge 由各副本上报同一个值，按 consumer 取 max；计数器按实例或按 consumer 求和。
+# 「增长」类告警只用 increase(...) > 0：所用的标签组合由 apigw（data/metrics.go）与 pkg/mq（DLQ 原因、durable 确保
+# 失败）在启动时预先输出为 0，首次事件、进程重启后的计数与抓取失败都不需要额外分支。
+#
+# SLO 燃烧率告警按 deploy/observability/slo/apigw.yaml（Sloth 规格）在此手写，窗口与倍数取 Sloth 默认（google-30d）：
+# page 为 critical：1h 与 5m 同时超过 14.4 倍，或 6h 与 30m 同时超过 6 倍预算消耗速率；
+# ticket 为 warning：1d 与 2h 同时超过 3 倍，或 3d 与 6h 同时超过 1 倍。
+# 仓库引入 Sloth 生成工具链后改为生成 apigw.slo.rules.yaml 并删除本文件中的 SLO 部分（与 iam 设计文档附录 A N-6 相同）。
+groups:
+  - name: iot-apigw
+    rules:
+      # ---- SLI 错误比例（OBS-90 记录规则；供燃烧率告警与看板使用） ----
+      # 可用性：北向请求返回 5xx 的比例（含 Valkey 故障时 fail closed 的 503 与后端超时的 504）。
+      - record: service:apigw_api_errors:ratio_rate5m
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[5m]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[5m]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate30m
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[30m]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[30m]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate1h
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1h]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[1h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate2h
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[2h]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[2h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate6h
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[6h]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[6h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate1d
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1d]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[1d]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_errors:ratio_rate3d
+        expr: |
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[3d]))
+            / sum(rate(iot_http_requests_total{service="apigw", server="api"}[3d]))
+        labels:
+          service: apigw
+
+      # 延迟：北向请求耗时超过 1 秒（le="1"，北向专用桶保留了 1 秒桶）的比例，含登录的 argon2id。
+      - record: service:apigw_api_slow:ratio_rate5m
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[5m]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[5m]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate30m
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[30m]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[30m]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate1h
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[1h]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[1h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate2h
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[2h]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[2h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate6h
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[6h]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[6h]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate1d
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[1d]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[1d]))
+        labels:
+          service: apigw
+      - record: service:apigw_api_slow:ratio_rate3d
+        expr: |
+          1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[3d]))
+            / sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[3d]))
+        labels:
+          service: apigw
+
+      # ---- SLO 燃烧率告警（预算 = 1 - 目标；Sloth 默认 google-30d 窗口，长窗口与短窗口同时超过阈值才触发） ----
+      - alert: IotApigwAvailabilityBudgetBurn
+        expr: |
+          (
+            service:apigw_api_errors:ratio_rate1h > (14.4 * 0.001)
+              and service:apigw_api_errors:ratio_rate5m > (14.4 * 0.001)
+          )
+          or
+          (
+            service:apigw_api_errors:ratio_rate6h > (6 * 0.001)
+              and service:apigw_api_errors:ratio_rate30m > (6 * 0.001)
+          )
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 北向可用性错误预算快速消耗"
+          description: "北向 5xx 比例为 {{ $value | humanizePercentage }}：1h/5m 超过 99.9% 目标的 14.4 倍或 6h/30m 超过 6 倍预算消耗速率（2～5 天耗尽 30 天预算）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-availability-budget-burn.md"
+      - alert: IotApigwAvailabilityBudgetBurn
+        expr: |
+          (
+            service:apigw_api_errors:ratio_rate1d > (3 * 0.001)
+              and service:apigw_api_errors:ratio_rate2h > (3 * 0.001)
+          )
+          or
+          (
+            service:apigw_api_errors:ratio_rate3d > (1 * 0.001)
+              and service:apigw_api_errors:ratio_rate6h > (1 * 0.001)
+          )
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 北向可用性错误预算持续消耗"
+          description: "北向 5xx 比例为 {{ $value | humanizePercentage }}：1d/2h 超过 99.9% 目标的 3 倍或 3d/6h 超过 1 倍预算消耗速率（10～30 天耗尽 30 天预算）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-availability-budget-burn.md"
+
+      - alert: IotApigwLatencyBudgetBurn
+        expr: |
+          (
+            service:apigw_api_slow:ratio_rate1h > (14.4 * 0.01)
+              and service:apigw_api_slow:ratio_rate5m > (14.4 * 0.01)
+          )
+          or
+          (
+            service:apigw_api_slow:ratio_rate6h > (6 * 0.01)
+              and service:apigw_api_slow:ratio_rate30m > (6 * 0.01)
+          )
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 北向延迟错误预算快速消耗"
+          description: "北向请求耗时超过 1 秒的比例为 {{ $value | humanizePercentage }}：1h/5m 超过 99% 目标的 14.4 倍或 6h/30m 超过 6 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-latency-budget-burn.md"
+      - alert: IotApigwLatencyBudgetBurn
+        expr: |
+          (
+            service:apigw_api_slow:ratio_rate1d > (3 * 0.01)
+              and service:apigw_api_slow:ratio_rate2h > (3 * 0.01)
+          )
+          or
+          (
+            service:apigw_api_slow:ratio_rate3d > (1 * 0.01)
+              and service:apigw_api_slow:ratio_rate6h > (1 * 0.01)
+          )
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 北向延迟错误预算持续消耗"
+          description: "北向请求耗时超过 1 秒的比例为 {{ $value | humanizePercentage }}：1d/2h 超过 99% 目标的 3 倍或 3d/6h 超过 1 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-latency-budget-burn.md"
+
+      # ---- 状态存储（Valkey） ----
+      # 按 op 分开：只有 op="write" 在增长时优先检查 Valkey 内存是否写满（noeviction 下读取仍然成功）。
+      - alert: IotApigwStateStoreUnavailable
+        expr: sum by (op) (rate(iot_apigw_state_store_errors_total[1m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 状态存储读写失败"
+          description: "Valkey 状态{{ if eq $labels.op \"write\" }}写入{{ else }}读取{{ end }}持续失败（{{ $value | humanize }} 次/秒）：读取失败时已认证请求 fail closed 返回 503，写入失败时吊销与封禁事件无法落盘"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-state-store-unavailable.md"
+
+      # ---- 吊销、纪元与租户状态 ----
+      # 只对持续失败告警：失败的重建按 1s 起、上限 30s 退避重试，持续失败时 5 分钟窗口内的增量一直大于 0。
+      # 单次失败不告警：durable 新建或有缺口时（全新部署、durable 重建）缺口回调删除 _gen，同时进行的启动重建
+      # 以 lost 结束一次，随后的 unsynced 重建成功；数据丢失另由纪元缺失（IotApigwRevocationEpochReset）发现。
+      - alert: IotApigwTenantStateRebuildFailing
+        expr: sum by (instance) (increase(iot_apigw_tenant_state_rebuilds_total{result=~"error|lost"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 租户状态表全量重建持续失败"
+          description: "实例 {{ $labels.instance }} 的租户状态全量重建连续 10 分钟失败（error 或 lost）：表未同步时已认证请求全部 503；表已同步时停用与启用事件可能未生效"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-tenant-state-rebuild-failing.md"
+
+      - alert: IotApigwTenantStateVersionJump
+        expr: increase(iot_apigw_tenant_state_events_total{result="rejected_jump"}[10m]) > 0
+        labels:
+          severity: critical
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw 拒绝了版本跳变的租户事件"
+          description: "实例 {{ $labels.instance }} 最近 10 分钟拒绝 {{ $value | humanize }} 条 aggregate_version 跳变超过上限的租户事件，可能是伪造的 dom.iam.tenant.* 事件"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-tenant-state-version-jump.md"
+
+      - alert: IotApigwUnknownTenant
+        expr: increase(iot_apigw_auth_requests_total{result="tenant_unknown"}[5m]) > 0
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 遇到租户状态表中不存在的租户"
+          description: "实例 {{ $labels.instance }} 最近 5 分钟有 {{ $value | humanize }} 个 {{ $labels.auth }} 请求的租户在回源后仍未知（503）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-unknown-tenant.md"
+
+      # 两类事件量很小，消息正常在毫秒级被 ack；pending 不含已投递、正在重投或退避中的消息，因此与 ack_pending 相加。
+      - alert: IotApigwDomainConsumerStuck
+        expr: |
+          (
+            max by (consumer) (iot_mq_consumer_pending_messages{consumer=~"apigw-dom-.*"})
+              + max by (consumer) (iot_mq_consumer_ack_pending_messages{consumer=~"apigw-dom-.*"})
+          ) > 0
+          or sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer=~"apigw-dom-.*"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 领域事件消费者卡住"
+          description: "{{ $labels.consumer }} 连续 2 分钟有未投递或未确认的消息，或 durable 确保持续失败（值 {{ $value }}）：吊销或封禁没有生效"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-domain-consumer-stuck.md"
+
+      # 不依赖 redelivered，避免滚动升级时误报。nak 计数没有预置，首条 nak 只创建序列，重投后的再次 nak 触发。
+      - alert: IotApigwDomainConsumerNak
+        expr: sum by (consumer) (increase(iot_mq_messages_handled_total{consumer=~"apigw-dom-.*", result="nak"}[5m])) > 0
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 领域事件处理失败重投"
+          description: "{{ $labels.consumer }} 最近 5 分钟 nak {{ $value | humanize }} 次（Valkey 写入失败、WAITAOF 计数不足或处理错误）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-domain-consumer-stuck.md"
+
+      - alert: IotApigwRevocationLagHigh
+        expr: histogram_quantile(0.99, sum by (le) (rate(iot_apigw_revocation_lag_seconds_bucket[10m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 吊销生效延迟过高"
+          description: "会话吊销与 uv 生效延迟 P99 为 {{ $value | humanizeDuration }}，超过 5 秒目标已持续 10 分钟"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-revocation-lag-high.md"
+
+      - alert: IotApigwTenantStateLagHigh
+        expr: histogram_quantile(0.99, sum by (le) (rate(iot_apigw_tenant_state_lag_seconds_bucket[10m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 租户状态生效延迟过高"
+          description: "租户停用、启用与新建的生效延迟 P99 为 {{ $value | humanizeDuration }}，超过 5 秒目标已持续 10 分钟"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-tenant-state-lag-high.md"
+
+      - alert: IotApigwConsumerDLQ
+        expr: sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{consumer=~"apigw-dom-.*"}[5m])) > 0
+        labels:
+          severity: critical
+          service: apigw
+        annotations:
+          summary: "apigw 领域事件进入 DLQ"
+          description: "最近 5 分钟 {{ $labels.consumer }} 有 {{ $value | humanize }} 条消息以原因 {{ $labels.reason }} 进入 dlq.apigw.{{ $labels.consumer }}；已自动覆盖纪元（吊销）或触发全量重建（租户）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-consumer-dlq.md"
+
+      # manual 只在 reset-epoch 子命令进程内计数，不会由本告警触发。
+      - alert: IotApigwRevocationEpochReset
+        expr: sum by (reason) (increase(iot_apigw_revocation_epoch_resets_total[5m])) > 0
+        labels:
+          severity: warning
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw 吊销表纪元被重置"
+          description: "最近 5 分钟纪元以原因 {{ $labels.reason }} 写入 {{ $value | humanize }} 次：20 分钟内签发早于纪元的用户令牌须刷新，AK 客户端可能短暂出现 SIGNATURE_EXPIRED"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-revocation-epoch-reset.md"
+
+      # ---- AK/SK ----
+      - alert: IotApigwAccessKeyResolveUnavailable
+        expr: increase(iot_apigw_access_key_resolves_total{result="unavailable"}[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 回源 iam 解析 AK 不可用"
+          description: "实例 {{ $labels.instance }} 最近 5 分钟有 {{ $value | humanize }} 次 ResolveAccessKey 不可用（iam 或 KMS 故障），缓存未命中的 AK 请求返回 503"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-access-key-resolve-unavailable.md"
+
+      - alert: IotApigwAccessKeyResolveThrottled
+        expr: sum(rate(iot_apigw_access_key_resolves_total{result="throttled"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw AK 回源超过全局限额"
+          description: "AK 回源持续超过每副本全局限额（{{ $value | humanize }} 次/秒被拒），可能是随机 AK 洪泛；被拒的请求返回 503 并带 Retry-After"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-access-key-resolve-throttled.md"
+
+      - alert: IotApigwSignatureFailureSpike
+        expr: |
+          sum(rate(iot_apigw_auth_requests_total{auth="aksk", result=~"signature_invalid|nonce_replayed"}[5m])) > 5
+          and
+          (
+            sum(rate(iot_apigw_auth_requests_total{auth="aksk", result=~"signature_invalid|nonce_replayed"}[5m]))
+              / sum(rate(iot_apigw_auth_requests_total{auth="aksk"}[5m]))
+          ) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw AK/SK 签名失败激增"
+          description: "AK/SK 签名无效与 nonce 重放合计 {{ $value | humanize }} 次/秒且占 AK 请求的 20% 以上，已持续 10 分钟，可能是 SK 猜测或签名重放"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-signature-failure-spike.md"
+
+      # ---- 认证依赖与内部令牌 ----
+      - alert: IotApigwJWKSStale
+        expr: time() - max by (instance) (iot_authn_jwks_last_success_timestamp_seconds{service="apigw"}) > 3600
+        for: 5m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 的 iam JWKS 超过 1 小时未刷新成功"
+          description: "实例 {{ $labels.instance }} 距上次成功拉取 JWKS 已 {{ $value | humanizeDuration }}：已知 kid 继续验签，iam 轮换后的新 kid 令牌将返回 503；超过 24 小时缓存失效"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-jwks-stale.md"
+
+      - alert: IotApigwOutboundTokenMissing
+        expr: increase(iot_apigw_outbound_token_errors_total[5m]) > 0
+        labels:
+          severity: critical
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw 出站调用没有认证结果"
+          description: "实例 {{ $labels.instance }} 最近 5 分钟有 {{ $value | humanize }} 次出站调用缺少认证结果而被拒绝签发内部令牌（实现缺陷，可能有路由漏挂认证）"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-outbound-token-missing.md"
+
+      # 按服务汇总、不带 instance：同一实例上的其他 critical 不会经 Alertmanager 抑制规则压掉这条安全告警。
+      - alert: IotApigwDelegationAuditFailing
+        expr: sum(increase(iot_apigw_delegation_audit_total{result="error"}[5m])) > 0
+        labels:
+          severity: warning
+          service: apigw
+          team: security
+        annotations:
+          summary: "apigw 代租户审计发布失败"
+          description: "最近 5 分钟有 {{ $value | humanize }} 次代租户审计发布失败，对应的代租户请求返回 503"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-delegation-audit-failing.md"
+
+      # ---- 限流与幂等 ----
+      - alert: IotApigwRateLimitFallback
+        expr: sum(rate(iot_apigw_ratelimit_fallbacks_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 限流降级到进程内"
+          description: "限流因 Valkey 故障持续降级到进程内（{{ $value | humanize }} 次/秒），各副本独立计数、限额降为正常值的 1/degraded_divisor"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-rate-limit-fallback.md"
+
+      - alert: IotApigwIdempotencyRecordFailed
+        expr: increase(iot_apigw_idempotency_requests_total{result="record_failed"}[5m]) > 0
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 幂等结果写入失败"
+          description: "实例 {{ $labels.instance }} 最近 5 分钟有 {{ $value | humanize }} 次幂等结果（complete / mark_unknown）写入失败：结果已返回客户端，占位在租期后消失，此后的重试可能重复执行"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-idempotency-record-failed.md"
+
+      - alert: IotApigwIdempotencyQuotaExceeded
+        expr: sum(increase(iot_apigw_idempotency_requests_total{result=~"over_quota|bytes_over_quota"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: apigw
+        annotations:
+          summary: "apigw 幂等预算持续耗尽"
+          description: "最近 15 分钟幂等预算耗尽 {{ $value | humanize }} 次（over_quota 返回 429，bytes_over_quota 改记不可回放），已持续 15 分钟；按访问日志的 tenant_id 与 idempotency 字段定位租户"
+          runbook_url: "docs/ops/runbooks/apigw/iot-apigw-idempotency-quota-exceeded.md"

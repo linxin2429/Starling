@@ -1,0 +1,56 @@
+# apigw 的 SLO（Sloth 规格，observability.md §6.2；目标与窗口见 apigw 设计文档 §14）。
+#
+# 仓库尚无 Sloth 生成工具链：本规格对应的多窗口燃烧率告警目前在
+# deploy/observability/prometheus/rules/apigw.rules.yaml 中手写，窗口与倍数取 Sloth 默认（google-30d）：
+# page 为 critical（1h/5m 14.4 倍或 6h/30m 6 倍），ticket 为 warning（1d/2h 3 倍或 3d/6h 1 倍）。
+# 引入工具链后改为由本文件生成 apigw.slo.rules.yaml，并删除手写规则（与 iam 设计文档附录 A N-6 相同）。
+# iot_http_* 由 pkg/httpx 提供、其他服务同样输出，查询按抓取任务附加的 service="apigw" 过滤。
+version: "prometheus/v1"
+service: "apigw"
+labels:
+  team: platform
+slos:
+  - name: "api-availability"
+    objective: 99.9
+    description: "北向请求（server=\"api\"）未返回 5xx 的比例，30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_http_requests_total{service="apigw", server="api"}[{{.window}}]))
+    alerting:
+      name: IotApigwAvailabilityBudgetBurn
+      labels:
+        service: apigw
+      annotations:
+        runbook_url: "docs/ops/runbooks/apigw/iot-apigw-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+
+  - name: "api-latency"
+    objective: 99
+    description: "北向请求耗时在 1 秒以内（le=\"1\"）的比例（含登录的 argon2id），30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[{{.window}}]))
+          - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_http_request_duration_seconds_count{service="apigw", server="api"}[{{.window}}]))
+    alerting:
+      name: IotApigwLatencyBudgetBurn
+      labels:
+        service: apigw
+      annotations:
+        runbook_url: "docs/ops/runbooks/apigw/iot-apigw-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

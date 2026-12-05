@@ -9,6 +9,9 @@
 #   scheduler     读写 iot:sch:*（定时器）
 #   reader        只读会话、节点、最新值（其他服务经 pkg/session、pkg/latest 访问）
 #   iam           读写 iot:iam:*（登录失败计数、锁定标记、验证码）、iot:rl:iam:*（登录限流）
+#   apigw         读写 iot:apigw:*（吊销表与纪元、租户状态表、幂等记录）、iot:rl:apigw:*（分层限流与幂等预算）、
+#                 iot:nonce:apigw:*（AK/SK 防重放）；消费者写入在 ack 前执行 WAITAOF（属于 @slow @connection，
+#                 不在被排除的类别中），依赖 valkey.conf 的 appendonly yes（apigw 设计第 7.1 节）
 # 所有业务用户都禁止 KEYS / SCAN / RANDOMKEY，见下方 NO_KEYSPACE_SCAN。
 #   monitor       redis-exporter 采集指标，不能访问任何 key
 # default 用户由 requirepass 设置口令，仅供运维与 iotctl 使用。
@@ -23,6 +26,7 @@ set -eu
 : "${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}"
 : "${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}"
 : "${IOT_VALKEY_IAM_PASSWORD:?缺少 IOT_VALKEY_IAM_PASSWORD}"
+: "${IOT_VALKEY_APIGW_PASSWORD:?缺少 IOT_VALKEY_APIGW_PASSWORD}"
 
 # 业务用户的命令集合：全部命令去掉管理类与危险类（KEYS、FLUSHALL、CONFIG、DEBUG 等），不允许 pub/sub 频道。
 # key 模式只约束带 key 参数的命令；SCAN、KEYS、RANDOMKEY 遍历的是整个 keyspace，会泄露其他前缀的 key 名
@@ -41,6 +45,7 @@ user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* %R~iot:sess:
 user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* %R~iot:dp:* ${APP_CMDS}
 user scheduler on >${IOT_VALKEY_SCHEDULER_PASSWORD} resetkeys ~iot:sch:* ${APP_CMDS}
 user iam on >${IOT_VALKEY_IAM_PASSWORD} resetkeys ~iot:iam:* ~iot:rl:iam:* ${APP_CMDS}
+user apigw on >${IOT_VALKEY_APIGW_PASSWORD} resetkeys ~iot:apigw:* ~iot:rl:apigw:* ~iot:nonce:apigw:* ${APP_CMDS}
 user reader on >${IOT_VALKEY_READER_PASSWORD} resetkeys %R~iot:sess:* %R~iot:node:* %R~iot:dp:* resetchannels -@all +@read +@connection -@dangerous ${NO_KEYSPACE_SCAN}
 user monitor on >${IOT_VALKEY_MONITOR_PASSWORD} resetkeys resetchannels -@all +@connection +info +ping +config|get +client|list +slowlog|get +slowlog|len +latency|latest +memory|stats +cluster|info
 CONF

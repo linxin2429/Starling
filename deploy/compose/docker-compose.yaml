@@ -7,7 +7,7 @@
 #                  iam-seed、iam-dek-rewrap 依赖 infra 的服务，不能单独启用 --profile tools；直接 run 工具服务时无需带
 #                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
 #   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
-#                  iam-bootstrap）；后续的业务服务与模拟器也加入该 profile
+#                  iam-bootstrap）、API 网关 apigw；后续的业务服务与模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
 # 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
@@ -158,6 +158,7 @@ services:
       IOT_VALKEY_READER_PASSWORD: ${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}
       IOT_VALKEY_MONITOR_PASSWORD: ${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}
       IOT_VALKEY_IAM_PASSWORD: ${IOT_VALKEY_IAM_PASSWORD:?缺少 IOT_VALKEY_IAM_PASSWORD}
+      IOT_VALKEY_APIGW_PASSWORD: ${IOT_VALKEY_APIGW_PASSWORD:?缺少 IOT_VALKEY_APIGW_PASSWORD}
     volumes:
       - valkey-data:/data
       - ../valkey:/etc/valkey:ro
@@ -638,6 +639,50 @@ services:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # ---- apigw：北向 REST 的唯一入口（设计文档 apigw §17：NATS 授权与 Valkey ACL → iam → apigw） ----
+  # 非 secret 配置只来自挂载的 configs/apigw.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
+  # /readyz 只含「路由表已构建、JWKS 首次拉取成功」，因此依赖 iam healthy；Valkey、NATS 故障只延迟后台组件，不影响就绪
+  apigw:
+    image: starling/apigw:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: unless-stopped
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["serve"]
+    environment:
+      IOT_APIGW_CACHE__PASSWORD_FILE: /run/secrets/valkey_apigw_password
+      IOT_APIGW_NATS__PASSWORD_FILE: /run/secrets/nats_apigw_password
+      # 内部主体令牌签名私钥（公钥登记在 configs/iam.yaml 的 principal_token.keys.apigwdev1）
+      IOT_APIGW_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_apigwdev1_key
+    secrets:
+      - valkey_apigw_password
+      - nats_apigw_password
+      - principal_apigwdev1_key
+    volumes:
+      - ../../configs/apigw.yaml:/etc/iot/apigw.yaml:ro
+    ports:
+      # 北向 REST 与管理端口（/metrics、/readyz，没有认证）都只绑定 127.0.0.1（设计文档 apigw §10）
+      - 127.0.0.1:${IOT_APIGW_HTTP_PORT:-18082}:8080
+      - 127.0.0.1:${IOT_APIGW_ADMIN_PORT:-19092}:9090
+    depends_on:
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   # ======================================================================
   # tools：一次性工具（docker compose run --rm <服务> ...）
   # ======================================================================
@@ -652,6 +697,7 @@ services:
       NATS_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
       IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
       IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
+      IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
 
   aws-cli:
@@ -688,6 +734,10 @@ secrets:
     file: ./data/secrets/valkey_iam_password
   nats_iam_password:
     file: ./data/secrets/nats_iam_password
+  valkey_apigw_password:
+    file: ./data/secrets/valkey_apigw_password
+  nats_apigw_password:
+    file: ./data/secrets/nats_apigw_password
   nats_iotctl_password:
     file: ./data/secrets/nats_iotctl_password
   iam_kek:
@@ -709,6 +759,9 @@ secrets:
   # iam 用户访问令牌的签名私钥
   iam_jwt_iamdev1:
     file: ./data/secrets/keys/iamdev1.key
+  # apigw 的内部主体令牌签名私钥（只挂载进 apigw）
+  principal_apigwdev1_key:
+    file: ./data/secrets/keys/apigwdev1.key
   # 各签发方的内部令牌公钥（私钥留给对应服务与测试签发方，不挂载进 iam）
   principal_apigwdev1_pub:
     file: ./data/secrets/keys/apigwdev1.pub

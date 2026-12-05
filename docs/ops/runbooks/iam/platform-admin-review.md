@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 适用场景 | 每周复核平台人员（平台超级管理员 `padm`、平台运营）的登录与全部变更操作，包括代租户操作 |
-| 所属服务 | `services/iam`（`AuditService`） |
+| 所属服务 | `services/iam`（`AuditService`，经 `services/apigw` 的北向 REST 访问） |
 | 执行人 | 平台审计管理员（平台租户内持有内置角色 `platform_auditor` 的用户；不得由被复核的管理员本人执行） |
 | 所需权限 | `iam:auditLog:read`、`iam:loginLog:read`（平台租户） |
 | 频率 | 每周一次，覆盖上一个自然周；发现异常时立即升级 |
@@ -33,19 +33,41 @@ flowchart TD
   E -->|是| G["升级安全值班<br/>按安全事件处置"]
 ```
 
-以下以 REST 为例（经 apigw，`Authorization: Bearer <平台审计管理员的访问令牌>`）；查询窗口为 `[下界, 上界)`，跨度不超过 31 天；结果按发生时间倒序，用 `page_token` 翻页（不支持 skip）。
+查询经 apigw 调用 `AuditService` 的 REST 接口（`ListLoginLogs`、`ListAuditLogs`、`GetAuditLog`），以平台审计管理员的身份登录平台租户（租户编码 `platform`）；查询窗口为 `[下界, 上界)`，跨度不超过 31 天；结果按发生时间倒序，用 `page_token` 翻页（不支持 skip）。`filter` 含空格与引号，用 `curl -G --data-urlencode` 编码。下例以本地全栈（apigw 宿主端口 18082）为准，生产替换为 apigw 的入口地址。
+
+平台租户的验证码策略固定为 `ALWAYS`：每次登录都要先取验证码并读出图中的字符；每个验证码只能用一次、2 分钟内有效，登录失败同样会用掉它。`TOKEN` 为空时按输出的 `reason` 处理（`CAPTCHA_INVALID`：验证码读错或过期；`LOGIN_FAILED`：登录名或口令错误；`LOGIN_IP_DENIED`：不在平台租户登录 IP 白名单内的网络位置），然后从取验证码开始重新登录。新建的审计管理员首次登录须改密，流程见[首次引导](first-bootstrap.md)第 3 节第 6 步。
+
+```bash
+GW=http://127.0.0.1:18082
+# 平台租户的验证码策略固定为 ALWAYS：每次登录先取验证码，每个验证码只能用一次（2 分钟有效）
+curl -s -X POST "$GW/api/v1/auth:generateCaptcha" -H 'Content-Type: application/json' -d '{}' > captcha.json
+CAPTCHA_ID=$(jq -r .captchaId captcha.json)
+jq -r .image captcha.json | base64 -d > captcha.png   # 查看图片，读出验证码
+curl -s -X POST "$GW/api/v1/auth:login" -H 'Content-Type: application/json' \
+  -d "{\"tenant\":\"platform\",\"username\":\"<审计管理员登录名>\",\"password\":\"<口令>\",\"captchaId\":\"$CAPTCHA_ID\",\"captchaAnswer\":\"<图中验证码>\"}" \
+  > login.json
+TOKEN=$(jq -r '.tokens.accessToken // empty' login.json)
+[ -n "$TOKEN" ] || jq -r '"登录失败：" + .reason + " " + .message' login.json
+rm -f captcha.json captcha.png login.json
+FROM=2026-11-23T00:00:00Z TO=2026-11-30T00:00:00Z
+```
 
 1. **登录记录**：
 
-   ```http
-   GET /api/v1/loginLogs?filter=occur_time >= "2026-11-23T00:00:00Z" AND occur_time < "2026-11-30T00:00:00Z" AND event = "LOGIN" AND result = "SUCCEEDED"&page_size=500
+   ```bash
+   curl -s -G "$GW/api/v1/loginLogs" -H "Authorization: Bearer $TOKEN" \
+     --data-urlencode "filter=occur_time >= \"$FROM\" AND occur_time < \"$TO\" AND event = \"LOGIN\" AND result = \"SUCCEEDED\"" \
+     --data-urlencode 'page_size=500'
+   # 下一页：追加 --data-urlencode "page_token=<上一页的 nextPageToken>"，filter 与 page_size 保持不变
    ```
 
    逐条对照当周 [IotIamPlatformAdminLogin](iot-iam-platform-admin-login.md) 告警的确认结论：每次超级管理员登录都要有对应的运维计划或工单。再把 `result = "FAILED"` 的记录按 `username`、`client_ip`、`failure_reason` 汇总，对照 [IotIamPlatformLoginFailures](iot-iam-platform-login-failures.md)；`attempted_tenant_code` 非空的记录是对不存在租户编码的探测。
 2. **全部变更**：
 
-   ```http
-   GET /api/v1/auditLogs?filter=occur_time >= "2026-11-23T00:00:00Z" AND occur_time < "2026-11-30T00:00:00Z"&page_size=500
+   ```bash
+   curl -s -G "$GW/api/v1/auditLogs" -H "Authorization: Bearer $TOKEN" \
+     --data-urlencode "filter=occur_time >= \"$FROM\" AND occur_time < \"$TO\"" \
+     --data-urlencode 'page_size=500'
    ```
 
    重点检查：
@@ -53,6 +75,7 @@ flowchart TD
    | 检查项 | 识别方式 |
    |---|---|
    | 代租户操作有无工单 | `tenant` 不是平台租户的记录（副本），按 `tenant` 分组逐条对照工单 |
+   | 代租户读操作（后端不审计、由 apigw 审计，ADR-0032） | `source = "apigw"`、`action = "access"`，`method` 为被调用的 RPC，`resource_type` 为路由模板；同样对照工单 |
    | 平台租户安全策略变更（白名单、锁定、会话） | `resource_type = "iam.iot/SecurityPolicy"` |
    | 平台用户与角色变更 | `resource_type` 为 `iam.iot/User`、`iam.iot/Role`，特别是授予平台角色 |
    | 租户的创建、停用、启用 | `resource_type = "iam.iot/Tenant"` |
@@ -60,25 +83,9 @@ flowchart TD
    | DEK 维护 | `resource_type = "iam.iot/TenantDataKey"`、`action = "rewrapped"`，对照密钥轮换工单 |
    | 失败的操作 | `result = "FAILED"`，关注重复的越权尝试 |
 
-3. **单个租户或单个管理员**：需要深入时追加条件，例如 `tenant = "tenants/<租户 ID>"` 或 `actor_id = "<管理员用户 ID>"`；用 `GetAuditLog` 按 `source_audit_log` 查看被操作租户中的原记录。
+3. **单个租户或单个管理员**：需要深入时在 `filter` 中追加条件，例如 `tenant = "tenants/<租户 ID>"` 或 `actor_id = "<管理员用户 ID>"`；用 `GetAuditLog`（`GET /api/v1/auditLogs/<ID>`）按 `source_audit_log` 查看被操作租户中的原记录。
 4. **核对直连数据库的变更**：[平台租户白名单恢复](platform-allowlist-recovery.md) 等直连数据库的操作不产生审计，按变更工单逐条核对，并用 `GetSecurityPolicy` 确认当前值。
 5. **签署记录**：写明复核周期、复核人、记录条数、发现的异常与处置；复核记录保留不少于审计保留期。
-
-**apigw 上线前的替代查询**：REST 入口由 apigw 提供（尚未交付，遗留 N-14）。在此之前由 DBA 以只读账号 `iam_ro` 在平台租户上下文中查询，复核人在场确认，查询本身记入复核记录（`audit_log.created_at` 即发生时间）：
-
-```sql
-BEGIN;
-SELECT set_config('app.tenant_id', '<平台租户 ID>', true);
-SELECT id, created_at, actor_type, actor_id, actor_tenant_id, origin_tenant_id, source_id,
-       method, action, resource_type, resource_name, result, error_reason
-FROM audit_log
-WHERE tenant_id = '<平台租户 ID>'
-  AND created_at >= '2026-11-23T00:00:00Z' AND created_at < '2026-11-30T00:00:00Z'
-ORDER BY created_at DESC;
-COMMIT;
-```
-
-`origin_tenant_id` 非空的行是跨租户副本（值为被操作租户），`source_id` 为原记录 ID。登录日志同理查询 `login_log`。
 
 ## 3. 发现异常时
 

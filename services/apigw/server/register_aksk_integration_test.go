@@ -112,8 +112,8 @@ func startT3(t *testing.T, natsURL, serverURL string, mutate func(*conf.Config))
 	})
 	te := &t3Env{t2Env: e, ak: ak, tenant: idgen.New()}
 	e.internal.set(te.tenant, iamv1.Tenant_STATE_ACTIVE, 1)
-	// 租户状态表完成同步（AK 路径的预过滤与 CheckApp 都以它为前提）
-	e.eventually(t, usersPath, e.auth(t, newIdent(te.tenant)), http.StatusOK, "")
+	// 缺口回调完成且租户状态表重新同步（AK 路径的预过滤与 CheckApp 都以它为前提）
+	e.waitSettled(t, e.auth(t, newIdent(te.tenant)))
 	return te
 }
 

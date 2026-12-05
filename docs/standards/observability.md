@@ -92,6 +92,18 @@ flowchart LR
 - **OBS-14 必须**：延迟类 histogram 默认使用 `metrics.DurationBuckets`（gRPC、HTTP 标准指标同样使用）；数据面的处理延迟根据 SLO（P99 < 1s）在 1s 附近加密桶；自定义桶在指标的帮助文本中说明。
 - **OBS-15 必须**：消费积压指标是扩缩容的依据（KEDA 按 NATS 积压扩缩 processor、data-writer 等），必须准确、及时。
 
+**pkg 提供的认证、缓存与广播指标**（`pkg/mq` 的完整清单见 [消息规范](messaging-nats.md) MQ-72）：
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_authn_jwks_fetches_total` | counter | `result`（`success` / `error`） | `authn.RemoteJWKS` 拉取远程 JWKS 的次数（`WithRemoteJWKSMetrics`），两个结果在注册时预置 0 |
+| `iot_authn_jwks_last_success_timestamp_seconds` | gauge | — | 最近一次成功拉取的 Unix 时间（秒），从未成功为 0；用于 JWKS 陈旧告警 |
+| `iot_iamclient_broadcast_messages_total` | counter | `subject`、`result`（`applied` / `ignored` / `invalid`） | `iamclient.Broadcast` 处理 iam 缓存失效广播的次数 |
+| `iot_iamclient_broadcast_resets_total` | counter | `subject`、`reason`（`reconnected` / `slow_consumer`） | 因 NATS 重连或 slow consumer 重置本地缓存的次数 |
+| `iot_cache_pool_total_conns`、`iot_cache_pool_idle_conns`、`iot_cache_pool_pending_requests` | gauge | `pool`（`cache.WithName`，如 `valkey`、`valkey-state-writer`） | Valkey 连接池现状（抓取时读取 go-redis 统计） |
+| `iot_cache_pool_hits_total`、`iot_cache_pool_misses_total`、`iot_cache_pool_timeouts_total`、`iot_cache_pool_waits_total`、`iot_cache_pool_wait_duration_seconds_total`、`iot_cache_pool_stale_conns_total`、`iot_cache_pool_unusable_total` | counter | `pool` | 连接池取连接的命中、未命中、超时、等待与淘汰 |
+| `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败的次数，失败后按 1s～30s 退避重试；注册 consumer 时预置 0 |
+
 #### iam 业务指标
 
 iam 的业务指标注册到 `app.Metrics()`，子系统为 `iam`，标签有界，不含租户与用户（[iam 设计文档](../design/iam.md) §15）。看板 `iot-iam.json`、告警 `iam.rules.yaml` 只使用本表与 pkg 提供的指标。
@@ -123,6 +135,36 @@ iam 的业务指标注册到 `app.Metrics()`，子系统为 `iam`，标签有界
 - `iot_iam_orphan_deks_deleted_total` 只由一次性 CLI 进程（`iam dek rewrap`）递增；serve 进程同样注册该计数器，Prometheus 采集到的值恒为 0，不用于看板与告警；删除数量以命令输出与审计新值 `orphans_deleted` 为准。
 - 告警按「增长」判断的固定标签组合在 iam 启动时预先输出为 0：`login_attempts{platform="true",result="failed"|"locked"}`、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`，以及登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`。
 - iam 依赖的 pkg 指标：`grpc_server_*`（服务名为 `iot.iam.v1.<Service>`）、`iot_db_*`（含 `iot_db_partman_*`）、`iot_mq_*`（含 outbox，`svc="iam"`；审计消费者 `consumer="iam-audit"`）、`iot_cache_*`、`iot_authz_*`、`iot_ratelimit_*`、`iot_leader_*`。
+
+#### apigw 业务指标
+
+apigw 的业务指标在 `services/apigw/internal/data/metrics.go` 集中定义并注册到 `app.Metrics()`，子系统为 `apigw`，标签有界，不含租户、用户、AK 与 IP（[apigw 设计文档](../design/apigw.md) §14）；按租户定位使用访问日志的 `tenant_id` 与 `idempotency` 字段。看板 `iot-apigw.json`、告警 `apigw.rules.yaml` 只使用本表与 pkg 提供的指标。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_apigw_auth_requests_total` | counter | `auth`（`jwt` / `aksk` / `anonymous`，与访问日志 `auth` 同名同值）、`result`（`ok` / `missing` / `token_invalid` / `token_expired` / `session_revoked` / `refresh_required` / `tenant_disabled` / `tenant_mismatch` / `tenant_not_found` / `tenant_unknown` / `signature_invalid` / `signature_expired` / `nonce_replayed` / `ip_denied` / `unavailable`） | 认证结果；限流拒绝不计入 |
+| `iot_apigw_auth_duration_seconds` | histogram（带 exemplar） | `auth` | 认证中间件耗时（含 Valkey 往返与 AK 回源），`metrics.DurationBuckets` |
+| `iot_apigw_principal_tokens_issued_total` | counter | `audience`（`iam` / `internal`）、`type`（`user` / `app` / `service`）、`result`（`ok` / `error`） | 内部主体令牌签发 |
+| `iot_apigw_outbound_token_errors_total` | counter | `reason`（`no_auth_result`） | 出站调用没有认证结果而拒绝签发（实现缺陷） |
+| `iot_apigw_revocation_events_total` | counter | `kind`（`session` / `user_version`）、`result`（`applied` / `expired` / `invalid` / `error`） | 吊销事件；`expired` 为超过 `revocation.entry_ttl` 后跳过 |
+| `iot_apigw_revocation_lag_seconds` | histogram | — | 会话吊销与 uv 生效延迟（应用时刻 − `occur_time`）；自定义桶 0.1、0.25、0.5、1、2、5、10、30、60、300、1200 秒（OBS-14）：目标 P99 ≤ 5 秒，上端覆盖 `revocation.entry_ttl`（20 分钟），晚到的事件也能落进有限的桶 |
+| `iot_apigw_revocation_epoch_resets_total` | counter | `reason`（`missing` / `consumer_gap` / `dlq` / `manual`） | 吊销表纪元写入；`manual` 只在 `apigw revocation reset-epoch` 子命令进程内计数 |
+| `iot_apigw_tenant_state_events_total` | counter | `result`（`applied` / `stale` / `rejected_jump` / `invalid` / `error`） | 租户状态事件合并 |
+| `iot_apigw_tenant_state_lag_seconds` | histogram | — | 租户状态生效延迟（Valkey 写入成功时刻 − `occur_time`，只观测 `applied`）；桶与说明同 `iot_apigw_revocation_lag_seconds` |
+| `iot_apigw_tenant_state_rebuilds_total` | counter | `trigger`（`startup` / `unsynced` / `unknown_tenant` / `version_jump` / `dlq` / `resync`）、`result`（`ok` / `error` / `lost`） | 租户状态表全量重建；`lost` 为重建中途表被删除 |
+| `iot_apigw_tenant_state_rebuild_duration_seconds` | histogram | — | 全量重建耗时，`metrics.DurationBuckets` |
+| `iot_apigw_state_store_errors_total` | counter | `op`（`read` / `write`） | Valkey 状态读写失败、超时或 `WAITAOF` 计数不足（fail closed 的信号） |
+| `iot_apigw_access_key_cache_requests_total` | counter | `result`（`hit` / `miss`） | AK 缓存查询 |
+| `iot_apigw_access_key_cache_entries` | gauge | — | AK 缓存当前条目数 |
+| `iot_apigw_access_key_cache_invalidations_total` | counter | `scope`（`keys` / `tenant` / `all`） | AK 缓存广播失效 |
+| `iot_apigw_access_key_resolves_total` | counter | `result`（`found` / `not_found` / `unavailable` / `error` / `precheck_rejected` / `throttled`） | AK 回源 iam；`precheck_rejected` 为租户段预过滤拒绝，`throttled` 为超过每副本全局限额 |
+| `iot_apigw_idempotency_requests_total` | counter | `result`（`acquired` / `replayed` / `in_progress` / `mismatch` / `not_replayable` / `outcome_unknown` / `released` / `unknown` / `too_large` / `over_quota` / `bytes_over_quota` / `record_failed` / `unavailable`） | 幂等处理结果（访问日志 `idempotency` 字段同值） |
+| `iot_apigw_delegation_audit_total` | counter | `result`（`ok` / `error`） | 代租户审计发布（ADR-0032） |
+| `iot_apigw_ratelimit_fallbacks_total` | counter | `limiter`（`apigw_<层>`） | 限流因 Valkey 故障降级到进程内 |
+
+- 告警按「增长」判断的固定标签组合在 apigw 启动时预先输出为 0：`auth_requests{auth="jwt"|"aksk", result="unavailable"|"tenant_unknown"}`、`outbound_token_errors{reason="no_auth_result"}`、`state_store_errors{op}`、`access_key_resolves{result="unavailable"|"throttled"}`、`revocation_epoch_resets{reason}`、`tenant_state_events{result="rejected_jump"}`、各 `trigger` 的 `tenant_state_rebuilds{result="error"|"lost"}`、`idempotency_requests{result="record_failed"|"over_quota"|"bytes_over_quota"}`、`delegation_audit{result="error"}`。
+- 北向 HTTP 指标：`iot_http_requests_total` 与 `iot_http_request_duration_seconds` 的常量标签为 `server="api"`；耗时使用北向专用桶 0.005～5 秒（10 个桶，经 `httpx.WithDurationBuckets`，保留 1 秒桶供延迟 SLI 使用）。其他服务同样输出这两个指标，告警与看板按抓取任务附加的 `service="apigw"` 过滤。
+- apigw 依赖的 pkg 指标：`iot_http_*`、`iot_ratelimit_requests_total{limiter="apigw_*"}`（含 AK 回源限额 `apigw_akres`、`apigw_akres_global`）、`iot_authn_jwks_*`、`iot_iamclient_broadcast_*`、`iot_mq_*`（`svc="apigw"`；消费者 `consumer="apigw-dom-token"`、`"apigw-dom-tenant"`）、`iot_cache_pool_*`（`pool="valkey"`、`"valkey-state-writer"`）。gRPC 客户端由 otelgrpc 只生成追踪，没有 Prometheus 指标；iam 后端延迟以 iam 的 `grpc_server_handling_seconds` 观测。
 
 ### 2.4 exemplar
 
