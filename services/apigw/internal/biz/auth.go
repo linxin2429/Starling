@@ -185,14 +185,18 @@ var resultByError = []struct {
 	{ErrAppIPDenied, ResultIPDenied},
 }
 
-// AuthResultOf 返回认证错误对应的结果标签：nil 为 ok；租户未知单独计 tenant_unknown；
-// 其余未列出的错误（UNAVAILABLE、取消、超时、内部错误）计 unavailable。
+// AuthResultOf 返回认证错误对应的结果标签：nil 为 ok；租户未知与 X-Tenant-Id 格式非法按原因标记识别（reason 不足以
+// 区分），前者计 tenant_unknown，后者计 tenant_mismatch；其余按 reason 查表，未列出的错误（UNAVAILABLE、取消、超时、
+// 内部错误及其他 INVALID_ARGUMENT）计 unavailable。
 func AuthResultOf(err error) string {
 	if err == nil {
 		return ResultOK
 	}
 	if IsTenantUnknown(err) {
 		return ResultTenantUnknown
+	}
+	if errors.Is(err, errTenantHeaderInvalid) {
+		return ResultTenantMismatch
 	}
 	for _, m := range resultByError {
 		if errors.Is(err, m.err) {

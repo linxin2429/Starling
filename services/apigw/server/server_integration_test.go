@@ -183,7 +183,7 @@ func (s *syncBuffer) String() string {
 }
 
 type envOptions struct {
-	stubGuard bool // 保留 T1 的 fail closed 状态桩
+	keepGuard bool // 使用钩子装配的状态判定（T2 的 Guard），不以测试替身替换
 	jwksDown  bool // JWKS 起始不可用（不等待就绪）
 	mutate    func(*conf.Config)
 }
@@ -260,7 +260,7 @@ func startEnv(t *testing.T, o envOptions) *env {
 		})},
 		onBackendConn: func(name string, conn *grpc.ClientConn) { e.conns[name] = conn },
 	}
-	if !o.stubGuard {
+	if !o.keepGuard {
 		ro.stages = func(s *stages) { s.userGuard = passGuard{} }
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -451,10 +451,16 @@ func TestAnonymousRoute(t *testing.T) {
 	assert.Equal(t, []string{"127.0.0.1"}, c.md.Get("x-iot-client-ip"))
 }
 
+// TestStubsFailClosed：状态表不可用（租户状态表从未同步：iam_internal 不可达）时已认证请求 fail closed，AK/SK 桩（T3）
+// 返回 401，匿名路由不经状态判定。
 func TestStubsFailClosed(t *testing.T) {
 	t.Parallel()
-	e := startEnv(t, envOptions{stubGuard: true})
-	tok := "Bearer " + e.token(t)
+	e := startEnv(t, envOptions{keepGuard: true})
+	tok, _, err := e.users.Issue(authn.UserClaims{
+		Subject: idgen.NewString(), TenantID: idgen.NewString(), SessionID: idgen.NewString(), Roles: []string{"r"},
+	})
+	require.NoError(t, err)
+	tok = "Bearer " + tok
 	r := e.do(t, http.MethodGet, "/api/v1/users", "", map[string]string{"Authorization": tok})
 	assert.Equal(t, http.StatusServiceUnavailable, r.status, r.raw)
 	assert.Equal(t, "UNAVAILABLE", r.body.Reason)

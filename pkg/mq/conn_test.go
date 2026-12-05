@@ -204,6 +204,22 @@ func TestConnectionEvents(t *testing.T) {
 	mu.Unlock()
 }
 
+func TestConnClosedChannel(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	select {
+	case <-env.conn.Closed():
+		t.Fatal("连接未关闭时 Closed 不可读")
+	default:
+	}
+	require.NoError(t, env.conn.Close(t.Context()))
+	select {
+	case <-env.conn.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close 后 Closed 应可读")
+	}
+}
+
 func TestCloseTimeout(t *testing.T) {
 	t.Parallel()
 	env := newEnv(t)

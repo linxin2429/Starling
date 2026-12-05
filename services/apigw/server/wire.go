@@ -51,6 +51,8 @@ type wireCtx struct {
 	routes *biz.RouteTable
 	errors httpx.ErrorWriter
 	stages stages
+	// revocation 为 T2 钩子（registerRevocation，最先执行）的装配结果，供之后的钩子使用（T3：AK 路径的状态判定与 NATS 连接）。
+	revocation *revocationStage
 	// gateway 为装配完成的 grpc-gateway（北向 /api/）。
 	gateway *runtime.ServeMux
 }

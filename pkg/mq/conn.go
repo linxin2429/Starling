@@ -303,6 +303,9 @@ func (c *Conn) Logger() *slog.Logger { return c.logger }
 // Clock 返回本连接使用的时钟。
 func (c *Conn) Clock() clock.Clock { return c.clock }
 
+// Closed 返回在连接永久关闭（nats.go 放弃重连或调用 Close）后关闭的通道。
+func (c *Conn) Closed() <-chan struct{} { return c.closed }
+
 // Checker 返回就绪检查：连接处于已连接状态且 JetStream 可用。
 func (c *Conn) Checker() health.Checker {
 	return health.Func("nats", func(ctx context.Context) error {

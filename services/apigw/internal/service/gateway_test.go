@@ -23,8 +23,9 @@ import (
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
 
-// transportKeys 是 gRPC 传输层自身产生、不属于 apigw 白名单的 metadata 键。
-var transportKeys = []string{":authority", "content-type", "user-agent"}
+// transportKeys 是 gRPC 传输层自身产生、不属于 apigw 白名单的 metadata 键（进程内注册了压缩器时 gRPC 自带
+// grpc-accept-encoding，与 server 集成测试的 transportKeys 一致）。
+var transportKeys = []string{":authority", "content-type", "user-agent", "grpc-accept-encoding"}
 
 // whitelist 是设计第 8.3 节的出站 metadata 白名单。
 var whitelist = []string{

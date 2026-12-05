@@ -478,10 +478,11 @@ func (c Config) validateStateStore(prod bool) error {
 	if !inRange(r.EpochSkew, 0, 30*time.Second) {
 		errs = append(errs, errors.New("revocation.epoch_skew 须在 0～30s 之间"))
 	}
+	// 状态写入客户端（valkey-state-writer）沿用 cache.pool_size（见 server 的 stateWriterConfig）
 	consumers := r.Consumer.Concurrency + c.TenantState.Consumer.Concurrency
 	if c.Cache.PoolSize != 0 && c.Cache.PoolSize <= consumers {
-		errs = append(errs, fmt.Errorf("cache.pool_size（%d）须大于两个消费者的并发之和（%d）：WAITAOF 会占用连接",
-			c.Cache.PoolSize, consumers))
+		errs = append(errs, fmt.Errorf("cache.pool_size（%d）须大于两个消费者的并发之和（%d）：状态写入客户端"+
+			"（valkey-state-writer）沿用该连接池大小，等待 WAITAOF 的写入会占用其连接", c.Cache.PoolSize, consumers))
 	}
 	return errors.Join(errs...)
 }

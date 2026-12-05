@@ -38,7 +38,7 @@ apigw 设计（`docs/design/apigw.md`）落实代租户时发现：padm 代租�
 
 1. **范围**：主体带 `htid`（代租户改写过、目标租户不是本人租户）且路由的 `AuthRule.audit = false`。`audit = true` 的方法仍由后端审计，apigw 不重复写。P1 中 `audit = false` 的已认证方法全部是 GET；apigw 的路由表单测断言「已认证且非 GET 的路由都带 `audit = true`」，出现例外时由设计评审决定（非 GET 在发布失败时已经生效，不能简单改成 503）。
 2. **生产方与 subject**：apigw 是这一类审计的唯一生产方，subject 为 `audit.apigw.delegation.access`（`mq.AuditSubject("apigw", "delegation", "access")`），`ce-type` 与 `Nats-Msg-Id` 按 ADR-0028 填写。NATS 授权保留 apigw 对 `audit.apigw.>` 的发布权限。
-3. **记录内容**：`source = apigw`；`tenant_id` = 目标租户（与 `ce-tenant` 相同）；`actor` 为 padm 用户，`actor_tenant_id` = `htid`（平台租户，iam-audit 据此在平台租户另存副本），`session_id` = `sid`；`method` 为 RPC 全名，`permission` 取 AuthRule 的权限码，`action` 为从 RPC 名推出的动词；`resource_type`、`resource_name` 取路由模板与路径变量；`result`、`error_reason` 取后端结果；`request_id`、`trace_id`、`client_ip` 照填，`occur_time` 与 `id` 取同一次时钟读数；`old_value`、`new_value` 为空，不读取、不记录请求体或响应体。
+3. **记录内容**：`source = apigw`；`tenant_id` = 目标租户（与 `ce-tenant` 相同）；`actor` 为 padm 用户，`actor_tenant_id` = `htid`（平台租户，iam-audit 据此在平台租户另存副本），`session_id` = `sid`；`method` 为 RPC 全名，`permission` 取 AuthRule 的权限码，`action` 固定为 `access`（与 subject 末段一致，iam-audit 校验；具体的读操作由 `method` 区分）；`resource_type`、`resource_name` 取路由模板与路径变量；`result`、`error_reason` 取后端结果；`request_id`、`trace_id`、`client_ip` 照填，`occur_time` 与 `id` 取同一次时钟读数；`old_value`、`new_value` 为空，不读取、不记录请求体或响应体。
 4. **可靠性**：拿到后端响应后、写回客户端之前同步发布并等待 PubAck（超时取请求剩余截止时间与 `nats.publish_timeout` 的较小者）。发布失败时 fail closed：丢弃后端响应，返回 503 `UNAVAILABLE`。重试同一 `Nats-Msg-Id` 由 JetStream 去重，iam-audit 以 `id` 为主键幂等落库。
 
 ### 影响
