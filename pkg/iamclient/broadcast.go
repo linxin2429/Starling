@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
@@ -16,15 +17,20 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 )
 
-// Handler 处理一个 core 广播 subject。Handle 与 Reset 在 NATS 的回调 goroutine 中执行，必须快速返回。
+// Handler 处理一个 core 广播 subject。Handle 与 Reset 在 NATS 的回调 goroutine 或 Run 的 goroutine 中执行（可能并发），
+// 必须并发安全并快速返回。
 type Handler interface {
 	// Subject 返回订阅的 subject。
 	Subject() string
 	// Handle 处理一条消息；消息非法时只记录，不影响后续消息。
 	Handle(ctx context.Context, m *mq.Message) error
-	// Reset 在消息可能丢失时（NATS 重连、本订阅 slow consumer）清空本地状态，退回到由缓存 TTL 与回源保证正确性。
+	// Reset 在消息可能丢失时清空本地状态，退回到由缓存 TTL 与回源保证正确性：每次订阅经服务器确认之后（订阅生效之前的
+	// 消息收不到）、NATS 重连、本订阅 slow consumer。
 	Reset()
 }
+
+// subscribeConfirmTimeout 是等待服务器确认订阅（Flush 往返）的上限。
+const subscribeConfirmTimeout = 5 * time.Second
 
 // 广播处理结果（iot_iamclient_broadcast_messages_total 的 result 标签）。
 const (
@@ -45,8 +51,9 @@ func WithRegisterer(reg prometheus.Registerer) BroadcastOption {
 }
 
 // Broadcast 是 iam 缓存失效广播的订阅组件（app.Component）：每个 Handler 一个无队列组的 core 订阅，
-// 每个服务副本都会收到全部消息（MQ-19 受控例外，ADR-0026）。core 订阅至多一次：NATS 重连时重置全部 Handler，
-// 某个订阅 slow consumer 时重置对应的 Handler。
+// 每个服务副本都会收到全部消息（MQ-19 受控例外，ADR-0026）。core 订阅至多一次：每次 Run 建立的订阅经服务器确认之后
+// 与 NATS 重连时重置全部 Handler，某个订阅 slow consumer 时重置对应的 Handler。订阅确认之后的重置不计入
+// iot_iamclient_broadcast_resets_total（该指标只统计可能丢失消息的事件）。
 type Broadcast struct {
 	conn     *mq.Conn
 	logger   *slog.Logger
@@ -90,7 +97,8 @@ func NewBroadcast(conn *mq.Conn, logger *slog.Logger, handlers []Handler, opts .
 // Name 实现 app.Component。
 func (b *Broadcast) Name() string { return "iam-broadcast" }
 
-// Run 实现 app.Component：建立订阅并监听连接事件，ctx 取消后取消订阅。
+// Run 实现 app.Component：建立订阅并监听连接事件，订阅经服务器确认之后重置全部 Handler，ctx 取消后取消订阅。
+// 确认失败（subscribeConfirmTimeout 内没有往返，例如正在重连）时返回错误。
 func (b *Broadcast) Run(ctx context.Context) error {
 	unwatch := b.conn.Watch(b.onConnEvent)
 	defer unwatch()
@@ -108,6 +116,16 @@ func (b *Broadcast) Run(ctx context.Context) error {
 			return fmt.Errorf("iamclient: 订阅 %s: %w", h.Subject(), err)
 		}
 		subs = append(subs, s)
+	}
+	// 订阅经服务器确认之后再清空本地状态：订阅生效之前发布的失效消息收不到，此前缓存（或此间回源写入）的条目可能已过期
+	fctx, cancel := context.WithTimeout(ctx, subscribeConfirmTimeout)
+	err := b.conn.NATS().FlushWithContext(fctx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("iamclient: 确认订阅: %w", err)
+	}
+	for _, h := range b.handlers {
+		h.Reset()
 	}
 	<-ctx.Done()
 	return nil

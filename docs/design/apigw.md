@@ -130,7 +130,7 @@ flowchart LR
 | D4 | 会话吊销、uv 下限、纪元与租户封禁放在 apigw 自有 Valkey（多副本共享，单个 durable 即全部副本生效）。每个已认证请求以**一次 pipeline 往返**读取 sid 吊销标记、uv 下限、纪元、`(本人租户, 目标租户, _synced)` 封禁字段；AK 请求在 nonce 之后的同一次 pipeline 读取封禁字段与纪元（纪元同时是 nonce 表的恢复纪元，第 5.2 节）。写入均为单键操作。吊销条目与纪元以 hash tag `{rev}` 固定在同一 slot，封禁标记与条目同键，丢失检测在单机、Sentinel、Cluster 下都成立；已认证请求的 pipeline 最多访问两个分片（`{rev}` 所在分片与封禁哈希所在分片），由 go-redis 按节点拆分并行发送。键前缀统一 `iot:apigw:*`，另有 `iot:rl:apigw:*`、`iot:nonce:apigw:*`。每一次 Valkey 调用由 data 层代码常量 `stateValkeyCallTimeout = 200ms` 的 context 限定（覆盖取连接、建连重拨与命令重试），包括状态 pipeline、纪元初始化脚本、nonce 的 `Claim`（apigw 调用 `ValkeyNonceStore.Claim` 前自行套 context，`pkg/authn` 内部不设上限）、幂等占位 / 写入 / 释放脚本、全量重建写入；两个消费者的写入在此之上加 `WAITAOF` 等待（ADR-0031 约定 7）。超时与其他错误一律按 `UNAVAILABLE` 处理并计入 `iot_apigw_state_store_errors_total`：读失败 fail closed（503 + 告警）；限流经 `ratelimit.Fallback` 降级到进程内 | 主会话方向为「Lua 或 pipeline」；多键 Lua 在 Cluster 下要求同一 slot，读取改用 pipeline；hash tag 使「纪元与吊销条目一起丢失」在 Cluster 下仍成立（ADR-0031 约定 1、6）。go-redis 默认的 `dial_timeout` 5s、`max_retries` 3 与 `pool_timeout` 会让 Valkey 黑洞或连接池耗尽时单条命令耗时数秒，已认证请求会拖到 5 秒截止时间变成 504 并堆积在途请求，因此沿用 iam 的单次调用上限（`services/iam/internal/data/valkey.go` 的 `authValkeyCallTimeout`），不新增配置项 |
 | D5 | 吊销表丢失以「纪元 + 强制刷新」恢复；两个 durable 以 `DeliverNew` 创建；`apigw-dom-token` 将新建或检测到序号缺口时、以及消息转入 DLQ 时覆盖纪元（ADR-0031，部分取代 ADR-0026 约定 4 末项）；纪元同时作为 AK/SK nonce 表的恢复纪元（ADR-0031 约定 8） | 不需要临时 consumer 与额外授权；恢复期间由 iam 按会话状态判定刷新，已吊销会话无法刷新 |
 | D6 | 租户封禁按 `aggregate_version` 只接受更大版本（单键 Lua 比较写入），事件另设跳变上限 `tenant_state.max_version_jump`（第 6.2 节）；表是否可信只看 `_synced`：缺失时已认证请求 503 并触发异步重建（任一副本，合并幂等，不用 leader）。并发重建共用哈希实例标识 `_gen`（首个重建以 `HSETNX` 写入），互不作废，各副本的重建在 finish 比对 `_gen` 成功即完成，得到 `lost`（表中途丢失）时按失败处理并退避重试；在已同步的表上重建（启动、周期对账、DLQ、未知租户、版本跳变）不影响请求。就绪不等待重建：`apigw-dom-tenant` 将新建或有序号缺口时删除 `_synced` 与 `_gen`（fail closed 直到重建完成），其余情况启动后异步重建。表已同步但请求涉及的租户（代租户目标租户，或主体本人租户）不在表中时，按 iam 契约「遇到未知租户时回源」触发一次全量重建（复用每副本 singleflight 与 `rebuild_min_interval`），并同步等待，时长取 `tenant_state.unknown_wait`（默认 1s，且不超过请求剩余截止时间的 20%）。不订阅 `tenant.updated`（`open_api` 关闭已由 `app.changed` 的租户级失效覆盖）。**补充**：durable 过滤增加 `dom.iam.tenant.created`，使表中包含全部租户，代租户时据此校验目标租户存在 | 偏离：主会话方向只列 disabled / enabled。理由：没有 `created`，全量重建之后新建的租户不在表中，代租户无法区分「新建租户」与「不存在的租户」，padm 的拼写错误会把数据写进不存在的租户（iam 的 `WithTenant` 不校验租户存在） |
-| D7 | AK/SK：apigw 内实现带缓存的 `ResolveAccessKey`（进程内 ≤ 60 秒、不越过 `expire_time`；`ACCESS_KEY_NOT_FOUND` 不缓存，`UNAVAILABLE` / `INTERNAL` 不缓存）与 `authn.SecretLookup` 适配。缓存未命中、回源之前有两道本地关卡：租户段预过滤（读封禁哈希中 AK 租户段与 `_synced`：`_synced` 缺失 503 并触发重建；租户不在表中或已停用 401 `SIGNATURE_INVALID`，不调用 iam），以及回源限额（按 IP 的 `akres` 层 + 每副本进程内全局令牌桶，第 8.6 节）；回源 ctx 与请求解耦，总预算 `iam_internal.timeout`（1s，含重试），按 AK 合并并发（singleflight `DoChan`）；`app.changed` 经 `iamclient.NewBroadcast` + `NewAppChangedHandler` 失效，重连清空。校验顺序：头部格式 → 时间窗 → 解析 AK（缓存）→ HMAC → **来源 IP 白名单** → nonce → 租户封禁 → 租户 / 应用限流。应用主体 `ID = app_id`、`pv = 0`。解析返回 `UNAVAILABLE`（iam 或 KMS 不可用）对外 503 并告警，不伪装为签名错误 | 偏离：主会话方向与 iam §6.4 把 IP 白名单放在验签之前。理由：在验签之前返回不同的原因，会让只知道 AK（AK 不是机密，会出现在请求头与日志中）而不持有 SK 的人借响应区分「AK 存在且受白名单限制」，并获知白名单的存在；放在 HMAC 之后、占用 nonce 之前，仍不消耗 nonce，HMAC 本身开销可忽略。需要 `AKSKVerifier` 增加「签名通过后的检查」钩子（P-B），iam.md §6.4 同步修订，`app_service.proto` 中 `ip_allowlist` 注释由 T5 修订。`ACCESS_KEY_NOT_FOUND` 不缓存（新签发的 AK 必须立即可用），随机 AK 洪泛由预过滤与回源限额挡在 iam 之前。AK 是否存在不在保护范围内（时序可区分），保护对象是白名单配置 |
+| D7 | AK/SK：apigw 内实现带缓存的 `ResolveAccessKey`（进程内 ≤ 60 秒、不越过 `expire_time`；`ACCESS_KEY_NOT_FOUND` 不缓存，`UNAVAILABLE` / `INTERNAL` 不缓存）与 `authn.SecretLookup` 适配。缓存未命中、回源之前有两道本地关卡：租户段预过滤（读封禁哈希中 AK 租户段与 `_synced`：`_synced` 缺失 503 并触发重建；租户不在表中或已停用 401 `SIGNATURE_INVALID`，不调用 iam），以及回源限额（按 IP 的 `akres` 层 + 每副本进程内全局令牌桶，第 8.6 节）；回源 ctx 与请求解耦，总预算 `iam_internal.timeout`（1s，含重试），按 AK、失效代数与客户端 IP 合并并发（singleflight `DoChan`）；`app.changed` 经 `iamclient.NewBroadcast` + `NewAppChangedHandler` 失效，重连清空。校验顺序：头部格式 → 时间窗 → 解析 AK（缓存）→ HMAC → **来源 IP 白名单** → nonce → 租户封禁 → 租户 / 应用限流。应用主体 `ID = app_id`、`pv = 0`。解析返回 `UNAVAILABLE`（iam 或 KMS 不可用）对外 503 并告警，不伪装为签名错误 | 偏离：主会话方向与 iam §6.4 把 IP 白名单放在验签之前。理由：在验签之前返回不同的原因，会让只知道 AK（AK 不是机密，会出现在请求头与日志中）而不持有 SK 的人借响应区分「AK 存在且受白名单限制」，并获知白名单的存在；放在 HMAC 之后、占用 nonce 之前，仍不消耗 nonce，HMAC 本身开销可忽略。需要 `AKSKVerifier` 增加「签名通过后的检查」钩子（P-B），iam.md §6.4 同步修订，`app_service.proto` 中 `ip_allowlist` 注释由 T5 修订。`ACCESS_KEY_NOT_FOUND` 不缓存（新签发的 AK 必须立即可用），随机 AK 洪泛由预过滤与回源限额挡在 iam 之前。AK 是否存在不在保护范围内（时序可区分），保护对象是白名单配置 |
 | D8 | 不做 `perm_ver` 早期拒绝，不订阅 `dom.iam.permission.changed`（ADR-0031，部分取代 ADR-0026 约定 6）；只为后端不审计的代租户请求发布审计（ADR-0032） | 第 3 节；早期拒绝需要 apigw 维护每租户版本表，收益只是少一次后端调用（ADR-0031，部分取代 ADR-0026 约定 6）；NATS 授权中 `dom.iam.permission.changed` 订阅与 `$JS.API.STREAM.INFO.AUDIT` 随 T6 删除，`audit.apigw.>` 发布保留 |
 | D9 | 分层限流：IP（全部请求，认证前）→ 匿名路由 IP（按路由表中的匿名限流类别分为登录类与刷新类两个桶）→ AK 回源（缓存未命中时，按 IP + 每副本全局）→ 租户 → 用户或应用（应用取 `rate_limit`，空用默认）→ 幂等记录预算（租户 + 全局，按 KiB 计，第 8.6 节）；`pkg/ratelimit` 的 Valkey GCRA + `Fallback` 进程内；超限 429 `RATE_LIMITED`（`retry_after_ms`）+ `Retry-After` 头 | ADR-0023、ERR-32；由粗到细，被细粒度层拒绝的请求在粗粒度层多计一次（GCRA 不回滚），可接受。刷新单独计数：纪元重置时同一出口 IP 下大量会话同时刷新，不能耗尽登录与验证码的 IP 额度 |
 | D10 | 幂等由 apigw 统一处理（API-82 结论）：对已认证、非 GET 请求的 `Idempotency-Key`，以「租户 + 主体 + HTTP 方法与路由模板 + 键」的哈希为 Valkey 键保存「请求摘要 + 状态码 + 响应体 + Content-Type」24 小时；重复且摘要一致回放（带 `Idempotent-Replayed: true`），摘要不同 `IDEMPOTENCY_KEY_REUSED`（400），处理中 `CONFLICT`（409）。结果按「请求是否已写到后端连接上」与「后端是否明确返回了表示未执行的状态」分三类（第 8.6 节）：确定结果（2xx 与确定性 4xx）complete；确定未执行（请求未写出；后端明确返回的 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED`、`UNIMPLEMENTED`；401、408、429）release；结果未知（请求已写出后超时、传输中断或后端返回 `INTERNAL` 类）mark_unknown，保留 `idempotency.ttl`，重复请求返回 409 `outcome_unknown`。判定依据是每个后端连接上额外挂的 `stats.Handler` 记录的 `*stats.OutPayload`（请求已写出）与 `*stats.InTrailer`（状态来自后端）；已占位的请求以 `context.WithoutCancel` 加原截止时间转发，客户端断开不取消后端调用。幂等记录受租户与全局字节预算约束（第 8.6 节）。**补充**：匿名路由忽略该头（不缓存令牌）；响应中可能输出 `SENSITIVITY_SECRET` 字段（不计 `INPUT_ONLY` 字段）的路由（P1 为 `CreateAccessKey`、`RotateAccessKey`）只记录「已完成」不保存响应体，重复请求返回 `CONFLICT`（`idempotency_state = completed_not_replayable`）；响应体超过上限或超出字节预算的同样只记「已完成、不可回放」。匿名路由（`Login`、`RefreshToken`、`ChangeExpiredPassword` 的响应含令牌）本来就忽略 `Idempotency-Key` | 偏离：主会话方向未区分含密钥的响应与结果未知。理由：回放需要把 SK 明文存进 Valkey 24 小时，违背「敏感字段落库须信封加密」的意图（AGENTS.md §8）；超时、中途断连正是客户端最可能带同一键重试的场景，而 iam 不对 `request_id` 去重（iam Q6），释放占位会让后端再执行一次。首次请求得到确定结果后，重复请求不会再执行；结果未知时保留记录，不再执行。剩余窗口只有 apigw 崩溃或记录写入失败（R-5） |
@@ -225,6 +225,7 @@ sequenceDiagram
   end
   M->>K: SecretLookup.SecretKey(AK)
   alt 未命中（或已过期、已被 app.changed 失效）
+    K->>K: 记下失效代数，按 AK、代数与客户端 IP 进入共享调用；共享调用开始时再查一次缓存，已写入则直接返回
     K->>V: HMGET iot:apigw:tenant:states（AK 租户段 tenant32、_synced）
     alt _synced 缺失
       M-->>A: 503 UNAVAILABLE + Retry-After 1（触发重建）
@@ -239,7 +240,7 @@ sequenceDiagram
     else 超过全局限额
       M-->>A: 503 UNAVAILABLE + Retry-After（resolve result throttled）
     end
-    K->>I: ResolveAccessKey（apigw 服务令牌，受众 iot-internal-iam；回源 ctx 与请求解耦，总预算 1s 含重试；按 AK 合并并发）
+    K->>I: ResolveAccessKey（apigw 服务令牌，受众 iot-internal-iam；回源 ctx 与请求解耦，总预算 1s 含重试；按 AK、失效代数与客户端 IP 合并并发）
     alt ACCESS_KEY_NOT_FOUND
       I-->>K: NOT_FOUND（不缓存）
       M-->>A: 401 SIGNATURE_INVALID
@@ -267,10 +268,10 @@ sequenceDiagram
   M->>V: pipeline：HMGET 封禁哈希（应用租户、_synced）+ GET {rev} 纪元
   alt 租户已停用
     M-->>A: 400 TENANT_DISABLED
-  else 带 X-Tenant-Id
-    M-->>A: 403 TENANT_MISMATCH
   else 纪元未满 2 × 时间窗且 X-Iot-Timestamp 早于纪元加余量
     M-->>A: 401 SIGNATURE_EXPIRED（nonce 表恢复窗口，客户端重签）
+  else 带 X-Tenant-Id
+    M-->>A: 403 TENANT_MISMATCH
   end
   M->>M: 租户层、应用层限流（rate_limit 为空时取 ratelimit.app_default）
   M->>B: 应用主体（Type APP，ID = app_id，pv = 0，roles、scopes、ds、orgs 取自缓存条目）签发 60s 令牌
@@ -281,6 +282,8 @@ sequenceDiagram
 - 时间窗在解析 AK 之前判定，过期签名不触发 iam 调用；格式明显不符（不是 `ak1-` 前缀加 32 位十六进制租户段）的 AK 直接 `SIGNATURE_INVALID`，不调用 iam。
 - AK 缓存未命中时，先查一次租户状态表（多一次 Valkey 往返，缓存命中的请求没有这一步）；租户不在表中或已停用的 AK 不回源。停用时也返回 `SIGNATURE_INVALID`，与 iam 统一返回 `ACCESS_KEY_NOT_FOUND` 的语义一致，不额外泄露租户状态。新建租户在 `tenant.created` 被消费之前（通常小于 5 秒）不在表中，此时用该租户的 AK 会得到 401，重试即可；这个窗口内基本不可能已经建好应用、开通 `open_api` 并签发 AK。预过滤是认证前的路径，遇到未知租户不触发重建（避免未认证的请求驱动重建），漏掉的 `tenant.created` 由周期对账补齐（第 5.7 节）。
 - 回源限额只在缓存未命中且确实要回源时消耗：超过 IP 层返回 429，超过每副本全局令牌桶返回 503，不伪装成签名错误。受攻击期间，缓存未命中的合法 AK 首次请求可能被拒，可以重试；已命中缓存的 AK 不受影响。
+- 预过滤、回源限额与 `ResolveAccessKey` 都在按 AK、失效代数与客户端 IP（规范化：IPv4 原样、IPv6 /64）合并的共享调用内执行：同一 AK、同一 IP 的并发未命中只读一次租户状态、只消耗一次 `akres` 配额，结果（含 429 / 503）由该组等待者共享；不同 IP 各自回源，一个 IP 的 `akres` 超限不会让其他 IP 的请求得到 429（只知道 AK 的人无法借自己 IP 的超限拒绝该 AK 在其他 IP 上的请求）。这样 `app.changed` 失效之后同一应用的并发请求不会被 `akres` 的突发上限误拒，并发回源数仍受每副本全局令牌桶约束。
+- 失效代数在进入共享调用之前记下并作为合并键的一部分：失效之后到达的请求不加入失效之前开始的共享调用，拿不到失效之前从 iam 读到的结果；共享调用写入缓存时代数已变则不写入。共享调用开始时再查一次缓存（不计命中率）：上一个共享调用可能在本请求未命中之后、进入合并之前已写入缓存，此时不再消耗预过滤、回源限额与 iam 调用。
 - 签名通过后读到应用租户不在表中（缓存命中而表中漏掉了该租户，正常情况下不会出现）时，按第 5.1 节「本人租户不在表中」的规则回源等待；对账后仍缺失返回 503 并计数告警。
 - nonce 表恢复（ADR-0031 约定 8）：`X-Iot-Timestamp` 已被签名且经 `Verify` 校验，中间件在 `Verify` 返回后读取并比较，不需要修改 `pkg/authn` 接口。纪元缺失时按第 5.1 节同样初始化。
 - 已知行为（0033 §2.4）：角色数据范围变化不发布 `app.changed`，应用主体的 `ds` / `orgs` 最长滞后到缓存过期（≤ 60 秒）。
@@ -610,7 +613,7 @@ PostgreSQL、TDengine、S3：**不涉及**（apigw 的自有存储只有 Valkey�
 | 状态 | 内容 | 上限与失效 |
 |---|---|---|
 | 路由表 | (HTTP 方法, 规范化模板) → RPC 全名、后端、是否匿名、匿名限流类别（登录类 / 刷新类）、权限码与 `audit`、是否可回放 | 启动时由描述符构建，之后只读 |
-| AK 缓存 | AK → 解析结果（含 SK 字节），另有「租户 → AK 集合」索引与全局失效代数 | 回源前经租户段预过滤与回源限额（第 5.2 节）；`access_key_cache.max_entries`（默认 1 万，LRU）；每条 `min(ttl ≤ 60s, expire_time)`；`app.changed` 失效列出的 AK 或整个租户，重连 / slow consumer 时清空；回源开始后发生过失效则结果不写入缓存 |
+| AK 缓存 | AK → 解析结果（含 SK 字节），另有「租户 → AK 集合」索引与全局失效代数 | 回源前经租户段预过滤与回源限额（第 5.2 节）；`access_key_cache.max_entries`（默认 1 万，LRU）；每条 `min(ttl ≤ 60s, expire_time)`；`app.changed` 失效列出的 AK 或整个租户，订阅经服务器确认之后与重连 / slow consumer 时清空；回源按 AK 与失效代数合并，失效之后到达的请求不复用失效之前开始的回源，期间发生过失效则结果不写入缓存 |
 | JWKS | iam 用户令牌公钥 | `RemoteJWKS`：10 分钟刷新、未知 kid 触发（最小间隔 30 秒）、失败时最长沿用 24 小时 |
 | 限流降级 | `ratelimit.NewLocal` | 容量 10 万键，限额为正常值 ÷ `ratelimit.degraded_divisor` |
 | AK 回源全局令牌桶 | `ratelimit.NewLocal` 的单键 | 每副本 `ratelimit.access_key_resolve_global`（默认 60 / 秒） |
@@ -743,7 +746,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 
 | RPC | 身份与受众 | 超时 / 重试 | 缓存 | 失败语义 |
 |---|---|---|---|---|
-| `InternalService.ResolveAccessKey` | 独立连接（`iam_internal`）+ `iamclient.NewTokenSource`（`sub = apigw`，受众 `iot-internal-iam`；iam 白名单只放行 apigw） | 每次回源总预算 1s（含重试，取 `iam_internal.timeout`）。data 层用 `context.WithTimeout(context.WithoutCancel(reqCtx), iam_internal.timeout)` 自己设置截止时间，因为 grpcx 的 `Timeout` 只作用于没有截止时间的 ctx，而请求链路已经带了 5s 截止时间；`UNAVAILABLE` 重试至多 3 次（只读），所有尝试都在这 1s 内完成 | 进程内 ≤ 60s，不越过 `expire_time`；按 AK singleflight（`DoChan`）：共享的调用使用上面这个与调用方解耦的 ctx，每个等待者 select 自己的 `ctx.Done()`，各自按 `CANCELED` / `TIMEOUT` 退出，不影响共享调用和其他等待者；共享调用的结果照常写入缓存（期间发生过失效的，按现有规则不写入） | 回源前要过租户段预过滤与回源限额（按 IP + 每副本全局，第 5.2 节）；`ACCESS_KEY_NOT_FOUND` → `SIGNATURE_INVALID`（不缓存）；`UNAVAILABLE` / `INTERNAL` → 503（不缓存、计数告警） |
+| `InternalService.ResolveAccessKey` | 独立连接（`iam_internal`）+ `iamclient.NewTokenSource`（`sub = apigw`，受众 `iot-internal-iam`；iam 白名单只放行 apigw） | 每次回源总预算 1s（含重试，取 `iam_internal.timeout`）。data 层用 `context.WithTimeout(context.WithoutCancel(reqCtx), iam_internal.timeout)` 自己设置截止时间，因为 grpcx 的 `Timeout` 只作用于没有截止时间的 ctx，而请求链路已经带了 5s 截止时间；`UNAVAILABLE` 重试至多 3 次（只读），所有尝试都在这 1s 内完成 | 进程内 ≤ 60s，不越过 `expire_time`；按 AK、失效代数与客户端 IP 合并（singleflight `DoChan`）：共享的调用使用上面这个与调用方解耦的 ctx，每个等待者 select 自己的 `ctx.Done()`，各自按 `CANCELED` / `TIMEOUT` 退出，不影响共享调用和其他等待者；共享调用的结果照常写入缓存（期间发生过失效的，按现有规则不写入） | 回源前要过租户段预过滤与回源限额（按 IP + 每副本全局，第 5.2 节）；`ACCESS_KEY_NOT_FOUND` → `SIGNATURE_INVALID`（不缓存）；`UNAVAILABLE` / `INTERNAL` → 503（不缓存、计数告警） |
 | `InternalService.ListTenantStates` | 同上（权限码 `iam:tenantState:read`） | 每页 1s（异步重建的 ctx 没有截止时间，由 grpcx `Timeout` 生效）；页大小 1000；`INVALID_ARGUMENT`（游标失效）从第一页重来 | 合并进封禁哈希 | 失败则本次重建失败，`_synced` 保持原状（缺失或旧值），按退避重试 |
 | `GET /.well-known/jwks.json`（iam HTTP） | 无 | `RemoteJWKS` 默认 5s | 见第 7.2 节 | 首次拉取成功前不就绪 |
 
@@ -805,7 +808,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 |---|---|---|---|---|---|---|---|
 | `apigw-dom-token` | durable pull | `DOMAIN` / `dom.iam.token.revoked` | `DeliverNew`（将新建或有序号缺口时覆盖纪元，ADR-0031） | 30s / 10s | 500（退避 1s 起、上限 5s，按抖动下限累计重投约 20.7 分钟（名义约 41 分钟），覆盖 `revocation.entry_ttl`；超过 `entry_ttl` 的事件视为已过期并跳过）/ `dlq.apigw.apigw-dom-token`，转入 DLQ 时自动覆盖纪元 | 64 / 2 / 512（≥ 3 副本 × 2 × 64） | sid 取并集（`SET PX`），uv 取最大值（Lua），ack 前 `WAITAOF`；不比较 `iat`、不按 `aggregate_version`（恒为 0）丢弃 |
 | `apigw-dom-tenant` | durable pull | `DOMAIN` / `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | `DeliverNew`（将新建或有序号缺口时删除 `_synced` 与 `_gen`，启动后异步全量重建） | 30s / 10s | 240（退避 1s 起、上限 30s，约 1～2 小时，覆盖 Valkey 的恢复时间）/ `dlq.apigw.apigw-dom-tenant`，转入 DLQ 时自动触发全量重建 | 64 / 1 / 256 | 按 `aggregate_version`（`tenant.revision`）只接受更大版本，跳变超过上限不写入并触发重建；`created` 写「正常」；ack 前 `WAITAOF` |
-| `dom.iam.app.changed` | core 订阅（每副本、无队列组；MQ-19 第二项受控例外） | `DOMAIN` 的 subject | — | — | 不适用（至多一次） | `iamclient.NewBroadcast` 默认缓冲 | 失效列出的 AK；`app_id` 为空或 `CHANGE_TENANT_APPS_DISABLED` 失效该租户全部 AK；重连 / slow consumer 清空；60 秒 TTL 兜底 |
+| `dom.iam.app.changed` | core 订阅（每副本、无队列组；MQ-19 第二项受控例外） | `DOMAIN` 的 subject | — | — | 不适用（至多一次） | `iamclient.NewBroadcast` 默认缓冲 | 失效列出的 AK；`app_id` 为空或 `CHANGE_TENANT_APPS_DISABLED` 失效该租户全部 AK；订阅经服务器确认之后与重连 / slow consumer 时清空（此前开始的回源由失效代数阻止写入）；60 秒 TTL 兜底 |
 
 - handler 经 `mq.Route` 按 ce-type 分发，未知类型 `ErrSkip`（MQ-51）；`DomainEvent.tenant_id` 必须非空且等于 `ce-tenant`，解码失败或字段缺失 `mq.Permanent` 进 DLQ 并告警（`IotApigwConsumerDLQ`）。
 - Valkey 写失败或 `WAITAOF` 计数不足返回普通错误（退避重投）；消息转入 DLQ 时（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转，经 `ConsumerSpec.OnDeadLetter`，P-B）自动覆盖纪元（吊销）或在已同步的表上触发全量重建（租户），Valkey 不可用时持续重试直到成功。进入 DLQ 的 `tenant.disabled` 在重建完成前不生效，`tenant.enabled` 在重建完成前租户保持封禁。runbook 只保留排查原因与 DLQ 消息的处置（丢弃或重放）。
@@ -884,7 +887,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 | Valkey 节点宕机（AOF everysec，主机或内核层故障） | 未 fsync 的写入丢失（最近约 1 秒）；纪元与 `_synced` 仍在 | — | 自动恢复：两个消费者与纪元覆盖在 ack 前等待 `WAITAOF` 本地落盘，丢失的只会是还没 ack 的消息，由 NATS 重投补齐；请求路径写入的 nonce 与幂等记录的部分丢失见第 13 节 R-6、R-5 |
 | Valkey 主从切换（异步复制） | 在 `WAITAOF`（`durable_replicas` ≥ 1）保证下，已 ack 的吊销、封禁条目与纪元覆盖不会丢；未 ack 的消息重投；nonce 与幂等记录最近的写入可能丢失 | Sentinel / 集群事件；副本不足时 `WAITAOF` 计数不足、消费停滞，由 `IotApigwDomainConsumerStuck` 发现 | 自动恢复；生产配置校验要求 `durable_replicas` ≥ 1。`apigw revocation reset-epoch` 只在自动处置失败时使用（第 19 节 Q1 只剩配置与拓扑不一致的风险） |
 | Valkey 内存写满（noeviction） | 写入全部失败、读取仍然成功：吊销与 uv 事件写不进去、退避重投（期间新吊销的会话仍能通过 apigw，fail open，后端写方法由 iam §9.1 的会话复核兜底）；幂等 acquire 与 nonce 返回 503；限流降级进程内；`reset-epoch` 也会失败 | `IotApigwStateStoreUnavailable`（`op="write"`）、`IotApigwDomainConsumerStuck`、`IotInfraValkeyMemoryHigh` | runbook：先释放内存（定位异常前缀；如果是 apigw，用 SCAN + UNLINK 删除 `iot:apigw:idem:*`，只会失去去重，不影响安全），再执行 `apigw revocation reset-epoch`，最后回放 DLQ 中的吊销消息。幂等预算（第 8.6 节）限定 apigw 自身的增长 |
-| NATS 不可用 | 吊销、封禁、AK 失效延迟（iam outbox 同样积压）；请求处理不受影响；代租户的非审计方法 503（审计发布失败） | `iot_mq_connected{service="apigw"}`、`IotApigwDomainConsumerStuck`、`IotApigwDelegationAuditFailing` | NATS 不计入就绪；重连后 durable 追平，AK 缓存清空；nats.go 放弃重连（授权失败或用完 `max_reconnects`）时进程退出，由编排系统重启 |
+| NATS 不可用 | 吊销、封禁、AK 失效延迟（iam outbox 同样积压）；请求处理不受影响；代租户的非审计方法 503（审计发布失败） | `iot_mq_connected{service="apigw"}`、`IotApigwDomainConsumerStuck`、`IotApigwDelegationAuditFailing` | NATS 不计入就绪；重连后 durable 追平，AK 缓存清空（`app.changed` 订阅每次经服务器确认之后同样清空，在途回源由失效代数阻止写入）；nats.go 放弃重连（授权失败或用完 `max_reconnects`）时进程退出，由编排系统重启 |
 | 吊销 / 封禁消费者处理失败（非 Valkey 原因） | 对应吊销或封禁在转入 DLQ 前不会生效 | `IotApigwDomainConsumerNak`、`IotApigwDomainConsumerStuck` | runbook 排查处理错误；转入 DLQ 后自动处置（下一行） |
 | 消费者消息进 DLQ | 对应吊销或封禁未应用；`tenant.disabled` 未应用时，停用租户的用户令牌在重建前仍可访问（最长 15 分钟） | `IotApigwConsumerDLQ`（critical） | 自动：吊销 → 覆盖纪元，租户 → 在已同步的表上全量重建（不删除 `_synced`）；runbook：排查原因后丢弃或重放 DLQ 消息。残余：吊销侧待处理标记只存在进程内，Valkey 恢复之前进程重启会丢失标记（此时已有 critical 告警），runbook 据告警手工执行 `reset-epoch`；租户侧由周期对账兜住 |
 | iam 不可用 | 业务请求由后端返回 503；JWT 验签继续（JWKS 缓存最长 24 小时）；AK 命中缓存的请求继续，未命中 503；封禁重建失败；未知租户的请求 503 | 后端 5xx、`IotApigwAccessKeyResolveUnavailable`、`IotApigwTenantStateRebuildFailing` | 新副本在 JWKS 首次拉取成功前不就绪；封禁重建失败时，若 `_synced` 仍在则继续服务 |
@@ -935,7 +938,7 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 | T 篡改 | 篡改请求体或查询串（AK/SK）；`X-HTTP-Method-Override` 或 form POST 回退改写请求方法；伪造 `dom.iam.*` 事件使封禁失效或滥发吊销 | 签名覆盖方法、路径、查询、关键头与请求体摘要；禁用方法覆盖与 POST → GET 表单回退；`dom.iam.>` 只能由 iam 发布，data-api 的 DLQ 重放除外（MQ-59 / 60，可发布 `dom.iam.tenant.*` 和 `dom.iam.token.revoked`，见 iam §14）；消费端校验 `tenant_id` 与 `ce-tenant`；租户事件按版本合并，并设跳变上限（第 6.2 节） |
 | R 抵赖 | 否认通过 apigw 发起的操作 | 变更操作由后端审计；代租户读操作由 apigw 审计（ADR-0032）；访问日志（请求 ID、主体、租户、本人租户、客户端 IP、路由、状态、reason）按同一请求 ID 与审计关联 |
 | I 信息泄露 | 北向 JWT 被转发到全部后端（grpc-gateway 默认）；SK 进入日志或 Valkey；错误体暴露内部细节；后端 header metadata 泄露；探测应用白名单 | 删除 `Authorization` 并按白名单出站；SK 只在进程内；`INTERNAL` 类错误统一文案（ERR-31）；不回传后端 metadata；白名单判定放在验签之后；AK 是否存在可经时序区分，不作为安全边界（见上文取舍） |
-| D 拒绝服务 | 洪泛（含匿名登录）；超大请求体；随机 AK 洪泛放大到 iam；form POST 到只有 GET 的路由制造 5xx；Valkey 故障使网关不可用；幂等记录写满共享 Valkey；吊销表丢失引发刷新尖峰 | 分层限流（登录类匿名路由更严，刷新单独计数）；请求体上限与 413；AK 格式预检 + 租户状态表预过滤（缓存未命中时）+ AK 回源限额（按 IP + 每副本全局）+ `IotApigwSignatureFailureSpike` / `IotApigwAccessKeyResolveThrottled`；禁用 path length fallback（405，不进入认证）；Valkey 不计入就绪（匿名路由仍可用），单次调用 200ms 上限；幂等记录按租户与全局字节预算；刷新有每会话限流 |
+| D 拒绝服务 | 洪泛（含匿名登录）；超大请求体；随机 AK 洪泛放大到 iam；form POST 到只有 GET 的路由制造 5xx；Valkey 故障使网关不可用；幂等记录写满共享 Valkey；吊销表丢失引发刷新尖峰；不持有 SK、只知道 AK 的人借合并的回源把自己 IP 的 `akres` 超限传给同一 AK 的其他客户端 | 分层限流（登录类匿名路由更严，刷新单独计数）；请求体上限与 413；AK 格式预检 + 租户状态表预过滤（缓存未命中时）+ AK 回源限额（按 IP + 每副本全局）+ `IotApigwSignatureFailureSpike` / `IotApigwAccessKeyResolveThrottled`；回源合并键含客户端 IP，IP 层判定不跨 IP 共享；禁用 path length fallback（405，不进入认证）；Valkey 不计入就绪（匿名路由仍可用），单次调用 200ms 上限；幂等记录按租户与全局字节预算；刷新有每会话限流 |
 | E 权限提升 | 调用 internal 方法；未声明 AuthRule 的方法被当作匿名；form POST 被交给同模板的 GET handler 后按错误的 AuthRule 判定；认证漏挂时以 apigw 服务主体调用后端；应用主体管理凭据；已吊销会话或停用租户继续访问 | 启动校验 + 路由表 fail closed；请求方法不可改写（D2）；出站 TokenSource 没有认证结果时拒绝（D3）；主体类型由后端判定（应用不能调用凭据管理接口）；吊销 / uv / 纪元 / 封禁判定 fail closed |
 
 **已知剩余风险**（如实登记）
@@ -958,7 +961,7 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
-| `iot_apigw_auth_requests_total` | Counter | `auth`（`jwt`、`aksk`、`anonymous`，与访问日志字段 `auth` 同名同值）、`result`（`ok`、`missing`、`token_invalid`、`token_expired`、`session_revoked`、`refresh_required`、`tenant_disabled`、`tenant_mismatch`、`tenant_not_found`、`tenant_unknown`、`signature_invalid`、`signature_expired`、`nonce_replayed`、`ip_denied`、`unavailable`；`tenant_mismatch` 含 `X-Tenant-Id` 被拒的两种情况：主体不是 padm 用户（403 `TENANT_MISMATCH`）与格式非法（400 `INVALID_ARGUMENT`）） | 认证结果（L-31 的「校验与失败原因」） |
+| `iot_apigw_auth_requests_total` | Counter | `auth`（`jwt`、`aksk`、`anonymous`，与访问日志字段 `auth` 同名同值）、`result`（`ok`、`missing`、`token_invalid`、`token_expired`、`session_revoked`、`refresh_required`、`tenant_disabled`、`tenant_mismatch`、`tenant_not_found`、`tenant_unknown`、`signature_invalid`、`signature_expired`、`nonce_replayed`、`ip_denied`、`unavailable`；`tenant_mismatch` 含 `X-Tenant-Id` 被拒的两种情况：主体不是 padm 用户（403 `TENANT_MISMATCH`）与格式非法（400 `INVALID_ARGUMENT`）；限流结果不计入，含 AK 回源被 `akres` 层拒绝的 429，访问日志 `error_reason` 仍记 `RATE_LIMITED`） | 认证结果（L-31 的「校验与失败原因」） |
 | `iot_apigw_auth_duration_seconds` | Histogram | `auth` | 认证中间件耗时（含 Valkey 往返），`metrics.DurationBuckets`，带 exemplar |
 | `iot_apigw_principal_tokens_issued_total` | Counter | `audience`（`iam`、`internal`）、`type`（`user`、`app`、`service`）、`result`（`ok`、`error`） | 内部令牌签发（L-31 的「签发」） |
 | `iot_apigw_outbound_token_errors_total` | Counter | `reason`（`no_auth_result`） | 出站调用没有认证结果（实现缺陷，D3） |

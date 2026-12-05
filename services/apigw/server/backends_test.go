@@ -125,6 +125,13 @@ func (testUsers) Check(_ context.Context, tok biz.UserToken, _ biz.UserRequest) 
 	return tok.Principal(), nil
 }
 
+// noAccessKeys 拒绝全部 AK/SK 请求（路由解析用例只走用户令牌）。
+type noAccessKeys struct{}
+
+func (noAccessKeys) Authenticate(*http.Request, biz.Route) (*principal.Principal, *biz.AppRateLimit, error) {
+	return nil, nil, biz.ErrUnauthenticated
+}
+
 // routedGateway 返回注册了全部 iam handler 的 grpc-gateway，后端为 recordingBackend；spy 在认证之后记录解析到的路由。
 func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	t.Helper()
@@ -151,7 +158,7 @@ func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	require.NoError(t, err)
 	ew := httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: "apigw.iot"}
 	mux, err := service.NewGatewayMux(service.GatewayConfig{
-		Routes: iamRoutes(t), Users: users, AccessKeys: accessKeysDisabled{}, Limiter: noLimits{},
+		Routes: iamRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
 		After: []runtime.Middleware{spy}, ErrorWriter: ew, Metrics: (*data.Metrics)(nil), Clock: clock.Real(),
 	})
 	require.NoError(t, err)

@@ -220,6 +220,21 @@ func TestGatewayRateLimited(t *testing.T) {
 	assert.Zero(t, e.backend.count())
 }
 
+// TestGatewayAccessKeyResolveLimited：AK 回源被 akres 层拒绝时返回 429，属于限流结果，不计入认证结果。
+func TestGatewayAccessKeyResolveLimited(t *testing.T) {
+	t.Parallel()
+	e := newGatewayEnv(t, gatewayOptions{})
+	res := do(t, e.handler, http.MethodPost, "/api/v1/testing/echo", `{"message":"hi"}`, map[string]string{
+		"X-Iot-AccessKey": "ak1", "X-Iot-Timestamp": "1", "X-Iot-Nonce": "n", "X-Iot-Signature": "limited",
+		"X-Iot-Signature-Version": "v1",
+	})
+	assert.Equal(t, http.StatusTooManyRequests, res.status, res.raw)
+	assert.Equal(t, "RATE_LIMITED", res.body.Reason)
+	assert.Zero(t, e.backend.count())
+	auth, _, _ := e.metrics.snapshot()
+	assert.Empty(t, auth, "限流结果不计入认证结果")
+}
+
 func TestGatewayRoutingErrors(t *testing.T) {
 	t.Parallel()
 	e := newGatewayEnv(t, gatewayOptions{})

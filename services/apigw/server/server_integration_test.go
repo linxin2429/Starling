@@ -451,8 +451,8 @@ func TestAnonymousRoute(t *testing.T) {
 	assert.Equal(t, []string{"127.0.0.1"}, c.md.Get("x-iot-client-ip"))
 }
 
-// TestStubsFailClosed：状态表不可用（租户状态表从未同步：iam_internal 不可达）时已认证请求 fail closed，AK/SK 桩（T3）
-// 返回 401，匿名路由不经状态判定。
+// TestStubsFailClosed：状态表不可用（租户状态表从未同步：iam_internal 不可达）时已认证请求 fail closed，签名头格式非法的
+// AK/SK 请求返回 401，匿名路由不经状态判定。
 func TestStubsFailClosed(t *testing.T) {
 	t.Parallel()
 	e := startEnv(t, envOptions{keepGuard: true})
@@ -474,7 +474,7 @@ func TestStubsFailClosed(t *testing.T) {
 		"X-Iot-AccessKey": "ak1-00000000000000000000000000000001-x", "X-Iot-Signature": "s",
 	})
 	assert.Equal(t, http.StatusUnauthorized, r.status, r.raw)
-	assert.Equal(t, "UNAUTHENTICATED", r.body.Reason)
+	assert.Equal(t, "SIGNATURE_INVALID", r.body.Reason, "签名头格式非法，不查询 AK")
 
 	r = e.do(t, http.MethodGet, "/api/v1/users", "", nil)
 	assert.Equal(t, http.StatusUnauthorized, r.status, r.raw)

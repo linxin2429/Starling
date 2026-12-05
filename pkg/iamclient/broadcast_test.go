@@ -143,6 +143,13 @@ func newBroadcastEnv(t *testing.T) *broadcastEnv {
 		e.publish(t, SubjectAppChanged, TypeAppChanged, tenantA, &iamv1.AppChangedPayload{})
 		return testutil.ToFloat64(e.b.messages.WithLabelValues(SubjectAppChanged, resultApplied)) > 0
 	}, 5*time.Second, 20*time.Millisecond)
+	// 订阅经服务器确认之后，Run 重置全部处理器（不计入 resets 指标）
+	require.Eventually(t, func() bool {
+		_, permPurges := e.obs.state()
+		_, _, akPurges := e.ak.snapshot()
+		return permPurges == 1 && akPurges == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Zero(t, testutil.CollectAndCount(e.b.resets), "订阅确认后的重置不计入 resets")
 	return e
 }
 
@@ -248,12 +255,14 @@ func TestBroadcastResetsOnReconnectAndSlowConsumer(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	// 断线重连：全部处理器重置。
+	_, permStart := e.obs.state()
+	_, _, akStart := e.ak.snapshot()
 	e.proxy.Cut()
 	e.proxy.Restore()
 	require.Eventually(t, func() bool {
 		v, purges := e.obs.state()
 		_, _, akPurges := e.ak.snapshot()
-		return purges >= 1 && akPurges >= 1 && v[tenantA] == 0
+		return purges > permStart && akPurges > akStart && v[tenantA] == 0
 	}, 10*time.Second, 10*time.Millisecond)
 	assert.GreaterOrEqual(t, testutil.ToFloat64(e.b.resets.WithLabelValues(SubjectPermissionChanged, "reconnected")), 1.0)
 
@@ -295,6 +304,16 @@ func TestNewBroadcastValidation(t *testing.T) {
 	bad, err := NewBroadcast(conn, slog.Default(), []Handler{badSubject{}})
 	require.NoError(t, err)
 	require.Error(t, bad.Run(t.Context()))
+
+	// 订阅未经服务器确认（ctx 已取消）时返回错误，不重置处理器。
+	ak := &fakeAKCache{}
+	unconfirmed, err := NewBroadcast(conn, slog.Default(), []Handler{NewAppChangedHandler(ak)})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorContains(t, unconfirmed.Run(ctx), "确认订阅")
+	_, _, purges := ak.snapshot()
+	assert.Zero(t, purges)
 
 	h := NewPermissionHandler(nil, nil, 5)
 	h.Reset() // nil 依赖时无操作

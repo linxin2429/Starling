@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/httpx"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/apigw/conf"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 	"github.com/linxin2429/Starling/services/apigw/internal/data"
@@ -53,6 +54,9 @@ type wireCtx struct {
 	stages stages
 	// revocation 为 T2 钩子（registerRevocation，最先执行）的装配结果，供之后的钩子使用（T3：AK 路径的状态判定与 NATS 连接）。
 	revocation *revocationStage
+	// rlMetrics 为进程内共享的 iot_ratelimit_requests_total（同一注册表只能注册一次），由 rateLimitMetrics 首次调用时创建，
+	// T3 的 AK 回源限额与 T4 的各限流层共用。
+	rlMetrics *ratelimit.Metrics
 	// gateway 为装配完成的 grpc-gateway（北向 /api/）。
 	gateway *runtime.ServeMux
 }

@@ -23,4 +23,6 @@ type noLimits struct{}
 func (noLimits) AllowAnonymous(context.Context, biz.AnonymousClass, netip.Addr) error { return nil }
 
 // AllowPrincipal 实现 service.RequestLimiter：一律放行。
-func (noLimits) AllowPrincipal(context.Context, *principal.Principal) error { return nil }
+func (noLimits) AllowPrincipal(context.Context, *principal.Principal, *biz.AppRateLimit) error {
+	return nil
+}

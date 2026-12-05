@@ -23,6 +23,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/httpx"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
 
@@ -162,14 +163,18 @@ func (passGuard) Check(_ context.Context, tok biz.UserToken, req biz.UserRequest
 	return tok.Principal(), nil
 }
 
-// fakeAccessKeys 校验 X-Iot-Signature 等于 ok 的请求为应用 app1。
+// fakeAccessKeys 校验 X-Iot-Signature 等于 ok 的请求为应用 app1；等于 limited 时模拟 AK 回源被 akres 层拒绝（429）。
 type fakeAccessKeys struct{}
 
-func (fakeAccessKeys) Authenticate(r *http.Request, _ biz.Route) (*principal.Principal, error) {
-	if r.Header.Get("X-Iot-Signature") != "ok" {
-		return nil, biz.ErrSignatureInvalid
+func (fakeAccessKeys) Authenticate(r *http.Request, _ biz.Route) (*principal.Principal, *biz.AppRateLimit, error) {
+	switch r.Header.Get("X-Iot-Signature") {
+	case "ok":
+		return &principal.Principal{Type: principal.TypeApp, ID: "app1", TenantID: "t2"}, nil, nil
+	case "limited":
+		return nil, nil, ratelimit.Result{RetryAfter: time.Second}.Err()
+	default:
+		return nil, nil, biz.ErrSignatureInvalid
 	}
-	return &principal.Principal{Type: principal.TypeApp, ID: "app1", TenantID: "t2"}, nil
 }
 
 // fakeLimiter 按配置返回限流错误。
@@ -179,7 +184,9 @@ func (f fakeLimiter) AllowAnonymous(context.Context, biz.AnonymousClass, netip.A
 	return f.anonymous
 }
 
-func (f fakeLimiter) AllowPrincipal(context.Context, *principal.Principal) error { return f.principal }
+func (f fakeLimiter) AllowPrincipal(context.Context, *principal.Principal, *biz.AppRateLimit) error {
+	return f.principal
+}
 
 // echoRoutes 是 testing.v1.EchoService 的路由表（Fail 故意不登记，用于覆盖路由表缺项）。
 func echoRoutes(t *testing.T) *biz.RouteTable {

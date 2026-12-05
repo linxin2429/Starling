@@ -73,16 +73,16 @@ func AuthResultFrom(ctx context.Context) (AuthResult, bool) {
 }
 
 // AccessKeyAuthenticator 是 AK/SK 认证阶段（T3 实现，设计第 5.2 节）：在签名头尚未删除的请求上校验签名、来源 IP、nonce、
-// 租户状态与纪元，返回应用主体。
+// 租户状态与纪元，返回应用主体与应用的限流参数（App.rate_limit；nil 表示使用 ratelimit.app_default）。
 type AccessKeyAuthenticator interface {
-	Authenticate(r *http.Request, route biz.Route) (*principal.Principal, error)
+	Authenticate(r *http.Request, route biz.Route) (*principal.Principal, *biz.AppRateLimit, error)
 }
 
 // RequestLimiter 是认证中间件内的限流阶段（T4 实现，设计第 8.6 节）：匿名路由按客户端 IP 与限流类别，已认证请求按租户与
-// 用户或应用。超限返回 RATE_LIMITED（带 retry_after_ms）。
+// 用户或应用。app 为应用主体的限流参数（用户主体与未设置限流的应用为 nil）。超限返回 RATE_LIMITED（带 retry_after_ms）。
 type RequestLimiter interface {
 	AllowAnonymous(ctx context.Context, class biz.AnonymousClass, client netip.Addr) error
-	AllowPrincipal(ctx context.Context, p *principal.Principal) error
+	AllowPrincipal(ctx context.Context, p *principal.Principal, app *biz.AppRateLimit) error
 }
 
 // AuthMetrics 记录认证结果与耗时（data.Metrics 实现）。
@@ -165,11 +165,14 @@ func (a *authenticator) authenticate(r *http.Request, route biz.Route) (AuthResu
 		return AuthResult{Auth: biz.AuthAnonymous, Route: route}, nil
 	}
 	cred, err := biz.SelectCredential(r.Header.Get(headerAuthorization) != "", hasAccessKey(r.Header))
-	var p *principal.Principal
+	var (
+		p   *principal.Principal
+		app *biz.AppRateLimit
+	)
 	if err == nil {
 		switch cred {
 		case biz.CredentialAccessKey:
-			p, err = a.cfg.AccessKeys.Authenticate(r, route)
+			p, app, err = a.cfg.AccessKeys.Authenticate(r, route)
 		default:
 			p, err = a.cfg.Users.AuthenticateUser(ctx, biz.UserRequest{
 				Token: bearerToken(r.Header.Get(headerAuthorization)), TargetTenant: r.Header.Get(HeaderTenantID),
@@ -179,11 +182,14 @@ func (a *authenticator) authenticate(r *http.Request, route biz.Route) (AuthResu
 	}
 	auth := cred.Auth()
 	httpx.AddLogAttrs(ctx, slog.String(logKeyAuth, auth))
-	a.cfg.Metrics.AuthRequest(ctx, auth, biz.AuthResultOf(err), a.cfg.Clock.Since(start).Seconds())
+	// AK 回源的 akres 层超限属于限流结果，不计入认证结果（与 AllowPrincipal 一致）
+	if !errorx.IsReason(err, errorx.ReasonRateLimited) {
+		a.cfg.Metrics.AuthRequest(ctx, auth, biz.AuthResultOf(err), a.cfg.Clock.Since(start).Seconds())
+	}
 	if err != nil {
 		return AuthResult{}, err
 	}
-	if err := a.cfg.Limiter.AllowPrincipal(ctx, p); err != nil {
+	if err := a.cfg.Limiter.AllowPrincipal(ctx, p, app); err != nil {
 		return AuthResult{}, err
 	}
 	return AuthResult{Auth: auth, Principal: p, Route: route}, nil
