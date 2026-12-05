@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
 
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/principal"
@@ -108,18 +110,34 @@ func filterOutgoing(ctx context.Context) metadata.MD {
 	return out
 }
 
-// Probe 记录一次后端调用的两个事实（D10，供 T4 的幂等结果分类）：请求是否已写到连接上（*stats.OutPayload），
-// 以及状态是否由后端给出（*stats.InTrailer）。并发安全。
+// Probe 记录一次后端调用的事实（D10，供 T4 的幂等结果分类）：请求是否已写到连接上（*stats.OutPayload）、后端是否已发出
+// 响应头（*stats.InHeader）、状态是否由后端给出（*stats.InTrailer），以及调用结束时的最终状态码（*stats.End；同为 409 的
+// ABORTED 与 ALREADY_EXISTS 只能按状态码区分）。并发安全。
 type Probe struct {
 	sent    atomic.Bool
+	header  atomic.Bool
 	trailer atomic.Bool
+	ended   atomic.Bool
+	code    atomic.Uint32
 }
 
 // RequestSent 表示请求消息已写出。
 func (p *Probe) RequestSent() bool { return p.sent.Load() }
 
+// ResponseHeaderReceived 表示后端已发出响应头。后端返回错误状态时只发 trailer（trailers-only），因此收到了响应头而最终
+// 状态码不是 OK，说明失败发生在后端响应之后的本地（如响应超过客户端接收上限）。
+func (p *Probe) ResponseHeaderReceived() bool { return p.header.Load() }
+
 // StatusFromBackend 表示收到了后端的 trailer（状态由后端给出，而不是本地超时或传输中断）。
 func (p *Probe) StatusFromBackend() bool { return p.trailer.Load() }
+
+// Status 返回调用结束时的最终状态码；没有发出调用或调用尚未结束时 ok 为 false。
+func (p *Probe) Status() (code codes.Code, ok bool) {
+	if !p.ended.Load() {
+		return codes.OK, false
+	}
+	return codes.Code(p.code.Load()), true
+}
 
 type probeKey struct{}
 
@@ -129,7 +147,8 @@ func WithProbe(ctx context.Context) (context.Context, *Probe) {
 	return context.WithValue(ctx, probeKey{}, p), p
 }
 
-// ProbeHandler 是挂在每个后端连接上的 stats.Handler：把 OutPayload / InTrailer 记录到 context 中的探针（没有探针时忽略）。
+// ProbeHandler 是挂在每个后端连接上的 stats.Handler：把 OutPayload / InHeader / InTrailer / End 记录到 context 中的探针
+// （没有探针时忽略）。
 type ProbeHandler struct{}
 
 var _ stats.Handler = ProbeHandler{}
@@ -143,11 +162,16 @@ func (ProbeHandler) HandleRPC(ctx context.Context, s stats.RPCStats) {
 	if !ok {
 		return
 	}
-	switch s.(type) {
+	switch s := s.(type) {
 	case *stats.OutPayload:
 		p.sent.Store(true)
+	case *stats.InHeader:
+		p.header.Store(true)
 	case *stats.InTrailer:
 		p.trailer.Store(true)
+	case *stats.End:
+		p.code.Store(uint32(status.Code(s.Error)))
+		p.ended.Store(true)
 	default:
 	}
 }

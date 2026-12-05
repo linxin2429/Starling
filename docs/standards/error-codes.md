@@ -298,7 +298,7 @@ func TestDomainErrorsMatchProto(t *testing.T) {
 
 - **ERR-30 必须**：字段违规以 metadata `field.<字段路径>` = 描述的形式记录（`grpcx.FieldViolationPrefix`），转换时生成 `BadRequest`；字段路径使用 proto 字段名。protovalidate 拦截器已按此方式输出。
 - **ERR-31 禁止**：在 `message`、`details` 中暴露内部信息：堆栈、SQL、主机名、内部地址、文件路径、依赖错误原文、密钥。`INTERNAL`、`UNKNOWN`、`DATA_LOSS` 一律只返回通用文案「服务内部错误，请稍后重试」，原因写入边界日志（grpcx 与 httpx 已实现）。
-- **ERR-32 推荐**：`RESOURCE_EXHAUSTED`、`UNAVAILABLE` 带上建议的重试等待时间，apigw 同时输出 `Retry-After` 头（随 apigw 的限流实现落地）。
+- **ERR-32 推荐**：`RESOURCE_EXHAUSTED`、`UNAVAILABLE` 带上建议的重试等待时间（metadata `retry_after_ms` 或 `retry_after_seconds`），apigw 同时输出 `Retry-After` 头（`pkg/httpx.ErrorWriter` 向上取整到秒；限流超限由 `pkg/ratelimit` 带上 `retry_after_ms`）。
 
 ## 8. 国际化
 
