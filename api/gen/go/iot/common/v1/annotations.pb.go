@@ -246,6 +246,14 @@ var file_iot_common_v1_annotations_proto_extTypes = []protoimpl.ExtensionInfo{
 		Filename:      "iot/common/v1/annotations.proto",
 	},
 	{
+		ExtendedType:  (*descriptorpb.EnumValueOptions)(nil),
+		ExtensionType: (*int32)(nil),
+		Field:         51004,
+		Name:          "iot.common.v1.http_status",
+		Tag:           "varint,51004,opt,name=http_status",
+		Filename:      "iot/common/v1/annotations.proto",
+	},
+	{
 		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
 		ExtensionType: (*Sensitivity)(nil),
 		Field:         51003,
@@ -277,6 +285,12 @@ var (
 	//
 	// optional google.rpc.Code error_code = 51002;
 	E_ErrorCode = &file_iot_common_v1_annotations_proto_extTypes[2]
+	// 北向 REST 响应的固定 HTTP 状态。只用于 HTTP 入口（pkg/httpx）产生、没有对应 gRPC 状态码的传输类 reason
+	// （只允许出现在 iot.common.v1.CommonErrorReason，取值 400–599，由 errcodes 校验）；
+	// 填写后北向 HTTP 状态以它为准，不再按 error_code 类别映射；gRPC 侧仍使用 error_code。未设置时按错误类别推算。
+	//
+	// optional int32 http_status = 51004;
+	E_HttpStatus = &file_iot_common_v1_annotations_proto_extTypes[3]
 )
 
 // Extension fields to descriptorpb.FieldOptions.
@@ -284,7 +298,7 @@ var (
 	// 字段的敏感级别，供审计记录脱敏、日志脱敏与默认响应裁剪使用（ADR-0028）。
 	//
 	// optional iot.common.v1.Sensitivity sensitivity = 51003;
-	E_Sensitivity = &file_iot_common_v1_annotations_proto_extTypes[3]
+	E_Sensitivity = &file_iot_common_v1_annotations_proto_extTypes[4]
 )
 
 var File_iot_common_v1_annotations_proto protoreflect.FileDescriptor
@@ -313,7 +327,9 @@ const file_iot_common_v1_annotations_proto_rawDesc = "" +
 	"\x04auth\x12\x1e.google.protobuf.MethodOptions\x18\xb8\x8e\x03 \x01(\v2\x17.iot.common.v1.AuthRuleR\x04auth:^\n" +
 	"\x12error_default_code\x12\x1c.google.protobuf.EnumOptions\x18\xb9\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\x10errorDefaultCode:T\n" +
 	"\n" +
-	"error_code\x12!.google.protobuf.EnumValueOptions\x18\xba\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\terrorCode:]\n" +
+	"error_code\x12!.google.protobuf.EnumValueOptions\x18\xba\x8e\x03 \x01(\x0e2\x10.google.rpc.CodeR\terrorCode:D\n" +
+	"\vhttp_status\x12!.google.protobuf.EnumValueOptions\x18\xbc\x8e\x03 \x01(\x05R\n" +
+	"httpStatus:]\n" +
 	"\vsensitivity\x12\x1d.google.protobuf.FieldOptions\x18\xbb\x8e\x03 \x01(\x0e2\x1a.iot.common.v1.SensitivityR\vsensitivityB\xbd\x01\n" +
 	"\x11com.iot.common.v1B\x10AnnotationsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
@@ -342,20 +358,21 @@ var file_iot_common_v1_annotations_proto_goTypes = []any{
 	(code.Code)(0),                        // 7: google.rpc.Code
 }
 var file_iot_common_v1_annotations_proto_depIdxs = []int32{
-	1, // 0: iot.common.v1.AuthRule.principal_types:type_name -> iot.common.v1.PrincipalType
-	3, // 1: iot.common.v1.auth:extendee -> google.protobuf.MethodOptions
-	4, // 2: iot.common.v1.error_default_code:extendee -> google.protobuf.EnumOptions
-	5, // 3: iot.common.v1.error_code:extendee -> google.protobuf.EnumValueOptions
-	6, // 4: iot.common.v1.sensitivity:extendee -> google.protobuf.FieldOptions
-	2, // 5: iot.common.v1.auth:type_name -> iot.common.v1.AuthRule
-	7, // 6: iot.common.v1.error_default_code:type_name -> google.rpc.Code
-	7, // 7: iot.common.v1.error_code:type_name -> google.rpc.Code
-	0, // 8: iot.common.v1.sensitivity:type_name -> iot.common.v1.Sensitivity
-	9, // [9:9] is the sub-list for method output_type
-	9, // [9:9] is the sub-list for method input_type
-	5, // [5:9] is the sub-list for extension type_name
-	1, // [1:5] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	1,  // 0: iot.common.v1.AuthRule.principal_types:type_name -> iot.common.v1.PrincipalType
+	3,  // 1: iot.common.v1.auth:extendee -> google.protobuf.MethodOptions
+	4,  // 2: iot.common.v1.error_default_code:extendee -> google.protobuf.EnumOptions
+	5,  // 3: iot.common.v1.error_code:extendee -> google.protobuf.EnumValueOptions
+	5,  // 4: iot.common.v1.http_status:extendee -> google.protobuf.EnumValueOptions
+	6,  // 5: iot.common.v1.sensitivity:extendee -> google.protobuf.FieldOptions
+	2,  // 6: iot.common.v1.auth:type_name -> iot.common.v1.AuthRule
+	7,  // 7: iot.common.v1.error_default_code:type_name -> google.rpc.Code
+	7,  // 8: iot.common.v1.error_code:type_name -> google.rpc.Code
+	0,  // 9: iot.common.v1.sensitivity:type_name -> iot.common.v1.Sensitivity
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	6,  // [6:10] is the sub-list for extension type_name
+	1,  // [1:6] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_iot_common_v1_annotations_proto_init() }
@@ -370,7 +387,7 @@ func file_iot_common_v1_annotations_proto_init() {
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_common_v1_annotations_proto_rawDesc), len(file_iot_common_v1_annotations_proto_rawDesc)),
 			NumEnums:      2,
 			NumMessages:   1,
-			NumExtensions: 4,
+			NumExtensions: 5,
 			NumServices:   0,
 		},
 		GoTypes:           file_iot_common_v1_annotations_proto_goTypes,

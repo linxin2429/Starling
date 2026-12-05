@@ -113,7 +113,7 @@ flowchart LR
 | D2 | refresh token 与 AK 自带租户路由信息（`rt1.…`、`ak1-…`），服务端据此 `WithTenant` | 同上；AK / refresh 查找无需全局索引表 |
 | D3 | 平台租户使用固定 ID `00000000-0000-7000-8000-000000000001`、编码 `platform`；不针对任何租户的平台级审计归入平台租户 | 不使用全零 UUID（`TenantOptional` 陷阱） |
 | D4 | 会话 = 一个 refresh 令牌族；refresh token 为「代数 + HMAC（定长二进制输入）」，服务端只存代数与盐；旧代数被使用即吊销整个会话，5 秒宽限内幂等重发 | 完整重放检测且表不随刷新增长（ADR-0026） |
-| D5 | 令牌失效经 `dom.iam.token.revoked` 交给 apigw，判定**不比较时间**：会话吊销按 sid 集合，角色 / 部门变化按用户授权版本 `uv`；租户权限版本与部门树版本经 `dom.iam.permission.changed` core 广播到各服务副本 | LAY-41 + 每副本都需收到；消除 iat 秒级精度与时钟偏差问题（ADR-0026） |
+| D5 | 令牌失效经 `dom.iam.token.revoked` 交给 apigw，正常路径的判定**不比较时间**：会话吊销按 sid 集合，角色 / 部门变化按用户授权版本 `uv`；租户权限版本与部门树版本经 `dom.iam.permission.changed` core 广播到使用 `pkg/authz` 的各服务副本（apigw 不订阅，ADR-0031）；apigw 吊销表丢失后的恢复窗口（20 分钟）内例外，按纪元比较令牌 `iat` 要求刷新（ADR-0031） | LAY-41 + 每副本都需收到；消除 iat 秒级精度与时钟偏差问题（ADR-0026、ADR-0031） |
 | D6 | 三个版本各司其职：租户 `perm_version`（角色权限 / 数据范围 / 删除角色 / 目录升级）、租户 `org_tree_version`（部门结构，只影响展开缓存，不使令牌失效）、用户 `authz_version`（该用户的角色或部门变化） | 避免一次部门或用户编辑使整个租户的令牌失效 |
 | D7 | 用户访问令牌私钥由 iam 独占；内部主体令牌**每个签发方一把独立密钥**，验签时 kid 与「允许的主体类型 + 服务名」绑定：USER / APP 主体只接受 apigw 的 kid，SERVICE 主体的 sub 必须等于 kid 登记的服务名；发往 iam 的内部令牌使用 iam **专用受众** `iot-internal-iam`，iam 只接受该受众 | 任一业务服务被攻破不能伪造用户或其他服务，也不能把 grpcx 透传给它的用户 / 平台管理员令牌重放到 iam（受众不符即拒）；业务服务之间的透传重放与服务主体默认放行登记为剩余风险（ADR-0027、Q4） |
 | D8 | 其他服务调用 iam `InternalService` 一律用自己的服务身份（丢弃上游用户令牌，令牌受众为 `iot-internal-iam`）；iam 对服务主体按配置的调用方白名单逐方法放行，`ResolveAccessKey` 只放行 apigw | 解决 grpcx 透传上游令牌导致 internal 方法被拒，同时把 SK 暴露面限定到 apigw |
@@ -157,7 +157,7 @@ flowchart LR
 | `uv` | 用户 authz_version（签发时读取，**新增声明**，P-A1） | apigw 据 `token.revoked` 的 `min_user_version` 判定是否需刷新 |
 | `amr` | `["pwd"]` | P4 增加 `otp` / `mfa` |
 | `padm` | 用户在平台租户内且绑定内置角色 `platform_super_admin` | authz 平台管理员旁路 |
-| `jti` / `iat` / `exp` | 签发方生成 | 吊销判定不使用 `iat`（第 6.3 节） |
+| `jti` / `iat` / `exp` | 签发方生成 | 正常路径的吊销判定不使用 `iat`；只有吊销表恢复窗口内按纪元比较 `iat`（第 6.3 节，ADR-0031）；apigw 拒绝 `exp − iat` 超过其 `user_token.ttl` 的令牌 |
 
 内部主体令牌（apigw 签发，60 秒）在上表基础上新增 `htid`（P-A1，`principal.Principal.HomeTenantID`）：只在代租户操作时出现，值为操作者所属租户；此时 `tid` 为目标租户、`roles=[]`、`pv=0`、`ds=ALL`（平台管理员在目标租户内的旁路不依赖角色，见第 9.3 节）。应用主体的 `sub` 为应用 UUID，`pv=0`。
 
@@ -198,7 +198,7 @@ sequenceDiagram
   participant V as Valkey
   participant P as PostgreSQL
   C->>G: POST /api/v1/auth:login（tenant、username、password、captcha）
-  G->>G: 按可信代理规则还原客户端 IP；IP 维度限流（iot:rl:gw:*）
+  G->>G: 按可信代理规则还原客户端 IP；IP 维度限流（iot:rl:apigw:*）
   G->>S: Login（受众 iot-internal-iam 的 apigw 服务令牌 + metadata x-iot-client-ip / x-iot-user-agent）
   S->>S: 只在 apigw kid 签发的令牌伴随时采信 x-iot-client-ip；否则对端地址只用于「未知来源」限流
   S->>B: Login(cmd)
@@ -309,14 +309,14 @@ sequenceDiagram
   R->>P: 读取未发布记录（200ms 轮询）
   R->>N: 发布 dom.iam.token.revoked（Nats-Msg-Id = outbox ID）
   N->>G: 投递（任一 apigw 副本）
-  G->>K: 会话类：SADD 吊销 sid（TTL 20 分钟）；授权类：(租户, 用户) → max(min_user_version)（TTL 20 分钟）
-  Note over G,K: 之后所有 apigw 副本校验令牌时：sid 在吊销集合中 → 401；uv 小于下限 → 401（需刷新）
+  G->>K: 会话类：每个 sid 一个键 SET PX 20 分钟（重复写入刷新 TTL）；授权类：(租户, 用户) → max(min_user_version)（Lua，PX 20 分钟）（apigw 设计第 7.1 节）
+  Note over G,K: 之后所有 apigw 副本校验令牌时：sid 已有吊销标记 → 401；uv 小于下限 → 401（需刷新）
 ```
 
-- 判定不比较时间：会话类吊销列出全部被吊销的 sid（`UPDATE … RETURNING` 的结果，超过 100 个时拆成多条事件）；授权类变化给出 `min_user_version`。两类合并都是「并集 / 取最大值」，重复与乱序都安全，也不受 `iat` 秒级精度与副本时钟偏差影响。
+- sid 与 uv 的判定不比较时间：会话类吊销列出全部被吊销的 sid（`UPDATE … RETURNING` 的结果，超过 100 个时拆成多条事件）；授权类变化给出 `min_user_version`。两类合并都是「并集 / 取最大值」，重复与乱序都安全，也不受 `iat` 秒级精度与副本时钟偏差影响。
 - 并发正确性：刷新事务对 `session` 行 `FOR UPDATE`，与吊销的 `UPDATE session` 串行，刷新出的新令牌 sid 不变，仍被拒；登录对 `iam_user` 行 `FOR UPDATE`、刷新 `FOR SHARE`，与 `authz_version` 递增串行，读到旧角色的令牌必然带旧 `uv`。全部事务按第 5.3 节的全局锁顺序（`iam_user` 先于 `session`）取锁，刷新与禁用 / 改密、登录挤下线与刷新之间不形成死锁环。
 - 目标：吊销在 5 秒内（P99）对 apigw 生效；访问令牌最长 15 分钟，吊销表条目 TTL 取 20 分钟。
-- apigw 的 Valkey 丢失时，可新建 consumer `DeliverByStartTime(now − 20m)` 重放 DOMAIN 流重建吊销表（DOMAIN 保留 7 天）。
+- apigw 的 Valkey 丢失时以「纪元 + 强制刷新」恢复：吊销表的纪元缺失即视为丢失，纪元未满 20 分钟时签发早于纪元的访问令牌一律返回 `TOKEN_REFRESH_REQUIRED`，由本服务的刷新判定（已吊销会话无法刷新）兜底；不再按时间重放 DOMAIN（ADR-0031，部分取代 ADR-0026 约定 4 末项；apigw 设计第 6.1 节）。
 - 停用租户不逐用户吊销：apigw 按 `dom.iam.tenant.disabled` 封禁整个租户（条目保存 `(state, aggregate_version)`，**只接受版本更大的租户状态事件**，保持到收到版本更大的 `enabled`；启动与封禁表丢失时经 `InternalService` 回源全量租户状态，第 9.3 节）；`tenant.sessions_not_before` 使停用前建立的会话即使在重新启用后也不能刷新，会话状态由清理任务分批（每批 ≤ 5000）落库。清理任务（leader `cleanup.iam`，默认每 10 分钟）对每个租户依次执行三步：停用租户中早于 `sessions_not_before` 的有效会话分批（≤ 5000）置为 `revoked(tenant_disabled)` 且不发 `token.revoked`；已过期的有效会话落为 `expired`；结束 30 天后删除。三步都以 `FOR UPDATE SKIP LOCKED` 选取行（跳过正被登录、刷新、吊销持有的会话），每批之前校验 leader 的 fencing 令牌。
 
 ### 6.4 AK/SK 请求
@@ -330,6 +330,7 @@ sequenceDiagram
   participant P as PostgreSQL
   participant E as Envelope（KMS + DEK）
   C->>G: 带 X-Iot-AccessKey / Timestamp / Nonce / Signature 的请求
+  G->>G: 头部格式 → 时间窗 ±5 分钟（不符即 401，不查缓存、不调用 iam）
   G->>G: 进程内缓存命中？（≤ 60s；dom.iam.app.changed 经 core 广播逐副本提前失效，重连 / slow consumer 时清空）
   alt 未命中
     G->>S: ResolveAccessKey(ak1-tenant-xxx)（受众 iot-internal-iam 的 apigw 服务令牌；iam 只放行 apigw）
@@ -338,11 +339,11 @@ sequenceDiagram
     S->>E: Decrypt(secret_cipher, AAD{tenant, app_access_key, secret, 行 ID})
     S-->>G: SK + 租户、应用 ID、角色、scopes、数据范围、白名单、限流、过期时间
   end
-  G->>G: IP 白名单 → 时间窗 → HMAC 常量时间比较 → nonce 去重 → 应用限流
+  G->>G: HMAC 常量时间比较 → 来源 IP 白名单 → nonce 去重 → 租户封禁 → 应用限流（apigw 设计 D7）
   G->>G: 签发 60 秒内部主体令牌（Type APP，ID = 应用 UUID，pv = 0）
 ```
 
-平台租户的 AK 一律未命中；负责人已删除或不是有效状态的应用同样未命中。全部未命中条件都在同一快照内判定。解密失败（KMS 不可用、密文损坏）返回错误，不伪装为 `ACCESS_KEY_NOT_FOUND`。
+平台租户的 AK 一律未命中；负责人已删除或不是有效状态的应用同样未命中。全部未命中条件都在同一快照内判定。解密失败（KMS 不可用、密文损坏）返回错误，不伪装为 `ACCESS_KEY_NOT_FOUND`，apigw 对外返回 503。来源 IP 白名单在签名校验通过之后判定（`APP_IP_DENIED`），不持有 SK 的请求不能借此探测 AK 是否存在（apigw 设计 D7）。
 
 ### 6.5 权限变更广播
 
@@ -728,7 +729,7 @@ iam 自己的用户、部门、会话接口同样按此过滤（部门表直接�
 
 - `tkey`：租户存在时为租户 ID 的 32 位紧凑十六进制；编码不存在时为 `HMAC(key_hash_key, "tenant-code:" ‖ 编码)` 的前 32 位十六进制；在租户使用默认锁定与验证码策略时，验证码与锁定行为与租户存在时一致，不能借此枚举租户编码（租户自定义策略后可被区分，见第 6.1 节与第 14 节已知缺口）。`uhash`、`iphash` 为 `HMAC-SHA256(key_hash_key, 用途标签 ‖ 小写值)` 的前 32 位十六进制，Valkey 中不出现明文登录名与 IP。`key_hash_key` 与 PII 盲索引密钥、验证码密钥分别配置（一钥一用，轮换互不牵连，第 11 节）。
 - ACL：新增用户 `iam`，`~iot:iam:* ~iot:rl:iam:*` + 通用命令集 `APP_CMDS`（需要 EVAL / EVALSHA / GETDEL / INCR / EXPIRE / DEL），与设计 §5.5 的登记一致。iam 不使用 `iot:ib:*`（审计幂等靠主键）与 `iot:nonce:*`（属于 apigw）。
-- 会话吊销表与 perm_ver 检查缓存属于 apigw 的 Valkey 前缀，由 apigw 设计登记；iam 不写入（LAY-41）。
+- 会话吊销表与租户状态表属于 apigw 的 Valkey 前缀 `iot:apigw:*`（apigw 设计第 7.1 节）；iam 不写入（LAY-41）。
 - Valkey 不可用时：iam 内部限流降级为进程内限额的 1/5（`ratelimit.Fallback`）；锁标记与 Valkey 失败计数不可用，失败计数改用进程内计数（按 `tkey:uhash`，对称、LRU 上限），库内 `locked_until` 照常写入并在锁定期内一律返回 `LOGIN_FAILED`（不论口令对错，第 6.1 节）；`CaptchaPolicy` 为 `ALWAYS`、或为 `AFTER_FAILURES` 且进程内计数达到阈值时返回 `UNAVAILABLE`（fail closed），未达阈值照常处理；平台租户登录一律 `UNAVAILABLE`。删除用户时同时删除其 `lf` / `lk` 键，避免登录名复用后新用户继承锁定状态。
 - 调用时限：认证路径的每次 Valkey 调用（登录状态各操作与认证限流的 Valkey 判定）有 250ms 上限（代码常量），超时按不可用降级；iam 的 `cache.read_timeout` / `write_timeout` 默认 250ms（iam 的 Valkey 只承载认证路径的小命令），覆盖已建立连接不响应的情形。否则 go-redis 在故障初期的建连重拨与命令重试会让单条命令耗时数秒，登录、验证码与刷新会超过调用方 5 秒的超时而不是降级。
   - 降级期间的延迟：每次调用都被 250ms 截断，不会进入 go-redis 的快速失败状态，因此 Valkey 不可用期间认证路径的每次 Valkey 调用固定耗时约 250ms，一次登录尝试约 1 秒（约 3 次调用），客户端对 `UNAVAILABLE` 重试 3 次合计约 2.75 秒，仍在调用方超时之内。
@@ -826,7 +827,7 @@ proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），�
 
 `AppService` 的全部方法要求租户开通 `open_api`，平台租户一律返回 `FEATURE_NOT_ENABLED`；代租户创建应用必须指定负责人。
 
-**request_id**：Create、批量方法与全部有副作用的自定义方法（禁用 / 启用、解锁、强制下线、分配角色、移动部门、吊销会话、改密等）都带 OPTIONAL 的 `request_id`（API-80）；去重位置见 Q6。
+**request_id**：Create、批量方法与全部有副作用的自定义方法（禁用 / 启用、解锁、强制下线、分配角色、移动部门、吊销会话、改密等）都带 OPTIONAL 的 `request_id`（API-80）；北向的 `Idempotency-Key` 由 apigw 统一去重（Q6、API-82），`request_id` 字段 iam 目前接受但不去重。
 
 ### 9.2 内部 API
 
@@ -853,8 +854,8 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 | 契约 | 内容 |
 |---|---|
 | 用户令牌校验 | iam 在 HTTP 端口提供 `GET /.well-known/jwks.json`（`authn.JWKSHandler`，`Cache-Control: max-age=300`）；apigw 用 `authn.RemoteJWKS` 拉取，并在北向同路径公开 |
-| 吊销检查 | 消费 `dom.iam.token.revoked`（durable `apigw-dom-token`）：`session_ids` → 吊销 sid 集合；`min_user_version` → `(tenant, user)` 的 uv 下限（取最大值）；不比较 `iat`，不按 `aggregate_version` 丢弃（第 6.3、10 节）。`dom.iam.tenant.disabled` / `enabled` 维护租户封禁（durable `apigw-dom-tenant`）：每个租户存 `(state, aggregate_version)`，**必须**只接受 `aggregate_version` 更大的事件（多副本共用 durable 时 ack 丢失会让旧 `disabled` 在 `enabled` 之后重投，不比较版本会无限期封禁租户），封禁条目保持到收到版本更大的 `enabled`；启动、封禁表丢失或新环境部署时经 `InternalService.ListTenantStates` 全量重建（DOMAIN 只保留 7 天，不能只靠重放） |
-| perm_ver | 可选订阅 `dom.iam.permission.changed`（core）做早期拒绝；最终由各服务 authz 判定 |
+| 吊销检查 | 消费 `dom.iam.token.revoked`（durable `apigw-dom-token`）：`session_ids` → 吊销 sid 集合；`min_user_version` → `(tenant, user)` 的 uv 下限（取最大值）；不比较 `iat`，不按 `aggregate_version` 丢弃（第 6.3、10 节）。`dom.iam.tenant.created` / `disabled` / `enabled` 维护租户状态（封禁）表（durable `apigw-dom-tenant`）：每个租户存 `(state, aggregate_version)`，**必须**只接受 `aggregate_version` 更大的事件（多副本共用 durable 时 ack 丢失会让旧 `disabled` 在 `enabled` 之后重投，不比较版本会无限期封禁租户），封禁条目保持到收到版本更大的 `enabled`；启动、封禁表丢失或新环境部署时经 `InternalService.ListTenantStates` 全量重建（DOMAIN 只保留 7 天，不能只靠重放）。两张表的丢失检测与恢复见 ADR-0031 与 apigw 设计第 5.6、5.7 节 |
+| perm_ver | apigw 不做早期拒绝、不订阅 `dom.iam.permission.changed`，由各服务 authz 判定（apigw 设计第 3 节；ADR-0031，部分取代 ADR-0026 约定 6） |
 | AK/SK | `InternalService.ResolveAccessKey` 实现 `authn.SecretLookup`（只放行 apigw）；AK 缓存在每个 apigw 副本进程内（≤ 60 秒），`dom.iam.app.changed` 经 **core 订阅广播**逐副本失效（MQ-19 第二项受控例外，ADR-0026），NATS 重连与 slow consumer 时清空全部 AK 缓存，60 秒 TTL 兜底；`app_id` 为空的 `app.changed`（租户关闭 `open_api`）清空该租户的全部 AK 缓存。签发应用主体时 `ID` 取 `app_id`（不是 AK）、`PermVersion` 填 0：应用主体令牌每次请求重新签发，不存在客户端持有的旧令牌，`pv=0` 时 authz 不做版本比较，角色权限变化经各服务的缓存失效即时生效，避免每次 pv 递增后 AK 调用最长 60 秒持续 401 |
 | 主体令牌 | apigw 用自己的内部主体密钥（kid 绑定 apigw）签发 60 秒令牌（ADR-0027）：用户主体取自访问令牌声明（`uv` 只在 apigw 判定，不进入内部令牌）；应用主体取自 `ResolveAccessKey` 的响应。**受众按目标服务**：路由到 iam 的请求（含匿名的认证方法与 `ResolveAccessKey`）签发 `aud = iot-internal-iam`，其余服务 `aud = iot-internal` |
 | 代租户操作 | 只有 `padm=true` 的用户主体可以携带 `X-Tenant-Id`；apigw 校验后签发 `tid=目标租户`、`htid=平台租户`、`padm=true`、`roles=[]`、`pv=0`、`ds=ALL` 的内部主体；其他主体携带 `X-Tenant-Id` 直接返回 `TENANT_MISMATCH`（API-16）。现有 `authz.CheckTenant` 在 `p.TenantID == tenantID` 时放行、`NewScopeFilter` 对平台管理员按 `p.TenantID` 不限范围，因此改写后无需修改 pkg/authz。iam 与各服务只从主体取租户，不读 `x-tenant-id`；审计的 `actor_tenant_id` 取 `htid`；`AccountService`、`Logout` 对带 `htid` 的主体以 `htid` 为本人租户 |
@@ -988,11 +989,11 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 
 | Stream | Subject | `ce-type` | 消息体 | `ce-tenant` | 主要消费者 |
 |---|---|---|---|---|---|
-| `DOMAIN` | `dom.iam.tenant.created` | `iot.iam.tenant.created.v1` | `DomainEvent` + `TenantCreatedPayload` | 新租户 | data（P2，`data-dom-tenant`） |
-| `DOMAIN` | `dom.iam.tenant.updated` | `iot.iam.tenant.updated.v1` | `DomainEvent` + `TenantUpdatedPayload` | 该租户 | data（P2）、apigw（功能开关） |
+| `DOMAIN` | `dom.iam.tenant.created` | `iot.iam.tenant.created.v1` | `DomainEvent` + `TenantCreatedPayload` | 新租户 | data（P2，`data-dom-tenant`）、apigw（durable `apigw-dom-tenant`，代租户校验目标租户存在） |
+| `DOMAIN` | `dom.iam.tenant.updated` | `iot.iam.tenant.updated.v1` | `DomainEvent` + `TenantUpdatedPayload` | 该租户 | data（P2）；apigw 不订阅（`open_api` 关闭已由租户级 `app.changed` 覆盖） |
 | `DOMAIN` | `dom.iam.tenant.disabled` | `iot.iam.tenant.disabled.v1` | `DomainEvent` + `TenantStateChangedPayload` | 该租户 | apigw（durable `apigw-dom-tenant`）、connector（P2） |
 | `DOMAIN` | `dom.iam.tenant.enabled` | `iot.iam.tenant.enabled.v1` | `DomainEvent` + `TenantStateChangedPayload` | 该租户 | 同上 |
-| `DOMAIN` | `dom.iam.permission.changed` | `iot.iam.permission.changed.v1` | `DomainEvent` + `PermissionChangedPayload`（`perm_version`、`org_tree_version`） | 该租户 | **全部服务副本 core 订阅**（含 iam、apigw） |
+| `DOMAIN` | `dom.iam.permission.changed` | `iot.iam.permission.changed.v1` | `DomainEvent` + `PermissionChangedPayload`（`perm_version`、`org_tree_version`） | 该租户 | **使用 `pkg/authz` 的全部服务副本 core 订阅**（含 iam；apigw 不订阅，ADR-0031） |
 | `DOMAIN` | `dom.iam.token.revoked` | `iot.iam.token.revoked.v1` | `DomainEvent` + `TokenRevokedPayload` | 该租户 | apigw（`apigw-dom-token`） |
 | `DOMAIN` | `dom.iam.user.created` | `iot.iam.user.created.v1` | `DomainEvent` + `UserCreatedPayload` | 该租户 | P1 无必需消费者 |
 | `DOMAIN` | `dom.iam.user.deleted` | `iot.iam.user.deleted.v1` | `DomainEvent` + `UserDeletedPayload` | 该租户 | P1 无必需消费者 |
@@ -1058,7 +1059,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 | `password.hash` | `crypto.PasswordParams` | m=19456 KiB、t=2、p=1 | 不得低于 pkg 下限 |
 | `password.max_concurrency` | int | `2 × GOMAXPROCS` | argon2id 并发上限（内存 = 并发 × m） |
 | `jwt.active` / `jwt.keys` | string / `map[string]{private_key, public_key}`（键为 kid） | — | 用户访问令牌密钥集；**用 map 而非切片**（切片元素无法经环境变量注入）；kid 须为小写字母数字（环境变量键整体转小写，大写 kid 经环境变量注入后与 YAML 中的条目对不上），`jwt.active` 与之一致；`private_key` 为 PKCS#8 PEM、secret，iam 校验 active 私钥必填；只验签的旧密钥可只配 `public_key`（PKIX PEM） |
-| `user_token` | `authn.UserTokenConfig` | 15m、leeway 30s | — |
+| `user_token` | `authn.UserTokenConfig` | 15m、leeway 30s | `ttl` 不得超过 apigw 的 `user_token.ttl`（apigw 拒绝 `exp − iat` 超过自身 `ttl` 的令牌，吊销条目 TTL 与纪元窗口据此成立）；降低 TTL 先改 iam 再改 apigw，提高 TTL 先改 apigw（同时提高其 `revocation.entry_ttl`）再改 iam（apigw 设计第 17 节） |
 | `principal_token` | `authn.PrincipalTokenConfig` + `keys`（map：kid（小写）→ `{public_key, principal_types, service}`，**只含公钥**，配置校验拒绝私钥） | 60s；`audience = iot-internal-iam`（配置校验强制为该值） | 校验 apigw / 服务签发的内部令牌；kid 策略：每个 kid 登记允许的主体类型集合与服务名，P1 为 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于 `service` 的 SERVICE 主体）（ADR-0027，P-A1） |
 | `internal.callers` | `map[string][]string`（服务名 → 允许的权限码） | `apigw: [iam:rolePermission:resolve, iam:department:expand, iam:accessKey:resolve, iam:tenantState:read]`；`product` / `device` / `pki`: `[iam:rolePermission:resolve, iam:department:expand]`；`data: [iam:tenantState:read]` | 服务主体的调用方白名单（第 9.2 节）；权限码只能是内部方法的权限码，`iam:accessKey:resolve` 只能出现在 `apigw` 下，配置校验强制 |
 | `refresh.active` / `refresh.keys` | string / `map[string]{key}`（键为 kid，小写） | — | refresh MAC 密钥，`secret:"min=32"`，支持多版本轮换 |
@@ -1121,7 +1122,7 @@ product、device、pki 等服务的菜单与权限码随各自的实现任务追
 
 | 调用 | 超时 | 重试 | 幂等保障 |
 |---|---|---|---|
-| 北向请求（经 apigw） | 5s | 不重试 | `request_id`（见 Q6）、etag |
+| 北向请求（经 apigw） | 5s | 不重试 | `Idempotency-Key`（apigw 统一去重，Q6）、etag |
 | 内部 RPC | 1s | 调用方仅对 `UNAVAILABLE` 重试（grpcx 默认 3 次） | 只读 |
 | KMS | 5s | Transit 客户端重试 | 只读 |
 | 审计消费 | AckWait 30s | 退避 Nak，5 次后 DLQ | 主键冲突忽略 |
@@ -1196,7 +1197,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | 平台租户登录 IP 白名单强制 | 生产环境 `platform.require_login_allowlist=true`：平台租户未配置白名单时登录一律 `LOGIN_IP_DENIED`；`iam bootstrap` 在生产要求 `--platform-login-cidrs`；平台租户白名单不得含前缀长度为 0 的条目（`0.0.0.0/0`、`::/0`，`iam bootstrap` 与 `UpdateSecurityPolicy` 都校验）；客户端 IP 只按第 9.3 节的可信代理规则还原，不可信来源一律不过白名单 | T3、T4（apigw 侧 N-7） |
 | 平台租户更严的锁定与会话 | 平台租户的 `LockoutPolicy` 由 `policy_bounds.platform` 收紧：`max_failures` ≤ 5、`lock_duration` ≥ 30 分钟、验证码 `ALWAYS`；`absolute_timeout` ≤ 8 小时、`idle_timeout` ≤ 30 分钟；Valkey 不可用时平台租户登录一律 `UNAVAILABLE` | T3、T4 |
 | 登录与失败告警 | `padm` 登录成功写告警级审计（`audit.iam.session.created`，`actor_tenant_id` = 平台租户）与指标 `iot_iam_platform_admin_logins_total`，告警 `IotIamPlatformAdminLogin`（info，送安全值班）；平台租户的登录失败与锁定另计 `iot_iam_login_attempts_total{platform="true"}`，告警 `IotIamPlatformLoginFailures`（任一锁定即 warning） | T4、T7 |
-| `padm` 操作全量审计 | `padm` 主体（含代租户）的全部变更都写审计，代租户操作在平台租户另存副本（第 6.7 节）；平台审计管理员每周复核（runbook） | P-A2、T6、T7 |
+| `padm` 操作全量审计 | 变更由 iam 审计，代租户读操作由 apigw 审计（SEC-51，ADR-0032）；代租户操作在平台租户另存副本（第 6.7 节）；平台审计管理员每周复核（runbook） | P-A2、T6、T7；apigw T2 |
 | 不可经 API 扩散 | `platform_super_admin` 只由 bootstrap 产生，不能经 `AssignUserRoles` 分配；平台租户内不开放 `AppService`（应用主体不能代表平台人员） | T2、T5 |
 
 **已知缺口**
@@ -1403,7 +1404,7 @@ flowchart LR
 
 ## 20. 开放问题
 
-除 Q6（随 apigw 设计）外均已定稿：Q1、Q2、Q4、Q5、Q7、Q10～Q12 由所有者于 2026-11-09 决定；Q3、Q8、Q9 与 ADR-0025～0028 的评审由所有者于同日按建议定稿（改动记录 0025）。
+全部已定稿（Q6 随 apigw 设计，改动记录 0037）：Q1、Q2、Q4、Q5、Q7、Q10～Q12 由所有者于 2026-11-09 决定；Q3、Q8、Q9 与 ADR-0025～0028 的评审由所有者于同日按建议定稿（改动记录 0025）。
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
 |---|---|---|---|---|
@@ -1412,7 +1413,7 @@ flowchart LR
 | Q3 | 平台级表 `tenant` 不含 `tenant_id` 列，是否接受为 PG-12 / PG-27 的解释 | 接受；PG-12 与 PG-27 已写明平台级表不含 `tenant_id` 列、其余必备列照常（0025） | **已定** | 仓库所有者 |
 | Q4 | 内部主体令牌私钥由多个组件持有；令牌透传可被重放 | 按当前方案（每签发方一把密钥、kid 绑定、iam 专用受众）；剩余风险登记为已知风险：apigw 被攻破可签任意用户主体；业务服务之间的透传重放与服务主体默认放行（不影响 iam，由 N-13 收敛） | **已定（已知风险）** | 仓库所有者 |
 | Q5 | e2e 要求经注销 saga 清理（TEST-40），saga 在 P4 | P1 e2e 用「停用租户 + 测试专用租户编码前缀」过渡，登记 TEST-40 偏差；P4 改为 saga | **已定** | 仓库所有者 |
-| Q6 | `request_id` 去重位置（L-07） | 由 apigw 设计决定；在此之前 iam 接受字段但不去重，唯一约束与行锁兜住大部分重复（`CreateAccessKey` 先锁应用行，受上限 2 约束） | 待 apigw 设计 | apigw 设计者 |
+| Q6 | `request_id` 去重位置（L-07） | 北向由 apigw 统一处理 `Idempotency-Key`（API-82，apigw 设计第 5.5、8.6 节；`CreateAccessKey`、`RotateAccessKey` 的首次请求已得到确定结果时，同一键的重复请求返回 `CONFLICT`（`completed_not_replayable`），不再签发；首次请求超时或中途断连、结果未知时，apigw 记为结果未知，重复请求返回 `CONFLICT`（`outcome_unknown`），同样不再签发；只有 apigw 崩溃或记录写入失败时，占位在租期后消失，同一键重试可能再签发一把，仍受每应用 2 个有效密钥上限约束，多出的密钥可经 `ListAccessKeys` / `DeleteAccessKey` 清理）；请求体 `request_id` 字段 iam 仍只接受、不去重，唯一约束与行锁兜住大部分重复（`CreateAccessKey` 先锁应用行，受上限 2 约束），服务间调用的去重见 apigw 设计 Q2 | **已定（apigw 设计）** | apigw 设计者 |
 | Q7 | refresh token 采用「代数 + HMAC」而非「存哈希」，是否满足 SEC-41 | 接受「代数 + HMAC」；本次同步把 SEC-41 修订为「服务端不保存可直接使用的 refresh token（只存哈希或服务端 MAC 状态）」 | **已定（SEC-41 已修订）** | 仓库所有者 |
 | Q8 | `principal_types` 为空时代码允许 SERVICE，与 proto 注释、API-121 不一致 | iam 已对全部非匿名方法显式声明，不受默认值影响。API-121 已修订（0025）：为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP——单纯收紧为 USER + APP 会让未声明主体类型的 internal 方法（`iot.testing.v1.EchoService.InternalEcho`）无人可调；已扫描现有 proto，只有该测试服务依赖默认值。代码收紧与 proto 注释同步在 P-A1 | **已定** | 仓库所有者 |
 | Q9 | 菜单目录集中在 iam，其他服务增加权限码时需要同时修改 iam 目录 | P1 接受（其他服务新增权限码时以单独小提交修改 iam 目录并递增 `catalog_version`）；P4 评估服务启动时注册目录 | **已定** | 仓库所有者 |
@@ -1440,13 +1441,13 @@ flowchart LR
 | N-4 | `pkg/authn.PrincipalTokenVerifier` 按 kid 限定主体类型与服务名（原定 P4 前，现前移） | P-A1 |
 | N-5 | iotctl：NATS stream 初始化（L-22）；iam 种子改由 `iam seed demo`，iotctl 不持有内部私钥 | T7 |
 | N-6 | Sloth 生成工具链（引入后由规格生成 SLO 告警并删除 T7 手写的燃烧率告警） | P5（规格文件与手写告警在 T7） |
-| N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | P1 apigw |
+| N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | **设计已覆盖（0037）**：apigw 设计第 5～9 节逐项落实（吊销表恢复改为 ADR-0031；AK 来源 IP 白名单移到签名校验之后，见 apigw 设计 D7）；实现为 apigw T1～T4 |
 | N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | **规范部分已完成（0025）**：`api-design.md` §2 摘录与仓库文件一致、API-121 写明默认主体类型、PG-15 改为 `app:<应用 ID>` 与 `system:<svc>`；代码部分（grpcx 默认值收紧、`annotations.proto` 注释、`pkg/principal` 的 `ID` 注释）在 P-A1 |
 | N-9 | （已完成，T3）`InternalService.ListTenantStates` | T3（P1，0031） |
 | N-10 | 审计哈希链 / WORM 摘要（防篡改） | P4 |
 | N-11 | （已完成）SEC-41 条文已随 0024 修订 | — |
 | N-12 | （已完成，0025）规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | API-121 三种形态与 AGENTS.md §6 例外、API-113 与 Device 模板（0025）；0024 登记的自助方法偏差随之关闭 |
-| N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | P1 各业务服务设计（product、device、pki 起） |
-| N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | P1 apigw 实现任务（前置 T7） |
+| N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；其余由 P1 各业务服务设计（product、device、pki 起）落实 |
+| N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | apigw T6（改动记录 0044，场景清单见 apigw 设计第 16 节；REST 入口变量为 `IOT_E2E_APIGW_URL`） |
 | N-15 | iam 的 Helm 模板（DoD §5.5 偏差，已登记） | P5（`starling` Chart） |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |

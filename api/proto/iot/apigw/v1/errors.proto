@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package iot.apigw.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// ApigwErrorReason 是 apigw 域（ErrorInfo.domain = apigw.iot）的错误原因，只用于网关自身作出的判定。
+// 生成的 Reason() 去掉 APIGW_ERROR_REASON_ 前缀，例如 APP_IP_DENIED。
+// 能用已有原因表达的场景不在此重复定义：令牌与签名校验用 iot.authn.v1，路由与请求体用 iot.common.v1，
+// 租户停用与目标租户不存在复用 iot.iam.v1 的 TENANT_DISABLED 与 TENANT_NOT_FOUND，限流用 RATE_LIMITED，
+// 同一幂等键仍在处理用 CONFLICT。设计见 docs/design/apigw.md 第 8.4 节。
+enum ApigwErrorReason {
+  option (iot.common.v1.error_default_code) = INVALID_ARGUMENT;
+
+  // 未指定，禁止使用。
+  APIGW_ERROR_REASON_UNSPECIFIED = 0;
+  // 应用（AK/SK）调用的来源 IP 不在应用的 IP 白名单内。只在签名校验通过之后、占用 nonce 之前判定，
+  // 不持有 SK 的请求得不到该原因，不能借此探测 AccessKey 是否存在。来源 IP 按可信代理规则还原（SEC-67）。
+  // metadata：无。
+  APIGW_ERROR_REASON_APP_IP_DENIED = 1 [(iot.common.v1.error_code) = PERMISSION_DENIED];
+  // 同一 Idempotency-Key 已用于内容不同的请求（请求摘要不一致，API-81、API-82）。客户端应为新请求生成新的键。
+  // metadata：无。
+  APIGW_ERROR_REASON_IDEMPOTENCY_KEY_REUSED = 2;
+}

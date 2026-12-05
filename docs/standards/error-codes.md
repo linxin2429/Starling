@@ -62,7 +62,7 @@ sequenceDiagram
 
 ## 3. 错误类别与 HTTP 状态映射
 
-映射由 `errorx.Code.HTTPStatus()` 实现，与 `google.rpc.Code` 的官方定义一致；各服务不得自行设置 HTTP 状态。
+映射由 `errorx.Code.HTTPStatus()` 实现，与 `google.rpc.Code` 的官方定义一致；各服务不得自行设置 HTTP 状态。唯一例外是带 `(iot.common.v1.http_status)` 标注的 HTTP 入口传输类 reason（见本节末表），由 `pkg/httpx.ErrorWriter` 按标注输出。
 
 | code | 数值 | HTTP 状态 | 客户端是否可重试 |
 |---|---|---|---|
@@ -84,13 +84,16 @@ sequenceDiagram
 | `DATA_LOSS` | 15 | 500 | 否 |
 | `UNAUTHENTICATED` | 16 | 401 | 刷新凭证后重试 |
 
-网关（grpc-gateway 路由层）在请求到达后端之前产生的错误：
+网关（grpc-gateway 路由层与 HTTP 入口中间件）在请求到达后端之前产生的错误，reason 登记在 `iot.common.v1.CommonErrorReason`；其中两项没有对应的 gRPC 状态码，通过 proto 注解 `(iot.common.v1.http_status)` 声明固定状态码，`pkg/httpx.ErrorWriter` 与错误码文档生成器（`tools/cmd/errcodes`）都按此输出，不按类别映射。新增此类 reason 需经评审：
 
 | 场景 | code | reason | HTTP 状态 |
 |---|---|---|---|
 | 路由不存在 | `NOT_FOUND` | `ROUTE_NOT_FOUND` | 404 |
 | 请求格式错误（JSON 无法解析等） | `INVALID_ARGUMENT` | `INVALID_ARGUMENT` | 400 |
-| 方法不允许 | `UNIMPLEMENTED` | `METHOD_NOT_ALLOWED` | 当前为 501（按 HTTP 语义应为 405，待在 `pkg/httpx` 中修正） |
+| 方法不允许（含 form POST 到只有 GET 的路径） | `UNIMPLEMENTED` | `METHOD_NOT_ALLOWED` | 405（`http_status` 标注） |
+| 请求体超过入口上限（SEC-62） | `INVALID_ARGUMENT` | `REQUEST_BODY_TOO_LARGE`（metadata `limit_bytes`） | 413（`http_status` 标注） |
+
+apigw 自身判定产生的其他错误（会话吊销、需刷新、租户停用、代租户、AK/SK、限流、幂等）及客户端应采取的动作见 apigw 设计第 8.4 节。
 
 ## 4. reason 规范
 
@@ -100,6 +103,7 @@ sequenceDiagram
 - **ERR-04 禁止**：在 reason 中拼接动态内容（ID、数值）；动态信息放 metadata。
 - **ERR-05 必须**：metadata 的 key 使用 snake_case（`device_id`、`limit`，与日志字段一致），值为字符串；不得包含密钥、口令、令牌等敏感信息；单个错误的 metadata 不超过 10 项。表示字段违规的 key 使用前缀 `field.`（见第 7 节）。
 - **ERR-06 必须**：一个 reason 只对应一个 code。需要不同 code 时，定义不同的 reason。
+- **ERR-07 必须**：枚举值选项 `(iot.common.v1.http_status)` 只允许用于 `iot.common.v1.CommonErrorReason` 中由 HTTP 入口产生、没有对应 gRPC 状态码的传输类 reason（第 3 节末表），取值限 400～599；其他用途一律禁止。errcodes 校验这两条规则。
 
 ### 4.1 公共 reason
 
@@ -122,7 +126,7 @@ sequenceDiagram
 | `TIMEOUT` | `DEADLINE_EXCEEDED` | 请求或下游调用超时 |
 | `TENANT_MISMATCH` | `PERMISSION_DENIED` | 请求携带的租户上下文与调用主体不一致（如 `X-Tenant-Id` 与令牌中的租户冲突）；按 ID 访问其他租户的对象不使用它，而是返回 `NOT_FOUND`（见 [安全规范](security.md)） |
 
-`pkg/errorx` 另有两个不在枚举中的常量：`CANCELED`（`errorx.From` 对 `context.Canceled` 的转换）与 `UNKNOWN`（无法识别的枚举值）。`errorx.From` 的兜底规则：`context.Canceled` → `CANCELED`，`context.DeadlineExceeded` → `TIMEOUT`，其他非 errorx 错误 → `INTERNAL`（原始错误只写入日志）。
+`pkg/errorx` 另有两个不在枚举中的常量：`CANCELED`（`errorx.From` 对 `context.Canceled` 的转换）与 `UNKNOWN`（无法识别的枚举值）。`errorx.From` 的兜底规则：`context.Canceled` → `CANCELED`，`context.DeadlineExceeded` → `TIMEOUT`，其他非 errorx 错误 → `INTERNAL`（原始错误只写入日志）。`grpcx.FromError` 对不带 ErrorInfo 的 `DeadlineExceeded` / `Canceled` status（调用方本地超时或取消）同样映射为 `TIMEOUT` / `CANCELED`（apigw 的 pkg 前置任务实现）。
 
 ## 5. 在 proto 中定义 reason
 

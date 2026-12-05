@@ -122,7 +122,7 @@ sequenceDiagram
 
 | 服务 | 部署单元 | 核心职责 | 自有存储 |
 |---|---|---|---|
-| `apigw` | 1 | REST↔gRPC 转码；JWT/AK-SK 认证；会话吊销与权限版本检查；限流、幂等；访问日志；OpenAPI | Valkey |
+| `apigw` | 1 | REST↔gRPC 转码；JWT/AK-SK 认证；会话吊销、用户授权版本与租户封禁检查（权限版本由各服务 authz 判定）；限流、幂等；访问日志；OpenAPI | Valkey |
 | `push` | 1 | WebSocket/SSE 实时订阅：属性、状态、告警、指令结果、站内信 | — |
 | `iam` | 1 | 租户/套餐/配额；用户/部门/客户；角色权限菜单、数据权限、资源授权；MFA/SSO/LDAP；应用 AK/SK；审计/登录日志；系统配置；租户生命周期 saga | PG（日志表按月分区） |
 | `product` | 1 | 品类与模板、产品、物模型（版本化）、Topic 类、解析脚本、LwM2M 映射、网络组件 | PG |
@@ -380,13 +380,14 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 | `iot:rs:*` | rule | 规则状态 |
 | `iot:sch:*` | scheduler | 定时器 |
 | `iot:iam:*` | iam | 登录验证码答案（HMAC）、登录失败计数与锁定标记（键中登录名与 IP 只存 HMAC），见 `docs/design/iam.md` §8.5 |
+| `iot:apigw:*` | apigw | 会话吊销标记、用户授权版本下限、吊销表纪元、租户状态（封禁）表、幂等记录，见 `docs/design/apigw.md` §7.1 |
 | `iot:rl:*` | 使用 `pkg/ratelimit` 的服务（apigw、connector 等） | 分布式限流状态（GCRA，ADR-0023） |
 | `iot:ib:*` | 有副作用的消费者（`pkg/mq/inbox`） | 消费去重记录 |
 | `iot:nonce:*` | apigw（`pkg/authn`） | AK/SK 签名防重放 nonce |
 
 其他服务通过 `pkg/session`、`pkg/latest` 只读访问。
 
-`iot:rl:*`、`iot:ib:*`、`iot:nonce:*` 三类前缀由多个服务共用：各服务的 ACL 用户按「服务名 + 前缀」细分（例如 `iot:ib:<consumer>:*`），随 P1 首批使用方落地时加入 `deploy/valkey/start.sh`。iam 的 ACL 用户只授权 `iot:iam:*` 与 `iot:rl:iam:*`（不使用 `iot:ib:*`）。
+`iot:rl:*`、`iot:ib:*`、`iot:nonce:*` 三类前缀由多个服务共用：各服务的 ACL 用户按「服务名 + 前缀」细分（例如 `iot:ib:<consumer>:*`），随 P1 首批使用方落地时加入 `deploy/valkey/start.sh`。iam 的 ACL 用户只授权 `iot:iam:*` 与 `iot:rl:iam:*`（不使用 `iot:ib:*`）；apigw 的 ACL 用户只授权 `iot:apigw:*`、`iot:rl:apigw:*` 与 `iot:nonce:apigw:*`（不使用 `iot:ib:*`）。
 
 **PostgreSQL**：last_seen 这类高频写不落主表；高频流水表按月分区，由自研 partman 预建分区、按期删除。
 
@@ -872,7 +873,7 @@ services/<svc>/
 - **格式**：slog JSON，固定字段包括 service、version、env、trace_id、span_id、request_id、tenant_id、user_id、device_id。
 - **错误记录**：只在边界处记一次。
 - **安全与性能**：用 LogValuer 脱敏；高频路径采样。
-- **分工**：apigw 只产生访问日志；业务审计由各服务通过 outbox 发出。
+- **分工**：apigw 只产生访问日志（代租户的非审计方法除外：由 apigw 补写业务审计，ADR-0032）；业务审计由各服务通过 outbox 发出。
 
 ### 7.5 数据库规范（参考《阿里巴巴开发手册》数据库规约）
 

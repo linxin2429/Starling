@@ -34,6 +34,33 @@ func val(name string, number int32, code uint64, deprecated bool) *descriptorpb.
 	return v
 }
 
+// withHTTPStatus 给枚举值追加 http_status 选项（与已有的 error_code 选项并存）。
+func withHTTPStatus(v *descriptorpb.EnumValueDescriptorProto, status uint64) *descriptorpb.EnumValueDescriptorProto {
+	if v.Options == nil {
+		v.Options = &descriptorpb.EnumValueOptions{}
+	}
+	raw := append([]byte(nil), v.Options.ProtoReflect().GetUnknown()...)
+	raw = protowire.AppendTag(raw, errorenum.FieldHTTPStatus, protowire.VarintType)
+	v.Options.ProtoReflect().SetUnknown(protowire.AppendVarint(raw, status))
+	return v
+}
+
+// commonFile 是平台通用错误枚举，含两个带 http_status 标注的传输类 reason。
+func commonFile() *descriptorpb.FileDescriptorProto {
+	return &descriptorpb.FileDescriptorProto{
+		Name:    proto.String("iot/common/v1/errors.proto"),
+		Package: proto.String("iot.common.v1"),
+		EnumType: []*descriptorpb.EnumDescriptorProto{
+			errEnum("CommonErrorReason", 13,
+				val("COMMON_ERROR_REASON_UNSPECIFIED", 0, 0, false),
+				val("COMMON_ERROR_REASON_ROUTE_NOT_FOUND", 15, 5, false),
+				withHTTPStatus(val("COMMON_ERROR_REASON_METHOD_NOT_ALLOWED", 16, 12, false), 405),
+				withHTTPStatus(val("COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE", 17, 3, false), 413),
+			),
+		},
+	}
+}
+
 func errEnum(name string, defaultCode uint64, values ...*descriptorpb.EnumValueDescriptorProto) *descriptorpb.EnumDescriptorProto {
 	return &descriptorpb.EnumDescriptorProto{
 		Name:    proto.String(name),
@@ -139,6 +166,64 @@ func TestCollectAndRender(t *testing.T) {
 	}
 	if !bytes.Equal(render(enums), render(enums)) {
 		t.Error("生成结果应稳定")
+	}
+}
+
+func TestRenderHTTPStatusAnnotation(t *testing.T) {
+	enums, err := collect(&descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{commonFile(), deviceFile()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := validate(enums); len(errs) != 0 {
+		t.Fatalf("不应有错误：%v", errs)
+	}
+	doc := string(render(enums))
+	for _, want := range []string{
+		"| `ROUTE_NOT_FOUND` | `NOT_FOUND` | 404 |",
+		"| `METHOD_NOT_ALLOWED` | `UNIMPLEMENTED` | 405 |",
+		"| `REQUEST_BODY_TOO_LARGE` | `INVALID_ARGUMENT` | 413 |",
+		"| `DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 |",
+		"标注 `http_status` 的 reason 使用固定状态码",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("文档缺少 %q：\n%s", want, doc)
+		}
+	}
+}
+
+func TestValidateHTTPStatus(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   []*descriptorpb.FileDescriptorProto
+		wantErr string
+	}{
+		{
+			name:    "非 common 枚举误用",
+			files:   []*descriptorpb.FileDescriptorProto{otaFile(withHTTPStatus(val("OTA_ERROR_REASON_OTA_GONE", 1, 0, false), 410))},
+			wantErr: "http_status 只允许标注在 iot.common.v1.CommonErrorReason 中",
+		},
+		{
+			name: "取值越界",
+			files: []*descriptorpb.FileDescriptorProto{{
+				Name:    proto.String("iot/common/v1/errors.proto"),
+				Package: proto.String("iot.common.v1"),
+				EnumType: []*descriptorpb.EnumDescriptorProto{errEnum("CommonErrorReason", 13,
+					withHTTPStatus(val("COMMON_ERROR_REASON_TEAPOT", 1, 0, false), 302))},
+			}},
+			wantErr: "http_status 302 非法",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			enums, err := collect(&descriptorpb.FileDescriptorSet{File: tt.files})
+			if err != nil {
+				t.Fatal(err)
+			}
+			errs := validate(enums)
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.wantErr) {
+				t.Fatalf("期望 1 个包含 %q 的错误，实际 %v", tt.wantErr, errs)
+			}
+		})
 	}
 }
 

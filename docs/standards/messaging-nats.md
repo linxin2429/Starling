@@ -101,7 +101,7 @@ flowchart LR
 - **MQ-17 必须**：租户数据的 subject 带租户段（`iot.evt` 的 `{tenant}`、`sink`、`sub`、`rt`），用于 consumer 过滤与账号授权。
 - **MQ-18 必须**：只向具体的 subject 发布；通配符只用于订阅和 consumer 过滤。
 - **MQ-19 必须**：core NATS（非 JetStream）subject 只用于下行请求-应答、节点控制、同步调用应答和实时推送（下表中类型为 core 的行）。它们是「至多一次」语义，可靠性由上层的超时、重试与回执保证。
-  - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共两项，均由 ADR-0026 批准并登记在第 9 节：`dom.iam.permission.changed`（各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底）与 `dom.iam.app.changed`（apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）。新增须经 ADR 并登记到第 9 节。
+  - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共两项，均由 ADR-0026 批准并登记在第 9 节：`dom.iam.permission.changed`（使用 `pkg/authz` 的各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底；apigw 不订阅，ADR-0031）与 `dom.iam.app.changed`（apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）。新增须经 ADR 并登记到第 9 节。
   - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），弥补断线期间丢失的消息；订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）。
   - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效。
 - **MQ-20 必须**：新增 subject 前先在本节表格中登记，并同步更新账号授权（第 13 节）。
@@ -339,8 +339,8 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | rule（sink） | `rule-sink-<分组>` | `SINK_{分组}` | `sink.>` | 外部转发 |
 | notify | `notify-send` | `NOTIFY` | `notify.>` | 通知发送 |
 | iam | `iam-audit` | `AUDIT` | `audit.>` | 审计落库（幂等：记录 ID 即主键，`ON CONFLICT DO NOTHING`） |
-| apigw | `apigw-dom-token` | `DOMAIN` | `dom.iam.token.revoked` | 写 apigw 自有的令牌吊销表（ADR-0026；名称由 apigw 设计确认） |
-| apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户封禁（名称由 apigw 设计确认） |
+| apigw | `apigw-dom-token` | `DOMAIN` | `dom.iam.token.revoked` | 写 apigw 自有的令牌吊销表（ADR-0026）；`DeliverNew` 创建，durable 将新建或有序号缺口、消息转入 DLQ 时覆盖吊销表纪元，ack 前 `WAITAOF`（ADR-0031，apigw 设计第 9 节） |
+| apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户状态（封禁）表，按 `aggregate_version` 合并；`DeliverNew` 创建，durable 将新建或有序号缺口时使表失效，启动、未同步、DLQ 与周期对账时经 `ListTenantStates` 全量重建（ADR-0031） |
 | data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由 |
 | 各服务（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.permission.changed` | `pkg/iamclient` 订阅器：`Authorizer.ObserveVersionBounded` 与清除部门展开缓存；重连 / slow consumer 时 Purge（MQ-19 受控例外，ADR-0026） |
 | apigw（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.app.changed` | 清除进程内 AK 缓存（`app_id` 为空时清该租户全部）；重连 / slow consumer 时清空（MQ-19 第二项受控例外，ADR-0026） |
@@ -449,7 +449,7 @@ err := h.pub.Publish(ctx, mq.Event{
 | NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
 |---|---|---|
 | iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`） | `dom.iam.permission.changed`（core 广播）；`iam-audit` 的 MAX_DELIVERIES 通告 |
-| apigw | `audit.apigw.>`、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack；leader KV（若 apigw 设计使用） | `dom.iam.permission.changed`、`dom.iam.app.changed`（core 广播）；两个 durable 的 MAX_DELIVERIES 通告 |
+| apigw | `audit.apigw.>`（代租户读操作审计，ADR-0032）、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的拉取与 ack（apigw 不使用 leader；`nats-server.conf` 中多余的 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅授权随 apigw T6 删除） | `dom.iam.app.changed`（core 广播；apigw 不做 `perm_ver` 早期拒绝，不订阅 `dom.iam.permission.changed`，ADR-0031）；两个 durable 的 MAX_DELIVERIES 通告 |
 | 其他使用 `pkg/authz` 的服务（product、device、pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
 | data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
 

@@ -104,7 +104,7 @@ breaking:
 - **API-13 必须**：`{id}` 为服务端生成的 UUIDv7 字符串；`productKey`、`deviceName` 这类业务键是资源的普通字段，不作为资源名。
 - **API-14 必须**：资源类型（AIP-123）写成 `<domain>.iot/<Type>`，如 `device.iot/Device`、`product.iot/Product`；`<domain>.iot` 与该服务错误的 `ErrorInfo.domain`（`<服务名>.iot`）使用同一命名。
 - **API-15 必须**：引用其他资源的字段保存对方的资源名，并标注 `google.api.resource_reference`（如 `string product`，值为 `products/{id}`）；内部实现中由 service 层解析为 UUID。
-- **API-16 必须**：资源名中不包含租户；租户一律取自认证主体，禁止客户端通过请求字段传入 `tenant_id` 改变访问范围。网关透传的 `X-Tenant-Id` 头只供被授权代管多个租户的主体（如平台运营）使用，服务端必须校验其与主体权限一致，否则返回 `TENANT_MISMATCH`。
+- **API-16 必须**：资源名中不包含租户；租户一律取自认证主体，禁止客户端通过请求字段传入 `tenant_id` 改变访问范围。`X-Tenant-Id` 头只供被授权代管多个租户的主体（平台管理员 `padm`）使用：apigw 校验后把内部主体的租户改写为目标租户（`htid` 记录本人租户），不再转发该头；其他主体携带即返回 `TENANT_MISMATCH`。服务端只从主体取租户，不读取 `x-tenant-id`（apigw 设计第 5.4 节）。
 - **API-17 必须**：字段名为 lower_snake_case（JSON 中自动转为 lowerCamelCase）；布尔字段不加 `is_` 前缀（AIP-140）；时间字段以 `_time` 结尾并使用 `google.protobuf.Timestamp`（AIP-142）；时长用 `google.protobuf.Duration`；带单位的数值在名字中写单位（`size_bytes`，AIP-141）。
 - **API-18 推荐**：资源使用 AIP-148 标准字段：`name`、`display_name`、`create_time`、`update_time`、`delete_time`（软删除）、`etag`、`state`。
 
@@ -454,7 +454,13 @@ stateDiagram-v2
   - 重复请求且请求内容一致：直接返回首次结果；
   - 重复请求但内容不同：`INVALID_ARGUMENT`（metadata `field.request_id`）；
   - 首次请求仍在处理：`ABORTED` / `CONFLICT`。
-- **API-82 必须**：REST 客户端也可以使用 `Idempotency-Key` 请求头，语义与 `request_id` 相同。网关已把该头透传为 gRPC metadata `idempotency-key`；去重与结果回放的实现位置（apigw 统一处理或服务端拦截器）在 apigw 设计文档（P1）中确定。
+- **API-82 必须**：REST 客户端使用 `Idempotency-Key` 请求头表达幂等，语义同 API-81，由 **apigw 统一处理**（apigw 设计第 5.5、8.6 节），不转发给后端：
+  - 只对已认证的非 GET 请求生效（匿名路由与 GET 忽略该头）；键为「租户 + 调用主体 + HTTP 方法与路由模板 + `Idempotency-Key`」，记录请求摘要与响应 24 小时；
+  - 内容不同返回 `IDEMPOTENCY_KEY_REUSED`（400）；仍在处理返回 `CONFLICT`（409，metadata `idempotency_state = in_progress`）；回放带响应头 `Idempotent-Replayed: true`；
+  - 结果分三类：确定结果（2xx 与确定性 4xx）记录 24 小时并回放；确定未执行（请求未发到后端，或后端明确返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED`、`UNIMPLEMENTED`，以及 401、408、429）不记录，可用同一键重试；请求已发到后端后超时、传输中途中断或后端返回 `INTERNAL` 类错误时记为结果未知，重复请求返回 `CONFLICT`（`idempotency_state = outcome_unknown`），客户端先查询资源再换新键。后端返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED` 时事务必须已回滚，不得留下部分提交的副作用；
+  - 客户端断开不取消已占位的请求，重试时直接回放；
+  - 响应中可能输出 `SENSITIVITY_SECRET` 字段（不计 `INPUT_ONLY` 字段）的方法（如签发访问密钥）不保存响应体，重复请求返回 `CONFLICT`（`idempotency_state = completed_not_replayable`）；记录受租户与全局预算约束，预算耗尽时返回 `RATE_LIMITED`（`idempotency_state = quota_exhausted`）且不转发；
+  - apigw 不解析业务请求体：请求体中的 `request_id` 字段仍按 API-81 由服务处理，服务间调用（API-83）只能依赖它；北向 REST 客户端应使用 `Idempotency-Key`。
 - **API-83 必须**：服务间调用（Jobs、规则动作、saga）重试有副作用的方法时必须带 `request_id`。
 
 ```mermaid
@@ -463,16 +469,21 @@ sequenceDiagram
   participant G as apigw
   participant S as device
   C->>G: POST /api/v1/devices（Idempotency-Key K）
-  G->>G: 查询 K 的处理记录
+  G->>G: 查询 K 的处理记录（键含租户与调用主体）
   alt 首次请求
+    G->>G: 占位（处理中）
     G->>S: CreateDevice
     S-->>G: Device
     G->>G: 保存 K 对应的响应与请求摘要（24h）
     G-->>C: 200 Device
   else 重复且内容一致
-    G-->>C: 200 回放首次响应
+    G-->>C: 200 回放首次响应（Idempotent-Replayed: true）
   else 重复但内容不同
-    G-->>C: 400 INVALID_ARGUMENT
+    G-->>C: 400 IDEMPOTENCY_KEY_REUSED
+  else 首次请求仍在处理
+    G-->>C: 409 CONFLICT（in_progress）
+  else 首次请求结果未知（超时或中途断连）
+    G-->>C: 409 CONFLICT（outcome_unknown）
   end
 ```
 
@@ -642,17 +653,19 @@ enum PrincipalType {
 - **API-140 必须**：HTTP 映射写在 proto 的 `google.api.http` 注解中，不使用外部 YAML 映射文件；路径统一以 `/api/v1` 开头。
 - **API-141 必须**：Create、Update 的 `body` 指向资源字段（`body: "device"`）；自定义方法用 `body: "*"`；GET、DELETE 不带 body，其余参数通过查询串传递。
 - **API-142 必须**：流式 RPC 不经 apigw 暴露；实时数据走 push 服务（WebSocket / SSE）。
-- **API-143 必须**：网关只转发白名单内的请求头（`pkg/httpx.IncomingHeaderMatcher`），其余一律丢弃（例如伪造的 `Grpc-Metadata-X-Iot-Principal` 头）：
+- **API-143 必须**：网关只转发白名单内的请求头（`pkg/httpx.IncomingHeaderMatcher`），其余一律丢弃（例如伪造的 `Grpc-Metadata-X-Iot-Principal` 头）；apigw 另在出站 gRPC 拦截器中只保留白名单 metadata（`x-iot-principal`、`x-request-id`、`accept-language`、`if-match`、`x-iot-client-ip`、`x-iot-user-agent`），grpc-gateway 自行追加的 `authorization`、`x-forwarded-for`、`x-forwarded-host` 不出站（apigw 设计第 8.3 节）：
 
   | HTTP 头 | 处理 |
   |---|---|
   | `Authorization` | apigw 校验 JWT / AK-SK 后不再透传，改为向后端传递短期内部主体令牌（metadata `x-iot-principal`，有效期 60 秒） |
   | `X-Request-Id` | 转为 metadata `x-request-id`；缺失时由网关生成；响应中原样返回 |
   | `Accept-Language` | 转为 metadata `accept-language`，用于错误消息本地化 |
-  | `Idempotency-Key` | 转为 metadata `idempotency-key`（第 10 节） |
+  | `Idempotency-Key` | 由 apigw 统一处理（第 10 节 API-82），不转发 |
   | `If-Match` | 转为 metadata `if-match`，作为 etag 的另一种传递方式（第 6 节） |
-  | `X-Tenant-Id` | 转为 metadata `x-tenant-id`，只对被授权代管多个租户的主体有效（API-16） |
-  | `traceparent`、`tracestate` | 由 OpenTelemetry 传播器处理 |
+  | `X-Tenant-Id` | 只对平台管理员有效，apigw 校验后改写内部主体的租户（API-16），不转发 |
+  | `X-Forwarded-For` 等转发类头 | 只用于 apigw 还原客户端 IP（SEC-67），经 metadata `x-iot-client-ip` 传递，原头不转发 |
+  | `Grpc-Timeout`、`X-Http-Method-Override` | 删除；截止时间由 apigw 配置决定，方法不可覆盖 |
+  | `traceparent`、`tracestate` | 由 OpenTelemetry 传播器处理（apigw 不续接客户端的 `baggage`） |
 
 - **API-144 必须**：网关使用 `pkg/httpx.GatewayOptions` 提供的统一错误处理器与路由错误处理器输出统一错误体（见 [错误码规范](error-codes.md)），并通过 `httpx.BodyLimit` 等中间件设置请求体大小上限与超时。
 

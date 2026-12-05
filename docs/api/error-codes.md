@@ -4,9 +4,22 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 3 个，reason 56 个。
+- 错误枚举 4 个，reason 61 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
-- 「HTTP 状态」为北向 REST 返回的状态码，由错误类别决定（`errorx.Code.HTTPStatus`）。
+- 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
+
+## iot.apigw.v1
+
+### ApigwErrorReason
+
+- 定义：`iot/apigw/v1/errors.proto` 中的 `iot.apigw.v1.ApigwErrorReason`
+- 默认类别：`INVALID_ARGUMENT`
+- 说明：ApigwErrorReason 是 apigw 域（ErrorInfo.domain = apigw.iot）的错误原因，只用于网关自身作出的判定。生成的 Reason() 去掉 APIGW\_ERROR\_REASON\_ 前缀，例如 APP\_IP\_DENIED。能用已有原因表达的场景不在此重复定义：令牌与签名校验用 iot.authn.v1，路由与请求体用 iot.common.v1，租户停用与目标租户不存在复用 iot.iam.v1 的 TENANT\_DISABLED 与 TENANT\_NOT\_FOUND，限流用 RATE\_LIMITED，同一幂等键仍在处理用 CONFLICT。设计见 docs/design/apigw.md 第 8.4 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `APP_IP_DENIED` | `PERMISSION_DENIED` | 403 | 应用（AK/SK）调用的来源 IP 不在应用的 IP 白名单内。只在签名校验通过之后、占用 nonce 之前判定，不持有 SK 的请求得不到该原因，不能借此探测 AccessKey 是否存在。来源 IP 按可信代理规则还原（SEC-67）。metadata：无。 |
+| `IDEMPOTENCY_KEY_REUSED` | `INVALID_ARGUMENT` | 400 | 同一 Idempotency-Key 已用于内容不同的请求（请求摘要不一致，API-81、API-82）。客户端应为新请求生成新的键。metadata：无。 |
 
 ## iot.authn.v1
 
@@ -48,6 +61,9 @@
 | `UNAVAILABLE` | `UNAVAILABLE` | 503 | 服务暂不可用。 |
 | `TIMEOUT` | `DEADLINE_EXCEEDED` | 504 | 处理超时。 |
 | `TENANT_MISMATCH` | `PERMISSION_DENIED` | 403 | 跨租户访问。 |
+| `ROUTE_NOT_FOUND` | `NOT_FOUND` | 404 | HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。 |
+| `METHOD_NOT_ALLOWED` | `UNIMPLEMENTED` | 405 | HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。metadata：无。 |
+| `REQUEST_BODY_TOO_LARGE` | `INVALID_ARGUMENT` | 413 | 请求体超过入口配置的大小上限（SEC-62）。metadata：limit\_bytes（上限字节数）。 |
 
 ## iot.iam.v1
 

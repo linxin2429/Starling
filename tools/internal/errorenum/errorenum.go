@@ -7,6 +7,7 @@ package errorenum
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
@@ -20,6 +21,8 @@ const (
 	FieldErrorDefaultCode protowire.Number = 51001
 	// FieldErrorCode 是枚举值选项 error_code 的字段号。
 	FieldErrorCode protowire.Number = 51002
+	// FieldHTTPStatus 是枚举值选项 http_status 的字段号（HTTP 入口传输类 reason 的固定北向状态）。
+	FieldHTTPStatus protowire.Number = 51004
 )
 
 // maxCode 是 google.rpc.Code 的最大合法取值（UNAUTHENTICATED）。
@@ -109,7 +112,24 @@ func CodeOption(opts protoreflect.ProtoMessage, field protowire.Number) (int32, 
 	return int32(v), true
 }
 
-// varintOption 从选项消息的未知字段中读取指定字段号的 varint 值（枚举类型的扩展以 varint 编码）。
+// HTTPStatusOption 读取枚举值选项 http_status；未设置时 ok 为 false。
+// 返回值不做范围校验（合法范围由调用方用 ValidHTTPStatus 检查）；int32 的负数按 64 位补码编码，这里还原为负数。
+func HTTPStatusOption(opts protoreflect.ProtoMessage) (int32, bool) {
+	v, ok := varintOption(opts, FieldHTTPStatus)
+	if !ok {
+		return 0, false
+	}
+	n := int64(v) //nolint:gosec // int32 扩展以 varint 编码，负数为 64 位补码，按位还原
+	if n < math.MinInt32 || n > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+// ValidHTTPStatus 判断 http_status 是否为允许的固定状态（4xx 或 5xx）。
+func ValidHTTPStatus(status int32) bool { return status >= 400 && status <= 599 }
+
+// varintOption 从选项消息的未知字段中读取指定字段号的 varint 值（枚举类型与整数类型的扩展都以 varint 编码）。
 func varintOption(opts protoreflect.ProtoMessage, field protowire.Number) (uint64, bool) {
 	if opts == nil {
 		return 0, false

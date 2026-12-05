@@ -36,6 +36,10 @@ extend google.protobuf.EnumOptions {
 extend google.protobuf.EnumValueOptions {
   // 错误原因对应的错误类别，覆盖枚举的默认类别。
   google.rpc.Code error_code = 51002;
+  // 北向 REST 响应的固定 HTTP 状态。只用于 HTTP 入口（pkg/httpx）产生、没有对应 gRPC 状态码的传输类 reason
+  // （只允许出现在 iot.common.v1.CommonErrorReason，取值 400–599，由 errcodes 校验）；
+  // 填写后北向 HTTP 状态以它为准，不再按 error_code 类别映射；gRPC 侧仍使用 error_code。未设置时按错误类别推算。
+  int32 http_status = 51004;
 }
 
 // 字段级扩展：敏感级别。

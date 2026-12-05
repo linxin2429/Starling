@@ -34,6 +34,12 @@ func (x CommonErrorReason) Reason() string {
 		return "TIMEOUT"
 	case CommonErrorReason_COMMON_ERROR_REASON_TENANT_MISMATCH:
 		return "TENANT_MISMATCH"
+	case CommonErrorReason_COMMON_ERROR_REASON_ROUTE_NOT_FOUND:
+		return "ROUTE_NOT_FOUND"
+	case CommonErrorReason_COMMON_ERROR_REASON_METHOD_NOT_ALLOWED:
+		return "METHOD_NOT_ALLOWED"
+	case CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE:
+		return "REQUEST_BODY_TOO_LARGE"
 	default:
 		return "UNKNOWN"
 	}
@@ -70,6 +76,12 @@ func (x CommonErrorReason) Code() int32 {
 		return 4 // DEADLINE_EXCEEDED
 	case CommonErrorReason_COMMON_ERROR_REASON_TENANT_MISMATCH:
 		return 7 // PERMISSION_DENIED
+	case CommonErrorReason_COMMON_ERROR_REASON_ROUTE_NOT_FOUND:
+		return 5 // NOT_FOUND
+	case CommonErrorReason_COMMON_ERROR_REASON_METHOD_NOT_ALLOWED:
+		return 12 // UNIMPLEMENTED
+	case CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE:
+		return 3 // INVALID_ARGUMENT
 	default:
 		return 13 // INTERNAL
 	}

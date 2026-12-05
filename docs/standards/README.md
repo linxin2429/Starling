@@ -70,8 +70,8 @@ flowchart LR
 | 规则 | 现状 | 计划 |
 |---|---|---|
 | AIP 标准方法可以直接返回资源（API 规范第 1.1 节） | `api/buf.yaml` 未排除 `RPC_REQUEST_RESPONSE_UNIQUE`、`RPC_RESPONSE_STANDARD_NAME`；`api/api-linter.yaml` 未禁用 `core::0133::request-id-field` | 第一个业务服务的 proto 落地时同步修改 |
-| apigw 完整访问日志（LOG-71） | `httpx.AccessLog` 对成功请求固定记 DEBUG | apigw 落地时增加级别配置 |
-| 方法不允许返回 405（错误码规范第 3 节） | 网关路由错误经 `CodeUnimplemented` 映射为 501 | 在 `pkg/httpx` 中修正 |
+| apigw 完整访问日志（LOG-71、日志规范第 8 节） | `httpx.AccessLog` 已支持成功请求的级别参数；4xx 一律记 WARN，内层无法追加主体与客户端 IP 字段，服务日志器带采样 | apigw 的 pkg 前置任务（P-B，apigw 设计第 18 节） |
+| 网关路由错误的 reason 登记（错误码规范第 3 节） | `pkg/httpx` 已对 405 返回 HTTP 405，但 `ROUTE_NOT_FOUND`、`METHOD_NOT_ALLOWED` 仍是字面量，类别与 proto 登记不一致 | apigw 的 pkg 前置任务（P-B） |
 | 禁止 `init()` 副作用与全局可变状态（GO-70、GO-71） | gochecknoinits、gochecknoglobals 未启用 | 评估启用并配置豁免 |
 | service 不得直接依赖 data、biz 不得依赖基础设施类 `pkg` 包（LAY-22、LAY-23） | 无检查 | 扩展 depguard 或 archcheck |
 

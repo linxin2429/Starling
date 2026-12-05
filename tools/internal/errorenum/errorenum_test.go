@@ -146,3 +146,42 @@ func TestCodeOption(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPStatusOption(t *testing.T) {
+	// int32 的负数按 64 位补码编码为 varint。
+	negative := uint64(0xFFFFFFFFFFFFFFFF) // -1
+	tests := []struct {
+		name   string
+		opts   proto.Message
+		want   int32
+		wantOK bool
+	}{
+		{"nil 接口", nil, 0, false},
+		{"无选项", &descriptorpb.EnumValueOptions{}, 0, false},
+		{"命中", withUnknown(&descriptorpb.EnumValueOptions{}, varintField(FieldHTTPStatus, 405)), 405, true},
+		{
+			"与 error_code 并存",
+			withUnknown(&descriptorpb.EnumValueOptions{},
+				append(varintField(FieldErrorCode, 12), varintField(FieldHTTPStatus, 413)...)),
+			413, true,
+		},
+		{"负数", withUnknown(&descriptorpb.EnumValueOptions{}, varintField(FieldHTTPStatus, negative)), -1, true},
+		{"超出 int32", withUnknown(&descriptorpb.EnumValueOptions{}, varintField(FieldHTTPStatus, 1<<40)), 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := HTTPStatusOption(tt.opts)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("HTTPStatusOption = (%d, %v)，期望 (%d, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestValidHTTPStatus(t *testing.T) {
+	for status, want := range map[int32]bool{399: false, 400: true, 405: true, 413: true, 599: true, 600: false, -1: false, 0: false} {
+		if got := ValidHTTPStatus(status); got != want {
+			t.Errorf("ValidHTTPStatus(%d) = %v，期望 %v", status, got, want)
+		}
+	}
+}

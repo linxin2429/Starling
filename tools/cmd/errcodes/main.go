@@ -11,7 +11,10 @@
 //
 //   - 枚举值必须以枚举名对应的前缀开头（与插件一致）；
 //   - reason 符合 ERR-01 的格式；
-//   - reason 跨全部 proto 包唯一（ERR-02），且不得占用 pkg/errorx 的保留 reason（UNKNOWN、CANCELED）。
+//   - reason 跨全部 proto 包唯一（ERR-02），且不得占用 pkg/errorx 的保留 reason（UNKNOWN、CANCELED）；
+//   - 枚举值选项 (iot.common.v1.http_status) 只出现在 iot.common.v1.CommonErrorReason 中，取值 400–599（ERR-07）。
+//
+// 文档的「HTTP 状态」列优先取 http_status 标注，未标注时按错误类别推算。
 //
 // 退出码：0 通过；1 检查不通过或文档与 proto 不一致；2 参数或输入错误。
 package main
@@ -41,6 +44,9 @@ var reserved = map[string]string{
 	"CANCELED": "pkg/errorx 用于 context.Canceled 的转换",
 }
 
+// httpStatusEnum 是唯一允许标注 http_status 的错误枚举（ERR-07：HTTP 入口传输类 reason）。
+const httpStatusEnum = "iot.common.v1.CommonErrorReason"
+
 // 描述符中各字段的字段号，用于拼接 SourceCodeInfo 的路径。
 const (
 	fileMessageTypeField = 4 // FileDescriptorProto.message_type
@@ -54,9 +60,18 @@ const (
 type entry struct {
 	reason     string
 	code       int32
+	httpStatus int32  // http_status 标注的固定北向状态；0 表示未标注
 	value      string // 枚举值全名，如 COMMON_ERROR_REASON_NOT_FOUND
 	comment    string
 	deprecated bool
+}
+
+// northboundStatus 返回北向 REST 的 HTTP 状态：有 http_status 标注时取标注值，否则按错误类别推算。
+func (en entry) northboundStatus() int {
+	if en.httpStatus != 0 {
+		return int(en.httpStatus)
+	}
+	return errorenum.HTTPStatus(en.code)
 }
 
 // errorEnum 是一个错误原因枚举。
@@ -241,9 +256,11 @@ func convertEnum(f *descriptorpb.FileDescriptorProto, e *descriptorpb.EnumDescri
 		if !ok {
 			code = defaultCode
 		}
+		httpStatus, _ := errorenum.HTTPStatusOption(v.GetOptions())
 		ee.entries = append(ee.entries, entry{
 			reason:     reason,
 			code:       code,
+			httpStatus: httpStatus,
 			value:      v.GetName(),
 			comment:    comments[pathKey(appendPath(path, enumValueField, i))],
 			deprecated: v.GetOptions().GetDeprecated(),
@@ -307,12 +324,28 @@ func validate(enums []*errorEnum) []error {
 			if why, ok := reserved[en.reason]; ok {
 				errs = append(errs, fmt.Errorf("reason %q 为保留字（%s）：%s", en.reason, why, where))
 			}
+			errs = append(errs, checkHTTPStatus(ee, en, where)...)
 			if first, ok := seen[en.reason]; ok {
 				errs = append(errs, fmt.Errorf("reason %q 重复（ERR-02 要求全平台唯一）：%s 与 %s", en.reason, first, where))
 				continue
 			}
 			seen[en.reason] = where
 		}
+	}
+	return errs
+}
+
+// checkHTTPStatus 检查 http_status 标注（ERR-07）：只允许出现在 CommonErrorReason 中，取值 400–599。
+func checkHTTPStatus(ee *errorEnum, en entry, where string) []error {
+	if en.httpStatus == 0 {
+		return nil
+	}
+	var errs []error
+	if ee.fullName() != httpStatusEnum {
+		errs = append(errs, fmt.Errorf("http_status 只允许标注在 %s 中（ERR-07）：%s", httpStatusEnum, where))
+	}
+	if !errorenum.ValidHTTPStatus(en.httpStatus) {
+		errs = append(errs, fmt.Errorf("http_status %d 非法，只允许 400–599（ERR-07）：%s", en.httpStatus, where))
 	}
 	return errs
 }
@@ -342,7 +375,8 @@ func render(enums []*errorEnum) []byte {
 	sort.Strings(keys)
 	b.WriteString(strings.Join(keys, "、"))
 	b.WriteString(" 由 `pkg/errorx` 保留，不得在 proto 中定义。\n")
-	b.WriteString("- 「HTTP 状态」为北向 REST 返回的状态码，由错误类别决定（`errorx.Code.HTTPStatus`）。\n")
+	b.WriteString("- 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），")
+	b.WriteString("标注 `http_status` 的 reason 使用固定状态码。\n")
 
 	for i, ee := range enums {
 		if i == 0 || ee.pkg != enums[i-1].pkg {
@@ -361,7 +395,7 @@ func render(enums []*errorEnum) []byte {
 				desc = strings.TrimSpace("**已废弃**。" + desc)
 			}
 			fmt.Fprintf(&b, "| `%s` | `%s` | %d | %s |\n",
-				en.reason, errorenum.CodeName(en.code), errorenum.HTTPStatus(en.code), desc)
+				en.reason, errorenum.CodeName(en.code), en.northboundStatus(), desc)
 		}
 	}
 	return b.Bytes()

@@ -56,6 +56,13 @@ const (
 	CommonErrorReason_COMMON_ERROR_REASON_TIMEOUT CommonErrorReason = 13
 	// 跨租户访问。
 	CommonErrorReason_COMMON_ERROR_REASON_TENANT_MISMATCH CommonErrorReason = 14
+	// HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。
+	CommonErrorReason_COMMON_ERROR_REASON_ROUTE_NOT_FOUND CommonErrorReason = 15
+	// HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。
+	// metadata：无。
+	CommonErrorReason_COMMON_ERROR_REASON_METHOD_NOT_ALLOWED CommonErrorReason = 16
+	// 请求体超过入口配置的大小上限（SEC-62）。metadata：limit_bytes（上限字节数）。
+	CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE CommonErrorReason = 17
 )
 
 // Enum value maps for CommonErrorReason.
@@ -76,23 +83,29 @@ var (
 		12: "COMMON_ERROR_REASON_UNAVAILABLE",
 		13: "COMMON_ERROR_REASON_TIMEOUT",
 		14: "COMMON_ERROR_REASON_TENANT_MISMATCH",
+		15: "COMMON_ERROR_REASON_ROUTE_NOT_FOUND",
+		16: "COMMON_ERROR_REASON_METHOD_NOT_ALLOWED",
+		17: "COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE",
 	}
 	CommonErrorReason_value = map[string]int32{
-		"COMMON_ERROR_REASON_UNSPECIFIED":         0,
-		"COMMON_ERROR_REASON_INVALID_ARGUMENT":    1,
-		"COMMON_ERROR_REASON_UNAUTHENTICATED":     2,
-		"COMMON_ERROR_REASON_PERMISSION_DENIED":   3,
-		"COMMON_ERROR_REASON_NOT_FOUND":           4,
-		"COMMON_ERROR_REASON_ALREADY_EXISTS":      5,
-		"COMMON_ERROR_REASON_CONFLICT":            6,
-		"COMMON_ERROR_REASON_PRECONDITION_FAILED": 7,
-		"COMMON_ERROR_REASON_RATE_LIMITED":        8,
-		"COMMON_ERROR_REASON_QUOTA_EXCEEDED":      9,
-		"COMMON_ERROR_REASON_UNIMPLEMENTED":       10,
-		"COMMON_ERROR_REASON_INTERNAL":            11,
-		"COMMON_ERROR_REASON_UNAVAILABLE":         12,
-		"COMMON_ERROR_REASON_TIMEOUT":             13,
-		"COMMON_ERROR_REASON_TENANT_MISMATCH":     14,
+		"COMMON_ERROR_REASON_UNSPECIFIED":            0,
+		"COMMON_ERROR_REASON_INVALID_ARGUMENT":       1,
+		"COMMON_ERROR_REASON_UNAUTHENTICATED":        2,
+		"COMMON_ERROR_REASON_PERMISSION_DENIED":      3,
+		"COMMON_ERROR_REASON_NOT_FOUND":              4,
+		"COMMON_ERROR_REASON_ALREADY_EXISTS":         5,
+		"COMMON_ERROR_REASON_CONFLICT":               6,
+		"COMMON_ERROR_REASON_PRECONDITION_FAILED":    7,
+		"COMMON_ERROR_REASON_RATE_LIMITED":           8,
+		"COMMON_ERROR_REASON_QUOTA_EXCEEDED":         9,
+		"COMMON_ERROR_REASON_UNIMPLEMENTED":          10,
+		"COMMON_ERROR_REASON_INTERNAL":               11,
+		"COMMON_ERROR_REASON_UNAVAILABLE":            12,
+		"COMMON_ERROR_REASON_TIMEOUT":                13,
+		"COMMON_ERROR_REASON_TENANT_MISMATCH":        14,
+		"COMMON_ERROR_REASON_ROUTE_NOT_FOUND":        15,
+		"COMMON_ERROR_REASON_METHOD_NOT_ALLOWED":     16,
+		"COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE": 17,
 	}
 )
 
@@ -127,7 +140,7 @@ var File_iot_common_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_common_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/common/v1/errors.proto\x12\riot.common.v1\x1a\x1fiot/common/v1/annotations.proto*\xaa\x05\n" +
+	"\x1aiot/common/v1/errors.proto\x12\riot.common.v1\x1a\x1fiot/common/v1/annotations.proto*\xcb\x06\n" +
 	"\x11CommonErrorReason\x12#\n" +
 	"\x1fCOMMON_ERROR_REASON_UNSPECIFIED\x10\x00\x12.\n" +
 	"$COMMON_ERROR_REASON_INVALID_ARGUMENT\x10\x01\x1a\x04\xd0\xf3\x18\x03\x12-\n" +
@@ -145,7 +158,10 @@ const file_iot_common_v1_errors_proto_rawDesc = "" +
 	"\x1cCOMMON_ERROR_REASON_INTERNAL\x10\v\x12)\n" +
 	"\x1fCOMMON_ERROR_REASON_UNAVAILABLE\x10\f\x1a\x04\xd0\xf3\x18\x0e\x12%\n" +
 	"\x1bCOMMON_ERROR_REASON_TIMEOUT\x10\r\x1a\x04\xd0\xf3\x18\x04\x12-\n" +
-	"#COMMON_ERROR_REASON_TENANT_MISMATCH\x10\x0e\x1a\x04\xd0\xf3\x18\a\x1a\x04\xc8\xf3\x18\rB\xb8\x01\n" +
+	"#COMMON_ERROR_REASON_TENANT_MISMATCH\x10\x0e\x1a\x04\xd0\xf3\x18\a\x12-\n" +
+	"#COMMON_ERROR_REASON_ROUTE_NOT_FOUND\x10\x0f\x1a\x04\xd0\xf3\x18\x05\x125\n" +
+	"&COMMON_ERROR_REASON_METHOD_NOT_ALLOWED\x10\x10\x1a\t\xd0\xf3\x18\f\xe0\xf3\x18\x95\x03\x129\n" +
+	"*COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE\x10\x11\x1a\t\xd0\xf3\x18\x03\xe0\xf3\x18\x9d\x03\x1a\x04\xc8\xf3\x18\rB\xb8\x01\n" +
 	"\x11com.iot.common.v1B\vErrorsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (

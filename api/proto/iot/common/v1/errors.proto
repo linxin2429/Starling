@@ -39,4 +39,17 @@ enum CommonErrorReason {
   COMMON_ERROR_REASON_TIMEOUT = 13 [(iot.common.v1.error_code) = DEADLINE_EXCEEDED];
   // 跨租户访问。
   COMMON_ERROR_REASON_TENANT_MISMATCH = 14 [(iot.common.v1.error_code) = PERMISSION_DENIED];
+  // HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。
+  COMMON_ERROR_REASON_ROUTE_NOT_FOUND = 15 [(iot.common.v1.error_code) = NOT_FOUND];
+  // HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。
+  // metadata：无。
+  COMMON_ERROR_REASON_METHOD_NOT_ALLOWED = 16 [
+    (iot.common.v1.error_code) = UNIMPLEMENTED,
+    (iot.common.v1.http_status) = 405
+  ];
+  // 请求体超过入口配置的大小上限（SEC-62）。metadata：limit_bytes（上限字节数）。
+  COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE = 17 [
+    (iot.common.v1.error_code) = INVALID_ARGUMENT,
+    (iot.common.v1.http_status) = 413
+  ];
 }

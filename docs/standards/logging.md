@@ -18,7 +18,7 @@
 | 业务审计 | 谁在何时对什么资源做了什么，含变更前后值 | 各服务通过 outbox 发到 `AUDIT` 流 | iam 的 PostgreSQL 月分区表（保留 ≥ 180 天） | 租户管理员、审计管理员 |
 | 设备报文与规则执行记录 | 设备上下行报文元数据、连接日志、规则执行记录 | connector、processor、rule 经 `TRACE` 流 | TDengine（`iot_trace`、`iot_ops`） | 租户（产品功能，通过 API 查询） |
 
-- **LOG-01 禁止**：用运行日志代替业务审计；审计必须走 outbox，保证与业务数据同事务、不丢失。
+- **LOG-01 禁止**：用运行日志代替业务审计；审计必须走 outbox，保证与业务数据同事务、不丢失。唯一例外是 apigw 对代租户读操作的审计：读请求没有业务事务，改为同步发布并等待确认、发布失败即拒绝请求（ADR-0032）。
 - **LOG-02 禁止**：把设备报文正文写入运行日志；报文属于租户数据，只在产品开启调试或出错时存入 TDengine `msg_log`（≤ 16KB）。
 
 ## 2. 技术要求
@@ -176,11 +176,11 @@ if err != nil {
 
 | 组件 | 成功 | 客户端错误类（4xx） | 服务端错误类（5xx） | 字段 |
 |---|---|---|---|---|
-| HTTP（`httpx.AccessLog`） | DEBUG「HTTP 请求」 | INFO「HTTP 请求被拒绝」 | ERROR「HTTP 请求失败」 | `method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`remote`、`user_agent`，以及 ctx 中的固定字段 |
+| HTTP（`httpx.AccessLog`） | 由调用方指定：后端 DEBUG，apigw INFO（LOG-71）「HTTP 请求」 | INFO「HTTP 请求被拒绝」（401、403 为 WARN） | ERROR「HTTP 请求失败」 | `method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`remote`（TCP 对端）、`user_agent`，以及 ctx 中的固定字段与内层处理器追加的字段（apigw：`client_ip`、`principal_type`、`auth`、`rpc`、`error_reason` 等） |
 | gRPC（grpcx 拦截器） | DEBUG「gRPC 调用」 | INFO「gRPC 调用被拒绝」 | ERROR「gRPC 调用失败」 | `method`、`code`、`duration_ms`、`error`、`error_reason`，以及 ctx 中的固定字段 |
 
 - **LOG-70 必须**：后端服务直接使用上述组件，失败请求因此在边界记录且只记录一次（第 5 节），成功请求只在 DEBUG 级别可见。
-- **LOG-71 必须**：apigw 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。`httpx.AccessLog` 目前对成功请求固定使用 DEBUG，需要在 apigw 落地（P1）时增加级别配置。
+- **LOG-71 必须**：apigw 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。apigw 以 `httpx.AccessLog(logger, slog.LevelInfo)` 记录，且使用不经采样的日志器（LOG-61 的采样会丢弃同一消息的高频日志）；客户端地址以 SEC-67 还原的 `client_ip` 为准，`remote` 只是 TCP 对端（apigw 设计第 14 节）。上表中 4xx 的级别划分、内层追加字段与不采样日志器由 `pkg/httpx`、`pkg/app` 在 apigw 的 pkg 前置任务（P-B）中实现。
 - **LOG-72 必须**：访问日志不记录查询串、请求体和响应体；`route` 使用路由模板（未匹配时为 `unmatched`）。健康检查与指标端点位于独立的管理端口，不经过访问日志中间件。
 
 ## 9. 采集与检索
