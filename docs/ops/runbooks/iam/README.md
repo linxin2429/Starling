@@ -10,6 +10,7 @@ iam 的告警规则在 `deploy/observability/prometheus/rules/iam.rules.yaml`（
 | [IotIamRefreshReuseSpike](iot-iam-refresh-reuse-spike.md) | warning | 平台值班 | refresh token 重放 > 0.5 次/秒 |
 | [IotIamPasswordHashSaturation](iot-iam-password-hash-saturation.md) | warning | 平台值班 | argon2id 并发占用率 ≥ 80% |
 | [IotIamAuditConsumerLagHigh](iot-iam-audit-consumer-lag-high.md) | warning | 平台值班 | `iam-audit` 积压持续增长 |
+| [IotIamAuditConsumerEnsureFailing](iot-iam-audit-consumer-ensure-failing.md) | critical | 平台值班 | `iam-audit` 确保 durable 持续失败超过 5 分钟 |
 | [IotIamAuditDLQ](iot-iam-audit-dlq.md) | critical | 平台值班 | 审计消息进入 `dlq.iam.iam-audit` |
 | [IotIamOutboxLagHigh](iot-iam-outbox-lag-high.md) | critical | 平台值班 | outbox 最老未发布记录 > 60 秒 |
 | [IotIamOutboxQuarantined](iot-iam-outbox-quarantined.md) | critical | 平台值班 | outbox 有被隔离的记录 |

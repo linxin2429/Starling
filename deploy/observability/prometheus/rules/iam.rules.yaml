@@ -468,6 +468,19 @@ groups:
           description: "{{ $labels.stream }} 的 consumer {{ $labels.consumer }} 积压 {{ $value }} 条且仍在增长，已持续 10 分钟"
           runbook_url: "docs/ops/runbooks/iam/iot-iam-audit-consumer-lag-high.md"
 
+      # 确保 durable 失败时 pkg/mq 按 1s～30s 退避重试，进程不退出，也不输出积压指标，上面的积压告警因此看不到。
+      # 持续失败时每 30 秒内至少计数一次，2 分钟窗口恒大于 0；只持续一两分钟的瞬时失败（如 NATS 重启）不触发。
+      - alert: IotIamAuditConsumerEnsureFailing
+        expr: sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer="iam-audit"}[2m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: iam
+        annotations:
+          summary: "iam 审计消费者无法建立 durable"
+          description: "{{ $labels.consumer }} 确保 durable 持续失败已超过 5 分钟（最近 2 分钟 {{ $value | humanize }} 次），审计消息不再落库"
+          runbook_url: "docs/ops/runbooks/iam/iot-iam-audit-consumer-ensure-failing.md"
+
       - alert: IotIamAuditTenantMismatch
         expr: sum(increase(iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}[5m])) > 0
         labels:

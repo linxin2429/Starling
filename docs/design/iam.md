@@ -1252,6 +1252,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `IotIamPasswordHashSaturation` | 每实例 `iot_iam_password_hash_inflight / iot_iam_password_hash_max_concurrency >= 0.8` | 5m | warning |
 | `IotIamValkeyFallback` | `sum by (component) (rate(iot_iam_valkey_fallbacks_total[5m])) > 0` | 5m | warning（平台租户与需要验证码的登录 fail closed） |
 | `IotIamAuditConsumerLagHigh` | `max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer="iam-audit"})` > 1000 且 10 分钟内仍在增长 | 10m | warning |
+| `IotIamAuditConsumerEnsureFailing` | `sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer="iam-audit"}[2m])) > 0`（确保 durable 失败时 `pkg/mq` 退避重试、不输出积压指标） | 5m | critical |
 | `IotIamAuditDLQ` | `iot_mq_dlq_messages_total{consumer="iam-audit"}` 增长（按 `reason`） | 0m | critical |
 | `IotIamOutboxLagHigh` | `max by (svc) (iot_mq_outbox_lag_seconds{svc="iam"}) > 60` | 5m | critical |
 | `IotIamOutboxQuarantined` | `max by (svc) (iot_mq_outbox_dead_records{svc="iam"}) > 0` | 0m | critical |

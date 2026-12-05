@@ -8,6 +8,31 @@ rule_files:
 evaluation_interval: 15s
 
 tests:
+  # 确保 durable：启动时预置为 0；5m～6m 的瞬时失败（退避 1s、2s、4s…，约 4 次）不触发；
+  # 20m 起持续失败（退避上限 30s，每 30 秒 1 次）约 5 分钟后触发，恢复后 2 分钟内解除。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_consumer_ensure_errors_total{svc="iam",consumer="iam-audit"}'
+        values: '0x19 1 2 3 4 4x55 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17 17 18 18 19 19 20 20x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditConsumerEnsureFailing"})
+        eval_time: 7m15s
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditConsumerEnsureFailing"})
+        eval_time: 12m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditConsumerEnsureFailing"})
+        eval_time: 22m
+        exp_samples: []
+      - expr: count by (alertname, consumer) (ALERTS{alertstate="firing", alertname="IotIamAuditConsumerEnsureFailing"})
+        eval_time: 26m
+        exp_samples:
+          - labels: '{alertname="IotIamAuditConsumerEnsureFailing", consumer="iam-audit"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotIamAuditConsumerEnsureFailing"})
+        eval_time: 32m
+        exp_samples: []
+
   # 「增长」类告警：序列在启动时预先输出为 0。抓取失败（stale）与无新增的重启都不触发，首次事件触发。
   - interval: 15s
     input_series:
