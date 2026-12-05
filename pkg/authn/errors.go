@@ -20,15 +20,23 @@ var (
 	// ErrNonceReplayed 表示 AK/SK 签名的 nonce 在时间窗内已被使用。
 	ErrNonceReplayed = errorx.FromReason(authnv1.AuthnErrorReason_AUTHN_ERROR_REASON_NONCE_REPLAYED,
 		"请求重复（nonce 已被使用）")
+	// ErrSessionRevoked 表示令牌签名有效，但所属会话已被吊销，需要重新登录（refresh token 同样失效）。
+	ErrSessionRevoked = errorx.FromReason(authnv1.AuthnErrorReason_AUTHN_ERROR_REASON_SESSION_REVOKED,
+		"登录会话已失效，请重新登录")
+	// ErrTokenRefreshRequired 表示令牌签名有效，但其中的授权信息已陈旧，需要刷新令牌后重试。
+	ErrTokenRefreshRequired = errorx.FromReason(authnv1.AuthnErrorReason_AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED,
+		"授权信息已变更，请刷新令牌后重试")
 )
 
 // englishMessages 是认证错误的英文消息模板（ERR-42）。
 var englishMessages = map[string]string{
-	ErrTokenInvalid.Reason():     "Invalid token",
-	ErrTokenExpired.Reason():     "Token has expired",
-	ErrSignatureInvalid.Reason(): "Invalid request signature",
-	ErrSignatureExpired.Reason(): "Request signature has expired, please check your clock and retry",
-	ErrNonceReplayed.Reason():    "Duplicate request (nonce already used)",
+	ErrTokenInvalid.Reason():         "Invalid token",
+	ErrTokenExpired.Reason():         "Token has expired",
+	ErrSignatureInvalid.Reason():     "Invalid request signature",
+	ErrSignatureExpired.Reason():     "Request signature has expired, please check your clock and retry",
+	ErrNonceReplayed.Reason():        "Duplicate request (nonce already used)",
+	ErrSessionRevoked.Reason():       "Session has been revoked, please sign in again",
+	ErrTokenRefreshRequired.Reason(): "Authorization has changed, please refresh the token and retry",
 }
 
 // RegisterMessages 把认证错误的英文消息注册到 catalog，在服务装配时调用。

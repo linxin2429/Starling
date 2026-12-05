@@ -6,13 +6,17 @@
 //   - Broadcast：dom.iam.permission.changed / dom.iam.app.changed 的 core 订阅广播（每个副本各收一份，无队列组），
 //     NATS 重连与 slow consumer 时重置本地缓存（MQ-19 受控例外）。
 //
-// 典型装配：
+// 典型装配（省略错误处理）：
 //
-//	tokens, _ := iamclient.NewTokenSource(keys, cfg.PrincipalToken, "device", clk, idgen.V7{})
-//	iam, _ := iamclient.Dial(cfg.IAM, tokens)
+//	tokens, err := iamclient.NewTokenSource(keys, cfg.PrincipalToken, "device", clk, idgen.V7{})
+//	iam, err := iamclient.Dial(cfg.IAM, tokens)
+//	a.OnStop("iam", iam.Close)
 //	az := authz.New(iam, authz.WithMetrics(m))
 //	exp := iamclient.NewOrgExpander(iam)
-//	a.Add(iamclient.NewBroadcast(conn, logger, iamclient.NewPermissionHandler(az, exp, 1000, logger)))
+//	bc, err := iamclient.NewBroadcast(conn, logger, []iamclient.Handler{
+//		iamclient.NewPermissionHandler(az, exp, cfg.Broadcast.MaxVersionJump),
+//	}, iamclient.WithRegisterer(a.Metrics()))
+//	a.Add(bc)
 package iamclient
 
 import (

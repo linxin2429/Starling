@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 
+	authnv1 "github.com/linxin2429/Starling/api/gen/go/iot/authn/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/internal/lru"
@@ -53,8 +54,11 @@ func (f RoleProviderFunc) RolePermissions(ctx context.Context, tenantID, role st
 var (
 	// ErrDenied 表示缺少权限码（PERMISSION_DENIED）。
 	ErrDenied = errorx.PermissionDenied(errorx.ReasonPermissionDenied, "没有执行该操作的权限")
-	// ErrStalePermission 表示令牌签发后权限已变更，需要重新获取令牌（UNAUTHENTICATED）。
-	ErrStalePermission = errorx.Unauthenticated(errorx.ReasonUnauthenticated, "权限已变更，请重新获取令牌")
+	// ErrStalePermission 表示令牌签发后权限已变更，需要刷新令牌后重试
+	// （iot.authn.v1 的 TOKEN_REFRESH_REQUIRED，类别 UNAUTHENTICATED）。
+	// Authorize 返回时附带 metadata perm_version（令牌中的权限版本）。
+	ErrStalePermission = errorx.FromReason(authnv1.AuthnErrorReason_AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED,
+		"权限已变更，请刷新令牌后重试")
 	// ErrPermissionNotSynced 表示权限数据落后于令牌，可稍后重试（UNAVAILABLE）。
 	ErrPermissionNotSynced = errorx.Unavailable(errorx.ReasonUnavailable, "权限数据尚未同步，请稍后重试")
 )

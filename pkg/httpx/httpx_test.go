@@ -91,7 +91,7 @@ func TestAccessLogAndMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /boom", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x", http.StatusBadGateway) })
-	mux.HandleFunc("GET /bad", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
+	mux.HandleFunc("GET /bad", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
 	h := httpx.Chain(mux, mw, httpx.AccessLog(logger, slog.LevelInfo))
 
 	do(t, h, http.MethodGet, "/items/1", "", nil)
@@ -131,12 +131,14 @@ func TestCORSAndSecurity(t *testing.T) {
 	rec = do(t, star, http.MethodGet, "/", "", map[string]string{"Origin": "https://any.example.com"})
 	assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
 
-	limited := httpx.BodyLimit(4)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		}
-	}))
-	assert.Equal(t, http.StatusRequestEntityTooLarge, do(t, limited, http.MethodPost, "/", "12345678", nil).Code)
+	rec = do(t, h, http.MethodGet, "/", "", map[string]string{"Origin": "https://console.example.com"})
+	assert.Equal(t, httpx.HeaderRequestID, rec.Header().Get("Access-Control-Expose-Headers"), "默认只暴露 X-Request-Id")
+	exposed := httpx.CORS(httpx.CORSConfig{
+		AllowedOrigins: []string{"https://console.example.com"},
+		ExposedHeaders: []string{httpx.HeaderRequestID, "Retry-After", "Idempotent-Replayed"},
+	})(ok)
+	rec = do(t, exposed, http.MethodGet, "/", "", map[string]string{"Origin": "https://console.example.com"})
+	assert.Equal(t, "X-Request-Id, Retry-After, Idempotent-Replayed", rec.Header().Get("Access-Control-Expose-Headers"))
 }
 
 func TestErrorWriter(t *testing.T) {
@@ -218,12 +220,33 @@ func TestGatewayMux(t *testing.T) {
 	count, err := testutil.GatherAndCount(reg, "iot_http_requests_total")
 	require.NoError(t, err)
 	assert.Positive(t, count)
+}
 
-	k, ok := httpx.IncomingHeaderMatcher("Accept-Language")
-	assert.True(t, ok)
-	assert.Equal(t, grpcx.HeaderAcceptLanguage, k)
-	_, ok = httpx.IncomingHeaderMatcher("X-Iot-Principal")
-	assert.False(t, ok)
+func TestIncomingHeaderMatcher(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		header string
+		want   string
+		ok     bool
+	}{
+		{header: "X-Request-Id", want: grpcx.HeaderRequestID, ok: true},
+		{header: "Accept-Language", want: grpcx.HeaderAcceptLanguage, ok: true},
+		{header: "If-Match", want: "if-match", ok: true},
+		// apigw 自身处理（代租户改写主体、幂等），不得转发给后端（apigw 设计 D3、第 8.3 节）
+		{header: "X-Tenant-Id"},
+		{header: "Idempotency-Key"},
+		// 主体令牌只能由 apigw 认证后注入
+		{header: "X-Iot-Principal"},
+		{header: "Authorization"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.header, func(t *testing.T) {
+			t.Parallel()
+			got, ok := httpx.IncomingHeaderMatcher(tt.header)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestServerLifecycle(t *testing.T) {

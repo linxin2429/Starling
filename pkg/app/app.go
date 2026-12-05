@@ -74,6 +74,7 @@ type cleanup struct {
 type App struct {
 	cfg        Config
 	logger     *slog.Logger
+	access     *slog.Logger
 	levelVar   *slog.LevelVar
 	health     *health.Registry
 	metrics    *prometheus.Registry
@@ -86,6 +87,18 @@ type App struct {
 
 	releaseOnce sync.Once   // 保证资源只释放一次（Run 收尾与 Close 共用）
 	released    atomic.Bool // 资源已释放（或正在释放），之后不能再 Run
+}
+
+// syncWriter 串行化多个日志器对同一输出的写入（每次 Write 为一条完整日志）。
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // errClosed 表示 App 已经释放资源（Close 或 Run 已结束），不能再运行。
@@ -136,18 +149,25 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		Help:      "因日志采样（app.log.sampling）被丢弃的日志条数。",
 	}, []string{"level"})
 	reg.MustRegister(logDropped)
-	logger, levelVar, err := log.NewWithOptions(cfg.Log, s.logWriter,
-		log.WithAttrs(
-			slog.String(log.KeyService, cfg.Name),
-			slog.String(log.KeyVersion, info.Version),
-			slog.String(log.KeyEnv, cfg.Env),
-			slog.String(log.KeyInstance, cfg.InstanceID),
-		),
-		log.WithClock(s.clock),
+	// 进程日志器与访问日志器共用同一输出，由 syncWriter 串行化写入。
+	out := &syncWriter{w: s.logWriter}
+	fixed := log.WithAttrs(
+		slog.String(log.KeyService, cfg.Name),
+		slog.String(log.KeyVersion, info.Version),
+		slog.String(log.KeyEnv, cfg.Env),
+		slog.String(log.KeyInstance, cfg.InstanceID),
+	)
+	logger, levelVar, err := log.NewWithOptions(cfg.Log, out, fixed, log.WithClock(s.clock),
 		log.WithDropHook(func(l slog.Level) { logDropped.WithLabelValues(l.String()).Inc() }),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("app: 初始化日志: %w", err)
+	}
+	accessCfg := cfg.Log
+	accessCfg.Sampling.Enabled = false
+	accessLogger, _, err := log.NewWithOptions(accessCfg, out, fixed, log.WithClock(s.clock))
+	if err != nil {
+		return nil, fmt.Errorf("app: 初始化访问日志: %w", err)
 	}
 	if s.setDefaultLog {
 		// 进程级默认日志器：让使用 slog.Default 的第三方库输出到统一格式。
@@ -162,6 +182,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 	a := &App{
 		cfg:      cfg,
 		logger:   logger,
+		access:   accessLogger,
 		levelVar: levelVar,
 		health:   health.NewRegistry(2*time.Second, time.Second),
 		metrics:  reg,
@@ -178,6 +199,10 @@ func (a *App) Config() Config { return a.cfg }
 
 // Logger 返回进程日志器。
 func (a *App) Logger() *slog.Logger { return a.logger }
+
+// AccessLogger 返回访问日志器：与 Logger 输出位置、格式和固定字段相同，但不经采样（LOG-61 的采样会丢弃同一消息的
+// 高频日志），供北向入口的完整访问日志使用（LOG-71）。级别取配置的初始级别，不随 LevelVar 的运行期调整变化。
+func (a *App) AccessLogger() *slog.Logger { return a.access }
 
 // LevelVar 返回可动态调整的日志级别。
 func (a *App) LevelVar() *slog.LevelVar { return a.levelVar }

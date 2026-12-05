@@ -16,7 +16,7 @@ func TestErrorReasonsConsistency(t *testing.T) {
 	sentinels := map[string]*errorx.Error{}
 	for _, e := range []*errorx.Error{
 		ErrTokenInvalid, ErrTokenExpired, ErrSignatureInvalid, ErrSignatureExpired,
-		ErrNonceReplayed,
+		ErrNonceReplayed, ErrSessionRevoked, ErrTokenRefreshRequired,
 	} {
 		sentinels[e.Reason()] = e
 	}

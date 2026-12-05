@@ -3,6 +3,7 @@ package mq
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,27 @@ func baseSpec(h Handler) ConsumerSpec {
 		Retry:   Backoff{Base: 5 * time.Millisecond, Max: 20 * time.Millisecond},
 		Handler: h,
 	}
+}
+
+// deadLetters 记录 OnDeadLetter 的调用（按 DLQ 原因分类计数）。
+type deadLetters struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (d *deadLetters) record(_ context.Context, class string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.n == nil {
+		d.n = map[string]int{}
+	}
+	d.n[class]++
+}
+
+func (d *deadLetters) counts() map[string]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.n)
 }
 
 func handled(env *testEnv, durable, result string) float64 {
@@ -144,6 +166,8 @@ func TestConsumerResultSemantics(t *testing.T) {
 	})
 	spec := baseSpec(h)
 	spec.Concurrency = 4
+	var dead deadLetters
+	spec.OnDeadLetter = dead.record
 	c, err := NewConsumer(env.conn, spec)
 	require.NoError(t, err)
 	runConsumer(t, c)
@@ -192,6 +216,8 @@ func TestConsumerResultSemantics(t *testing.T) {
 	assert.Equal(t, DLQReasonMaxDeliver, fail.Get(HeaderDLQReason))
 	assert.Equal(t, "3", fail.Get(HeaderDLQDelivered))
 	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonPermanent)), 0)
+	assert.Equal(t, map[string]int{DLQReasonPermanent: 1, DLQReasonMaxDeliver: 1}, dead.counts(),
+		"Permanent 与超过 MaxDeliver 各调用一次 OnDeadLetter")
 	eventuallyStreamCount(t, env.conn.js, StreamTasks, 0, "WorkQueue 中的消息全部确认或终止")
 }
 
@@ -460,6 +486,8 @@ func TestConsumerMaxDeliveriesAdvisory(t *testing.T) {
 	spec.AckWait = 500 * time.Millisecond
 	spec.HandlerTimeout = 100 * time.Millisecond
 	spec.MaxDeliver = 1
+	var dead deadLetters
+	spec.OnDeadLetter = dead.record
 	c, err := NewConsumer(env.conn, spec)
 	require.NoError(t, err)
 	runConsumer(t, c)
@@ -481,6 +509,8 @@ func TestConsumerMaxDeliveriesAdvisory(t *testing.T) {
 	assert.InDelta(t, 1, handled(env, spec.Durable, ResultDLQ), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonAdvisory)), 0)
 	assert.Zero(t, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonMaxDeliver)))
+	assert.Equal(t, map[string]int{DLQReasonAdvisory: 1}, dead.counts(),
+		"通告补转调用一次 OnDeadLetter；重复的通告与 worker 的重复写入都不再调用")
 
 	// 通告体非法或 stream 未知时忽略。
 	c.onAdvisory(&nats.Msg{Data: []byte("{")})
@@ -572,26 +602,53 @@ func TestConsumerRunErrors(t *testing.T) {
 	t.Parallel()
 	env := newEnv(t)
 	ok := func(context.Context, *Delivery) error { return nil }
+	ensureErrors := func() float64 {
+		return testutil.ToFloat64(env.conn.metrics.ensureErrors.WithLabelValues("svc-task-job"))
+	}
+
+	// stream 不存在：确保失败按退避重试、计数，不返回错误；ctx 取消时正常退出。
 	c, err := NewConsumer(env.conn, baseSpec(ok))
 	require.NoError(t, err)
-	require.ErrorContains(t, c.Run(t.Context()), "获取 stream TASKS")
+	c.ensureRetry = Backoff{Base: 5 * time.Millisecond, Max: 20 * time.Millisecond}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	require.Eventually(t, func() bool { return ensureErrors() >= 2 }, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "确保期间 ctx 取消时正常退出")
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx 取消后 Run 未返回")
+	}
 
 	env.ensureStandard(t)
-	// WorkQueue 流上已有不带过滤的 consumer：服务端拒绝再创建（MQ-46）。
+	// WorkQueue 流上已有不带过滤的 consumer：服务端拒绝再创建（MQ-46），退避重试直到冲突解除。
 	_, err = env.conn.js.CreateOrUpdateConsumer(t.Context(), StreamTasks, jetstream.ConsumerConfig{Durable: "other"})
 	require.NoError(t, err)
 	c, err = NewConsumer(env.conn, baseSpec(ok))
 	require.NoError(t, err)
-	require.ErrorContains(t, c.Run(t.Context()), "创建或更新 durable")
+	c.ensureRetry = Backoff{Base: 5 * time.Millisecond, Max: 20 * time.Millisecond}
+	before := ensureErrors()
+	ctx, cancel = context.WithCancel(t.Context())
+	go func() { done <- c.Run(ctx) }()
+	require.Eventually(t, func() bool { return ensureErrors() >= before+2 }, 5*time.Second, 5*time.Millisecond)
 	require.NoError(t, env.conn.js.DeleteConsumer(t.Context(), StreamTasks, "other"))
+	require.Eventually(t, func() bool {
+		_, err := env.conn.js.Consumer(t.Context(), StreamTasks, c.spec.Durable)
+		return err == nil
+	}, 5*time.Second, 5*time.Millisecond, "冲突解除后退避重试成功")
+	cancel()
+	require.NoError(t, <-done)
+	require.NoError(t, env.conn.js.DeleteConsumer(t.Context(), StreamTasks, c.spec.Durable))
 
 	// 运行中 durable 被删除：Run 返回错误，交由 app 触发进程退出。
 	c, err = NewConsumer(env.conn, baseSpec(ok))
 	require.NoError(t, err)
-	_, done, result := runConsumer(t, c)
+	_, stopped, result := runConsumer(t, c)
 	require.NoError(t, env.conn.js.DeleteConsumer(t.Context(), StreamTasks, c.spec.Durable))
 	select {
-	case <-done:
+	case <-stopped:
 		require.Error(t, result())
 	case <-time.After(15 * time.Second):
 		t.Fatal("durable 被删除后 Run 未返回")

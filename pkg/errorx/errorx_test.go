@@ -65,6 +65,16 @@ func TestCauseAndIs(t *testing.T) {
 	assert.False(t, e.Is(nilErr))
 }
 
+func TestDomain(t *testing.T) {
+	t.Parallel()
+	assert.Empty(t, errDeviceNotFound.Domain(), "本进程产生的错误没有来源域")
+	e := errDeviceNotFound.WithDomain("device.iot").WithMetadata("device_id", "d1")
+	assert.Equal(t, "device.iot", e.Domain())
+	assert.Empty(t, errDeviceNotFound.Domain(), "哨兵错误不得被修改")
+	assert.ErrorIs(t, e, errDeviceNotFound, "来源域不参与 errors.Is 判定")
+	assert.Equal(t, "device.iot", e.WithCause(errors.New("x")).Domain(), "副本保留来源域")
+}
+
 func TestFrom(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, errorx.From(nil))

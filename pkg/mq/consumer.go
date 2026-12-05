@@ -143,6 +143,17 @@ type ConsumerSpec struct {
 	MetricsInterval time.Duration
 	// Handler 为消息处理函数；必填。
 	Handler Handler
+	// OnGap 为可选的缺口回调，用于消费者维护的派生状态在漏消息时自行修复（如 apigw 覆盖吊销纪元，ADR-0031）。
+	// 确保 durable 时，若 durable 将新建（不存在），或已存在但有未消费的消息已被 stream 删除
+	// （AckFloor.Stream + 1 < stream 的 FirstSeq），在创建或开始拉取之前调用；返回错误时不创建、不拉取，
+	// 退避后重新确保。进程重启、重试与多副本并发启动都可能让它重复执行，须幂等。为 nil 时不做缺口判定。
+	// durable 新建且 DeliverPolicy 为 DeliverNew 时，durable 按起始序号创建，起点是回调之前记录的 stream 位置，
+	// 回调执行期间发布的消息不会丢失（可能重复投递，由消费端幂等吸收）。
+	OnGap func(ctx context.Context) error
+	// OnDeadLetter 为可选的 DLQ 回调：消息经 Permanent、超过 MaxDeliver、MAX_DELIVERIES 通告补转三条路径
+	// 写入 DLQ 成功且不是重复写入时同步调用，class 为 DLQReasonPermanent / DLQReasonMaxDeliver / DLQReasonAdvisory。
+	// 回调在消费路径上执行，不得阻塞（只置标记，由后台组件处理），也不得在返回后继续使用 ctx。
+	OnDeadLetter func(ctx context.Context, class string)
 }
 
 func (s ConsumerSpec) withDefaults() ConsumerSpec {
@@ -207,8 +218,9 @@ func (s ConsumerSpec) validate() error {
 	return errors.Join(errs...)
 }
 
-// Consumer 是 JetStream pull consumer 组件（实现 app.Component）：在每个 stream 上幂等创建 durable，
-// 每次拉取至多 BatchSize 条消息，由 Concurrency 个协程逐条处理，并按 handler 的返回值处理：
+// Consumer 是 JetStream pull consumer 组件（实现 app.Component）：在每个 stream 上幂等创建 durable
+// （失败按 1s 起、上限 30s 退避重试，不让进程退出；见 Run），每次拉取至多 BatchSize 条消息，
+// 由 Concurrency 个协程逐条处理，并按 handler 的返回值处理：
 //
 //   - nil：Ack；
 //   - ErrSkip（如不认识的 ce-type）、inbox 判定已处理完成：Ack，计为 skipped；
@@ -224,13 +236,20 @@ func (s ConsumerSpec) validate() error {
 // handler 的 ctx 已续接消息头中的追踪上下文，并携带租户与系统主体（MQ-52）。
 // ctx 取消后停止拉取，已开始处理的消息完成后再确认，已拉取未处理的消息立即 Nak 交还（MQ-62、MQ-63）。
 type Consumer struct {
-	conn   *Conn
-	spec   ConsumerSpec
-	logger *slog.Logger
-	pub    *Publisher
-	mu     sync.Mutex
-	stream map[string]jetstream.Stream
+	conn        *Conn
+	spec        ConsumerSpec
+	logger      *slog.Logger
+	pub         *Publisher
+	ensureRetry Backoff // 确保 durable 失败后的重试退避
+	mu          sync.Mutex
+	stream      map[string]jetstream.Stream
 }
+
+// 确保 durable 失败后的重试退避：1s 起翻倍，上限 30s（ADR-0031 约定 3）。
+const (
+	ensureRetryBase = time.Second
+	ensureRetryMax  = 30 * time.Second
+)
 
 // NewConsumer 校验配置并创建消费者组件；durable 在 Run 时创建或更新。
 func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
@@ -239,12 +258,14 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		return nil, fmt.Errorf("mq: 消费者配置非法: %w", err)
 	}
 	preinitDLQ(conn.metrics, spec)
+	conn.metrics.ensureErrors.WithLabelValues(spec.Durable) // 预置为 0，首次失败即可被 increase() 观察到
 	return &Consumer{
-		conn:   conn,
-		spec:   spec,
-		logger: conn.logger.With("consumer", spec.Durable),
-		pub:    NewPublisher(conn, PublisherOptions{Service: spec.Service}),
-		stream: make(map[string]jetstream.Stream, len(spec.Streams)),
+		conn:        conn,
+		spec:        spec,
+		logger:      conn.logger.With("consumer", spec.Durable),
+		pub:         NewPublisher(conn, PublisherOptions{Service: spec.Service}),
+		ensureRetry: Backoff{Base: ensureRetryBase, Max: ensureRetryMax},
+		stream:      make(map[string]jetstream.Stream, len(spec.Streams)),
 	}, nil
 }
 
@@ -266,13 +287,17 @@ func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 // Name 返回组件名。
 func (c *Consumer) Name() string { return "mq-consumer-" + c.spec.Durable }
 
-// Run 创建 durable、订阅 MAX_DELIVERIES 通告并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
+// Run 确保各 stream 上的 durable、订阅 MAX_DELIVERIES 通告并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
+//
+// 确保阶段（查询 durable、缺口回调 OnGap、创建或更新）任一步失败都按 1s 起、上限 30s 退避重试，
+// 计 iot_mq_consumer_ensure_errors_total{consumer} 并记 WARN 日志，不返回错误（依赖暂时不可用不让进程退出）；
+// 全部 stream 确保成功后才订阅通告并开始拉取。确保期间 ctx 取消时直接返回 nil。
 func (c *Consumer) Run(ctx context.Context) error {
 	consumers := make(map[string]jetstream.Consumer, len(c.spec.Streams))
 	for _, name := range c.spec.Streams {
-		cons, err := c.ensure(ctx, name)
-		if err != nil {
-			return err
+		cons, ok := c.ensureWithRetry(ctx, name)
+		if !ok {
+			return nil // 确保期间 ctx 已取消：尚未开始消费，正常退出
 		}
 		consumers[name] = cons
 	}
@@ -298,7 +323,35 @@ func (c *Consumer) Run(ctx context.Context) error {
 	return nil
 }
 
+// ensureWithRetry 确保 stream 上的 durable，失败按 ensureRetry 退避重试直到成功；ctx 取消时返回 false。
+func (c *Consumer) ensureWithRetry(ctx context.Context, streamName string) (jetstream.Consumer, bool) {
+	for attempt := uint64(1); ; attempt++ {
+		cons, err := c.ensure(ctx, streamName)
+		if err == nil {
+			return cons, true
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		c.conn.metrics.ensureErrors.WithLabelValues(c.spec.Durable).Inc()
+		delay := c.ensureRetry.Delay(attempt)
+		c.logger.WarnContext(ctx, "确保 durable 失败，稍后重试", "stream", streamName, "attempt", attempt,
+			"delay", delay.String(), log.Err(err))
+		select {
+		case <-c.conn.clock.After(delay):
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+}
+
 // ensure 在 stream 上幂等创建或更新 durable（MQ-11：durable 由所属服务启动时维护）。
+// 配置了 OnGap 时先判定缺口，有缺口则回调成功后才创建或更新。
+//
+// 配置了 OnGap 且 DeliverPolicy 为 DeliverNew 时，新建的 durable 改为按起始序号投递，起点是回调之前记录的
+// stream 位置（LastSeq + 1）：回调执行期间发布的消息不会因 DeliverNew 而丢失（快照与回调之间的消息会再投递
+// 一次，由消费端幂等吸收）。durable 已存在时沿用其投递起点（服务端不允许修改 DeliverPolicy 与 OptStartSeq）；
+// 多副本并发新建时后到者因起点不同被拒，重试时按已存在处理。
 func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Consumer, error) {
 	s, err := c.conn.js.Stream(ctx, streamName)
 	if err != nil {
@@ -307,6 +360,15 @@ func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Con
 	c.mu.Lock()
 	c.stream[streamName] = s
 	c.mu.Unlock()
+	var (
+		startSeq uint64
+		existing *jetstream.ConsumerInfo
+	)
+	if c.spec.OnGap != nil {
+		if startSeq, existing, err = c.checkGap(ctx, s); err != nil {
+			return nil, err
+		}
+	}
 	cfg := jetstream.ConsumerConfig{
 		Durable:        c.spec.Durable,
 		Description:    "由 pkg/mq 维护：" + c.spec.Service,
@@ -318,11 +380,54 @@ func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Con
 		MaxAckPending:  c.spec.MaxAckPending,
 		FilterSubjects: c.spec.FilterSubjects,
 	}
+	switch {
+	case startSeq > 0 && c.spec.DeliverPolicy == jetstream.DeliverNewPolicy:
+		cfg.DeliverPolicy, cfg.OptStartSeq = jetstream.DeliverByStartSequencePolicy, startSeq
+	case existing != nil:
+		cfg.DeliverPolicy, cfg.OptStartSeq = existing.Config.DeliverPolicy, existing.Config.OptStartSeq
+	default:
+	}
 	cons, err := s.CreateOrUpdateConsumer(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("mq: 在 %s 上创建或更新 durable %s: %w", streamName, c.spec.Durable, err)
 	}
 	return cons, nil
+}
+
+// checkGap 判定 durable 是否有缺口（将新建，或未消费的消息已被 stream 删除），有缺口时调用 OnGap。
+// 先查询 durable 再读取 stream 的当前状态，FirstSeq 不会早于确认位置的读取时刻，缺口不会被漏判。
+//
+// durable 不存在时，在回调之前读取 stream 的 LastSeq，返回 startSeq = LastSeq + 1 作为新建时的投递起点
+// （见 ensure）；durable 已存在时返回其配置 existing（startSeq 为 0）。
+func (c *Consumer) checkGap(ctx context.Context, s jetstream.Stream,
+) (startSeq uint64, existing *jetstream.ConsumerInfo, err error) {
+	streamName := s.CachedInfo().Config.Name
+	cons, err := s.Consumer(ctx, c.spec.Durable)
+	notFound := errors.Is(err, jetstream.ErrConsumerNotFound)
+	if err != nil && !notFound {
+		return 0, nil, fmt.Errorf("mq: 查询 %s 上的 durable %s: %w", streamName, c.spec.Durable, err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		return 0, nil, fmt.Errorf("mq: 查询 stream %s 的状态: %w", streamName, err)
+	}
+	level, reason := slog.LevelInfo, "durable 不存在，将新建"
+	if notFound {
+		startSeq = info.State.LastSeq + 1
+	} else {
+		existing = cons.CachedInfo()
+		ackFloor, firstSeq := existing.AckFloor.Stream, info.State.FirstSeq
+		if ackFloor+1 >= firstSeq {
+			return 0, existing, nil
+		}
+		level = slog.LevelWarn
+		reason = fmt.Sprintf("未消费的消息已被删除（AckFloor.Stream = %d，FirstSeq = %d）", ackFloor, firstSeq)
+	}
+	c.logger.Log(ctx, level, "durable 存在缺口，执行缺口回调", "stream", streamName, "reason", reason)
+	if err = c.spec.OnGap(ctx); err != nil {
+		return 0, nil, fmt.Errorf("mq: %s 上 durable %s 的缺口回调: %w", streamName, c.spec.Durable, err)
+	}
+	return startSeq, existing, nil
 }
 
 // consume 拉取一个 stream 的消息并分发给 Concurrency 个处理协程，ctx 取消后停止拉取并交还未处理的消息。
@@ -657,7 +762,15 @@ func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, ca
 	}
 	c.logger.ErrorContext(ctx, "消息已转入 DLQ", "reason", reason, "delivered", d.NumDelivered(),
 		"type", d.Type(), log.Err(cause))
+	c.notifyDeadLetter(ctx, class)
 	return ResultDLQ
+}
+
+// notifyDeadLetter 在消息首次写入 DLQ 后调用 OnDeadLetter（未配置时无操作）。
+func (c *Consumer) notifyDeadLetter(ctx context.Context, class string) {
+	if c.spec.OnDeadLetter != nil {
+		c.spec.OnDeadLetter(ctx, class)
+	}
 }
 
 // publishDLQ 把原消息（保留消息体与全部原始头）发布到 dlq.{svc}.{durable}，并追加 Iot-Dlq-* 头（MQ-58）。
@@ -747,6 +860,7 @@ func (c *Consumer) onAdvisory(m *nats.Msg) {
 	}
 	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, ResultDLQ).Inc()
 	c.logger.ErrorContext(ctx, "超过 MaxDeliver 的消息已补转 DLQ", "stream", adv.Stream, "seq", adv.StreamSeq)
+	c.notifyDeadLetter(ctx, DLQReasonAdvisory)
 }
 
 // refreshMetrics 定期刷新各 stream 上 durable 的积压与在途数（KEDA 扩缩与告警依据）。

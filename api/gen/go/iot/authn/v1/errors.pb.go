@@ -40,6 +40,13 @@ const (
 	AuthnErrorReason_AUTHN_ERROR_REASON_SIGNATURE_EXPIRED AuthnErrorReason = 4
 	// AK/SK 签名的 nonce 在时间窗内已被使用（疑似重放）。不携带 metadata。
 	AuthnErrorReason_AUTHN_ERROR_REASON_NONCE_REPLAYED AuthnErrorReason = 5
+	// 令牌签名有效，但所属登录会话已被吊销（注销、强制下线、改密、禁用、删除、refresh 重放或会话超额），
+	// refresh token 同样失效，客户端应重新登录。只在签名校验通过之后返回。不携带 metadata。
+	AuthnErrorReason_AUTHN_ERROR_REASON_SESSION_REVOKED AuthnErrorReason = 6
+	// 令牌签名有效，但其中的授权信息已经陈旧（用户授权版本低于下限、权限版本落后，或在网关吊销表恢复窗口内签发），
+	// 客户端应使用 refresh token 换取新的访问令牌后重试；连续出现时应退避。
+	// 后端 authz 判定权限版本落后时携带 perm_version（令牌中的权限版本）；其余场景不携带 metadata。
+	AuthnErrorReason_AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED AuthnErrorReason = 7
 )
 
 // Enum value maps for AuthnErrorReason.
@@ -51,14 +58,18 @@ var (
 		3: "AUTHN_ERROR_REASON_SIGNATURE_INVALID",
 		4: "AUTHN_ERROR_REASON_SIGNATURE_EXPIRED",
 		5: "AUTHN_ERROR_REASON_NONCE_REPLAYED",
+		6: "AUTHN_ERROR_REASON_SESSION_REVOKED",
+		7: "AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED",
 	}
 	AuthnErrorReason_value = map[string]int32{
-		"AUTHN_ERROR_REASON_UNSPECIFIED":       0,
-		"AUTHN_ERROR_REASON_TOKEN_INVALID":     1,
-		"AUTHN_ERROR_REASON_TOKEN_EXPIRED":     2,
-		"AUTHN_ERROR_REASON_SIGNATURE_INVALID": 3,
-		"AUTHN_ERROR_REASON_SIGNATURE_EXPIRED": 4,
-		"AUTHN_ERROR_REASON_NONCE_REPLAYED":    5,
+		"AUTHN_ERROR_REASON_UNSPECIFIED":            0,
+		"AUTHN_ERROR_REASON_TOKEN_INVALID":          1,
+		"AUTHN_ERROR_REASON_TOKEN_EXPIRED":          2,
+		"AUTHN_ERROR_REASON_SIGNATURE_INVALID":      3,
+		"AUTHN_ERROR_REASON_SIGNATURE_EXPIRED":      4,
+		"AUTHN_ERROR_REASON_NONCE_REPLAYED":         5,
+		"AUTHN_ERROR_REASON_SESSION_REVOKED":        6,
+		"AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED": 7,
 	}
 )
 
@@ -93,14 +104,16 @@ var File_iot_authn_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_authn_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x19iot/authn/v1/errors.proto\x12\fiot.authn.v1\x1a\x1fiot/common/v1/annotations.proto*\x83\x02\n" +
+	"\x19iot/authn/v1/errors.proto\x12\fiot.authn.v1\x1a\x1fiot/common/v1/annotations.proto*\xda\x02\n" +
 	"\x10AuthnErrorReason\x12\"\n" +
 	"\x1eAUTHN_ERROR_REASON_UNSPECIFIED\x10\x00\x12$\n" +
 	" AUTHN_ERROR_REASON_TOKEN_INVALID\x10\x01\x12$\n" +
 	" AUTHN_ERROR_REASON_TOKEN_EXPIRED\x10\x02\x12(\n" +
 	"$AUTHN_ERROR_REASON_SIGNATURE_INVALID\x10\x03\x12(\n" +
 	"$AUTHN_ERROR_REASON_SIGNATURE_EXPIRED\x10\x04\x12%\n" +
-	"!AUTHN_ERROR_REASON_NONCE_REPLAYED\x10\x05\x1a\x04\xc8\xf3\x18\x10B\xb1\x01\n" +
+	"!AUTHN_ERROR_REASON_NONCE_REPLAYED\x10\x05\x12&\n" +
+	"\"AUTHN_ERROR_REASON_SESSION_REVOKED\x10\x06\x12-\n" +
+	")AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED\x10\a\x1a\x04\xc8\xf3\x18\x10B\xb1\x01\n" +
 	"\x10com.iot.authn.v1B\vErrorsProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/authn/v1;authnv1\xa2\x02\x03IAX\xaa\x02\fIot.Authn.V1\xca\x02\fIot\\Authn\\V1\xe2\x02\x18Iot\\Authn\\V1\\GPBMetadata\xea\x02\x0eIot::Authn::V1b\x06proto3"
 
 var (

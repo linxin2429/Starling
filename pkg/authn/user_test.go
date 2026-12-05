@@ -173,6 +173,52 @@ func TestUserTokenRejects(t *testing.T) {
 	}
 }
 
+// TestUserTokenLifetime 校验令牌寿命：exp − iat 不得超过校验方的 TTL，缺 iat 视为无效。
+func TestUserTokenLifetime(t *testing.T) {
+	t.Parallel()
+	e := newUserEnv(t)
+	k, err := e.keys.signingKey()
+	require.NoError(t, err)
+	ttl := DefaultUserTokenConfig().TTL
+	header := map[string]any{"kid": k.ID, "typ": "at+jwt"}
+	tests := []struct {
+		name    string
+		claims  jwt.MapClaims
+		wantErr error
+	}{
+		{name: "寿命等于 TTL", claims: with(validUserMap(), "exp", testStart.Add(ttl).Unix())},
+		{
+			name: "寿命为 TTL + 1s", claims: with(validUserMap(), "exp", testStart.Add(ttl+time.Second).Unix()),
+			wantErr: ErrTokenInvalid,
+		},
+		{name: "缺 iat", claims: without(validUserMap(), "iat"), wantErr: ErrTokenInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := e.verifier.Verify(t.Context(), signWith(t, jwt.SigningMethodEdDSA, k.PrivateKey, header, tt.claims))
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, ttl, got.ExpiresAt.Sub(got.IssuedAt))
+		})
+	}
+}
+
+func TestUserTokenLifetimeOfIssuedToken(t *testing.T) {
+	t.Parallel()
+	e := newUserEnv(t)
+	// 签发方把 iat 与 exp 截断到整秒：非整秒时刻签发的令牌寿命仍恰为 TTL，校验通过。
+	e.clk.Set(testStart.Add(1500 * time.Millisecond))
+	tok, claims, err := e.issuer.Issue(sampleUser())
+	require.NoError(t, err)
+	assert.Equal(t, DefaultUserTokenConfig().TTL, claims.ExpiresAt.Sub(claims.IssuedAt))
+	_, err = e.verifier.Verify(t.Context(), tok)
+	require.NoError(t, err)
+}
+
 func validUserMap() jwt.MapClaims {
 	return jwt.MapClaims{
 		"iss": "starling", "aud": "iot-api", "sub": "u1", "tid": "t1",

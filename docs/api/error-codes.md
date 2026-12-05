@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 4 个，reason 61 个。
+- 错误枚举 4 个，reason 63 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -36,6 +36,8 @@
 | `SIGNATURE_INVALID` | `UNAUTHENTICATED` | 401 | AK/SK 签名缺失、格式非法、版本不支持、AccessKey 不存在或签名不匹配。不携带 metadata。 |
 | `SIGNATURE_EXPIRED` | `UNAUTHENTICATED` | 401 | AK/SK 签名的时间戳超出允许的时间窗（默认 ±5 分钟），客户端应校准时钟后重新签名。不携带 metadata。 |
 | `NONCE_REPLAYED` | `UNAUTHENTICATED` | 401 | AK/SK 签名的 nonce 在时间窗内已被使用（疑似重放）。不携带 metadata。 |
+| `SESSION_REVOKED` | `UNAUTHENTICATED` | 401 | 令牌签名有效，但所属登录会话已被吊销（注销、强制下线、改密、禁用、删除、refresh 重放或会话超额），refresh token 同样失效，客户端应重新登录。只在签名校验通过之后返回。不携带 metadata。 |
+| `TOKEN_REFRESH_REQUIRED` | `UNAUTHENTICATED` | 401 | 令牌签名有效，但其中的授权信息已经陈旧（用户授权版本低于下限、权限版本落后，或在网关吊销表恢复窗口内签发），客户端应使用 refresh token 换取新的访问令牌后重试；连续出现时应退避。后端 authz 判定权限版本落后时携带 perm\_version（令牌中的权限版本）；其余场景不携带 metadata。 |
 
 ## iot.common.v1
 

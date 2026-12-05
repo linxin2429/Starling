@@ -41,6 +41,12 @@ const (
 	ReasonCanceled           = "CANCELED"
 	ReasonTenantMismatch     = "TENANT_MISMATCH"
 	ReasonUnknown            = "UNKNOWN"
+	// ReasonRouteNotFound 表示 HTTP 入口没有与请求路径匹配的接口（NOT_FOUND）。
+	ReasonRouteNotFound = "ROUTE_NOT_FOUND"
+	// ReasonMethodNotAllowed 表示 HTTP 入口的路径存在但不接受该请求方法（UNIMPLEMENTED，北向固定 405）。
+	ReasonMethodNotAllowed = "METHOD_NOT_ALLOWED"
+	// ReasonRequestBodyTooLarge 表示请求体超过入口的大小上限（INVALID_ARGUMENT，北向固定 413，metadata limit_bytes）。
+	ReasonRequestBodyTooLarge = "REQUEST_BODY_TOO_LARGE"
 )
 
 // Error 是平台统一的领域错误，实现 error 接口。
@@ -50,6 +56,7 @@ type Error struct {
 	message  string
 	metadata map[string]string
 	cause    error
+	domain   string
 }
 
 // New 创建错误。reason 应为 UPPER_SNAKE 形式且全局唯一。
@@ -76,6 +83,17 @@ func (e *Error) Metadata() map[string]string { return maps.Clone(e.metadata) }
 
 // Cause 返回底层原因（可能为 nil）。
 func (e *Error) Cause() error { return e.cause }
+
+// Domain 返回错误的来源域（google.rpc.ErrorInfo.domain，如 iam.iot）。本进程产生的错误为空；
+// 从下游 gRPC 调用还原的错误（grpcx.FromError）带下游的域，转发时据此保留错误来源。
+func (e *Error) Domain() string { return e.domain }
+
+// WithDomain 返回设置了来源域的副本。来源域只用于标识错误来自哪个服务，不参与 errors.Is 判定。
+func (e *Error) WithDomain(domain string) *Error {
+	c := e.clone()
+	c.domain = domain
+	return c
+}
 
 // WithMetadata 返回追加了键值对的副本；kv 必须成对出现，落单的键会被忽略。
 func (e *Error) WithMetadata(kv ...string) *Error {

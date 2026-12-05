@@ -263,14 +263,27 @@ func DefaultAKSKConfig() AKSKConfig {
 
 // AKSKVerifier 校验 AK/SK 签名请求（apigw 使用）。可并发使用。
 type AKSKVerifier struct {
-	cfg     AKSKConfig
-	secrets SecretLookup
-	nonces  NonceStore
-	clk     clock.Clock
+	cfg       AKSKConfig
+	secrets   SecretLookup
+	nonces    NonceStore
+	clk       clock.Clock
+	postCheck PostSignatureCheck
+}
+
+// PostSignatureCheck 是签名校验通过之后、占用 nonce 之前执行的检查（如应用的来源 IP 白名单）。
+// 返回的错误由 Verify 原样返回，且不占用 nonce：只有持有 SK 的调用方能看到该错误，不能借此探测 AccessKey 是否存在。
+type PostSignatureCheck func(ctx context.Context, r *http.Request, accessKey string) error
+
+// AKSKOption 定制 AKSKVerifier。
+type AKSKOption func(*AKSKVerifier)
+
+// WithPostSignatureCheck 设置签名校验通过后的检查。
+func WithPostSignatureCheck(check PostSignatureCheck) AKSKOption {
+	return func(v *AKSKVerifier) { v.postCheck = check }
 }
 
 // NewAKSKVerifier 创建校验器。
-func NewAKSKVerifier(cfg AKSKConfig, secrets SecretLookup, nonces NonceStore, clk clock.Clock,
+func NewAKSKVerifier(cfg AKSKConfig, secrets SecretLookup, nonces NonceStore, clk clock.Clock, opts ...AKSKOption,
 ) (*AKSKVerifier, error) {
 	if cfg.Window <= 0 || cfg.MaxBodyBytes <= 0 {
 		return nil, errors.New("authn: AK/SK 时间窗与请求体上限必须为正数")
@@ -278,13 +291,17 @@ func NewAKSKVerifier(cfg AKSKConfig, secrets SecretLookup, nonces NonceStore, cl
 	if secrets == nil || nonces == nil || clk == nil {
 		return nil, errors.New("authn: AK/SK 校验器的 SecretLookup、NonceStore、Clock 不能为空")
 	}
-	return &AKSKVerifier{cfg: cfg, secrets: secrets, nonces: nonces, clk: clk}, nil
+	v := &AKSKVerifier{cfg: cfg, secrets: secrets, nonces: nonces, clk: clk}
+	for _, o := range opts {
+		o(v)
+	}
+	return v, nil
 }
 
 // Verify 校验请求签名，成功时返回 AccessKey；请求体被替换为可重复读取的副本，供后续处理使用。
 //
-// 校验顺序：头部格式 → 时间窗 → 查 SK → 常量时间比较签名 → nonce 去重。nonce 在签名通过后才占用，
-// 避免攻击者用伪造请求消耗合法客户端的 nonce。
+// 校验顺序：头部格式 → 时间窗 → 查 SK → 常量时间比较签名 → 签名后检查（WithPostSignatureCheck）→ nonce 去重。
+// nonce 在签名与签名后检查都通过后才占用，避免攻击者用伪造请求消耗合法客户端的 nonce。
 func (v *AKSKVerifier) Verify(ctx context.Context, r *http.Request) (string, error) {
 	ak, ts, nonce, sig, err := v.parseHeaders(r)
 	if err != nil {
@@ -314,6 +331,11 @@ func (v *AKSKVerifier) Verify(ctx context.Context, r *http.Request) (string, err
 	}
 	if !crypto.EqualString(want, sig) {
 		return "", ErrSignatureInvalid
+	}
+	if v.postCheck != nil {
+		if err := v.postCheck(ctx, r, ak); err != nil {
+			return "", err
+		}
 	}
 	fresh, err := v.nonces.Claim(ctx, ak+":"+nonce, 2*v.cfg.Window)
 	if err != nil {

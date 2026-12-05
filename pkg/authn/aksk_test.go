@@ -132,6 +132,45 @@ func TestAKSKReplayAndWindow(t *testing.T) {
 	require.ErrorIs(t, err, ErrSignatureExpired)
 }
 
+func TestAKSKPostSignatureCheck(t *testing.T) {
+	t.Parallel()
+	e := newAKSKEnv(t)
+	denied := errorx.PermissionDenied("APP_IP_DENIED", "来源 IP 不在白名单内")
+	var calls []string
+	deny := true
+	v, err := NewAKSKVerifier(DefaultAKSKConfig(), staticSecrets{testAK: testSK}, e.nonces, e.clk,
+		WithPostSignatureCheck(func(_ context.Context, r *http.Request, ak string) error {
+			b, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			calls = append(calls, ak+":"+string(b))
+			if deny {
+				return denied
+			}
+			return nil
+		}))
+	require.NoError(t, err)
+
+	r := e.signedRequest(t, http.MethodPost, "https://api.iot/api/v1/devices", `{"a":1}`)
+	retry := r.Clone(t.Context())
+	retry.Body = io.NopCloser(strings.NewReader(`{"a":1}`))
+	_, err = v.Verify(t.Context(), r)
+	require.ErrorIs(t, err, denied, "检查失败的错误原样返回")
+	assert.Equal(t, []string{testAK + `:{"a":1}`}, calls, "签名通过后调用，请求体可读")
+
+	// 检查失败不占用 nonce：同一请求在检查通过后仍可使用。
+	deny = false
+	ak, err := v.Verify(t.Context(), retry)
+	require.NoError(t, err)
+	assert.Equal(t, testAK, ak)
+
+	// 签名不匹配时不调用检查。
+	bad := e.signedRequest(t, http.MethodGet, "https://api.iot/api/v1/devices", "")
+	bad.Header.Set(HeaderSignature, strings.Repeat("0", 64))
+	_, err = v.Verify(t.Context(), bad)
+	require.ErrorIs(t, err, ErrSignatureInvalid)
+	assert.Len(t, calls, 2)
+}
+
 func TestAKSKTamper(t *testing.T) {
 	t.Parallel()
 	e := newAKSKEnv(t)

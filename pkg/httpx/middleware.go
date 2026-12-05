@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -129,27 +132,63 @@ func (s *statusRecorder) code() int {
 	return s.status
 }
 
-// AccessLog 记录访问日志：5xx 为 Error，4xx 为 Warn，其余为 successLevel。
-// 对外网关（apigw）应传 slog.LevelInfo 保留完整访问日志；内部高频接口可传 slog.LevelDebug。
+// logAttrsKey 是访问日志字段容器在 context 中的键。
+type logAttrsKey struct{}
+
+// logAttrs 收集内层处理器追加的访问日志字段（并发安全）。
+type logAttrs struct {
+	mu    sync.Mutex
+	attrs []slog.Attr
+}
+
+// AddLogAttrs 向当前请求的访问日志追加字段（如 apigw 的 client_ip、principal_type、auth）。
+// ctx 须来自 AccessLog 之内的请求；没有 AccessLog 时忽略。
+func AddLogAttrs(ctx context.Context, attrs ...slog.Attr) {
+	h, ok := ctx.Value(logAttrsKey{}).(*logAttrs)
+	if !ok || len(attrs) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.attrs = append(h.attrs, attrs...)
+}
+
+func (h *logAttrs) snapshot() []slog.Attr {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.attrs)
+}
+
+// AccessLog 记录访问日志：5xx 为 Error「HTTP 请求失败」；401、403 为 Warn、其余 4xx 为 Info「HTTP 请求被拒绝」；
+// 其余为 successLevel「HTTP 请求」。除固定字段外，还输出内层经 AddLogAttrs 追加的字段（ErrorWriter 追加 error_reason）。
+// 对外网关（apigw）应传 slog.LevelInfo 与不采样的日志器（app.AccessLogger）保留完整访问日志（LOG-71）；
+// 内部高频接口可传 slog.LevelDebug。
 func AccessLog(logger *slog.Logger, successLevel slog.Level) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			holder := &logAttrs{}
+			ctx := context.WithValue(r.Context(), logAttrsKey{}, holder)
+			req := r.WithContext(ctx)
 			rec := &statusRecorder{ResponseWriter: w}
-			next.ServeHTTP(rec, r)
-			attrs := []any{
-				"method", r.Method, "path", r.URL.Path, "route", routeOf(r), "status", rec.code(),
-				"bytes", rec.bytes, "duration_ms", time.Since(start).Milliseconds(),
-				"remote", r.RemoteAddr, "user_agent", r.UserAgent(),
-			}
+			next.ServeHTTP(rec, req)
+			code := rec.code()
+			attrs := append([]slog.Attr{
+				slog.String("method", req.Method), slog.String("path", req.URL.Path),
+				slog.String("route", routeOf(req)), slog.Int("status", code), slog.Int64("bytes", rec.bytes),
+				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+				slog.String("remote", req.RemoteAddr), slog.String("user_agent", req.UserAgent()),
+			}, holder.snapshot()...)
+			level, msg := successLevel, "HTTP 请求"
 			switch {
-			case rec.code() >= http.StatusInternalServerError:
-				logger.ErrorContext(r.Context(), "HTTP 请求失败", attrs...)
-			case rec.code() >= http.StatusBadRequest:
-				logger.WarnContext(r.Context(), "HTTP 请求被拒绝", attrs...)
-			default:
-				logger.Log(r.Context(), successLevel, "HTTP 请求", attrs...)
+			case code >= http.StatusInternalServerError:
+				level, msg = slog.LevelError, "HTTP 请求失败"
+			case code == http.StatusUnauthorized || code == http.StatusForbidden:
+				level, msg = slog.LevelWarn, "HTTP 请求被拒绝"
+			case code >= http.StatusBadRequest:
+				level, msg = slog.LevelInfo, "HTTP 请求被拒绝"
 			}
+			logger.LogAttrs(ctx, level, msg, attrs...)
 		})
 	}
 }
@@ -189,17 +228,69 @@ func routeOf(r *http.Request) string {
 	return routeUnmatched
 }
 
+// MetricsOption 定制 Metrics。
+type MetricsOption func(*metricsOptions)
+
+type metricsOptions struct {
+	buckets []float64
+	custom  bool // 调用方显式指定了桶（含 nil / 空），需校验
+}
+
+// durationHelp 是 iot_http_request_duration_seconds 的帮助文本。它不含具体桶值：client_golang 要求同一
+// Registry 内同名指标的帮助文本一致，默认桶与自定义桶的入口（allinone 中共用一个 Registry）才能共存。
+const durationHelp = "HTTP 请求耗时（秒）。桶默认为标准 metrics.DurationBuckets；截止时间较短、路由较多的入口（如 apigw）" +
+	"可经 WithDurationBuckets 改用自定义桶控制序列数（OBS-12），具体桶见各 server 的 le 标签。"
+
+// WithDurationBuckets 指定 iot_http_request_duration_seconds 的桶（须严格递增，nil 或空切片返回错误），
+// 替代标准的 metrics.DurationBuckets。用于截止时间较短、路由较多的入口（如 apigw）控制序列数（OBS-12）；
+// 帮助文本固定说明入口可使用自定义桶（OBS-14），不含具体桶值，同一 Registry 内不同入口才能共存。
+func WithDurationBuckets(buckets []float64) MetricsOption {
+	return func(o *metricsOptions) { o.buckets = slices.Clone(buckets); o.custom = true }
+}
+
+func strictlyIncreasing(b []float64) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		if b[i] <= b[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
+// methodLabel 把请求方法归一到已知方法集合，集合外记为 OTHER，保证 method 标签有界（OBS-10）。
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 // Metrics 记录 RED 指标：iot_http_requests_total 与 iot_http_request_duration_seconds。
-// route 标签取路由模板（低基数），不使用原始路径。
-func Metrics(reg prometheus.Registerer, server string) (Middleware, error) {
+// route 标签取路由模板（低基数），不使用原始路径；method 标签归一到已知方法集合（集合外为 OTHER）。
+func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (Middleware, error) {
+	var o metricsOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if !o.custom {
+		o.buckets = metrics.DurationBuckets
+	} else if !strictlyIncreasing(o.buckets) {
+		return nil, errors.New("httpx: 耗时指标的桶不能为空且必须严格递增")
+	}
 	requests := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metrics.Namespace, Subsystem: "http", Name: "requests_total",
 		Help: "HTTP 请求总数。", ConstLabels: prometheus.Labels{"server": server},
 	}, []string{"method", "route", "code"})
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: metrics.Namespace, Subsystem: "http", Name: "request_duration_seconds",
-		Help: "HTTP 请求耗时（秒）。", ConstLabels: prometheus.Labels{"server": server},
-		Buckets: metrics.DurationBuckets,
+		Help: durationHelp, ConstLabels: prometheus.Labels{"server": server},
+		Buckets: o.buckets,
 	}, []string{"method", "route"})
 	if err := reg.Register(requests); err != nil {
 		return nil, fmt.Errorf("httpx: 注册指标: %w", err)
@@ -214,9 +305,9 @@ func Metrics(reg prometheus.Registerer, server string) (Middleware, error) {
 			r = r.WithContext(ctx)
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
-			route := routeOf(r)
-			metrics.AddCtx(ctx, requests.WithLabelValues(r.Method, route, strconv.Itoa(rec.code())), 1)
-			metrics.ObserveCtx(ctx, duration.WithLabelValues(r.Method, route), time.Since(start).Seconds())
+			route, method := routeOf(r), methodLabel(r.Method)
+			metrics.AddCtx(ctx, requests.WithLabelValues(method, route, strconv.Itoa(rec.code())), 1)
+			metrics.ObserveCtx(ctx, duration.WithLabelValues(method, route), time.Since(start).Seconds())
 		})
 	}, nil
 }
@@ -251,14 +342,52 @@ func Tracing(operation string, opts ...otelhttp.Option) Middleware {
 	}
 }
 
-// BodyLimit 限制请求体大小（字节）。
+// bodyLimitKey 是请求体上限状态在 context 中的键。
+type bodyLimitKey struct{}
+
+// bodyLimitState 记录本请求的请求体上限与是否已超限。
+type bodyLimitState struct {
+	limit    int64
+	exceeded atomic.Bool
+}
+
+// limitedBody 在 http.MaxBytesReader 之上记录超限，读取方把超限错误包装成其他错误后仍能识别。
+type limitedBody struct {
+	io.ReadCloser
+	state *bodyLimitState
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			b.state.exceeded.Store(true)
+		}
+	}
+	return n, err
+}
+
+// BodyLimit 限制请求体大小（字节）。读取超过上限时读取方得到 *http.MaxBytesError，并记录超限：
+// 之后 ErrorWriter 写出的错误一律为 REQUEST_BODY_TOO_LARGE（413），无论读取方如何包装该错误。
 func BodyLimit(n int64) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, n)
+			state := &bodyLimitState{limit: n}
+			r = r.WithContext(context.WithValue(r.Context(), bodyLimitKey{}, state))
+			r.Body = &limitedBody{ReadCloser: http.MaxBytesReader(w, r.Body, n), state: state}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// BodyTooLarge 返回本请求的请求体上限，以及读取请求体时是否已超过该上限（ctx 须来自 BodyLimit 之内的请求）。
+func BodyTooLarge(ctx context.Context) (limit int64, exceeded bool) {
+	s, ok := ctx.Value(bodyLimitKey{}).(*bodyLimitState)
+	if !ok {
+		return 0, false
+	}
+	return s.limit, s.exceeded.Load()
 }
 
 // SecurityHeaders 设置 API 响应的安全头。
@@ -281,6 +410,8 @@ type CORSConfig struct {
 	AllowedOrigins []string `koanf:"allowed_origins"`
 	// AllowedHeaders 为允许的请求头。
 	AllowedHeaders []string `koanf:"allowed_headers"`
+	// ExposedHeaders 为允许浏览器脚本读取的响应头（如 Retry-After、Idempotent-Replayed）；为空时只暴露 X-Request-Id。
+	ExposedHeaders []string `koanf:"exposed_headers"`
 	// AllowCredentials 为 true 时允许携带 Cookie / Authorization。
 	AllowCredentials bool `koanf:"allow_credentials"`
 	// MaxAge 为预检结果缓存时间。
@@ -293,10 +424,17 @@ type corsPolicy struct {
 	allowAll bool
 	allowed  map[string]bool
 	headers  string
+	exposed  string
 }
 
 func newCORSPolicy(cfg CORSConfig) corsPolicy {
-	p := corsPolicy{cfg: cfg, allowed: map[string]bool{}, headers: strings.Join(cfg.AllowedHeaders, ", ")}
+	p := corsPolicy{
+		cfg: cfg, allowed: map[string]bool{}, headers: strings.Join(cfg.AllowedHeaders, ", "),
+		exposed: strings.Join(cfg.ExposedHeaders, ", "),
+	}
+	if p.exposed == "" {
+		p.exposed = HeaderRequestID
+	}
 	for _, o := range cfg.AllowedOrigins {
 		p.allowAll = p.allowAll || o == "*"
 		p.allowed[strings.ToLower(o)] = true
@@ -323,7 +461,7 @@ func (p corsPolicy) writeHeaders(w http.ResponseWriter, r *http.Request, origin 
 	if p.cfg.AllowCredentials {
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
-	h.Set("Access-Control-Expose-Headers", HeaderRequestID)
+	h.Set("Access-Control-Expose-Headers", p.exposed)
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
 	}

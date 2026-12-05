@@ -1,7 +1,9 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -312,4 +314,32 @@ func TestLogSamplingDropMetric(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]float64{"INFO": 2}, got)
+}
+
+func TestAccessLoggerNotSampled(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Log.Sampling.First = 1
+	cfg.Log.Sampling.Thereafter = 0
+	var out bytes.Buffer
+	a := newApp(t, cfg, app.WithLogWriter(&out), app.WithClock(clock.NewFake(time.Unix(1_700_000_000, 0))))
+	for range 3 {
+		a.AccessLogger().Info("HTTP 请求")
+		a.Logger().Info("重复的高频日志")
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var access, sampled int
+	for _, l := range lines {
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(l), &rec), l)
+		assert.Equal(t, "test-svc", rec["service"], "访问日志带相同的固定字段")
+		switch rec["msg"] {
+		case "HTTP 请求":
+			access++
+		case "重复的高频日志":
+			sampled++
+		}
+	}
+	assert.Equal(t, 3, access, "访问日志不采样")
+	assert.Equal(t, 1, sampled, "进程日志器仍按配置采样")
 }

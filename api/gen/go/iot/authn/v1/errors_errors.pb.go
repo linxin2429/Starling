@@ -16,6 +16,10 @@ func (x AuthnErrorReason) Reason() string {
 		return "SIGNATURE_EXPIRED"
 	case AuthnErrorReason_AUTHN_ERROR_REASON_NONCE_REPLAYED:
 		return "NONCE_REPLAYED"
+	case AuthnErrorReason_AUTHN_ERROR_REASON_SESSION_REVOKED:
+		return "SESSION_REVOKED"
+	case AuthnErrorReason_AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED:
+		return "TOKEN_REFRESH_REQUIRED"
 	default:
 		return "UNKNOWN"
 	}
@@ -33,6 +37,10 @@ func (x AuthnErrorReason) Code() int32 {
 	case AuthnErrorReason_AUTHN_ERROR_REASON_SIGNATURE_EXPIRED:
 		return 16 // UNAUTHENTICATED
 	case AuthnErrorReason_AUTHN_ERROR_REASON_NONCE_REPLAYED:
+		return 16 // UNAUTHENTICATED
+	case AuthnErrorReason_AUTHN_ERROR_REASON_SESSION_REVOKED:
+		return 16 // UNAUTHENTICATED
+	case AuthnErrorReason_AUTHN_ERROR_REASON_TOKEN_REFRESH_REQUIRED:
 		return 16 // UNAUTHENTICATED
 	default:
 		return 16 // UNAUTHENTICATED

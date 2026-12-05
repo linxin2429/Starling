@@ -180,7 +180,7 @@ if err != nil {
 | gRPC（grpcx 拦截器） | DEBUG「gRPC 调用」 | INFO「gRPC 调用被拒绝」 | ERROR「gRPC 调用失败」 | `method`、`code`、`duration_ms`、`error`、`error_reason`，以及 ctx 中的固定字段 |
 
 - **LOG-70 必须**：后端服务直接使用上述组件，失败请求因此在边界记录且只记录一次（第 5 节），成功请求只在 DEBUG 级别可见。
-- **LOG-71 必须**：apigw 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。apigw 以 `httpx.AccessLog(logger, slog.LevelInfo)` 记录，且使用不经采样的日志器（LOG-61 的采样会丢弃同一消息的高频日志）；客户端地址以 SEC-67 还原的 `client_ip` 为准，`remote` 只是 TCP 对端（apigw 设计第 14 节）。上表中 4xx 的级别划分、内层追加字段与不采样日志器由 `pkg/httpx`、`pkg/app` 在 apigw 的 pkg 前置任务（P-B）中实现。
+- **LOG-71 必须**：apigw 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。apigw 以 `httpx.AccessLog(logger, slog.LevelInfo)` 记录，且使用不经采样的日志器（LOG-61 的采样会丢弃同一消息的高频日志）；客户端地址以 SEC-67 还原的 `client_ip` 为准，`remote` 只是 TCP 对端（apigw 设计第 14 节）。内层处理器经 `httpx.AddLogAttrs` 追加字段，不采样日志器由 `(*app.App).AccessLogger()` 提供。
 - **LOG-72 必须**：访问日志不记录查询串、请求体和响应体；`route` 使用路由模板（未匹配时为 `unmatched`）。健康检查与指标端点位于独立的管理端口，不经过访问日志中间件。
 
 ## 9. 采集与检索

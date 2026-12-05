@@ -247,6 +247,10 @@ func TestCacheKeyedByTenantRoleVersion(t *testing.T) {
 	err = a.Authorize(t.Context(), p, "device:device:update")
 	require.ErrorIs(t, err, ErrStalePermission)
 	assert.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(err))
+	assert.Equal(t, "TOKEN_REFRESH_REQUIRED", errorx.ReasonOf(err), "客户端据此刷新令牌后重试")
+	assert.Equal(t, map[string]string{"perm_version": "1"}, errorx.From(err).Metadata(), "携带令牌中的权限版本（契约见 errors.proto）")
+	assert.NotErrorIs(t, errorx.Unauthenticated(errorx.ReasonUnauthenticated, "x"), ErrStalePermission,
+		"普通的未认证错误不得被当作权限陈旧")
 	old := user("t1", "viewer", "operator")
 	old.PermVersion = 1
 	require.ErrorIs(t, a.Authorize(t.Context(), old, "device:device:read"), ErrStalePermission)
@@ -263,7 +267,9 @@ func TestStaleOnLoad(t *testing.T) {
 	a := New(fp)
 	p := user("t1", "viewer")
 	p.PermVersion = 2
-	require.ErrorIs(t, a.Authorize(t.Context(), p, "device:device:read"), ErrStalePermission)
+	err := a.Authorize(t.Context(), p, "device:device:read")
+	require.ErrorIs(t, err, ErrStalePermission)
+	assert.Equal(t, map[string]string{"perm_version": "2"}, errorx.From(err).Metadata(), "加载时判定落后同样携带令牌中的权限版本")
 	require.ErrorIs(t, a.Authorize(t.Context(), p, "device:device:read"), ErrStalePermission)
 	assert.Equal(t, int64(1), fp.calls.Load(), "第二次直接按已观测版本拒绝")
 }

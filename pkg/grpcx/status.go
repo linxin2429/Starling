@@ -36,10 +36,14 @@ var SupportedLanguages = []string{errorx.LangZhCN, errorx.LangEnUS}
 
 // ToStatus 将错误转换为 gRPC status，附带 ErrorInfo、LocalizedMessage 与（如有）BadRequest 详情。
 // 服务端内部错误（INTERNAL / UNKNOWN / DATA_LOSS）不向调用方暴露原始消息。
+// ErrorInfo.domain 优先取错误自带的来源域（转发下游错误时保留来源），没有时取 domain。
 func ToStatus(err error, domain string, catalog *errorx.Catalog, langs []string) *status.Status {
 	e := errorx.From(err)
 	if e == nil {
 		return status.New(codes.OK, "")
+	}
+	if d := e.Domain(); d != "" {
+		domain = d
 	}
 	display := e
 	switch e.Code() {
@@ -105,8 +109,13 @@ func toGRPCCode(c errorx.Code) codes.Code {
 	return codes.Code(uint32(c))
 }
 
-// FromError 将 gRPC 调用返回的错误还原为 errorx 错误，读取 ErrorInfo 中的 reason 与 metadata。
+// FromError 将 gRPC 调用返回的错误还原为 errorx 错误，读取 ErrorInfo 中的 reason、domain 与 metadata。
 // 非 gRPC status 错误按 errorx.From 规则归一化。
+//
+// status 不带 ErrorInfo 时说明它不是由对端服务按平台约定返回的，而是本端 gRPC 库产生的（截止时间到、
+// 调用方取消、连接失败等）：所有类别的消息都使用平台默认消息、不带来源域，由调用方的消息目录本地化，
+// gRPC 原文（可能含内部地址）只保留在 cause 中（ERR-31）；codes.DeadlineExceeded 与 codes.Canceled 的 reason
+// 分别映射为平台的 TIMEOUT 与 CANCELED，其余类别的 reason 取类别名。
 func FromError(err error) *errorx.Error {
 	if err == nil {
 		return nil
@@ -120,19 +129,50 @@ func FromError(err error) *errorx.Error {
 		return errorx.From(err)
 	}
 	code := FromGRPCCode(st.Code())
-	reason := code.String()
-	var kv []string
+	var info *errdetails.ErrorInfo
 	for _, d := range st.Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok {
-			if info.GetReason() != "" {
-				reason = info.GetReason()
-			}
-			for k, v := range info.GetMetadata() {
-				kv = append(kv, k, v)
-			}
+		if i, ok := d.(*errdetails.ErrorInfo); ok {
+			info = i
+			break
 		}
 	}
-	return errorx.New(code, reason, st.Message()).WithMetadata(kv...).WithCause(err)
+	if info == nil {
+		switch code {
+		case errorx.CodeDeadlineExceeded:
+			return errorx.DeadlineExceeded(errorx.ReasonTimeout, "请求超时").WithCause(err)
+		case errorx.CodeCanceled:
+			return errorx.Canceled(errorx.ReasonCanceled, "请求已取消").WithCause(err)
+		default:
+			return errorx.New(code, code.String(), localStatusMessage(code)).WithCause(err)
+		}
+	}
+	reason := info.GetReason()
+	if reason == "" {
+		reason = code.String()
+	}
+	kv := make([]string, 0, 2*len(info.GetMetadata()))
+	for k, v := range info.GetMetadata() {
+		kv = append(kv, k, v)
+	}
+	out := errorx.New(code, reason, st.Message()).WithMetadata(kv...).WithCause(err)
+	if info.GetDomain() != "" {
+		out = out.WithDomain(info.GetDomain())
+	}
+	return out
+}
+
+// localStatusMessage 返回不带 ErrorInfo 的 status 对应的平台默认消息；gRPC 原文（可能含内部地址）只保留在 cause 中（ERR-31）。
+func localStatusMessage(c errorx.Code) string {
+	switch c {
+	case errorx.CodeUnavailable:
+		return "服务暂不可用，请稍后重试"
+	case errorx.CodeResourceExhausted:
+		return "请求过多或超出限制，请稍后重试"
+	case errorx.CodeUnimplemented:
+		return "不支持的操作"
+	default:
+		return "请求处理失败"
+	}
 }
 
 // Languages 从入站 metadata 中解析调用方语言偏好（兼容 grpc-gateway 转发的头）。

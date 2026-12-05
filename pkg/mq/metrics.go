@@ -30,6 +30,7 @@ type Metrics struct {
 	handlerSeconds *prometheus.HistogramVec
 	redelivered    *prometheus.CounterVec
 	dlq            *prometheus.CounterVec
+	ensureErrors   *prometheus.CounterVec
 	publishSeconds *prometheus.HistogramVec
 	publishErrors  *prometheus.CounterVec
 	outboxPending  *prometheus.GaugeVec
@@ -74,6 +75,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "dlq_messages_total",
 			Help: "转入 DLQ 的消息数。",
 		}, []string{"svc", "consumer", "reason"}),
+		ensureErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "consumer_ensure_errors_total",
+			Help: "确保 durable 失败的次数（查询 stream 或 durable、缺口回调、创建或更新），失败后按退避重试。",
+		}, []string{"consumer"}),
 		publishSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: ns, Subsystem: sub, Name: "publish_duration_seconds",
 			Help: "发布到收到 PubAck 的耗时（秒）。", Buckets: metrics.DurationBuckets,
@@ -99,9 +104,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help: "outbox relay 处理的记录数（published / duplicate / failed / dead）。",
 		}, []string{"svc", "result"}),
 	}
-	if reg == nil {
-		return m
+	if reg != nil {
+		m.registerAll(reg)
 	}
+	return m
+}
+
+// registerAll 注册全部收集器；已注册过的同名收集器改用已有实例。
+func (m *Metrics) registerAll(reg prometheus.Registerer) {
 	m.connEvents = register(reg, m.connEvents)
 	m.connected = register(reg, m.connected)
 	m.pending = register(reg, m.pending)
@@ -110,13 +120,13 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m.handlerSeconds = register(reg, m.handlerSeconds)
 	m.redelivered = register(reg, m.redelivered)
 	m.dlq = register(reg, m.dlq)
+	m.ensureErrors = register(reg, m.ensureErrors)
 	m.publishSeconds = register(reg, m.publishSeconds)
 	m.publishErrors = register(reg, m.publishErrors)
 	m.outboxPending = register(reg, m.outboxPending)
 	m.outboxLag = register(reg, m.outboxLag)
 	m.outboxDead = register(reg, m.outboxDead)
 	m.outboxRelayed = register(reg, m.outboxRelayed)
-	return m
 }
 
 // register 注册收集器；已注册过同名收集器时返回已有实例（allinone 中多个服务共用一个 Registry）。

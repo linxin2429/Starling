@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -96,7 +97,7 @@ type UserTokenConfig struct {
 	Issuer string `koanf:"issuer"`
 	// Audience 为受众（aud），默认 iot-api。
 	Audience string `koanf:"audience"`
-	// TTL 为有效期，默认 15m。
+	// TTL 默认 15m。签发方：令牌寿命；校验方：可接受的最长寿命（exp − iat），超过即视为无效令牌。
 	TTL time.Duration `koanf:"ttl"`
 	// Leeway 为校验时允许的时钟偏差，默认 30s。
 	Leeway time.Duration `koanf:"leeway"`
@@ -182,6 +183,9 @@ func NewUserTokenVerifier(cfg UserTokenConfig, resolver KeyResolver, clk clock.C
 
 // Verify 校验令牌并返回声明。过期返回 ErrTokenExpired，其他校验失败返回 ErrTokenInvalid；
 // 会话吊销与权限版本由调用方（apigw）另行检查。
+//
+// 令牌寿命：缺 iat 或 exp、或 exp − iat 超过 cfg.TTL 的令牌一律无效。吊销条目只保留到「最长寿命 + 时钟偏差」，
+// 寿命更长的令牌可能在吊销条目过期后仍然有效（ADR-0031）。签发方把 iat 与 exp 截断到整秒，不需要额外余量。
 func (v *UserTokenVerifier) Verify(ctx context.Context, token string) (*UserClaims, error) {
 	var u userJWT
 	if _, err := parseToken(ctx, token, v.cfg.spec(), v.resolver, v.clk, &u); err != nil {
@@ -189,6 +193,12 @@ func (v *UserTokenVerifier) Verify(ctx context.Context, token string) (*UserClai
 	}
 	if u.Subject == "" || (u.TenantID == "" && !u.PlatformAdmin) {
 		return nil, ErrTokenInvalid.WithCause(errors.New("authn: 令牌缺少 sub 或 tid"))
+	}
+	if u.IssuedAt == nil || u.ExpiresAt == nil {
+		return nil, ErrTokenInvalid.WithCause(errors.New("authn: 令牌缺少 iat 或 exp"))
+	}
+	if life := u.ExpiresAt.Sub(u.IssuedAt.Time); life > v.cfg.TTL {
+		return nil, ErrTokenInvalid.WithCause(fmt.Errorf("authn: 令牌寿命 %s 超过上限 %s", life, v.cfg.TTL))
 	}
 	return u.claims(), nil
 }
