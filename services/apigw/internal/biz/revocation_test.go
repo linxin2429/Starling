@@ -210,6 +210,7 @@ func TestGuardUnsyncedTriggersRebuild(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrStateUnavailable)
 	assert.Equal(t, "1", errorx.From(err).Metadata()[biz.MetadataRetryAfterSeconds])
 	require.Eventually(t, e.state.isSynced, 5*time.Second, time.Millisecond, "触发的异步重建完成后表已同步")
+	e.waitRebuilds(t, biz.RebuildUnsynced, "ok", 1)
 	assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 	_, err = e.guard.Check(context.Background(), userToken(), biz.UserRequest{Method: "GET"})
 	require.ErrorIs(t, err, biz.ErrTokenRefreshRequired, "表恢复后纪元缺失：初始化并要求刷新")

@@ -261,6 +261,7 @@ func TestTenantStateInvalidate(t *testing.T) {
 	require.NoError(t, e.tenants.Invalidate(context.Background()))
 	assert.False(t, e.state.isSynced())
 	require.Eventually(t, e.state.isSynced, 5*time.Second, time.Millisecond, "失效后触发重建")
+	e.waitRebuilds(t, biz.RebuildUnsynced, "ok", 1)
 	assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 
 	e.state.set(func(m *memState) { m.writeErr = biz.ErrStateUnavailable })
@@ -357,6 +358,8 @@ func TestTenantStateRebuildRetry(t *testing.T) {
 		e.waitTimers(t, 1)
 		e.clk.Advance(3 * time.Second)
 		require.Eventually(t, e.state.isSynced, 5*time.Second, time.Millisecond, "第 3 次重建写入 _synced")
+		// 重建结果指标在 finish 写入 _synced 之后才记录，先等指标再核对次数
+		e.waitRebuilds(t, biz.RebuildUnsynced, "ok", 1)
 		assert.Equal(t, 2, e.metrics.count("rebuild", biz.RebuildUnsynced, "error"))
 		assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 
@@ -385,6 +388,7 @@ func TestTenantStateRebuildRetry(t *testing.T) {
 		e.waitTimers(t, 1)
 		e.clk.Advance(4 * time.Second)
 		require.Eventually(t, e.state.isSynced, 5*time.Second, time.Millisecond)
+		e.waitRebuilds(t, biz.RebuildUnsynced, "ok", 1)
 		assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 	})
 }

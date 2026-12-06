@@ -286,7 +286,8 @@ func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) er
 func implemented(method string) bool {
 	return strings.HasPrefix(method, "/iot.product.v1.CategoryService/") ||
 		strings.HasPrefix(method, "/iot.product.v1.ProductService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.ThingModelService/")
+		strings.HasPrefix(method, "/iot.product.v1.ThingModelService/") ||
+		strings.HasPrefix(method, "/iot.product.v1.TopicClassService/")
 }
 
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；
