@@ -1320,6 +1320,8 @@ flowchart LR
 - 每个任务一份改动记录、一个本地提交，提交前 `make ci`；有 data 改动时先 `make test-integration` 再 `cover-diff`。
 - 跨服务配套（不在 product 任务内）：device 交付设备计数内部接口、替换 `DeviceCounter`、消费 `product.deleted` 并维护产品墓碑（附录 A P-N-1、P-N-2）；processor / command 前置任务交付运行时校验器（P-N-3）；connector 前置任务交付 `topic.MatchFilter`（P-N-4）；data 落实 `data-dom-tsl`、补偿回源与 `prop_ext` 的编码和主键（P-N-5）；command / data 的 `cmd_log` 参数列（P-N-17）；iam 改用 pkg 的两份抽取实现（P-N-7）。
 
+勘误（确认登记见改动记录 0053 §1.1，背景见 0051 §2.2、§2.5）：T3（0051）另修改了两处上表归属 T1 的文件，已经设计负责人确认：`internal/data/data_integration_test.go` 中 `TestSeedCategories` 的断言（T3 的种子迁移为四个二级品类写入标准模板，其期望改为带模板）；`services/product/go.mod` / `go.sum`（预算对照测试引用 `pkg/tdx` 带来的间接依赖，均为工作区已有依赖）。
+
 ## 20. 开放问题
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
