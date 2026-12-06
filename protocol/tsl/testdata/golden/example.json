@@ -1,0 +1,22 @@
+{
+  "schema": "starling.tsl/v1",
+  "properties": [
+    {"identifier": "temperature", "name": "温度", "accessMode": "r",
+     "dataType": {"type": "double", "specs": {"min": -40, "max": 125, "unit": "℃"}}},
+    {"identifier": "label", "name": "标签", "accessMode": "rw",
+     "dataType": {"type": "text", "specs": {"maxLength": 64}}}
+  ],
+  "events": [
+    {"identifier": "overheat", "name": "过热", "level": "alert",
+     "outputs": [{"identifier": "temp", "name": "温度", "dataType": {"type": "double"}}]}
+  ],
+  "services": [
+    {"identifier": "reboot", "name": "重启", "callType": "async",
+     "inputs": [{"identifier": "delaySeconds", "name": "延迟", "dataType": {"type": "int", "specs": {"min": 0, "max": 60}}}]}
+  ],
+  "modules": [
+    {"identifier": "pump", "name": "水泵",
+     "properties": [{"identifier": "speed", "name": "转速", "accessMode": "r",
+                     "dataType": {"type": "int", "specs": {"min": 0, "max": 3000, "unit": "rpm"}}}]}
+  ]
+}
