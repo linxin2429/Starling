@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package iot.product.v1;
+
+// NodeType 是产品的节点类型，创建后不可修改（设计文档第 5.2 节）。
+enum NodeType {
+  // 未指定，不作为有效输入。
+  NODE_TYPE_UNSPECIFIED = 0;
+  // 直连设备：自己与平台建立连接。
+  NODE_TYPE_DIRECT = 1;
+  // 网关：自己直连，并代理子设备认证、上报与下行（设备协议第 9 章）。
+  NODE_TYPE_GATEWAY = 2;
+  // 子设备：只能经网关 combine/login 接入，直连一律拒绝（设备协议 §2.10）。
+  NODE_TYPE_SUB_DEVICE = 3;
+  // 边缘节点：运行 edge-agent 的边缘网关；点位映射等能力在 P8 提供。
+  NODE_TYPE_EDGE = 4;
+  // 视频设备：GB28181 / ONVIF 设备；视频联动在 P9 提供。
+  NODE_TYPE_VIDEO = 5;
+}
+
+// DataFormat 是产品的数据格式，创建后不可修改。
+enum DataFormat {
+  // 未指定，不作为有效输入。
+  DATA_FORMAT_UNSPECIFIED = 0;
+  // 类 Alink JSON（设备协议第 4、5 章）。
+  DATA_FORMAT_ALINK_JSON = 1;
+  // 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）。
+  DATA_FORMAT_RAW = 2;
+}
+
+// AuthType 是产品允许设备使用的认证方式（设备协议 §2.2）。
+// 一型一密是动态注册的凭证（AccessConfig.dynamic_registration），JITP 是 X.509 的自动注册（AccessConfig.jitp_enabled），
+// 子设备代理认证由节点类型决定，三者都不在本枚举中。
+enum AuthType {
+  // 未指定，不作为有效输入。
+  AUTH_TYPE_UNSPECIFIED = 0;
+  // 一机一密（deviceSecret 口令签名；HTTP / CoAP 用签名换取令牌）。
+  AUTH_TYPE_DEVICE_SECRET = 1;
+  // X.509 设备证书（双向 TLS / DTLS）。
+  AUTH_TYPE_X509 = 2;
+  // 由 deviceSecret 派生的预共享密钥（CoAP / LwM2M DTLS-PSK）。
+  AUTH_TYPE_PSK = 3;
+}

@@ -1,0 +1,809 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Product API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ProductService",
+      "description": "ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。\n产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。\n产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、\n不能删除，Topic 类只能新增；物模型在任何状态下都只能做兼容发布。\n任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。\nproductSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：\n返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、\n不保存响应体，同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）。request_id 只接受、不去重（设计文档第 9.1 节）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/products": {
+      "get": {
+        "summary": "ListProducts 分页列出产品。可过滤字段：product_key（=）、display_name（前缀）、node_type、data_format、state、category。\n可排序字段：create_time、display_name。",
+        "operationId": "ProductService_ListProducts",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ListProductsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"create_time desc\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      },
+      "post": {
+        "summary": "CreateProduct 创建产品：平台生成全局唯一的 productKey（11 位字母数字）与 32 位 productSecret，\n同时创建空的物模型草稿（指定品类时以品类标准模板初始化）。响应不含 productSecret 明文，需要时经 RevealProductSecret 查看。\n指定的品类不存在或已删除返回 CATEGORY_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）。",
+        "operationId": "ProductService_CreateProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "description": "要创建的产品。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 处理，\n设计文档第 9.1 节）；绕过 apigw 的重复提交会再创建一个产品。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}": {
+      "get": {
+        "summary": "GetProduct 获取单个产品。",
+        "operationId": "ProductService_GetProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteProduct 删除产品（软删除，productKey 永不复用）。只允许开发中的产品（已发布返回 PRODUCT_PUBLISHED_IMMUTABLE），\n且产品下没有设备（经 device 的内部接口确认，有设备返回 PRODUCT_HAS_DEVICES；device 不可达返回 UNAVAILABLE）。",
+        "operationId": "ProductService_DeleteProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateProduct 按 update_mask 更新产品。可更新字段：display_name、description、access（及其子字段）、runtime（及其子字段）；\nnode_type、data_format、category 创建后不可修改。以当前已存储的配置为基准合并后整体校验：\n- 显式 update_mask：路径指向消息字段（access、runtime、access.dynamic_registration）时替换该消息的全部子字段，请求中未设置的\n  子字段恢复默认值；路径指向标量、枚举、Duration 或 repeated 字段（如 runtime.offline_debounce、access.auth_types、\n  access.dynamic_registration.mode）时只替换该字段；\"*\" 替换全部可更新字段。把 bool 设为 false、把 Duration 恢复默认、\n  把枚举恢复默认必须用显式掩码。\n- 省略 update_mask：display_name、description 取非空值；access、runtime 只取请求中非零的叶子字段（bool 为 true、Duration 已设置、\n  枚举非 UNSPECIFIED、auth_types 非空、dynamic_registration 中非零的子字段），零值视为未提供，其余字段保持不变。\n- 合并后与当前配置相同时幂等返回（etag 不变，不发布事件）。\n已发布的产品修改 access 中任一字段返回 PRODUCT_PUBLISHED_IMMUTABLE（metadata field）；跨字段规则不满足返回 PRODUCT_CONFIG_INVALID。",
+        "operationId": "ProductService_UpdateProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "product",
+            "description": "要更新的产品，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "productKey": {
+                  "type": "string",
+                  "title": "产品标识（productKey），平台生成，11 位 [A-Za-z0-9]，全平台唯一，不可修改，删除后也不复用。",
+                  "readOnly": true
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，租户内不要求唯一。零值不做校验（部分更新时可省略），CreateProduct 时必填由服务端判定。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述。"
+                },
+                "category": {
+                  "type": "string",
+                  "title": "所属品类的资源名（categories/{category}），可空；创建时指定则以品类标准模板初始化物模型草稿。创建后不可修改。"
+                },
+                "nodeType": {
+                  "$ref": "#/definitions/iot.product.v1.NodeType",
+                  "title": "节点类型，创建后不可修改。NODE_TYPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateProduct 时必填由服务端判定。"
+                },
+                "dataFormat": {
+                  "$ref": "#/definitions/iot.product.v1.DataFormat",
+                  "title": "数据格式，创建后不可修改。未提供时取 DATA_FORMAT_ALINK_JSON。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.product.v1.Product.State",
+                  "title": "产品状态，经 PublishProduct / UnpublishProduct 改变。",
+                  "readOnly": true
+                },
+                "access": {
+                  "$ref": "#/definitions/iot.product.v1.AccessConfig",
+                  "title": "接入配置（connector、device 使用）。"
+                },
+                "runtime": {
+                  "$ref": "#/definitions/iot.product.v1.RuntimeConfig",
+                  "title": "运行配置（processor、command、data、scheduler 使用）。"
+                },
+                "thingModelVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "最新已发布的物模型版本号；0 表示尚未发布物模型。",
+                  "readOnly": true
+                },
+                "publishTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近一次发布产品的时间；开发中为空。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。"
+                }
+              },
+              "title": "要更新的产品，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "displayName",
+                "nodeType"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}:copy": {
+      "post": {
+        "summary": "CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、\n接入配置、运行配置、Topic 类与源产品的物模型草稿（不复制已发布版本与设备）。响应不含 productSecret 明文。\n源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；\n租户物模型存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。",
+        "operationId": "ProductService_CopyProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ProductService.CopyProductBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}:publish": {
+      "post": {
+        "summary": "PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，否则返回 PRODUCT_NOT_PUBLISHABLE。\n已发布时幂等返回。",
+        "operationId": "ProductService_PublishProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ProductService.PublishProductBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}:resetSecret": {
+      "post": {
+        "summary": "ResetProductSecret 重置 productSecret：旧值立即失效（之后用旧值签名的动态注册返回 6603），响应中返回新值明文。\n只允许用户主体（防止应用凭据泄露后接管一型一密的产线）。响应含密钥，apigw 不回放（重复请求返回 409）。",
+        "operationId": "ProductService_ResetProductSecret",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ResetProductSecretResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ProductService.ResetProductSecretBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}:revealSecret": {
+      "post": {
+        "summary": "RevealProductSecret 查看当前 productSecret 明文（SEC-25：单独的权限码，每次调用写审计，审计中密钥按 SECRET 脱敏）。\n先在事务外解密（明文只留在内存中），再在事务内提交审计记录，提交成功后才返回明文；解密失败发生在任何写入之前，\n审计无法提交时事务已回滚，两者都返回 UNAVAILABLE 且响应不含明文（设计文档第 6.6 节）。\n只允许用户主体。响应含密钥，apigw 不回放。",
+        "operationId": "ProductService_RevealProductSecret",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.RevealProductSecretResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ProductService.RevealProductSecretBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}:unpublish": {
+      "post": {
+        "summary": "UnpublishProduct 撤销发布，回到开发中。开发中时幂等返回。",
+        "operationId": "ProductService_UnpublishProduct",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.Product"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ProductService.UnpublishProductBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.product.v1.AccessConfig": {
+      "type": "object",
+      "properties": {
+        "authTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.product.v1.AuthType"
+          },
+          "title": "允许的认证方式，1～3 个；设备使用未启用的方式时按认证失败处理（设备协议 §2.2）。未提供时取 [AUTH_TYPE_DEVICE_SECRET]。"
+        },
+        "dynamicRegistration": {
+          "$ref": "#/definitions/iot.product.v1.DynamicRegistration",
+          "title": "一型一密动态注册（设备协议 §2.6、§9.3）。P1 只保存配置，运行链路在 P4 落地。"
+        },
+        "jitpEnabled": {
+          "type": "boolean",
+          "title": "是否允许租户 CA 签发证书的设备首次连接时自动注册（JITP，设备协议 §2.7.2）。P1 只保存配置，运行链路在 P4 落地。"
+        },
+        "tokenTtl": {
+          "type": "string",
+          "title": "HTTP / CoAP 设备令牌有效期，1 小时～7 天；未提供时取 24 小时（设备协议 §2.8）。"
+        },
+        "passwordMaxTtl": {
+          "type": "string",
+          "title": "一机一密口令中 et 的最大有效期，1 小时～3650 天；未提供时取 30 天（设备协议 §2.4）。超过 30 天存在口令泄露后长期可用的风险。"
+        }
+      },
+      "title": "AccessConfig 是产品的接入配置。跨字段规则（服务端判定，违反返回 PRODUCT_CONFIG_INVALID，metadata rule）：\n子设备产品的 auth_types 只能是 [AUTH_TYPE_DEVICE_SECRET] 且不能开启 JITP；jitp_enabled 要求 auth_types 含 AUTH_TYPE_X509；\n开启动态注册要求 auth_types 含 AUTH_TYPE_DEVICE_SECRET。"
+    },
+    "iot.product.v1.AuthType": {
+      "type": "string",
+      "enum": [
+        "AUTH_TYPE_UNSPECIFIED",
+        "AUTH_TYPE_DEVICE_SECRET",
+        "AUTH_TYPE_X509",
+        "AUTH_TYPE_PSK"
+      ],
+      "default": "AUTH_TYPE_UNSPECIFIED",
+      "description": "- AUTH_TYPE_UNSPECIFIED: 未指定，不作为有效输入。\n - AUTH_TYPE_DEVICE_SECRET: 一机一密（deviceSecret 口令签名；HTTP / CoAP 用签名换取令牌）。\n - AUTH_TYPE_X509: X.509 设备证书（双向 TLS / DTLS）。\n - AUTH_TYPE_PSK: 由 deviceSecret 派生的预共享密钥（CoAP / LwM2M DTLS-PSK）。",
+      "title": "AuthType 是产品允许设备使用的认证方式（设备协议 §2.2）。\n一型一密是动态注册的凭证（AccessConfig.dynamic_registration），JITP 是 X.509 的自动注册（AccessConfig.jitp_enabled），\n子设备代理认证由节点类型决定，三者都不在本枚举中。"
+    },
+    "iot.product.v1.DataFormat": {
+      "type": "string",
+      "enum": [
+        "DATA_FORMAT_UNSPECIFIED",
+        "DATA_FORMAT_ALINK_JSON",
+        "DATA_FORMAT_RAW"
+      ],
+      "default": "DATA_FORMAT_UNSPECIFIED",
+      "description": "- DATA_FORMAT_UNSPECIFIED: 未指定，不作为有效输入。\n - DATA_FORMAT_ALINK_JSON: 类 Alink JSON（设备协议第 4、5 章）。\n - DATA_FORMAT_RAW: 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）。",
+      "title": "DataFormat 是产品的数据格式，创建后不可修改。"
+    },
+    "iot.product.v1.DynamicRegistration": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "是否开启。"
+        },
+        "mode": {
+          "$ref": "#/definitions/iot.product.v1.DynamicRegistration.Mode",
+          "title": "注册模式。"
+        }
+      },
+      "title": "DynamicRegistration 是一型一密动态注册配置。"
+    },
+    "iot.product.v1.DynamicRegistration.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_PRE_REGISTERED",
+        "MODE_AUTO_CREATE"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定：开启时取 MODE_PRE_REGISTERED。\n - MODE_PRE_REGISTERED: 预注册（白名单）：设备必须已创建且未激活。\n - MODE_AUTO_CREATE: 免预注册：设备不存在时自动创建。",
+      "title": "Mode 注册模式。"
+    },
+    "iot.product.v1.ListProductsResponse": {
+      "type": "object",
+      "properties": {
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.Product"
+          },
+          "title": "当前页的产品。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListProductsResponse 列出产品的响应。"
+    },
+    "iot.product.v1.NodeType": {
+      "type": "string",
+      "enum": [
+        "NODE_TYPE_UNSPECIFIED",
+        "NODE_TYPE_DIRECT",
+        "NODE_TYPE_GATEWAY",
+        "NODE_TYPE_SUB_DEVICE",
+        "NODE_TYPE_EDGE",
+        "NODE_TYPE_VIDEO"
+      ],
+      "default": "NODE_TYPE_UNSPECIFIED",
+      "description": "- NODE_TYPE_UNSPECIFIED: 未指定，不作为有效输入。\n - NODE_TYPE_DIRECT: 直连设备：自己与平台建立连接。\n - NODE_TYPE_GATEWAY: 网关：自己直连，并代理子设备认证、上报与下行（设备协议第 9 章）。\n - NODE_TYPE_SUB_DEVICE: 子设备：只能经网关 combine/login 接入，直连一律拒绝（设备协议 §2.10）。\n - NODE_TYPE_EDGE: 边缘节点：运行 edge-agent 的边缘网关；点位映射等能力在 P8 提供。\n - NODE_TYPE_VIDEO: 视频设备：GB28181 / ONVIF 设备；视频联动在 P9 提供。",
+      "title": "NodeType 是产品的节点类型，创建后不可修改（设计文档第 5.2 节）。"
+    },
+    "iot.product.v1.Product": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}，{product} 为 UUIDv7。"
+        },
+        "productKey": {
+          "type": "string",
+          "title": "产品标识（productKey），平台生成，11 位 [A-Za-z0-9]，全平台唯一，不可修改，删除后也不复用。",
+          "readOnly": true
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，租户内不要求唯一。零值不做校验（部分更新时可省略），CreateProduct 时必填由服务端判定。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "category": {
+          "type": "string",
+          "title": "所属品类的资源名（categories/{category}），可空；创建时指定则以品类标准模板初始化物模型草稿。创建后不可修改。"
+        },
+        "nodeType": {
+          "$ref": "#/definitions/iot.product.v1.NodeType",
+          "title": "节点类型，创建后不可修改。NODE_TYPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateProduct 时必填由服务端判定。"
+        },
+        "dataFormat": {
+          "$ref": "#/definitions/iot.product.v1.DataFormat",
+          "title": "数据格式，创建后不可修改。未提供时取 DATA_FORMAT_ALINK_JSON。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.product.v1.Product.State",
+          "title": "产品状态，经 PublishProduct / UnpublishProduct 改变。",
+          "readOnly": true
+        },
+        "access": {
+          "$ref": "#/definitions/iot.product.v1.AccessConfig",
+          "title": "接入配置（connector、device 使用）。"
+        },
+        "runtime": {
+          "$ref": "#/definitions/iot.product.v1.RuntimeConfig",
+          "title": "运行配置（processor、command、data、scheduler 使用）。"
+        },
+        "thingModelVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "最新已发布的物模型版本号；0 表示尚未发布物模型。",
+          "readOnly": true
+        },
+        "publishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次发布产品的时间；开发中为空。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。"
+        }
+      },
+      "title": "Product 是租户内的产品。",
+      "required": [
+        "displayName",
+        "nodeType"
+      ]
+    },
+    "iot.product.v1.Product.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_DEVELOPING",
+        "STATE_PUBLISHED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DEVELOPING: 开发中：配置可改，可以删除。\n - STATE_PUBLISHED: 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增。",
+      "title": "State 产品状态。"
+    },
+    "iot.product.v1.ProductService.CopyProductBody": {
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "title": "新产品的显示名。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n绕过 apigw 的重复提交会再复制出一个产品。"
+        }
+      },
+      "title": "CopyProductRequest 复制产品的请求。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.product.v1.ProductService.PublishProductBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交幂等返回当前状态。"
+        }
+      },
+      "title": "PublishProductRequest 发布产品的请求。"
+    },
+    "iot.product.v1.ProductService.ResetProductSecretBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n重复提交按新的重置处理：再生成一个新值，前一次响应中的值随即失效。"
+        }
+      },
+      "title": "ResetProductSecretRequest 重置 productSecret 的请求。"
+    },
+    "iot.product.v1.ProductService.RevealProductSecretBody": {
+      "type": "object",
+      "title": "RevealProductSecretRequest 查看 productSecret 的请求。"
+    },
+    "iot.product.v1.ProductService.UnpublishProductBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交幂等返回当前状态。"
+        }
+      },
+      "title": "UnpublishProductRequest 撤销发布产品的请求。"
+    },
+    "iot.product.v1.ResetProductSecretResponse": {
+      "type": "object",
+      "properties": {
+        "productSecret": {
+          "type": "string",
+          "title": "新的 productSecret 明文（32 位 [A-Za-z0-9]）；之后只能经 RevealProductSecret 再次查看。"
+        }
+      },
+      "title": "ResetProductSecretResponse 重置 productSecret 的响应。"
+    },
+    "iot.product.v1.RevealProductSecretResponse": {
+      "type": "object",
+      "properties": {
+        "productSecret": {
+          "type": "string",
+          "title": "productSecret 明文。"
+        }
+      },
+      "title": "RevealProductSecretResponse 查看 productSecret 的响应。"
+    },
+    "iot.product.v1.RuntimeConfig": {
+      "type": "object",
+      "properties": {
+        "heartbeatInterval": {
+          "type": "string",
+          "title": "HTTP / CoAP 心跳周期，30 秒～1 小时（300 秒）：超过该时长无请求判定离线（设备协议 §11.1）。"
+        },
+        "offlineDebounce": {
+          "type": "string",
+          "title": "离线防抖时长，0～300 秒（5 秒，设备协议 §11.4）。"
+        },
+        "validationMode": {
+          "$ref": "#/definitions/iot.product.v1.RuntimeConfig.ValidationMode",
+          "title": "物模型校验模式（严格）。"
+        },
+        "lateThreshold": {
+          "type": "string",
+          "title": "迟到阈值，1 分钟～7 天（1 小时）：实时上报落后接收时间超过该值时标记 backfill（设备协议 §4.6）。"
+        },
+        "deviceLogEnabled": {
+          "type": "boolean",
+          "title": "是否接收设备日志上报（关闭）；关闭时 thing/log/post 返回 412（设备协议 §7.4）。"
+        },
+        "debugEnabled": {
+          "type": "boolean",
+          "title": "是否开启调试（关闭）：开启后报文日志 msg_log 保存 payload（不超过 16KB）。"
+        },
+        "numericIdCompat": {
+          "type": "boolean",
+          "title": "数字 ID 兼容（关闭）：平台下行 id 改为 1～4294967295 的十进制字符串（设备协议 §4.3）。"
+        },
+        "boolAsInt": {
+          "type": "boolean",
+          "title": "布尔按整数下发（关闭）：平台下行的 bool 用 0 / 1 表示（设备协议 §4.10）。"
+        },
+        "offlineQueuePolicy": {
+          "$ref": "#/definitions/iot.product.v1.RuntimeConfig.OfflineQueuePolicy",
+          "title": "离线队列覆盖策略（丢弃最旧）。"
+        }
+      },
+      "title": "RuntimeConfig 是产品的运行配置；未提供的项取括号中的默认值。"
+    },
+    "iot.product.v1.RuntimeConfig.OfflineQueuePolicy": {
+      "type": "string",
+      "enum": [
+        "OFFLINE_QUEUE_POLICY_UNSPECIFIED",
+        "OFFLINE_QUEUE_POLICY_DROP_OLDEST",
+        "OFFLINE_QUEUE_POLICY_REJECT_NEWEST"
+      ],
+      "default": "OFFLINE_QUEUE_POLICY_UNSPECIFIED",
+      "description": "- OFFLINE_QUEUE_POLICY_UNSPECIFIED: 未指定：取 OFFLINE_QUEUE_POLICY_DROP_OLDEST。\n - OFFLINE_QUEUE_POLICY_DROP_OLDEST: 丢弃最旧的指令。\n - OFFLINE_QUEUE_POLICY_REJECT_NEWEST: 拒绝新指令。",
+      "title": "OfflineQueuePolicy 离线队列满时的覆盖策略（设备协议 §11.5）。"
+    },
+    "iot.product.v1.RuntimeConfig.ValidationMode": {
+      "type": "string",
+      "enum": [
+        "VALIDATION_MODE_UNSPECIFIED",
+        "VALIDATION_MODE_STRICT",
+        "VALIDATION_MODE_LENIENT"
+      ],
+      "default": "VALIDATION_MODE_UNSPECIFIED",
+      "description": "- VALIDATION_MODE_UNSPECIFIED: 未指定：取 VALIDATION_MODE_STRICT。\n - VALIDATION_MODE_STRICT: 严格：任何一个标识符或取值不合法，整条报文返回 6101～6103 且不写入。\n - VALIDATION_MODE_LENIENT: 宽松：丢弃不合法的属性并记录在 dropped 中，其余写入。",
+      "title": "ValidationMode 物模型校验模式（设备协议 §4.10、§5.1）。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

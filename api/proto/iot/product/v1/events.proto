@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+// 本文件定义 product 领域事件的载荷，装入 iot.event.v1.DomainEvent.payload（Any）发布到 DOMAIN 流。
+// 主题、ce-type 与 DomainEvent.type 使用同一组 token（MQ-29），登记见 docs/standards/messaging-nats.md 与 docs/design/product.md 第 10 节。
+// 载荷不含 productSecret（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为产品所属租户，aggregate_id 为产品 ID。
+// 幂等与顺序语义逐事件定义（见各消息注释），不统一套用「丢弃不大于已处理版本的事件」。
+// 发布授权：dom.product.> 只允许 product 的 NATS 用户发布（messaging-nats.md 第 13 节）。
+
+package iot.product.v1;
+
+import "google/protobuf/timestamp.proto";
+import "iot/product/v1/storage.proto";
+
+// ProductChangedPayload 对应 dom.product.product.changed（iot.product.product.changed.v1）：产品的下游可见配置已变化
+//（含产品创建、删除、物模型发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
+// command、data 等服务的每个副本以 core 订阅广播接收（MQ-19 受控例外，ADR-0033），记录该产品已观测到的最大 revision，
+// 丢弃本地缓存中 revision 小于它的条目，下次使用时经 InternalService 回源；回源结果的 revision 小于已观测值时不写入缓存
+//（防止在途回源回填旧值），重新回源一次后仍然更小时以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警）。
+// NATS 重连与 slow consumer 时把全部产品缓存标记为待复核并限速回源，缓存 TTL 兜底（设计文档第 6.3 节）。
+// aggregate 为 product，aggregate_version 为产品 revision（单调递增）：消费者可以丢弃 revision 不大于本地缓存的事件。
+message ProductChangedPayload {
+  // Change 变化类别（只用于观测与按需细化失效范围；消费者按 revision 判断即可）。
+  enum Change {
+    // 未指定。
+    CHANGE_UNSPECIFIED = 0;
+    // 产品已创建（清除对该 productKey 的负缓存）。
+    CHANGE_CREATED = 1;
+    // 显示信息、接入配置或运行配置已修改。
+    CHANGE_UPDATED = 2;
+    // 产品已发布或撤销发布。
+    CHANGE_STATE_CHANGED = 3;
+    // 发布了新的物模型版本。
+    CHANGE_THING_MODEL_PUBLISHED = 4;
+    // Topic 类已新增、修改或删除。
+    CHANGE_TOPIC_CLASSES_CHANGED = 5;
+    // productSecret 已重置（旧值立即失效）。
+    CHANGE_SECRET_RESET = 6;
+    // 产品已删除。
+    CHANGE_DELETED = 7;
+  }
+
+  // 产品标识（productKey），connector、processor 按它索引缓存。
+  string product_key = 1;
+  // 变化后的产品 revision（与 aggregate_version 相同）。
+  int64 revision = 2;
+  // 变化类别。
+  Change change = 3;
+  // 变化后的最新已发布物模型版本号（0 表示尚未发布）。
+  int64 thing_model_version = 4;
+}
+
+// ProductDeletedPayload 对应 dom.product.product.deleted（iot.product.product.deleted.v1）：产品已删除（软删除，productKey 不复用）。
+// device（P1，durable device-dom-product）先绕过缓存调用 ResolveProductConfig 确认产品已不存在（防止伪造的删除事件），
+// 再在本库写入产品墓碑（之后建设备的事务据此拒绝，不依赖产品配置缓存），并删除删除前竞态窗口内创建的设备
+//（创建时间早于窗口的设备只告警、不删除，设计文档第 6.5 节）；
+// data（P4 删除 saga）在该产品的设备全部删除后执行 DROP STABLE prop_{pid}（TD-60）。
+// aggregate 为 product，aggregate_version 为删除时的产品 revision；删除是终态，事件天然幂等，消费者可按版本去重。
+message ProductDeletedPayload {
+  // 产品标识（productKey）。
+  string product_key = 1;
+  // 删除时间。
+  google.protobuf.Timestamp delete_time = 2;
+}
+
+// TslPublishedPayload 对应 dom.product.tsl.published（iot.product.tsl.published.v1）：产品发布了新的物模型版本。
+// data 的 schema 管理器（durable data-dom-tsl）按 storage_schema 幂等执行 DDL：storage_schema 是全部已发布版本的
+// 累积结果，重复投递、乱序与 DOMAIN 过期后的重新部署都安全；本地已应用更大版本时可以跳过旧事件；
+// storage_schema.columns 为空时不建表。载荷大小有界（约 400 KB 以内，设计文档第 10 节）。
+// 载荷不含物模型全文：processor、command 等校验方经 InternalService.ResolveThingModel 取得规范化 TSL 文档并
+// 用 protocol/tsl 预编译校验器；data-writer 的补偿路径（TD-28）经 InternalService.ResolveStorageSchema 回源。
+// aggregate 为 product_tsl，aggregate_version 为物模型版本号（按产品从 1 单调递增）。
+message TslPublishedPayload {
+  // 产品标识（productKey）。
+  string product_key = 1;
+  // 物模型版本号。
+  int64 version = 2;
+  // 规范化 TSL JSON 文档的 SHA-256（小写十六进制），校验方可据此确认缓存的文档与发布内容一致。
+  string content_sha256 = 3;
+  // 发布时间。
+  google.protobuf.Timestamp publish_time = 4;
+  // 发布后的累积存储 schema。
+  StorageSchema storage_schema = 5;
+}

@@ -1,0 +1,473 @@
+syntax = "proto3";
+
+// 本文件定义物模型（TSL）的结构，供品类标准模板、物模型草稿与版本共用。
+// 规则的权威实现是 protocol/tsl（设计文档第 5.3 节）：protovalidate 只校验单个字段的格式与数量上限，
+// 跨字段规则（标识符在作用域内不区分大小写唯一、struct 字段的保留名、展开后的列名长度与互不相同、类型与 specs 匹配、
+// struct 不得嵌套、全产品要素总数、取值的最坏编码长度、行长与列数预算、累积台账上限、与已发布版本的兼容性）
+// 由 product 服务在保存草稿与发布时经 protocol/tsl 判定，违反时返回 PRODUCT_TSL_INVALID / PRODUCT_TSL_INCOMPATIBLE /
+// PRODUCT_TSL_BUDGET_EXCEEDED。
+// 标识符格式：字母开头，只含字母、数字与单个下划线（不含连续下划线、不以下划线结尾），不超过 64 字节；它是设备协议 §2.1
+// 标识符字符集的子集。标识符不含 "__"，加上「模块标识符与默认模块的属性、事件、服务标识符共享同一作用域」，
+// 不同路径展开后的 TDengine 列名（TD-16）互不相同（设计文档第 5.3 节）。
+// 字段名 identifier 沿用物模型术语（设备协议 §2.1），不缩写为 id，以免与资源 ID（UUIDv7）混淆。
+
+package iot.product.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+
+// ThingModel 是一个产品的物模型：默认模块的属性、事件、服务，以及自定义模块。
+// 数量上限按全产品合计（含全部模块）判定：属性 ≤ 1000、事件 ≤ 200、服务 ≤ 200；单个字段的 max_items 只是格式上限。
+message ThingModel {
+  // 默认模块的属性。
+  repeated PropertyDefinition properties = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 1000
+  ];
+  // 默认模块的事件。
+  repeated EventDefinition events = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 200
+  ];
+  // 默认模块的服务。
+  repeated ServiceDefinition services = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 200
+  ];
+  // 自定义模块，最多 20 个；模块内的要素在设备协议中写作 {module}:{identifier}。
+  repeated ModuleDefinition modules = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 20
+  ];
+}
+
+// ModuleDefinition 是物模型的自定义模块。与 OTA 的固件模块是两个概念，互不相关。
+message ModuleDefinition {
+  // 模块标识符，与其他模块以及默认模块的属性、事件、服务的标识符一起不区分大小写唯一
+  //（默认模块的 struct 属性 pump 的字段 speed 与模块 pump 的属性 speed 都会展开为列 c_pump__speed）。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$"
+    }
+  ];
+  // 显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 模块内的属性。
+  repeated PropertyDefinition properties = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 1000
+  ];
+  // 模块内的事件。
+  repeated EventDefinition events = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 200
+  ];
+  // 模块内的服务。
+  repeated ServiceDefinition services = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 200
+  ];
+}
+
+// PropertyDefinition 是物模型属性。属性值存入 TDengine 超级表 prop_{pid} 的列，或写入 prop_ext（设计文档第 5.3 节）。
+message PropertyDefinition {
+  // AccessMode 属性的读写模式。
+  enum AccessMode {
+    // 未指定，不作为有效输入。
+    ACCESS_MODE_UNSPECIFIED = 0;
+    // 只读：设备上报，平台设置时返回 6104。
+    ACCESS_MODE_READ_ONLY = 1;
+    // 读写：设备上报，平台可设置。
+    ACCESS_MODE_READ_WRITE = 2;
+  }
+
+  // 属性标识符，所在模块内与事件、服务的标识符一起不区分大小写唯一；默认模块的属性还不得与任何模块标识符相同。
+  // 模块内属性带模块前缀的完整标识符 {module}:{identifier} 不超过 64 字节（prop_ext.prop_id 为 VARCHAR(64)）。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$"
+    }
+  ];
+  // 显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 读写模式。
+  AccessMode access_mode = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 数据类型。
+  DataType data_type = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// EventDefinition 是物模型事件。事件级别取自物模型，设备不在报文中携带（设备协议 §5.4）。
+message EventDefinition {
+  // Level 事件级别。
+  enum Level {
+    // 未指定，不作为有效输入。
+    LEVEL_UNSPECIFIED = 0;
+    // 信息。
+    LEVEL_INFO = 1;
+    // 告警。
+    LEVEL_ALERT = 2;
+    // 故障。
+    LEVEL_ERROR = 3;
+  }
+
+  // 事件标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符 {module}:{identifier} 不超过 64 字节
+  //（TDengine event.event_id 为 VARCHAR(64)）。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$"
+    }
+  ];
+  // 显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 事件级别。
+  Level level = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 输出参数，最多 50 个，参数标识符在本事件内不区分大小写唯一。
+  repeated FieldDefinition outputs = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 50
+  ];
+}
+
+// ServiceDefinition 是物模型服务。
+message ServiceDefinition {
+  // CallType 服务的调用方式（设备协议 §5.5）。
+  enum CallType {
+    // 未指定，不作为有效输入。
+    CALL_TYPE_UNSPECIFIED = 0;
+    // 同步调用（RRPC）：调用方等待设备应答，默认超时 5 秒、最大 30 秒。
+    CALL_TYPE_SYNC = 1;
+    // 异步调用：确认下发即返回，默认有效期 24 小时、最大 7 天。
+    CALL_TYPE_ASYNC = 2;
+  }
+
+  // 服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$"
+    }
+  ];
+  // 显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 调用方式。
+  CallType call_type = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 输入参数，最多 50 个。
+  repeated FieldDefinition inputs = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 50
+  ];
+  // 输出参数，最多 50 个。
+  repeated FieldDefinition outputs = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 50
+  ];
+}
+
+// FieldDefinition 是 struct 的字段、事件或服务的参数。运行时取值规则（设计文档第 5.3 节、设备协议 §4.10）：
+// 取值对象可以缺少任意字段或参数；含未定义的字段或参数时整个取值不合法（属性 6102、事件 6106、服务 6108）。
+message FieldDefinition {
+  // 字段标识符，在所属 struct 或参数列表内不区分大小写唯一。struct 的字段（含 array 元素 struct 的字段）不得命名为
+  // value 或 time（不区分大小写）：属性上报允许写成 {"value": …, "time": …} 的包装形式（设备协议 §5.1），
+  // 保留这两个名字使 struct 取值与包装形式不会混淆。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$"
+    }
+  ];
+  // 显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 数据类型。struct 的字段只能是标量类型（不得为 struct、array）；参数可以是任意类型，struct 不得再嵌套 struct。
+  DataType data_type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// DataType 是数据类型与取值约束。specs 必须与 type 匹配（date 没有 specs），由 protocol/tsl 判定。
+// 设备侧的 JSON 编码与容错规则见设备协议 §4.10。
+message DataType {
+  // Type 数据类型。
+  enum Type {
+    // 未指定，不作为有效输入。
+    TYPE_UNSPECIFIED = 0;
+    // 32 位有符号整数（TDengine INT）。
+    TYPE_INT = 1;
+    // 64 位有符号整数（TDengine BIGINT）；超出 ±(2^53−1) 时设备用十进制字符串表示。
+    TYPE_LONG = 2;
+    // 单精度浮点（TDengine FLOAT），禁止 NaN 与 Infinity。
+    TYPE_FLOAT = 3;
+    // 双精度浮点（TDengine DOUBLE），禁止 NaN 与 Infinity。
+    TYPE_DOUBLE = 4;
+    // 布尔（TDengine BOOL）。
+    TYPE_BOOL = 5;
+    // 枚举，取值为整数（TDengine INT）。
+    TYPE_ENUM = 6;
+    // 文本（UTF-8），最大长度按字节计；不超过扩展阈值时为 VARCHAR(n) 列，否则写入 prop_ext。
+    TYPE_TEXT = 7;
+    // 时间，Unix 毫秒（TDengine BIGINT）。
+    TYPE_DATE = 8;
+    // 结构体，字段为标量；属性的 struct 展开为多列 c_{prop}__{field}。
+    TYPE_STRUCT = 9;
+    // 数组；属性的 array 一律写入 prop_ext。
+    TYPE_ARRAY = 10;
+  }
+
+  // 数据类型。
+  Type type = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 取值约束，与 type 对应。
+  oneof specs {
+    // int、long 的约束。
+    IntegerSpecs integer_specs = 2;
+    // float、double 的约束。
+    FloatSpecs float_specs = 3;
+    // bool 的约束。
+    BoolSpecs bool_specs = 4;
+    // enum 的约束（必填）。
+    EnumSpecs enum_specs = 5;
+    // text 的约束（必填）。
+    TextSpecs text_specs = 6;
+    // struct 的约束（必填）。
+    StructSpecs struct_specs = 7;
+    // array 的约束（必填）。
+    ArraySpecs array_specs = 8;
+  }
+}
+
+// IntegerSpecs 是 int、long 的取值约束；min 不大于 max，step 为正数；int 的取值不超出 32 位范围。
+message IntegerSpecs {
+  // 最小值（含）；未设置表示不限。
+  optional int64 min = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 最大值（含）；未设置表示不限。
+  optional int64 max = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 步长；未设置表示不限。取值须满足 (value − min) % step == 0（min 未设置时按 0）。
+  optional int64 step = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 单位（如 ℃、rpm），只用于展示。
+  string unit = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+}
+
+// FloatSpecs 是 float、double 的取值约束；取值必须是有限数。
+message FloatSpecs {
+  // 最小值（含）；未设置表示不限。
+  optional double min = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double.finite = true
+  ];
+  // 最大值（含）；未设置表示不限。
+  optional double max = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double.finite = true
+  ];
+  // 步长，只用于展示与控制台输入，不参与设备上报校验（浮点取模不可靠）。
+  optional double step = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double = {
+      gt: 0
+      finite: true
+    }
+  ];
+  // 单位，只用于展示。
+  string unit = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+}
+
+// BoolSpecs 是 bool 的展示标签。
+message BoolSpecs {
+  // false 的显示名（如「关」）。
+  string false_label = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // true 的显示名（如「开」）。
+  string true_label = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+}
+
+// EnumSpecs 是 enum 的取值集合。
+message EnumSpecs {
+  // 枚举项，1～100 个，取值互不相同。
+  repeated EnumItem items = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+}
+
+// EnumItem 是一个枚举项。
+message EnumItem {
+  // 取值（32 位整数）。
+  int32 value = 1 [(google.api.field_behavior) = REQUIRED];
+  // 显示名。
+  string label = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 32
+    }
+  ];
+}
+
+// TextSpecs 是 text 的约束。
+message TextSpecs {
+  // 最大长度（UTF-8 字节），1～10240（设备协议 §4.7）；对应 TSL JSON 的 maxLength。
+  int32 max_length_bytes = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 10240
+    }
+  ];
+}
+
+// StructSpecs 是 struct 的字段列表。
+message StructSpecs {
+  // 字段，1～50 个，只能是标量类型。
+  repeated FieldDefinition fields = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 50
+    }
+  ];
+}
+
+// ArraySpecs 是 array 的约束。
+message ArraySpecs {
+  // 最多元素个数，1～512。
+  int32 max_size = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 512
+    }
+  ];
+  // 元素类型：int、long、float、double、bool、enum、text、date，或字段全为标量的 struct（不得为 array）。
+  DataType item = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// ThingModelAuditSummary 是物模型审计记录（audit.product.thing_model_draft.* / thing_model_version.*）的变更前后值：
+// 审计只记摘要，不记物模型全文（审计单值上限 32 KiB，设计文档 D16）。不用于任何 RPC。
+message ThingModelAuditSummary {
+  // 规范化 TSL JSON 文档的 SHA-256（小写十六进制）。
+  string content_sha256 = 1;
+  // 草稿为 base_version，版本为其版本号。
+  int64 version = 2;
+  // 属性总数（含全部模块）。
+  int32 property_count = 3;
+  // 事件总数（含全部模块）。
+  int32 event_count = 4;
+  // 服务总数（含全部模块）。
+  int32 service_count = 5;
+  // 自定义模块数。
+  int32 module_count = 6;
+}

@@ -19,6 +19,7 @@ import (
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 )
 
 // updateSamples 为 true 时重新生成样例文件。只在新增事件类型时使用：已提交的历史样例不得被改写（TEST-37）。
@@ -45,8 +46,9 @@ type eventSample struct {
 	decode func(data []byte) error
 }
 
-// domainSample 构造 iam 领域事件样例：DomainEvent 外壳 + 指定载荷。
+// domainSample 构造领域事件样例：DomainEvent 外壳 + 指定载荷；source 取事件类型的第一段（MQ-29）。
 func domainSample(eventType, aggregateType string, version int64, payload proto.Message) eventSample {
+	source, _, _ := strings.Cut(eventType, ".")
 	return eventSample{
 		build: func() (proto.Message, error) {
 			body, err := anypb.New(payload)
@@ -56,7 +58,7 @@ func domainSample(eventType, aggregateType string, version int64, payload proto.
 			return &eventv1.DomainEvent{
 				Id:               sampleEventID,
 				Type:             eventType,
-				Source:           "iam",
+				Source:           source,
 				TenantId:         sampleTenantID,
 				AggregateType:    aggregateType,
 				AggregateId:      sampleTenantID,
@@ -155,6 +157,29 @@ func eventSamples() map[string]eventSample {
 			&iamv1.AppChangedPayload{
 				AppId: sampleEventID, AccessKeyIds: []string{"ak1-0190f3c27a4b7c3d8e5f0123456789ab-abcdefghijklmnopqrstuvwxyz"},
 				Change: iamv1.AppChangedPayload_CHANGE_DISABLED,
+			}),
+		"iot.product.product.changed.v1": domainSample("product.product.changed", "product", 3,
+			&productv1.ProductChangedPayload{
+				ProductKey: "a1B2c3D4e5F", Revision: 3, ThingModelVersion: 1,
+				Change: productv1.ProductChangedPayload_CHANGE_THING_MODEL_PUBLISHED,
+			}),
+		"iot.product.product.deleted.v1": domainSample("product.product.deleted", "product", 4,
+			&productv1.ProductDeletedPayload{ProductKey: "a1B2c3D4e5F", DeleteTime: timestamppb.New(sampleTime)}),
+		"iot.product.tsl.published.v1": domainSample("product.tsl.published", "product_tsl", 1,
+			&productv1.TslPublishedPayload{
+				ProductKey: "a1B2c3D4e5F", Version: 1, PublishTime: timestamppb.New(sampleTime),
+				ContentSha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				StorageSchema: &productv1.StorageSchema{
+					Version: 1, RowBytes: 86,
+					ExtProperties: []*productv1.ExtProperty{
+						{Identifier: "history", Encoding: productv1.ExtProperty_ENCODING_JSON},
+					},
+					Columns: []*productv1.StorageColumn{
+						{ColumnName: "c_label", Type: productv1.StorageColumn_COLUMN_TYPE_VARCHAR, LengthBytes: 64, FirstVersion: 1},
+						{ColumnName: "c_pump__speed", Type: productv1.StorageColumn_COLUMN_TYPE_INT, FirstVersion: 1},
+						{ColumnName: "c_temperature", Type: productv1.StorageColumn_COLUMN_TYPE_DOUBLE, FirstVersion: 1},
+					},
+				},
 			}),
 	}
 }

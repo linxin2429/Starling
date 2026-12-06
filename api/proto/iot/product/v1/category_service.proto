@@ -1,0 +1,270 @@
+syntax = "proto3";
+
+package iot.product.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/product/v1/thing_model.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Product API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// CategoryService 管理平台级的标准品类与品类标准模板（标准物模型）。
+// 品类是平台级数据（PG-27，不属于任何租户）：所有租户可读；写方法是平台级接口，只允许平台租户的用户（含平台超级管理员）调用，
+// 其他租户调用返回 PERMISSION_DENIED。品类为两级树（顶级品类与子品类），标准模板只用于初始化产品的物模型草稿，
+// 修改模板不影响已创建的产品。
+service CategoryService {
+  // GetCategory 获取单个品类（含标准模板）。
+  rpc GetCategory(GetCategoryRequest) returns (Category) {
+    option (google.api.http) = {get: "/api/v1/{name=categories/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "product:category:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListCategories 分页列出品类，结果不含标准模板（thing_model 恒为空，经 GetCategory 获取）。
+  // 可过滤字段：parent（= 品类资源名；空字符串表示顶级品类）、code（前缀）、display_name（前缀）。
+  // 可排序字段：sort_order（默认）、code、create_time。
+  rpc ListCategories(ListCategoriesRequest) returns (ListCategoriesResponse) {
+    option (google.api.http) = {get: "/api/v1/categories"};
+    option (iot.common.v1.auth) = {
+      permission: "product:category:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateCategory 创建品类（平台级接口）。编码重复返回 CATEGORY_CODE_DUPLICATED；上级品类不存在返回 CATEGORY_NOT_FOUND；
+  // 上级本身是子品类（超过两级）返回 INVALID_ARGUMENT（field.category.parent）。标准模板经 protocol/tsl 校验。
+  rpc CreateCategory(CreateCategoryRequest) returns (Category) {
+    option (google.api.http) = {
+      post: "/api/v1/categories"
+      body: "category"
+    };
+    option (google.api.method_signature) = "category";
+    option (iot.common.v1.auth) = {
+      permission: "product:category:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateCategory 按 update_mask 更新品类（平台级接口）。可更新字段：display_name、description、sort_order、thing_model。
+  rpc UpdateCategory(UpdateCategoryRequest) returns (Category) {
+    option (google.api.http) = {
+      patch: "/api/v1/{category.name=categories/*}"
+      body: "category"
+    };
+    option (google.api.method_signature) = "category,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "product:category:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteCategory 删除品类（平台级接口，软删除）。有子品类时返回 CATEGORY_HAS_CHILDREN；已引用该品类的产品不受影响
+  //（产品的 category 字段保留原资源名，GetCategory 对已删除的品类返回 CATEGORY_NOT_FOUND）。
+  rpc DeleteCategory(DeleteCategoryRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=categories/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "product:category:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Category 是平台级的标准品类。
+message Category {
+  option (google.api.resource) = {
+    type: "product.iot/Category"
+    pattern: "categories/{category}"
+    singular: "category"
+    plural: "categories"
+  };
+
+  // 资源名，格式 categories/{category}，{category} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 品类编码，全平台唯一，创建后不可修改（如 temperature_humidity_sensor）。零值不做格式校验（部分更新时可省略），
+  // CreateCategory 时必填由服务端判定。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{1,63}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名。零值不做校验（部分更新时可省略），CreateCategory 时必填由服务端判定。
+  string display_name = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述。
+  string description = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 上级品类资源名；为空表示顶级品类。只允许两级，创建后不可修改。
+  // (-- api-linter: core::0121::no-mutable-cycles=disabled
+  //     aip.dev/not-precedent: 品类树天然自引用；parent 不可修改且只有两级，不会成环。 --)
+  string parent = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Category",
+    (buf.validate.field).string.pattern = "^categories/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 同级排序，越小越靠前。
+  int32 sort_order = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100000
+    }
+  ];
+  // 标准模板（标准物模型）。为空表示该品类没有标准模板。
+  ThingModel thing_model = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154）。
+  string etag = 10 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetCategoryRequest 获取品类的请求。
+message GetCategoryRequest {
+  // 品类资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Category",
+    (buf.validate.field).string.pattern = "^categories/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListCategoriesRequest 列出品类的请求。
+message ListCategoriesRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "sort_order"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListCategoriesResponse 列出品类的响应。
+message ListCategoriesResponse {
+  // 当前页的品类（thing_model 恒为空）。
+  repeated Category categories = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateCategoryRequest 创建品类的请求。
+message CreateCategoryRequest {
+  // 要创建的品类。
+  Category category = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；
+  // 重复提交时编码已被占用，返回 CATEGORY_CODE_DUPLICATED。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateCategoryRequest 更新品类的请求。
+message UpdateCategoryRequest {
+  // 要更新的品类，name 标识目标资源，etag 用于乐观锁。
+  Category category = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteCategoryRequest 删除品类的请求。
+message DeleteCategoryRequest {
+  // 品类资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Category",
+    (buf.validate.field).string.pattern = "^categories/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}

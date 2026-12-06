@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package iot.product.v1;
+
+// StorageSchema 是产品属性在 TDengine 中的累积存储 schema（设计文档第 5.4 节）：全部已发布版本的属性列的并集
+//（已废弃的属性仍保留其列，VARCHAR 取历史最大宽度），以及写入 prop_ext 的属性。它由 protocol/tsl 的发布台账
+// 计算，与超级表 prop_{pid} 的目标结构一一对应：data 的 schema 管理器据此幂等执行
+// CREATE STABLE IF NOT EXISTS / ALTER STABLE ADD COLUMN / MODIFY COLUMN（TD-27、TD-29、TD-30），与事件顺序无关。
+// 固定部分不在列表中：第一列 ts TIMESTAMP；标签 tenant_id、product_id、device_id（均为 VARCHAR(32)，TD-21）。
+// columns 为空（物模型只有事件与服务，或属性全部写入 prop_ext）时不建 prop_{pid}：TDengine 超级表至少需要一个数据列，
+// data 在累积列首次非空时再建表（设计文档第 5.4 节）。
+// 大小有界：columns ≤ 4092、ext_properties ≤ 1000（均含已废弃项，由发布预算保证），编码后约 400 KB 以内（设计文档第 10 节）。
+message StorageSchema {
+  // 本 schema 对应的物模型版本号（累积到该版本为止）。
+  int64 version = 1;
+  // 属性列，按列名升序，最多 4092 个（4096 列减去 ts 与 3 个标签），可以为空。
+  repeated StorageColumn columns = 2;
+  // 写入 prop_ext 的属性，按完整标识符的字典序，最多 1000 个（含已废弃的属性）；包括 array 属性、最大长度超过扩展阈值的
+  // text 属性，以及含超阈值 text 字段的 struct 属性。读写 prop_ext.value 的一方按其中的 encoding 编解码，不依赖物模型类型。
+  repeated ExtProperty ext_properties = 3;
+  // 累积行长（字节）：8（ts）+ 各列 ColumnType 字节数之和，口径与 pkg/tdx.RowBytes 一致；必须小于 40960。
+  int32 row_bytes = 4;
+}
+
+// ExtProperty 是一个写入 prop_ext 的属性。属性的类型与存储位置在首次发布后不能改变（设计文档第 5.4 节），
+// 因此 encoding 对该属性固定不变，已废弃的属性也保留首次发布时的 encoding。
+message ExtProperty {
+  // Encoding 是 prop_ext.value 中取值的编码（TD-17）。
+  enum Encoding {
+    // 未指定。
+    ENCODING_UNSPECIFIED = 0;
+    // 原始 UTF-8 文本（text 属性），不是 JSON 字符串。
+    ENCODING_TEXT = 1;
+    // 规范化后的紧凑 JSON 文本（struct、array 属性）。
+    ENCODING_JSON = 2;
+  }
+
+  // 属性完整标识符：默认模块为 identifier，自定义模块为 {module}:{identifier}，不超过 64 字节。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
+  string identifier = 1;
+  // prop_ext.value 的编码。
+  Encoding encoding = 2;
+}
+
+// StorageColumn 是 prop_{pid} 的一个属性列。属性与列的对应关系由列名规则确定（protocol/tsl.ColumnName）；
+// 物模型定义期的作用域规则保证不同路径展开后的列名互不相同，发布台账也检查列名不重复，因此写入方可以按
+// PropertyPoint.property_id 与 struct 字段名计算列名，消息中不重复携带来源标识符（控制事件大小，设计文档第 10 节）。
+message StorageColumn {
+  // ColumnType 列类型（TD-17 映射结果，取值与 pkg/tdx 的列类型一一对应）。
+  enum ColumnType {
+    // 未指定。
+    COLUMN_TYPE_UNSPECIFIED = 0;
+    // BOOL（1 字节）：bool。
+    COLUMN_TYPE_BOOL = 1;
+    // INT（4 字节）：int、enum。
+    COLUMN_TYPE_INT = 2;
+    // BIGINT（8 字节）：long、date。
+    COLUMN_TYPE_BIGINT = 3;
+    // FLOAT（4 字节）：float。
+    COLUMN_TYPE_FLOAT = 4;
+    // DOUBLE（8 字节）：double。
+    COLUMN_TYPE_DOUBLE = 5;
+    // VARCHAR(n)（n + 2 字节）：不超过扩展阈值的 text。
+    COLUMN_TYPE_VARCHAR = 6;
+  }
+
+  // 列名（小写）：c_{prop}、c_{prop}__{field}、c_{mod}__{prop}、c_{mod}__{prop}__{field}（TD-16），不超过 64 字节。
+  string column_name = 1;
+  // 列类型。
+  ColumnType type = 2;
+  // VARCHAR 的宽度（字节），其他类型为 0。
+  int32 length_bytes = 3;
+  // 首次出现该列的物模型版本号（用于 DDL 审计的触发来源，TD-31）。
+  int64 first_version = 4;
+  // 该列对应的属性或字段已在最新版本中废弃（列保留并继续占用预算，标识符不能以其他类型复用）。
+  bool deprecated = 5;
+}

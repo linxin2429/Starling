@@ -1,0 +1,1121 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Product API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ThingModelService",
+      "description": "ThingModelService 管理产品的物模型（TSL）：每个产品有一份草稿（单例资源）与不可变的已发布版本序列。\n草稿随时可改（etag 乐观锁），保存时只做结构校验；发布时经 protocol/tsl 做结构、兼容性与行长 / 列数预算检查，\n通过后生成版本号加 1 的不可变版本，并在同一事务内经 outbox 发布 dom.product.tsl.published（携带累积存储 schema）\n与 dom.product.product.changed。兼容性以「发布台账」（全部已发布版本的累积要素与存储列）为基准，不只比较上一版本\n（设计文档第 5.3、5.4 节）。\n解析与校验物模型的方法（草稿的更新、导入、回溯、试算与发布）按租户限流，发布另有更低的频率上限；超出返回\nRATE_LIMITED（RESOURCE_EXHAUSTED，metadata retry_after_ms），不产生任何副作用（设计文档第 4 节 D14）。\n草稿的更新、导入与回溯返回完整物模型，响应体超过 apigw 幂等记录的字节上限（max_response_bytes）时不可回放：\n同一 Idempotency-Key 的重试得到 409（completed_not_replayable），客户端应先 GetThingModelDraft，按 etag 与内容判断\n写入是否已生效（设计文档第 9.1 节）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/products/{product}/thingModelDraft": {
+      "get": {
+        "summary": "GetThingModelDraft 获取产品的物模型草稿。",
+        "operationId": "ThingModelService_GetThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateThingModelDraft 整体替换草稿中的物模型（update_mask 只接受 thing_model 或 *）。\n保存时执行结构校验（不含兼容性与预算），不合法返回 PRODUCT_TSL_INVALID（metadata rule、path）；\n草稿变大使租户物模型存储超过配额时返回 QUOTA_EXCEEDED（quota=tsl_bytes_per_tenant，Revert、Import 相同）。",
+        "operationId": "ThingModelService_UpdateThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "thingModelDraft",
+            "description": "要更新的草稿，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "thingModel": {
+                  "$ref": "#/definitions/iot.product.v1.ThingModel",
+                  "title": "草稿中的物模型。"
+                },
+                "baseVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "草稿最近一次基于的版本号：发布后为新版本号，回溯后为回溯的版本号，从未发布时为 0。",
+                  "readOnly": true
+                },
+                "changed": {
+                  "type": "boolean",
+                  "title": "草稿内容是否与最新已发布版本不同（规范化后比较）。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的草稿，name 标识目标资源，etag 用于乐观锁。"
+            }
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelDraft:check": {
+      "get": {
+        "summary": "CheckThingModelDraft 试算草稿的发布结果（不写库）：结构问题、相对发布台账的不兼容项与收紧项、\n行长、列数与累积上限的余量。发布前供控制台展示；物模型规则与预算的判定与 PublishThingModelDraft 一致，\n但不含 etag 校验、配额（版本数、租户物模型存储）与发布频率检查，因此 publishable 为 true 时发布仍可能返回\nCONFLICT、QUOTA_EXCEEDED 或 RATE_LIMITED。只读方法，权限码与读取相同。",
+        "operationId": "ThingModelService_CheckThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.CheckThingModelDraftResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelDraft:import": {
+      "post": {
+        "summary": "ImportThingModelDraft 导入：用 TSL JSON 文档（protocol/tsl 规范格式，见设计文档第 5.5 节，不超过 512 KiB）覆盖草稿。\n按严格解析处理（未知字段、重复键、不支持的 schema 一律拒绝），文档无法解析或结构不合法返回 PRODUCT_TSL_INVALID。\n同步执行（文档有界，解析与校验在毫秒级完成，不需要任务资源）。",
+        "operationId": "ThingModelService_ImportThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelService.ImportThingModelDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelDraft:publish": {
+      "post": {
+        "summary": "PublishThingModelDraft 发布草稿，生成新版本（版本号按产品从 1 递增）。失败原因：\n结构不合法 PRODUCT_TSL_INVALID；不兼容 PRODUCT_TSL_INCOMPATIBLE；超出行长、列数或累积上限 PRODUCT_TSL_BUDGET_EXCEEDED；\n存在收紧项（删除已发布的要素、缩小取值范围、删除枚举项、缩短文本等）而未确认 PRODUCT_TSL_WARNINGS_NOT_ACKNOWLEDGED；\n与最新版本内容相同 PRODUCT_TSL_UNCHANGED；版本数达到上限 QUOTA_EXCEEDED（quota=thing_model_versions_per_product）；\n租户物模型存储达到上限 QUOTA_EXCEEDED（quota=tsl_bytes_per_tenant，发布按版本文档与事件存储 schema 的字节计费）；\n发布过于频繁 RATE_LIMITED。",
+        "operationId": "ThingModelService_PublishThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelVersion"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelService.PublishThingModelDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelDraft:revert": {
+      "post": {
+        "summary": "RevertThingModelDraft 回溯：用指定已发布版本的内容覆盖草稿（不改变已发布版本；再次发布时生成新版本号，\n期间删除的要素按废弃处理并作为收紧项需要确认，仍受兼容性规则约束）。",
+        "operationId": "ThingModelService_RevertThingModelDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelService.RevertThingModelDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelVersions": {
+      "get": {
+        "summary": "ListThingModelVersions 按版本号降序分页列出已发布版本，结果不含物模型内容（thing_model 恒为空）。\n可过滤字段：version（=、\u003e=、\u003c=）。不支持自定义排序。",
+        "operationId": "ThingModelService_ListThingModelVersions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ListThingModelVersionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelVersions/{thingModelVersion}": {
+      "get": {
+        "summary": "GetThingModelVersion 获取已发布版本（含完整物模型）。",
+        "operationId": "ThingModelService_GetThingModelVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ThingModelVersion"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "thingModelVersion",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/thingModelVersions/{thingModelVersion}:export": {
+      "get": {
+        "summary": "ExportThingModelVersion 导出已发布版本的 TSL JSON 文档（protocol/tsl 规范格式，返回发布时存储的规范字节），可导入其他产品\n或供 SDK、模拟器离线使用（以 tsl.ParseCanonical 宽容解析，设计文档第 5.5 节）。只读方法，权限码与读取相同\n（内容与 GetThingModelVersion 等价）。",
+        "operationId": "ThingModelService_ExportThingModelVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ExportThingModelVersionResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "thingModelVersion",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ThingModelService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.product.v1.ArraySpecs": {
+      "type": "object",
+      "properties": {
+        "maxSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "最多元素个数，1～512。"
+        },
+        "item": {
+          "$ref": "#/definitions/iot.product.v1.DataType",
+          "title": "元素类型：int、long、float、double、bool、enum、text、date，或字段全为标量的 struct（不得为 array）。"
+        }
+      },
+      "title": "ArraySpecs 是 array 的约束。",
+      "required": [
+        "maxSize",
+        "item"
+      ]
+    },
+    "iot.product.v1.BoolSpecs": {
+      "type": "object",
+      "properties": {
+        "falseLabel": {
+          "type": "string",
+          "title": "false 的显示名（如「关」）。"
+        },
+        "trueLabel": {
+          "type": "string",
+          "title": "true 的显示名（如「开」）。"
+        }
+      },
+      "title": "BoolSpecs 是 bool 的展示标签。"
+    },
+    "iot.product.v1.CheckThingModelDraftResponse": {
+      "type": "object",
+      "properties": {
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.CheckThingModelDraftResponse.Issue"
+          },
+          "title": "问题列表，最多返回 200 条（按路径排序）。"
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "问题超过 200 条时为 true。"
+        },
+        "baseVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "比较基准：最新已发布版本号（0 表示首次发布）。"
+        },
+        "rowBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后的累积行长（字节，含 ts）。"
+        },
+        "rowBudgetBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "行长预算（40960 字节，结果须小于该值）。"
+        },
+        "columnCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后的累积列数（含 ts 与 3 个标签）。"
+        },
+        "maxColumns": {
+          "type": "integer",
+          "format": "int32",
+          "title": "列数上限（4096）。"
+        },
+        "addedColumns": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次新增的列数（ADD COLUMN）。"
+        },
+        "widenedColumns": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次加宽的 VARCHAR 列数（MODIFY COLUMN）。"
+        },
+        "publishable": {
+          "type": "boolean",
+          "title": "是否可以发布：没有错误级问题且内容与最新版本不同（存在收紧项时仍需确认；不含 etag、配额与发布频率检查）。"
+        },
+        "extPropertyCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后的累积 prop_ext 属性数（含已废弃）。"
+        },
+        "maxExtProperties": {
+          "type": "integer",
+          "format": "int32",
+          "title": "累积 prop_ext 属性数上限（1000）。"
+        },
+        "ledgerBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后的台账序列化字节数。"
+        },
+        "maxLedgerBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "台账字节上限（2 MiB）。"
+        }
+      },
+      "title": "CheckThingModelDraftResponse 是草稿的发布试算结果。"
+    },
+    "iot.product.v1.CheckThingModelDraftResponse.Issue": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "$ref": "#/definitions/iot.product.v1.CheckThingModelDraftResponse.Severity",
+          "title": "级别。"
+        },
+        "rule": {
+          "type": "string",
+          "title": "规则编码（protocol/tsl 的规则常量，如 type_changed、column_name_too_long、range_narrowed，见设计文档第 5.4 节）。"
+        },
+        "path": {
+          "type": "string",
+          "title": "问题所在的路径，如 modules.pump.properties.speed.data_type。"
+        },
+        "message": {
+          "type": "string",
+          "title": "中文说明。"
+        }
+      },
+      "title": "Issue 是一个问题。"
+    },
+    "iot.product.v1.CheckThingModelDraftResponse.Severity": {
+      "type": "string",
+      "enum": [
+        "SEVERITY_UNSPECIFIED",
+        "SEVERITY_ERROR",
+        "SEVERITY_WARNING"
+      ],
+      "default": "SEVERITY_UNSPECIFIED",
+      "description": "- SEVERITY_UNSPECIFIED: 未指定。\n - SEVERITY_ERROR: 错误：阻止发布。\n - SEVERITY_WARNING: 收紧项：发布时须 acknowledge_warnings = true。",
+      "title": "Severity 问题级别。"
+    },
+    "iot.product.v1.DataType": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/definitions/iot.product.v1.DataType.Type",
+          "title": "数据类型。"
+        },
+        "integerSpecs": {
+          "$ref": "#/definitions/iot.product.v1.IntegerSpecs",
+          "title": "int、long 的约束。"
+        },
+        "floatSpecs": {
+          "$ref": "#/definitions/iot.product.v1.FloatSpecs",
+          "title": "float、double 的约束。"
+        },
+        "boolSpecs": {
+          "$ref": "#/definitions/iot.product.v1.BoolSpecs",
+          "title": "bool 的约束。"
+        },
+        "enumSpecs": {
+          "$ref": "#/definitions/iot.product.v1.EnumSpecs",
+          "title": "enum 的约束（必填）。"
+        },
+        "textSpecs": {
+          "$ref": "#/definitions/iot.product.v1.TextSpecs",
+          "title": "text 的约束（必填）。"
+        },
+        "structSpecs": {
+          "$ref": "#/definitions/iot.product.v1.StructSpecs",
+          "title": "struct 的约束（必填）。"
+        },
+        "arraySpecs": {
+          "$ref": "#/definitions/iot.product.v1.ArraySpecs",
+          "title": "array 的约束（必填）。"
+        }
+      },
+      "title": "DataType 是数据类型与取值约束。specs 必须与 type 匹配（date 没有 specs），由 protocol/tsl 判定。\n设备侧的 JSON 编码与容错规则见设备协议 §4.10。",
+      "required": [
+        "type"
+      ]
+    },
+    "iot.product.v1.DataType.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_INT",
+        "TYPE_LONG",
+        "TYPE_FLOAT",
+        "TYPE_DOUBLE",
+        "TYPE_BOOL",
+        "TYPE_ENUM",
+        "TYPE_TEXT",
+        "TYPE_DATE",
+        "TYPE_STRUCT",
+        "TYPE_ARRAY"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定，不作为有效输入。\n - TYPE_INT: 32 位有符号整数（TDengine INT）。\n - TYPE_LONG: 64 位有符号整数（TDengine BIGINT）；超出 ±(2^53−1) 时设备用十进制字符串表示。\n - TYPE_FLOAT: 单精度浮点（TDengine FLOAT），禁止 NaN 与 Infinity。\n - TYPE_DOUBLE: 双精度浮点（TDengine DOUBLE），禁止 NaN 与 Infinity。\n - TYPE_BOOL: 布尔（TDengine BOOL）。\n - TYPE_ENUM: 枚举，取值为整数（TDengine INT）。\n - TYPE_TEXT: 文本（UTF-8），最大长度按字节计；不超过扩展阈值时为 VARCHAR(n) 列，否则写入 prop_ext。\n - TYPE_DATE: 时间，Unix 毫秒（TDengine BIGINT）。\n - TYPE_STRUCT: 结构体，字段为标量；属性的 struct 展开为多列 c_{prop}__{field}。\n - TYPE_ARRAY: 数组；属性的 array 一律写入 prop_ext。",
+      "title": "Type 数据类型。"
+    },
+    "iot.product.v1.EnumItem": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "integer",
+          "format": "int32",
+          "title": "取值（32 位整数）。"
+        },
+        "label": {
+          "type": "string",
+          "title": "显示名。"
+        }
+      },
+      "title": "EnumItem 是一个枚举项。",
+      "required": [
+        "value",
+        "label"
+      ]
+    },
+    "iot.product.v1.EnumSpecs": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.EnumItem"
+          },
+          "title": "枚举项，1～100 个，取值互不相同。"
+        }
+      },
+      "title": "EnumSpecs 是 enum 的取值集合。",
+      "required": [
+        "items"
+      ]
+    },
+    "iot.product.v1.EventDefinition": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "事件标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符 {module}:{identifier} 不超过 64 字节\n（TDengine event.event_id 为 VARCHAR(64)）。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "level": {
+          "$ref": "#/definitions/iot.product.v1.EventDefinition.Level",
+          "title": "事件级别。"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.FieldDefinition"
+          },
+          "title": "输出参数，最多 50 个，参数标识符在本事件内不区分大小写唯一。"
+        }
+      },
+      "title": "EventDefinition 是物模型事件。事件级别取自物模型，设备不在报文中携带（设备协议 §5.4）。",
+      "required": [
+        "identifier",
+        "displayName",
+        "level"
+      ]
+    },
+    "iot.product.v1.EventDefinition.Level": {
+      "type": "string",
+      "enum": [
+        "LEVEL_UNSPECIFIED",
+        "LEVEL_INFO",
+        "LEVEL_ALERT",
+        "LEVEL_ERROR"
+      ],
+      "default": "LEVEL_UNSPECIFIED",
+      "description": "- LEVEL_UNSPECIFIED: 未指定，不作为有效输入。\n - LEVEL_INFO: 信息。\n - LEVEL_ALERT: 告警。\n - LEVEL_ERROR: 故障。",
+      "title": "Level 事件级别。"
+    },
+    "iot.product.v1.ExportThingModelVersionResponse": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "title": "规范化的 TSL JSON 文档（UTF-8）。"
+        },
+        "contentSha256": {
+          "type": "string",
+          "title": "content 的 SHA-256（小写十六进制）。"
+        },
+        "version": {
+          "type": "string",
+          "format": "int64",
+          "title": "版本号。"
+        }
+      },
+      "title": "ExportThingModelVersionResponse 导出已发布版本的响应。"
+    },
+    "iot.product.v1.FieldDefinition": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "字段标识符，在所属 struct 或参数列表内不区分大小写唯一。struct 的字段（含 array 元素 struct 的字段）不得命名为\nvalue 或 time（不区分大小写）：属性上报允许写成 {\"value\": …, \"time\": …} 的包装形式（设备协议 §5.1），\n保留这两个名字使 struct 取值与包装形式不会混淆。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "dataType": {
+          "$ref": "#/definitions/iot.product.v1.DataType",
+          "title": "数据类型。struct 的字段只能是标量类型（不得为 struct、array）；参数可以是任意类型，struct 不得再嵌套 struct。"
+        }
+      },
+      "title": "FieldDefinition 是 struct 的字段、事件或服务的参数。运行时取值规则（设计文档第 5.3 节、设备协议 §4.10）：\n取值对象可以缺少任意字段或参数；含未定义的字段或参数时整个取值不合法（属性 6102、事件 6106、服务 6108）。",
+      "required": [
+        "identifier",
+        "displayName",
+        "dataType"
+      ]
+    },
+    "iot.product.v1.FloatSpecs": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "type": "number",
+          "format": "double",
+          "title": "最小值（含）；未设置表示不限。"
+        },
+        "max": {
+          "type": "number",
+          "format": "double",
+          "title": "最大值（含）；未设置表示不限。"
+        },
+        "step": {
+          "type": "number",
+          "format": "double",
+          "title": "步长，只用于展示与控制台输入，不参与设备上报校验（浮点取模不可靠）。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "单位，只用于展示。"
+        }
+      },
+      "title": "FloatSpecs 是 float、double 的取值约束；取值必须是有限数。"
+    },
+    "iot.product.v1.IntegerSpecs": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "type": "string",
+          "format": "int64",
+          "title": "最小值（含）；未设置表示不限。"
+        },
+        "max": {
+          "type": "string",
+          "format": "int64",
+          "title": "最大值（含）；未设置表示不限。"
+        },
+        "step": {
+          "type": "string",
+          "format": "int64",
+          "title": "步长；未设置表示不限。取值须满足 (value − min) % step == 0（min 未设置时按 0）。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "单位（如 ℃、rpm），只用于展示。"
+        }
+      },
+      "title": "IntegerSpecs 是 int、long 的取值约束；min 不大于 max，step 为正数；int 的取值不超出 32 位范围。"
+    },
+    "iot.product.v1.ListThingModelVersionsResponse": {
+      "type": "object",
+      "properties": {
+        "thingModelVersions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.ThingModelVersion"
+          },
+          "title": "当前页的版本（thing_model 恒为空）。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListThingModelVersionsResponse 列出已发布版本的响应。"
+    },
+    "iot.product.v1.ModuleDefinition": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "模块标识符，与其他模块以及默认模块的属性、事件、服务的标识符一起不区分大小写唯一\n（默认模块的 struct 属性 pump 的字段 speed 与模块 pump 的属性 speed 都会展开为列 c_pump__speed）。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "properties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.PropertyDefinition"
+          },
+          "title": "模块内的属性。"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.EventDefinition"
+          },
+          "title": "模块内的事件。"
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.ServiceDefinition"
+          },
+          "title": "模块内的服务。"
+        }
+      },
+      "title": "ModuleDefinition 是物模型的自定义模块。与 OTA 的固件模块是两个概念，互不相关。",
+      "required": [
+        "identifier",
+        "displayName"
+      ]
+    },
+    "iot.product.v1.PropertyDefinition": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "属性标识符，所在模块内与事件、服务的标识符一起不区分大小写唯一；默认模块的属性还不得与任何模块标识符相同。\n模块内属性带模块前缀的完整标识符 {module}:{identifier} 不超过 64 字节（prop_ext.prop_id 为 VARCHAR(64)）。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "accessMode": {
+          "$ref": "#/definitions/iot.product.v1.PropertyDefinition.AccessMode",
+          "title": "读写模式。"
+        },
+        "dataType": {
+          "$ref": "#/definitions/iot.product.v1.DataType",
+          "title": "数据类型。"
+        }
+      },
+      "title": "PropertyDefinition 是物模型属性。属性值存入 TDengine 超级表 prop_{pid} 的列，或写入 prop_ext（设计文档第 5.3 节）。",
+      "required": [
+        "identifier",
+        "displayName",
+        "accessMode",
+        "dataType"
+      ]
+    },
+    "iot.product.v1.PropertyDefinition.AccessMode": {
+      "type": "string",
+      "enum": [
+        "ACCESS_MODE_UNSPECIFIED",
+        "ACCESS_MODE_READ_ONLY",
+        "ACCESS_MODE_READ_WRITE"
+      ],
+      "default": "ACCESS_MODE_UNSPECIFIED",
+      "description": "- ACCESS_MODE_UNSPECIFIED: 未指定，不作为有效输入。\n - ACCESS_MODE_READ_ONLY: 只读：设备上报，平台设置时返回 6104。\n - ACCESS_MODE_READ_WRITE: 读写：设备上报，平台可设置。",
+      "title": "AccessMode 属性的读写模式。"
+    },
+    "iot.product.v1.ServiceDefinition": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "callType": {
+          "$ref": "#/definitions/iot.product.v1.ServiceDefinition.CallType",
+          "title": "调用方式。"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.FieldDefinition"
+          },
+          "title": "输入参数，最多 50 个。"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.FieldDefinition"
+          },
+          "title": "输出参数，最多 50 个。"
+        }
+      },
+      "title": "ServiceDefinition 是物模型服务。",
+      "required": [
+        "identifier",
+        "displayName",
+        "callType"
+      ]
+    },
+    "iot.product.v1.ServiceDefinition.CallType": {
+      "type": "string",
+      "enum": [
+        "CALL_TYPE_UNSPECIFIED",
+        "CALL_TYPE_SYNC",
+        "CALL_TYPE_ASYNC"
+      ],
+      "default": "CALL_TYPE_UNSPECIFIED",
+      "description": "- CALL_TYPE_UNSPECIFIED: 未指定，不作为有效输入。\n - CALL_TYPE_SYNC: 同步调用（RRPC）：调用方等待设备应答，默认超时 5 秒、最大 30 秒。\n - CALL_TYPE_ASYNC: 异步调用：确认下发即返回，默认有效期 24 小时、最大 7 天。",
+      "title": "CallType 服务的调用方式（设备协议 §5.5）。"
+    },
+    "iot.product.v1.StructSpecs": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.FieldDefinition"
+          },
+          "title": "字段，1～50 个，只能是标量类型。"
+        }
+      },
+      "title": "StructSpecs 是 struct 的字段列表。",
+      "required": [
+        "fields"
+      ]
+    },
+    "iot.product.v1.TextSpecs": {
+      "type": "object",
+      "properties": {
+        "maxLengthBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "最大长度（UTF-8 字节），1～10240（设备协议 §4.7）；对应 TSL JSON 的 maxLength。"
+        }
+      },
+      "title": "TextSpecs 是 text 的约束。",
+      "required": [
+        "maxLengthBytes"
+      ]
+    },
+    "iot.product.v1.ThingModel": {
+      "type": "object",
+      "properties": {
+        "properties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.PropertyDefinition"
+          },
+          "title": "默认模块的属性。"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.EventDefinition"
+          },
+          "title": "默认模块的事件。"
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.ServiceDefinition"
+          },
+          "title": "默认模块的服务。"
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.ModuleDefinition"
+          },
+          "title": "自定义模块，最多 20 个；模块内的要素在设备协议中写作 {module}:{identifier}。"
+        }
+      },
+      "title": "ThingModel 是一个产品的物模型：默认模块的属性、事件、服务，以及自定义模块。\n数量上限按全产品合计（含全部模块）判定：属性 ≤ 1000、事件 ≤ 200、服务 ≤ 200；单个字段的 max_items 只是格式上限。"
+    },
+    "iot.product.v1.ThingModelDraft": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/thingModelDraft。"
+        },
+        "thingModel": {
+          "$ref": "#/definitions/iot.product.v1.ThingModel",
+          "title": "草稿中的物模型。"
+        },
+        "baseVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "草稿最近一次基于的版本号：发布后为新版本号，回溯后为回溯的版本号，从未发布时为 0。",
+          "readOnly": true
+        },
+        "changed": {
+          "type": "boolean",
+          "title": "草稿内容是否与最新已发布版本不同（规范化后比较）。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "ThingModelDraft 是产品的物模型草稿（每个产品一份，随产品创建）。"
+    },
+    "iot.product.v1.ThingModelService.ImportThingModelDraftBody": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "title": "TSL JSON 文档（UTF-8），不超过 512 KiB。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交得到相同的草稿内容。"
+        }
+      },
+      "title": "ImportThingModelDraftRequest 导入物模型的请求。",
+      "required": [
+        "content"
+      ]
+    },
+    "iot.product.v1.ThingModelService.PublishThingModelDraftBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT（防止发布别人刚改过的内容）。"
+        },
+        "description": {
+          "type": "string",
+          "title": "发布说明。"
+        },
+        "acknowledgeWarnings": {
+          "type": "boolean",
+          "title": "确认收紧项：存在 SEVERITY_WARNING 问题时必须为 true。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n重复提交时草稿已与最新版本相同，返回 PRODUCT_TSL_UNCHANGED（etag 已变化时返回 CONFLICT）。"
+        }
+      },
+      "title": "PublishThingModelDraftRequest 发布物模型草稿的请求。"
+    },
+    "iot.product.v1.ThingModelService.RevertThingModelDraftBody": {
+      "type": "object",
+      "properties": {
+        "thingModelVersion": {
+          "type": "string",
+          "title": "要回溯到的已发布版本资源名，必须属于同一产品。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交得到相同的草稿内容。"
+        }
+      },
+      "title": "RevertThingModelDraftRequest 回溯物模型草稿的请求。",
+      "required": [
+        "thingModelVersion"
+      ]
+    },
+    "iot.product.v1.ThingModelVersion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/thingModelVersions/{thing_model_version}，{thing_model_version} 为 UUIDv7。"
+        },
+        "version": {
+          "type": "string",
+          "format": "int64",
+          "title": "版本号，按产品从 1 起单调递增，与 dom.product.tsl.published 的 version 一致。",
+          "readOnly": true
+        },
+        "description": {
+          "type": "string",
+          "title": "发布说明。",
+          "readOnly": true
+        },
+        "thingModel": {
+          "$ref": "#/definitions/iot.product.v1.ThingModel",
+          "title": "物模型内容（只在 GetThingModelVersion 中返回）。",
+          "readOnly": true
+        },
+        "contentSha256": {
+          "type": "string",
+          "title": "规范化 TSL JSON 文档的 SHA-256（小写十六进制），与导出内容、事件中的 content_sha256 一致。",
+          "readOnly": true
+        },
+        "rowBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后 prop_{pid} 的累积行长（字节，含 ts，口径同 pkg/tdx.CheckBudget）。",
+          "readOnly": true
+        },
+        "columnCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发布后 prop_{pid} 的累积列数（含 ts 与 3 个标签）。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "发布者（格式 user:\u003cid\u003e / app:\u003cid\u003e）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "发布时间。",
+          "readOnly": true
+        }
+      },
+      "title": "ThingModelVersion 是不可变的已发布物模型版本。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

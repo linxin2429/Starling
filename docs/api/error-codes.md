@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 4 个，reason 63 个。
+- 错误枚举 5 个，reason 82 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -114,3 +114,33 @@
 | `APP_DISABLED` | `FAILED_PRECONDITION` | 400 | 应用已禁用，不能创建或轮换访问密钥。metadata：app\_id。 |
 | `ACCESS_KEY_NOT_FOUND` | `NOT_FOUND` | 404 | 访问密钥不存在、已禁用或已过期（内部查询统一返回本原因，apigw 再映射为 SIGNATURE\_INVALID）。metadata：无。 |
 | `ACCESS_KEY_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。 |
+
+## iot.product.v1
+
+### ProductErrorReason
+
+- 定义：`iot/product/v1/errors.proto` 中的 `iot.product.v1.ProductErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：ProductErrorReason 是 product 域（ErrorInfo.domain = product.iot）的错误原因。生成的 Reason() 去掉 PRODUCT\_ERROR\_REASON\_ 前缀，例如 PRODUCT\_NOT\_FOUND。能用公共原因表达的场景（etag 冲突 CONFLICT、字段格式 INVALID\_ARGUMENT、配额 QUOTA\_EXCEEDED、平台级接口被非平台租户调用PERMISSION\_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `CATEGORY_NOT_FOUND` | `NOT_FOUND` | 404 | 品类不存在或已删除。metadata：category\_id。 |
+| `CATEGORY_CODE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 品类编码已被占用（全平台唯一，删除后也不复用）。metadata：code。 |
+| `CATEGORY_HAS_CHILDREN` | `FAILED_PRECONDITION` | 400 | 品类有子品类，不能删除。metadata：category\_id。 |
+| `PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 产品不存在，或调用方无权访问该产品（BOLA 统一返回本原因）。metadata：product\_id（按 productKey 查找时为 product\_key）。 |
+| `PRODUCT_PUBLISHED_IMMUTABLE` | `FAILED_PRECONDITION` | 400 | 产品已发布，不允许该操作（删除、修改接入配置、修改或删除 Topic 类）；先撤销发布。metadata：product\_id、field。 |
+| `PRODUCT_NOT_PUBLISHABLE` | `FAILED_PRECONDITION` | 400 | 产品不能发布：尚未发布任何物模型版本。metadata：product\_id。 |
+| `PRODUCT_HAS_DEVICES` | `FAILED_PRECONDITION` | 400 | 产品下仍有设备，不能删除。metadata：product\_id。 |
+| `PRODUCT_CONFIG_INVALID` | `INVALID_ARGUMENT` | 400 | 产品配置的跨字段规则不满足（如子设备只能使用一机一密、JITP 要求启用 X.509）。metadata：field、rule。 |
+| `PRODUCT_DYNAMIC_REGISTRATION_DISABLED` | `FAILED_PRECONDITION` | 400 | 产品未开启动态注册（只在签名校验通过后返回）。metadata：product\_id。 |
+| `PRODUCT_TSL_INVALID` | `INVALID_ARGUMENT` | 400 | 物模型结构不合法（标识符与作用域、struct 字段的保留名、类型与约束、数量上限、取值的最坏编码长度超出存储或报文上限、文档无法解析或超过大小上限、展开后的列名超长或冲突）。metadata：rule、path。 |
+| `PRODUCT_TSL_INCOMPATIBLE` | `FAILED_PRECONDITION` | 400 | 物模型与已发布版本不兼容（改变已发布标识符的类型、改变存储位置等，规则见设计文档第 5.4 节）。metadata：rule、path、base\_version。 |
+| `PRODUCT_TSL_BUDGET_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 发布后的累积预算超限，metadata 按 rule 给出当前值与上限：- prop\_{pid} 的累积行长或列数（行长须小于 40960 字节，列数含 ts 与标签不超过 4096）：rule=budget\_exceeded，metadata row\_bytes、budget\_bytes、columns、max\_columns；- 累积 prop\_ext 属性超过 1000 个：rule=ext\_limit\_exceeded，metadata ext\_properties、max\_ext\_properties；- 发布台账序列化后超过 2 MiB：rule=ledger\_size\_exceeded，metadata ledger\_bytes、max\_ledger\_bytes。 |
+| `PRODUCT_TSL_WARNINGS_NOT_ACKNOWLEDGED` | `FAILED_PRECONDITION` | 400 | 存在收紧项（删除已发布的要素、缩小取值范围、删除枚举项、缩短文本或数组上限、属性改为只读等）而发布请求未确认。metadata：count。 |
+| `PRODUCT_TSL_UNCHANGED` | `FAILED_PRECONDITION` | 400 | 草稿与最新已发布版本内容相同，不生成新版本。metadata：version。 |
+| `PRODUCT_TSL_NOT_PUBLISHED` | `FAILED_PRECONDITION` | 400 | 产品尚未发布物模型。metadata：product\_id。 |
+| `PRODUCT_TSL_VERSION_NOT_FOUND` | `NOT_FOUND` | 404 | 物模型版本不存在或不属于该产品。metadata：product\_id、version。 |
+| `TOPIC_CLASS_NOT_FOUND` | `NOT_FOUND` | 404 | Topic 类不存在或不属于该产品。metadata：topic\_class\_id。 |
+| `TOPIC_CLASS_PATH_DUPLICATED` | `ALREADY_EXISTS` | 409 | 产品内已有相同 path 的 Topic 类。metadata：path。 |
+| `TOPIC_CLASS_INVALID` | `INVALID_ARGUMENT` | 400 | Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。 |

@@ -1206,7 +1206,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
 - 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
 - 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
-- data-api 作为 DLQ 重放方可发布 `dom.>` / `audit.>`（不含 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件（messaging-nats.md 第 13 节）。
+- data-api 作为 DLQ 重放方可发布 `dom.>` / `audit.>`（不含 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及 `dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）（messaging-nats.md 第 13 节）。
 
 ## 15. 监控告警
 

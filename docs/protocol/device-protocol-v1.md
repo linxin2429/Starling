@@ -85,8 +85,8 @@ flowchart LR
 | `productKey` | `^[A-Za-z0-9]{8,32}$` | 平台生成（默认 11 位），全局唯一 |
 | `deviceName` | `^[A-Za-z0-9_@:-]{4,64}$` | 产品内唯一；**不含** `.`、`/`、`+`、`#`、`$` 和空白，保证可以安全拼入 Topic 与 ClientId |
 | ClientId / Username | `{pk}.{dn}` | 两者都**必须**严格等于 `{pk}.{dn}`，大小写敏感 |
-| 物模型标识符（属性、事件、服务） | `^[A-Za-z_][A-Za-z0-9_]{0,63}$` | 自定义模块中的标识符写作 `{module}:{identifier}` |
-| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成；只在创建或重置时返回一次明文（SEC-25）；落库前信封加密（SEC-04） |
+| 物模型标识符（属性、事件、服务） | `^[A-Za-z_][A-Za-z0-9_]{0,63}$` | 自定义模块中的标识符写作 `{module}:{identifier}`。产品定义物模型时另受更严的规则约束（字母开头、不含连续下划线、不以下划线结尾、同一作用域内不区分大小写唯一且模块标识符与默认模块的属性、事件、服务标识符共享作用域、struct 字段不得命名为 `value` 或 `time`、带模块前缀的完整标识符不超过 64 字节，见 `docs/design/product.md` §4 D7、§5.3），设备侧按本列字符集解析即可 |
+| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成，落库前信封加密（SEC-04）。`deviceSecret` 只在创建或重置时返回一次明文（SEC-25）；`productSecret` 创建时不返回明文，经「重置」（响应返回新值）或「查看密钥」（单独权限码，每次写审计，只允许用户主体）获取（`docs/design/product.md` §6.6） |
 
 接入层在认证前**必须**先按上表校验 ClientId 与 Username 的格式，不合法直接拒绝（2.10 节），防止 Topic 注入。
 
@@ -699,6 +699,8 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `RATE_LIMITED` | 429 |
 | `QUOTA_EXCEEDED` | 6900 |
 | `DEVICE_DISABLED` | 6901 |
+| `PRODUCT_TSL_NOT_PUBLISHED` | 6100 |
+| `PRODUCT_DYNAMIC_REGISTRATION_DISABLED` | 6600 |
 | `UNIMPLEMENTED` | 501 |
 | `INTERNAL` | 500 |
 | `UNAVAILABLE` | 503 |
@@ -720,7 +722,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `DEADLINE_EXCEEDED`、`CANCELED` | 504 |
 | 其他 | 500 |
 
-物模型校验错误（6100～6109）由 `protocol/tsl` 校验器直接产出，不经过 errorx。
+物模型校验错误不经过 errorx：6101～6108 由 `protocol/tsl` 校验器直接产出；6100（物模型未发布）与 6109（时间戳不合法，需要接收时间，见 4.6 节）由 processor 判定（`docs/design/product.md` §5.6）。
 
 ### 4.6 时间戳与时区
 
@@ -748,7 +750,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `id` / `method` | 64 / 128 字节 |
 | JSON 嵌套深度 | 16 层 |
 | 单次属性上报的属性数 | 200 |
-| `text` 属性值 | 物模型定义的长度，最大 10 KB（超长属性按总体设计 §5.3 存扩展表） |
+| `text` 属性值 | 物模型定义的长度，最大 10 KB（超长属性按总体设计 §5.3 存扩展表）。物模型定义期保证满足类型约束的取值放得下扩展表单值（16 KiB）、事件参数（16000 字节）与服务输入、输出参数（各 16000 字节）的上限（`docs/design/product.md` §5.3），超出这些上限的取值必然违反类型约束，按 6102 / 6103 / 6106 / 6108 返回 |
 | `batch/post` 数据点 | 每报文 500 个（属性取值与事件合计） |
 | `history/post` | 每报文 500 个数据点，最多 50 个设备 |
 | `pack/post` | 每报文最多 50 个子设备、500 个数据点 |
@@ -847,9 +849,10 @@ sequenceDiagram
 | `bool` | `true` / `false` | `0` / `1`（产品开启「布尔按整数下发」时平台下行也用 `0` / `1`） |
 | `text` | 字符串 | — |
 | `date` | 整数（Unix 毫秒） | 十进制数字字符串 |
-| `struct` | 对象 | — |
+| `struct` | 对象 | 可缺少字段 |
 | `array` | 数组 | — |
 
+- **struct 与参数对象**：struct 取值、事件输出参数与服务输入 / 输出参数对象可以缺少任意字段或参数（物模型没有必填标记，缺少的字段不写入）；含物模型未定义的字段或参数时整个取值不合法（属性 6102、事件 6106、服务 6108），宽松模式下按数据点整体丢弃，`dropped` 不细化到字段（`docs/design/product.md` §5.3）。
 - **宽进严出**：双方都**必须**忽略不认识的顶层字段与 `data` 中的未知字段；`params` 中的未知标识符按产品的物模型校验模式处理（严格模式返回 6101，宽松模式丢弃并记录在 `PropertyReport.dropped`）。
 - 设备收到不认识的 `method` 或下行 Topic 时，对请求类返回 501，对通知类直接忽略。
 
@@ -877,7 +880,7 @@ sequenceDiagram
 }
 ```
 
-- 属性值可以直接写值，也可以写成 `{"value": …, "time": …}` 为单个属性指定采样时间；未指定时使用 `ts`。
+- 属性值可以直接写值，也可以写成 `{"value": …, "time": …}` 为单个属性指定采样时间；未指定时使用 `ts`。判定规则：取值是 JSON 对象且含 `value` 键时按包装形式解析（只允许 `value` 与可选的 `time` 两个键，否则按 6102 处理）；其余按直接取值解析。物模型中 struct 的字段不得命名为 `value`、`time`（不区分大小写），因此 struct 属性的直接取值不会被误判为包装形式。
 - 模块属性写作 `{module}:{identifier}`。
 - 校验：严格模式下任何一个属性不合法，整条报文返回对应错误码（6101～6103）且不写入；宽松模式下丢弃不合法的属性，其余写入，应答 `code=200`，`data.dropped` 列出被丢弃的标识符。
 

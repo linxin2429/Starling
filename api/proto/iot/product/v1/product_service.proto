@@ -1,0 +1,622 @@
+syntax = "proto3";
+
+package iot.product.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/product/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Product API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。
+// 产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。
+// 产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、
+// 不能删除，Topic 类只能新增；物模型在任何状态下都只能做兼容发布。
+// 任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。
+// productSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：
+// 返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、
+// 不保存响应体，同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）。request_id 只接受、不去重（设计文档第 9.1 节）。
+service ProductService {
+  // GetProduct 获取单个产品。
+  rpc GetProduct(GetProductRequest) returns (Product) {
+    option (google.api.http) = {get: "/api/v1/{name=products/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "product:product:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListProducts 分页列出产品。可过滤字段：product_key（=）、display_name（前缀）、node_type、data_format、state、category。
+  // 可排序字段：create_time、display_name。
+  rpc ListProducts(ListProductsRequest) returns (ListProductsResponse) {
+    option (google.api.http) = {get: "/api/v1/products"};
+    option (iot.common.v1.auth) = {
+      permission: "product:product:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateProduct 创建产品：平台生成全局唯一的 productKey（11 位字母数字）与 32 位 productSecret，
+  // 同时创建空的物模型草稿（指定品类时以品类标准模板初始化）。响应不含 productSecret 明文，需要时经 RevealProductSecret 查看。
+  // 指定的品类不存在或已删除返回 CATEGORY_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）。
+  rpc CreateProduct(CreateProductRequest) returns (Product) {
+    option (google.api.http) = {
+      post: "/api/v1/products"
+      body: "product"
+    };
+    option (google.api.method_signature) = "product";
+    option (iot.common.v1.auth) = {
+      permission: "product:product:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UpdateProduct 按 update_mask 更新产品。可更新字段：display_name、description、access（及其子字段）、runtime（及其子字段）；
+  // node_type、data_format、category 创建后不可修改。以当前已存储的配置为基准合并后整体校验：
+  // - 显式 update_mask：路径指向消息字段（access、runtime、access.dynamic_registration）时替换该消息的全部子字段，请求中未设置的
+  //   子字段恢复默认值；路径指向标量、枚举、Duration 或 repeated 字段（如 runtime.offline_debounce、access.auth_types、
+  //   access.dynamic_registration.mode）时只替换该字段；"*" 替换全部可更新字段。把 bool 设为 false、把 Duration 恢复默认、
+  //   把枚举恢复默认必须用显式掩码。
+  // - 省略 update_mask：display_name、description 取非空值；access、runtime 只取请求中非零的叶子字段（bool 为 true、Duration 已设置、
+  //   枚举非 UNSPECIFIED、auth_types 非空、dynamic_registration 中非零的子字段），零值视为未提供，其余字段保持不变。
+  // - 合并后与当前配置相同时幂等返回（etag 不变，不发布事件）。
+  // 已发布的产品修改 access 中任一字段返回 PRODUCT_PUBLISHED_IMMUTABLE（metadata field）；跨字段规则不满足返回 PRODUCT_CONFIG_INVALID。
+  rpc UpdateProduct(UpdateProductRequest) returns (Product) {
+    option (google.api.http) = {
+      patch: "/api/v1/{product.name=products/*}"
+      body: "product"
+    };
+    option (google.api.method_signature) = "product,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "product:product:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DeleteProduct 删除产品（软删除，productKey 永不复用）。只允许开发中的产品（已发布返回 PRODUCT_PUBLISHED_IMMUTABLE），
+  // 且产品下没有设备（经 device 的内部接口确认，有设备返回 PRODUCT_HAS_DEVICES；device 不可达返回 UNAVAILABLE）。
+  rpc DeleteProduct(DeleteProductRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=products/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "product:product:delete"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，否则返回 PRODUCT_NOT_PUBLISHABLE。
+  // 已发布时幂等返回。
+  rpc PublishProduct(PublishProductRequest) returns (Product) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "product:product:publish"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UnpublishProduct 撤销发布，回到开发中。开发中时幂等返回。
+  rpc UnpublishProduct(UnpublishProductRequest) returns (Product) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*}:unpublish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "product:product:unpublish"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、
+  // 接入配置、运行配置、Topic 类与源产品的物模型草稿（不复制已发布版本与设备）。响应不含 productSecret 明文。
+  // 源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；
+  // 租户物模型存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。
+  rpc CopyProduct(CopyProductRequest) returns (Product) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*}:copy"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "product:product:copy"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ResetProductSecret 重置 productSecret：旧值立即失效（之后用旧值签名的动态注册返回 6603），响应中返回新值明文。
+  // 只允许用户主体（防止应用凭据泄露后接管一型一密的产线）。响应含密钥，apigw 不回放（重复请求返回 409）。
+  rpc ResetProductSecret(ResetProductSecretRequest) returns (ResetProductSecretResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*}:resetSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "product:product:resetSecret"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RevealProductSecret 查看当前 productSecret 明文（SEC-25：单独的权限码，每次调用写审计，审计中密钥按 SECRET 脱敏）。
+  // 先在事务外解密（明文只留在内存中），再在事务内提交审计记录，提交成功后才返回明文；解密失败发生在任何写入之前，
+  // 审计无法提交时事务已回滚，两者都返回 UNAVAILABLE 且响应不含明文（设计文档第 6.6 节）。
+  // 只允许用户主体。响应含密钥，apigw 不回放。
+  rpc RevealProductSecret(RevealProductSecretRequest) returns (RevealProductSecretResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*}:revealSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "product:product:revealSecret"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Product 是租户内的产品。
+message Product {
+  option (google.api.resource) = {
+    type: "product.iot/Product"
+    pattern: "products/{product}"
+    singular: "product"
+    plural: "products"
+  };
+
+  // State 产品状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 开发中：配置可改，可以删除。
+    STATE_DEVELOPING = 1;
+    // 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增。
+    STATE_PUBLISHED = 2;
+  }
+
+  // 资源名，格式 products/{product}，{product} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 产品标识（productKey），平台生成，11 位 [A-Za-z0-9]，全平台唯一，不可修改，删除后也不复用。
+  string product_key = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 显示名，租户内不要求唯一。零值不做校验（部分更新时可省略），CreateProduct 时必填由服务端判定。
+  string display_name = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述。
+  string description = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 所属品类的资源名（categories/{category}），可空；创建时指定则以品类标准模板初始化物模型草稿。创建后不可修改。
+  string category = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Category",
+    (buf.validate.field).string.pattern = "^categories/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 节点类型，创建后不可修改。NODE_TYPE_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateProduct 时必填由服务端判定。
+  NodeType node_type = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 数据格式，创建后不可修改。未提供时取 DATA_FORMAT_ALINK_JSON。
+  DataFormat data_format = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 产品状态，经 PublishProduct / UnpublishProduct 改变。
+  State state = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 接入配置（connector、device 使用）。
+  AccessConfig access = 9 [(google.api.field_behavior) = OPTIONAL];
+  // 运行配置（processor、command、data、scheduler 使用）。
+  RuntimeConfig runtime = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 最新已发布的物模型版本号；0 表示尚未发布物模型。
+  int64 thing_model_version = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次发布产品的时间；开发中为空。
+  google.protobuf.Timestamp publish_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。
+  string etag = 15 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AccessConfig 是产品的接入配置。跨字段规则（服务端判定，违反返回 PRODUCT_CONFIG_INVALID，metadata rule）：
+// 子设备产品的 auth_types 只能是 [AUTH_TYPE_DEVICE_SECRET] 且不能开启 JITP；jitp_enabled 要求 auth_types 含 AUTH_TYPE_X509；
+// 开启动态注册要求 auth_types 含 AUTH_TYPE_DEVICE_SECRET。
+message AccessConfig {
+  // 允许的认证方式，1～3 个；设备使用未启用的方式时按认证失败处理（设备协议 §2.2）。未提供时取 [AUTH_TYPE_DEVICE_SECRET]。
+  repeated AuthType auth_types = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 3
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 一型一密动态注册（设备协议 §2.6、§9.3）。P1 只保存配置，运行链路在 P4 落地。
+  DynamicRegistration dynamic_registration = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 是否允许租户 CA 签发证书的设备首次连接时自动注册（JITP，设备协议 §2.7.2）。P1 只保存配置，运行链路在 P4 落地。
+  bool jitp_enabled = 3 [(google.api.field_behavior) = OPTIONAL];
+  // HTTP / CoAP 设备令牌有效期，1 小时～7 天；未提供时取 24 小时（设备协议 §2.8）。
+  google.protobuf.Duration token_ttl = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 一机一密口令中 et 的最大有效期，1 小时～3650 天；未提供时取 30 天（设备协议 §2.4）。超过 30 天存在口令泄露后长期可用的风险。
+  google.protobuf.Duration password_max_ttl = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 315360000}
+    }
+  ];
+}
+
+// DynamicRegistration 是一型一密动态注册配置。
+message DynamicRegistration {
+  // Mode 注册模式。
+  enum Mode {
+    // 未指定：开启时取 MODE_PRE_REGISTERED。
+    MODE_UNSPECIFIED = 0;
+    // 预注册（白名单）：设备必须已创建且未激活。
+    MODE_PRE_REGISTERED = 1;
+    // 免预注册：设备不存在时自动创建。
+    MODE_AUTO_CREATE = 2;
+  }
+
+  // 是否开启。
+  bool enabled = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 注册模式。
+  Mode mode = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// RuntimeConfig 是产品的运行配置；未提供的项取括号中的默认值。
+message RuntimeConfig {
+  // ValidationMode 物模型校验模式（设备协议 §4.10、§5.1）。
+  enum ValidationMode {
+    // 未指定：取 VALIDATION_MODE_STRICT。
+    VALIDATION_MODE_UNSPECIFIED = 0;
+    // 严格：任何一个标识符或取值不合法，整条报文返回 6101～6103 且不写入。
+    VALIDATION_MODE_STRICT = 1;
+    // 宽松：丢弃不合法的属性并记录在 dropped 中，其余写入。
+    VALIDATION_MODE_LENIENT = 2;
+  }
+
+  // OfflineQueuePolicy 离线队列满时的覆盖策略（设备协议 §11.5）。
+  enum OfflineQueuePolicy {
+    // 未指定：取 OFFLINE_QUEUE_POLICY_DROP_OLDEST。
+    OFFLINE_QUEUE_POLICY_UNSPECIFIED = 0;
+    // 丢弃最旧的指令。
+    OFFLINE_QUEUE_POLICY_DROP_OLDEST = 1;
+    // 拒绝新指令。
+    OFFLINE_QUEUE_POLICY_REJECT_NEWEST = 2;
+  }
+
+  // HTTP / CoAP 心跳周期，30 秒～1 小时（300 秒）：超过该时长无请求判定离线（设备协议 §11.1）。
+  google.protobuf.Duration heartbeat_interval = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 30}
+      lte: {seconds: 3600}
+    }
+  ];
+  // 离线防抖时长，0～300 秒（5 秒，设备协议 §11.4）。
+  google.protobuf.Duration offline_debounce = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 300}
+    }
+  ];
+  // 物模型校验模式（严格）。
+  ValidationMode validation_mode = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 迟到阈值，1 分钟～7 天（1 小时）：实时上报落后接收时间超过该值时标记 backfill（设备协议 §4.6）。
+  google.protobuf.Duration late_threshold = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 60}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 是否接收设备日志上报（关闭）；关闭时 thing/log/post 返回 412（设备协议 §7.4）。
+  bool device_log_enabled = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 是否开启调试（关闭）：开启后报文日志 msg_log 保存 payload（不超过 16KB）。
+  bool debug_enabled = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 数字 ID 兼容（关闭）：平台下行 id 改为 1～4294967295 的十进制字符串（设备协议 §4.3）。
+  bool numeric_id_compat = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 布尔按整数下发（关闭）：平台下行的 bool 用 0 / 1 表示（设备协议 §4.10）。
+  bool bool_as_int = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 离线队列覆盖策略（丢弃最旧）。
+  OfflineQueuePolicy offline_queue_policy = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+}
+
+// GetProductRequest 获取产品的请求。
+message GetProductRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListProductsRequest 列出产品的请求。
+message ListProductsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 排序（AIP-132），如 "create_time desc"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListProductsResponse 列出产品的响应。
+message ListProductsResponse {
+  // 当前页的产品。
+  repeated Product products = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateProductRequest 创建产品的请求。
+message CreateProductRequest {
+  // 要创建的产品。
+  Product product = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 处理，
+  // 设计文档第 9.1 节）；绕过 apigw 的重复提交会再创建一个产品。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateProductRequest 更新产品的请求。
+message UpdateProductRequest {
+  // 要更新的产品，name 标识目标资源，etag 用于乐观锁。
+  Product product = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段；"*" 表示全量替换可更新字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteProductRequest 删除产品的请求。
+message DeleteProductRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// PublishProductRequest 发布产品的请求。
+message PublishProductRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交幂等返回当前状态。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UnpublishProductRequest 撤销发布产品的请求。
+message UnpublishProductRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交幂等返回当前状态。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CopyProductRequest 复制产品的请求。
+message CopyProductRequest {
+  // 源产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 新产品的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；
+  // 绕过 apigw 的重复提交会再复制出一个产品。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetProductSecretRequest 重置 productSecret 的请求。
+message ResetProductSecretRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；
+  // 重复提交按新的重置处理：再生成一个新值，前一次响应中的值随即失效。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetProductSecretResponse 重置 productSecret 的响应。
+message ResetProductSecretResponse {
+  // 新的 productSecret 明文（32 位 [A-Za-z0-9]）；之后只能经 RevealProductSecret 再次查看。
+  string product_secret = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// RevealProductSecretRequest 查看 productSecret 的请求。
+message RevealProductSecretRequest {
+  // 产品资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+}
+
+// RevealProductSecretResponse 查看 productSecret 的响应。
+message RevealProductSecretResponse {
+  // productSecret 明文。
+  string product_secret = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}

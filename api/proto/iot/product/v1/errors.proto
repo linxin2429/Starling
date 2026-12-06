@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package iot.product.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// ProductErrorReason 是 product 域（ErrorInfo.domain = product.iot）的错误原因。
+// 生成的 Reason() 去掉 PRODUCT_ERROR_REASON_ 前缀，例如 PRODUCT_NOT_FOUND。
+// 能用公共原因表达的场景（etag 冲突 CONFLICT、字段格式 INVALID_ARGUMENT、配额 QUOTA_EXCEEDED、平台级接口被非平台租户调用
+// PERMISSION_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节。
+enum ProductErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  PRODUCT_ERROR_REASON_UNSPECIFIED = 0;
+
+  // 品类不存在或已删除。metadata：category_id。
+  PRODUCT_ERROR_REASON_CATEGORY_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 品类编码已被占用（全平台唯一，删除后也不复用）。metadata：code。
+  PRODUCT_ERROR_REASON_CATEGORY_CODE_DUPLICATED = 2 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 品类有子品类，不能删除。metadata：category_id。
+  PRODUCT_ERROR_REASON_CATEGORY_HAS_CHILDREN = 3;
+
+  // 产品不存在，或调用方无权访问该产品（BOLA 统一返回本原因）。metadata：product_id（按 productKey 查找时为 product_key）。
+  PRODUCT_ERROR_REASON_PRODUCT_NOT_FOUND = 10 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 产品已发布，不允许该操作（删除、修改接入配置、修改或删除 Topic 类）；先撤销发布。metadata：product_id、field。
+  PRODUCT_ERROR_REASON_PRODUCT_PUBLISHED_IMMUTABLE = 11;
+  // 产品不能发布：尚未发布任何物模型版本。metadata：product_id。
+  PRODUCT_ERROR_REASON_PRODUCT_NOT_PUBLISHABLE = 12;
+  // 产品下仍有设备，不能删除。metadata：product_id。
+  PRODUCT_ERROR_REASON_PRODUCT_HAS_DEVICES = 13;
+  // 产品配置的跨字段规则不满足（如子设备只能使用一机一密、JITP 要求启用 X.509）。metadata：field、rule。
+  PRODUCT_ERROR_REASON_PRODUCT_CONFIG_INVALID = 14 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 产品未开启动态注册（只在签名校验通过后返回）。metadata：product_id。
+  PRODUCT_ERROR_REASON_PRODUCT_DYNAMIC_REGISTRATION_DISABLED = 15;
+
+  // 物模型结构不合法（标识符与作用域、struct 字段的保留名、类型与约束、数量上限、取值的最坏编码长度超出存储或报文上限、
+  // 文档无法解析或超过大小上限、展开后的列名超长或冲突）。metadata：rule、path。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_INVALID = 20 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 物模型与已发布版本不兼容（改变已发布标识符的类型、改变存储位置等，规则见设计文档第 5.4 节）。
+  // metadata：rule、path、base_version。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_INCOMPATIBLE = 21;
+  // 发布后的累积预算超限，metadata 按 rule 给出当前值与上限：
+  // - prop_{pid} 的累积行长或列数（行长须小于 40960 字节，列数含 ts 与标签不超过 4096）：rule=budget_exceeded，
+  //   metadata row_bytes、budget_bytes、columns、max_columns；
+  // - 累积 prop_ext 属性超过 1000 个：rule=ext_limit_exceeded，metadata ext_properties、max_ext_properties；
+  // - 发布台账序列化后超过 2 MiB：rule=ledger_size_exceeded，metadata ledger_bytes、max_ledger_bytes。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_BUDGET_EXCEEDED = 22;
+  // 存在收紧项（删除已发布的要素、缩小取值范围、删除枚举项、缩短文本或数组上限、属性改为只读等）而发布请求未确认。
+  // metadata：count。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_WARNINGS_NOT_ACKNOWLEDGED = 23;
+  // 草稿与最新已发布版本内容相同，不生成新版本。metadata：version。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_UNCHANGED = 24;
+  // 产品尚未发布物模型。metadata：product_id。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_NOT_PUBLISHED = 25;
+  // 物模型版本不存在或不属于该产品。metadata：product_id、version。
+  PRODUCT_ERROR_REASON_PRODUCT_TSL_VERSION_NOT_FOUND = 26 [(iot.common.v1.error_code) = NOT_FOUND];
+
+  // Topic 类不存在或不属于该产品。metadata：topic_class_id。
+  PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND = 30 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 产品内已有相同 path 的 Topic 类。metadata：path。
+  PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED = 31 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。
+  PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID = 32 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+}

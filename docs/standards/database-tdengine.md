@@ -78,7 +78,7 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 - **TD-14 必须**：子表名为「前缀 + 实体 ID 的 32 位十六进制」，如 `p_0190f3c25b7e7cc2a1f4d5e6f7a8b9c0`。子表只在首次写入时经 `USING … TAGS` 自动创建，禁止预建或手工建表。
 - **TD-15 必须**：TDengine 内的 ID（表名、标签值、`mid` 列）一律使用 32 位小写十六进制的紧凑形式；API、PostgreSQL、日志、消息头使用 RFC 9562 标准形式（36 个字符）。两种形式由 `pkg/idgen` 互转，禁止各处自行转换。
 - **TD-16 必须**：属性列命名：普通属性 `c_{prop}`；struct 展开为 `c_{prop}__{field}`；模块属性为 `c_{mod}__{prop}`，模块内的 struct 依此类推为 `c_{mod}__{prop}__{field}`。`c_` 前缀用于避开保留字与系统列。列名不超过 64 字节，物模型发布时校验展开后的长度。
-- **TD-17 必须**：物模型类型按下表映射；映射规则由 data 服务的 schema 管理器统一实现。
+- **TD-17 必须**：物模型类型按下表映射；映射规则只在 `protocol/tsl` 实现一份，由 product 在物模型发布时计算，经 `StorageSchema`（`dom.product.tsl.published` 与 `ResolveStorageSchema`）下发；data 的 schema 管理器只把 `StorageColumn` 转换为 `tdx.Column`，不自行映射（ADR-0033，提议）。
 
 | TSL 类型 | TDengine 列类型 | 说明 |
 |---|---|---|
@@ -88,10 +88,10 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `double` | `DOUBLE` | — |
 | `bool` | `BOOL` | — |
 | `enum` | `INT` | 存枚举值 |
-| `text` | `VARCHAR(n)` | n 为物模型定义的最大字节数；超过扩展阈值（默认 1024 字节，由 product 服务配置）的写入 `prop_ext` |
+| `text` | `VARCHAR(n)` | n 为物模型定义的最大字节数；超过扩展阈值（默认 1024 字节，由 product 服务配置）的写入 `prop_ext`，`value` 列存原始 UTF-8 文本 |
 | `date` | `BIGINT` | UTC 毫秒时间戳 |
 | `struct` | 展开为多列 `c_{prop}__{field}` | 各字段按自身类型映射 |
-| `array` | 写入 `prop_ext` | `value` 列存 JSON 文本 |
+| `array` | 写入 `prop_ext` | `value` 列存 JSON 文本（含超阈值 text 字段的 struct 同样整体写入 `prop_ext`）；每个 `prop_ext` 属性的编码由 `StorageSchema.ext_properties` 的 `encoding` 标明，读写方据此编解码，不依赖物模型类型 |
 
 - **TD-18 必须**：文本列用 `VARCHAR(n)`（按 UTF-8 字节计长）；禁止 `NCHAR`（按每字符 4 字节存储，浪费行长预算）。
 - **TD-19 禁止**：JSON 类型（TDengine 只允许标签为 JSON）；半结构化数据（如事件参数）存为 `VARCHAR` 中的 JSON 文本。
@@ -262,12 +262,12 @@ LIMIT 1000;
 ## 9. 行长与列数预算
 
 - **TD-49 必须**：遵守 TDengine 的硬限制：单行不超过 48KB；每表最多 4096 列（含标签）；最多 128 个标签，标签总长不超过 16KB；单条 SQL 不超过 1MB。
-- **TD-50 必须**：物模型发布时由 product 服务用 `protocol` 模块的 TSL 校验器检查：单个产品属性列的定义长度合计小于 40KB（为 ts 等列留出余量）；列数（含 ts 与标签）不超过 4096。计算方法：定长类型按字节数计（`BOOL` 1、`INT` 4、`FLOAT` 4、`BIGINT` 8、`DOUBLE` 8、`TIMESTAMP` 8），`VARCHAR(n)` 按 n + 2 计。
+- **TD-50 必须**：物模型发布时由 product 服务用 `protocol` 模块的 TSL 校验器检查：`prop_{pid}` 的 ts 列与全部已发布属性列（含已废弃仍保留的列，VARCHAR 取历史最大宽度）的定义长度合计小于 40KB（为协议开销留出余量，口径与 `pkg/tdx.CheckBudget` 一致）；列数（含 ts 与标签）不超过 4096。计算方法：定长类型按字节数计（`BOOL` 1、`INT` 4、`FLOAT` 4、`BIGINT` 8、`DOUBLE` 8、`TIMESTAMP` 8），`VARCHAR(n)` 按 n + 2 计。两处实现的一致性由 product 的对照测试保证（`docs/design/product.md` §5.4）。
 - **TD-51 必须**：超长的 text、struct、array 属性写入 `prop_ext`（共享表，`(ts, mid)` 主键，列 `prop_id`、`value VARCHAR`），不占 `prop_{pid}` 的行长预算。
 
 ```text
 示例：产品 A 定义了 50 个 text(1000) 属性和 20 个 double 属性
-列宽合计 = 50 × (1000 + 2) + 20 × 8 = 50 260 字节 ≥ 40 960 字节（40KB）
+列宽合计 = 8（ts）+ 50 × (1000 + 2) + 20 × 8 = 50 268 字节 ≥ 40 960 字节（40KB）
 结果：发布被拒绝。处理方式：缩短 text 的最大长度，或把低频的长文本属性改为写入 prop_ext
 ```
 

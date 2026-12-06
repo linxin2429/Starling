@@ -1,0 +1,325 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Product API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "TopicClassService",
+      "description": "TopicClassService 管理产品的自定义 Topic 类（设备协议 §3.3）：形式为 /{pk}/${deviceName}/user/{path}，\nconnector 按产品的 Topic 类判定设备的发布与订阅权限（§3.4）。平台不对自定义 Topic 做物模型校验，也不应答。\n每个产品最多 50 个 Topic 类（超出返回 QUOTA_EXCEEDED，quota=topic_classes_per_product）。\n已发布的产品只允许新增 Topic 类：修改 access 与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的订阅或发布失效）。\n任何变更都递增产品 revision 并发布 dom.product.product.changed。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/products/{product}/topicClasses": {
+      "get": {
+        "summary": "ListTopicClasses 列出产品的 Topic 类（按 path 升序，最多 50 个，不分页）。",
+        "operationId": "TopicClassService_ListTopicClasses",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ListTopicClassesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TopicClassService"
+        ]
+      },
+      "post": {
+        "summary": "CreateTopicClass 创建 Topic 类。path 在产品内重复返回 TOPIC_CLASS_PATH_DUPLICATED；通配符用于非订阅类、\n或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）。",
+        "operationId": "TopicClassService_CreateTopicClass",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.TopicClass"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "topicClass",
+            "description": "要创建的 Topic 类。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.TopicClass"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n重复提交时 path 已存在，返回 TOPIC_CLASS_PATH_DUPLICATED。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TopicClassService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/topicClasses/{topicClasse}": {
+      "get": {
+        "summary": "GetTopicClass 获取单个 Topic 类。",
+        "operationId": "TopicClassService_GetTopicClass",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.TopicClass"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "topicClasse",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TopicClassService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteTopicClass 删除 Topic 类（物理删除）。",
+        "operationId": "TopicClassService_DeleteTopicClass",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "topicClasse",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TopicClassService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description；path 创建后不可修改。",
+        "operationId": "TopicClassService_UpdateTopicClass",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.TopicClass"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "topicClasse",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "topicClass",
+            "description": "要更新的 Topic 类，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "title": "Topic 类在 /user/ 之后的部分：1～5 级，每级 [A-Za-z0-9_-]{1,64}，总长（含层级间的 /）不超过 150 字节；\n只有 ACCESS_SUB 可以使用 +（整级）或末级 #。创建后不可修改。零值不做格式校验（部分更新时可省略），\nCreateTopicClass 时必填由服务端判定（规则由 protocol/topic 实现）。"
+                },
+                "access": {
+                  "$ref": "#/definitions/iot.product.v1.TopicClass.Access",
+                  "title": "权限。ACCESS_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateTopicClass 时必填由服务端判定。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述。"
+                },
+                "topic": {
+                  "type": "string",
+                  "title": "完整的 Topic 模板，如 /a1B2c3D4e5F/${deviceName}/user/telemetry/up。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的 Topic 类，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "path",
+                "access"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "TopicClassService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.product.v1.ListTopicClassesResponse": {
+      "type": "object",
+      "properties": {
+        "topicClasses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.TopicClass"
+          },
+          "title": "产品的全部 Topic 类。"
+        }
+      },
+      "title": "ListTopicClassesResponse 列出 Topic 类的响应。"
+    },
+    "iot.product.v1.TopicClass": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/topicClasses/{topic_class}，{topic_class} 为 UUIDv7。"
+        },
+        "path": {
+          "type": "string",
+          "title": "Topic 类在 /user/ 之后的部分：1～5 级，每级 [A-Za-z0-9_-]{1,64}，总长（含层级间的 /）不超过 150 字节；\n只有 ACCESS_SUB 可以使用 +（整级）或末级 #。创建后不可修改。零值不做格式校验（部分更新时可省略），\nCreateTopicClass 时必填由服务端判定（规则由 protocol/topic 实现）。"
+        },
+        "access": {
+          "$ref": "#/definitions/iot.product.v1.TopicClass.Access",
+          "title": "权限。ACCESS_UNSPECIFIED 视为未提供（部分更新时可省略）；CreateTopicClass 时必填由服务端判定。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "topic": {
+          "type": "string",
+          "title": "完整的 Topic 模板，如 /a1B2c3D4e5F/${deviceName}/user/telemetry/up。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "TopicClass 是产品的自定义 Topic 类。",
+      "required": [
+        "path",
+        "access"
+      ]
+    },
+    "iot.product.v1.TopicClass.Access": {
+      "type": "string",
+      "enum": [
+        "ACCESS_UNSPECIFIED",
+        "ACCESS_PUB",
+        "ACCESS_SUB",
+        "ACCESS_ALL"
+      ],
+      "default": "ACCESS_UNSPECIFIED",
+      "description": "- ACCESS_UNSPECIFIED: 未指定，不作为有效输入。\n - ACCESS_PUB: 设备发布。\n - ACCESS_SUB: 设备订阅。\n - ACCESS_ALL: 发布与订阅。",
+      "title": "Access 设备对该 Topic 的权限。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}
