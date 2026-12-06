@@ -268,7 +268,7 @@ func (e *testEnv) adminGet(t *testing.T, path string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// call 以令牌 token（为空表示不带令牌）调用 method，返回错误类别。
+// call 以令牌 token（为空表示不带令牌）调用 method，返回错误类别（成功为 CodeOK）。
 func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) errorx.Code {
 	t.Helper()
 	ctx := context.Background()
@@ -276,11 +276,36 @@ func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) er
 		ctx = metadata.AppendToOutgoingContext(ctx, grpcx.HeaderPrincipal, token)
 	}
 	err := e.conn.Invoke(ctx, method, req, &emptypb.Empty{})
-	require.Error(t, err, method)
+	if err == nil {
+		return errorx.CodeOK
+	}
 	return errorx.CodeOf(grpcx.FromError(err))
 }
 
-// validRequests 返回五个服务全部方法的合法请求（通过 protovalidate，用于确认鉴权放行后到达 UNIMPLEMENTED 桩）。
+// implemented 判断 method 是否已由子领域任务替换为真实实现。T2～T5 替换各自的桩时在这里追加本服务的前缀。
+func implemented(method string) bool {
+	return strings.HasPrefix(method, "/iot.product.v1.CategoryService/") ||
+		strings.HasPrefix(method, "/iot.product.v1.ProductService/")
+}
+
+// businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；
+// 认证鉴权失败、UNIMPLEMENTED、INTERNAL、UNAVAILABLE 等都说明装配或实现有缺陷。
+var businessCodes = []errorx.Code{
+	errorx.CodeOK, errorx.CodeInvalidArgument, errorx.CodeNotFound, errorx.CodeAlreadyExists,
+	errorx.CodeFailedPrecondition, errorx.CodeAborted, errorx.CodeResourceExhausted,
+}
+
+// assertPassed 断言调用通过了鉴权并到达处理逻辑：桩返回 UNIMPLEMENTED，已实现的方法返回 businessCodes 之一。
+func assertPassed(t *testing.T, method string, code errorx.Code, msg string) {
+	t.Helper()
+	if !implemented(method) {
+		assert.Equal(t, errorx.CodeUnimplemented, code, msg)
+		return
+	}
+	assert.Contains(t, businessCodes, code, msg)
+}
+
+// validRequests 返回五个服务全部方法的合法请求（通过 protovalidate，用于确认鉴权放行后到达桩或真实实现）。
 func validRequests() map[string]proto.Message {
 	id := idgen.New().String()
 	product := "products/" + id
@@ -398,12 +423,15 @@ func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	}
 }
 
-func TestServeAllRPCsUnimplementedAndAuthorized(t *testing.T) {
+// TestServeAllRPCsAuthorized 覆盖全部 RPC 的鉴权矩阵：放行的调用到达桩（UNIMPLEMENTED）或已实现的处理逻辑（业务结果），
+// 其余调用被认证或鉴权拒绝。
+func TestServeAllRPCsAuthorized(t *testing.T) {
 	e := startServer(t)
 	reqs := validRequests()
 	methods := allMethods()
 	require.Len(t, reqs, len(methods), "每个方法都有合法请求")
-	tenant := idgen.New().String()
+	// 主体属于平台租户：品类写方法在鉴权之外另要求平台租户（D3），使「有权限即通过」对全部方法成立
+	tenant := biz.PlatformTenantID.String()
 
 	admin := e.apigw.Token(t, &principal.Principal{
 		Type: principal.TypeUser, ID: "u-admin", TenantID: tenant, Roles: []string{"product_admin"},
@@ -429,23 +457,23 @@ func TestServeAllRPCsUnimplementedAndAuthorized(t *testing.T) {
 			if internal {
 				caller := e.internalCaller(method)
 				svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
-				assert.Equal(t, errorx.CodeUnimplemented, e.call(t, svc, method, req), "白名单调用方")
+				assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
 				return
 			}
-			assert.Equal(t, errorx.CodeUnimplemented, e.call(t, admin, method, req), "有权限的用户")
+			assertPassed(t, method, e.call(t, admin, method, req), "有权限的用户")
 			assert.Equal(t, errorx.CodePermissionDenied, e.call(t, gwService, method, req), "服务主体")
 			if userOnly[method] {
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, app, method, req), "应用主体")
 			} else {
-				assert.Equal(t, errorx.CodeUnimplemented, e.call(t, app, method, req), "应用主体")
+				assertPassed(t, method, e.call(t, app, method, req), "应用主体")
 			}
 			if method != productv1.ProductService_GetProduct_FullMethodName &&
 				method != productv1.ProductService_ListProducts_FullMethodName {
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, viewer, method, req), "无权限码")
 			} else {
-				assert.Equal(t, errorx.CodeUnimplemented, e.call(t, viewer, method, req), "只读权限")
+				assertPassed(t, method, e.call(t, viewer, method, req), "只读权限")
 			}
 		})
 	}

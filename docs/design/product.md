@@ -231,6 +231,8 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 
 最坏长度：int / enum 11，long / date 22（超出 ±(2^53−1) 时为带引号的十进制字符串），float / double 24，bool 5，text `2 + 6 × max_length`（JSON 转义最坏每字节 6 字节，如 `<`），struct `2 + Σ(字段名长度 + 3 + 字段最坏长度) + (字段数 − 1)`，array `2 + max_size × 元素最坏长度 + (max_size − 1)`，参数对象同 struct。按列存储的属性不涉及（列宽由类型决定）。
 
+检查位置：array 属性、事件参数对象与服务参数对象与存储位置无关，由结构校验 `Validate` 检查，草稿保存即可发现；struct 属性是否写入 `prop_ext` 取决于扩展阈值（服务配置）与台账记录的存储位置，`Validate` 没有这两个输入，因此写入 `prop_ext` 的 struct 属性的 `value_size_exceeded` 由 `Ledger.Plan` 检查：试算（`CheckThingModelDraft`）与发布时报告，草稿保存不报告（例如只有一个 `text(5000)` 字段的 struct 能保存为草稿，试算与发布时被拒）。只做 `Parse` / `Validate` 的路径（品类模板、标准模板种子）因此另以空台账、默认阈值执行 `Ledger.Plan` 并要求没有错误级问题。
+
 **数量上限**（全产品合计，含全部模块；超出返回 `PRODUCT_TSL_INVALID`，`rule=limit_exceeded`）
 
 | 项 | 上限 | 依据 |
@@ -427,7 +429,8 @@ type Issue struct {
     Path     string // 如 modules.pump.properties.speed.data_type
     Message  string
 }
-type ValidationError struct{ Issues []Issue }
+type ValidationError struct{ Issues []Issue } // 1～MaxIssues 项
+const MaxIssues = 200 // 解析与 Validate 返回的问题数上限：超出时保留前 199 项，最后一项为路径为空的 limit_exceeded
 
 // 列名与存储。
 func ColumnName(propertyID, field string) (string, error) // propertyID 为 identifier 或 module:identifier
@@ -462,14 +465,16 @@ type PlanOptions struct {
     Previous         *Model // 最新已发布版本，用于收紧项判定；首次发布为 nil
 }
 type Plan struct {
-    Next          *Ledger // 发布后的台账（版本号 = 当前 + 1）
+    Next          *Ledger // 发布后的台账（版本号 = 当前 + 1）；Validate 不通过时为 nil，其他错误时只用于试算展示
     Issues        []Issue
     Added         []Column
     Widened       []Column
     RowBytes      int
     ColumnCount   int // 含 ts 与标签
 }
-func (l *Ledger) Plan(m *Model, opts PlanOptions) (*Plan, error) // m 须已通过 Validate
+// Plan 先执行 Validate，不通过时只返回结构问题且 Next 为 nil；能否发布以 Errors() 为空判断（Plan 发现的
+// value_size_exceeded 等问题不使 Next 为 nil）。调用方错误（模型为 nil、阈值超出范围、Previous 与台账版本不符）返回 error。
+func (l *Ledger) Plan(m *Model, opts PlanOptions) (*Plan, error)
 func (p *Plan) Errors() []Issue
 func (p *Plan) Warnings() []Issue
 ```
@@ -539,7 +544,7 @@ sequenceDiagram
   G-->>C: 200
 ```
 
-`CopyProduct` 相同，区别是配置、Topic 类与草稿取自源产品（源产品在同一事务内 `FOR SHARE` 读取），审计动作为 `copied`（新值记源产品资源名）。创建与复制都不返回 `productSecret` 明文，需要时经 `RevealProductSecret` 查看（第 6.6 节）。
+`CopyProduct` 相同，区别是配置、Topic 类与草稿取自源产品（源产品在同一事务内 `FOR SHARE` 读取），审计动作为 `copied`：与创建相同，旧值为空、新值为新产品；`AuditRecord` 没有来源字段，`changed_fields` 只含 `source:products/{源 ID}` 一项，标明复制来源。创建与复制都不返回 `productSecret` 明文，需要时经 `RevealProductSecret` 查看（第 6.6 节）。
 
 ### 6.2 发布物模型
 
@@ -870,7 +875,7 @@ erDiagram
 - `access_config` / `runtime_config` 的回读用 protojson `DiscardUnknown` 并补齐默认值（第 5.2 节）。
 - 迁移版本段见第 19 节；角色名参数化的 GRANT 与 `tenant_data_key` 平台策略以 goose Go 迁移实现（同 iam 第 8.2 节）。
 
-**P1 内置品类**（编码含已删除行永不复用，因此在此确定）：品类树由 T1 迁移种子写入，不带模板；标准模板由 T3 以新迁移写入对应品类的 `thing_model`（每个模板只含该品类的通用属性，不超过 20 个；T3 的单测对每个种子模板执行 `tsl.Parse` + `Validate`，并断言 `Marshal` 结果与种子字节相同）。模板之后可由平台运维经 `UpdateCategory` 修改。
+**P1 内置品类**（编码含已删除行永不复用，因此在此确定）：品类树由 T1 迁移种子写入，不带模板；标准模板由 T3 以新迁移写入对应品类的 `thing_model`（每个模板只含该品类的通用属性，不超过 20 个；T3 的单测对每个种子模板执行 `tsl.Parse` + `Validate`，再以空台账、默认阈值执行 `Ledger.Plan` 且要求没有错误级问题（第 5.3 节「检查位置」），并断言 `Marshal` 结果与种子字节相同）。模板之后可由平台运维经 `UpdateCategory` 修改，`CreateCategory` / `UpdateCategory` 写入模板时做同样的校验。
 
 | 编码 | 名称 | 级别 | 上级 | 标准模板 |
 |---|---|---|---|---|
@@ -890,7 +895,7 @@ erDiagram
 | 类别 | 清单 | 访问方式 |
 |---|---|---|
 | 平台级表（无 RLS） | `product_category` | `product_app` 读写；写入只来自 `CategoryService` 的写方法（biz 校验操作者租户为平台租户）与迁移种子 |
-| 平台级路由表（ADR-0034） | `product_key_route` | 只在创建 / 复制 / 删除产品的租户事务内写入；只被 `InternalService` 读取（`pkg/db.TenantOptional()` 事务）。写入约束下沉到数据库：`ENABLE` + `FORCE ROW LEVEL SECURITY`，策略 `rls_product_key_route_read`（`FOR SELECT USING (true)`，读取不受租户限制）、`rls_product_key_route_insert`（`FOR INSERT WITH CHECK (owner_tenant_id = current_setting('app.tenant_id')::uuid)`）、`rls_product_key_route_update`（`FOR UPDATE`，`USING` 与 `WITH CHECK` 同上）；`product_app` 只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`。集成测试断言：他租户事务不能插入或更新该行，`product_app` 不能删除行、不能修改 `owner_tenant_id` 与 `product_key` |
+| 平台级路由表（ADR-0034） | `product_key_route` | 只在创建 / 复制 / 删除产品的租户事务内写入；只被 `InternalService` 读取（`pkg/db.TenantOptional()` 事务）。写入约束下沉到数据库：`ENABLE` + `FORCE ROW LEVEL SECURITY`，策略 `rls_product_key_route_read`（`FOR SELECT USING (true)`，读取不受租户限制）、`rls_product_key_route_insert`（`FOR INSERT WITH CHECK (owner_tenant_id = current_setting('app.tenant_id')::uuid)`）、`rls_product_key_route_update`（`FOR UPDATE`，`USING (owner_tenant_id = 事务租户 AND deleted_at IS NULL)`、`WITH CHECK (owner_tenant_id = 事务租户 AND deleted_at IS NOT NULL)`：插入后唯一允许的更新是写墓碑，已有墓碑的行对更新不可见，墓碑不能清除或改写）；`product_app` 只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。集成测试断言：他租户事务不能插入或更新该行，所属租户只能写一次墓碑，`product_app` 不能删除行、不能修改 `owner_tenant_id`、`product_key` 与 `product_id` |
 | 平台任务（`product_platform` + `db.AsPlatform`） | P1 无。DEK 的 `ListStale` / 重新包装（KEK 轮换）随 P-C2 的 DEKStore 提供能力，运维子命令 `product dek rewrap` 在 KEK 轮换工具落地时（L-25）一并提供 | — |
 
 ### 8.4 Valkey key
@@ -1089,7 +1094,7 @@ product 在 P1 没有 durable consumer。
 | 冷启动尖峰 | 单个 processor 副本启动后 1 分钟内回源其活跃产品（≤ 2 万次） | singleflight 合并；每次是一次主键查询 + 一次范围查询 | 待 P5 |
 | 内部接口延迟 | 目标 P99 < 20ms（G6） | 主键 + 范围查询，单次 < 5ms | T5 基准测试记录；P5 压测 |
 | 发布物模型 | 1000 个属性的文档解析 + 规划约 50ms；事务 < 200ms | 纯计算 + 4 行写入 | T3 基准测试 |
-| PG 连接 | 2 副本 × (app 20 + migrator 2) ≈ 44，经 PgBouncer | PG-68 | — |
+| PG 连接 | 2 副本 × (app 20 + DEK 4 + migrator 2) ≈ 52，经 PgBouncer；DEK 池为 `db` 配置派生的独立小连接池（`max_conns` 4、`min_conns` 0，不加入业务事务） | PG-68 | — |
 | 实例 | 2 副本 × 1 核 / 512 MiB | 读多写少；单次发布的峰值内存约 20 MB（1000 属性的模型与台账） | — |
 
 **瓶颈与扩展**：内部接口的回源量随下游副本数与产品数线性增长，靠缓存 TTL 与广播控制；首个瓶颈是 PG 的 `ResolveProductConfig` 查询（主键 + Topic 类范围查询），可水平扩展 product 副本与 PgBouncer 连接池。内部接口必须读主库（第 9.2 节），不能用只读副本分担。
@@ -1223,11 +1228,13 @@ services/product/
 │   └── *_integration_test.go      模块内装配集成测试
 ├── conf/                          Config、DefaultConfig、Validate、LoadConfig、SecretPolicy
 └── internal/
-    ├── biz/                       errors.go、ports.go（Transactor、EventPublisher、Auditor、Clock、IDGenerator）、events.go；
-    │                              category*.go、product*.go（配置默认值与规则、状态机、配额）、thing_model*.go（发布、回溯、导入；
-    │                              调用 protocol/tsl）、topic_class*.go（调用 protocol/topic）、internal*.go；<domain>_ports.go；mock/
+    ├── biz/                       errors.go、ports.go（Transactor、EventPublisher、Auditor、RateLimiter、Clock、IDGenerator）、
+    │                              events.go；category*.go、product*.go（配置默认值与规则、状态机、配额）、thing_model*.go（发布、
+    │                              回溯、导入；调用 protocol/tsl）、topic_class*.go（调用 protocol/topic）、internal*.go；
+    │                              <domain>_ports.go（各自写 mockgen 指令，TEST-18）；mock/mock_<domain>.go
     ├── service/                   每个 gRPC 服务一个文件 + convert_<domain>.go（含 proto ↔ tsl.Model、存储 schema）、errors.go、
-    │                              fieldmask.go、filter.go（AIP-160 子集 + fuzz）、paging.go、etag.go、principal.go、auditcodec.go
+    │                              fieldmask.go、filter.go（AIP-160 子集 + fuzz）、paging.go、etag.go、principal.go、
+    │                              auditcodec.go（编码注册表 Codec：审计前后值与事件载荷各一个实例）
     ├── data/                      data.go（Transactor）、各仓储、route.go（路由表）、usage.go（租户用量与配额）、
     │   │                          product_init.go（创建 / 复制时初始化草稿、台账与 Topic 类）、outbox.go、auditor.go、
     │   │                          secret.go（生成与信封加密）、dek.go（pkg/dekstore 装配）、device_counter.go、listing.go、
@@ -1294,9 +1301,9 @@ flowchart LR
 |---|---|---|---|---|---|
 | P-C1 protocol/tsl 与 protocol/topic | 0047 | 0046 | `protocol/tsl`：第 5.6 节代码块中的全部 API（模型、严格与宽容两种解析、规范输出与 golden 测试、格式演进规则写入包注释、结构校验含作用域 / 保留字段名 / 列名查重 / 最坏编码长度、列名、带 `format` 的台账与 `Plan`、预算与累积上限）与 `protocol/tsl/tsltest`（最坏台账构造）；`protocol/topic`：`ValidateUserClass`、`UserTopicTemplate`；fuzz；`protocol/go.mod` 保持零依赖（L-05 中 product 需要的部分） | `protocol/tsl/**`、`protocol/topic/**`、`protocol/doc.go` | 规则与预算边界用例全部通过；`Parse` / `ParseCanonical` 的差异用例与 golden 测试通过；fuzz 各运行 ≥ 60s 无失败；覆盖率 ≥ 80% |
 | P-C2 pkg 补强 | 0048 | 0046 | `pkg/authz`：调用方白名单 Authorizer（USER / APP 委托 `*Authorizer`，SERVICE 按服务名 → 权限码集合；结果回调 `func(caller, method, result string)`，放行与拒绝都回调，未登记调用方归为 `unknown`；构造时接受内部方法全名列表，供服务按「调用方 × 方法」预先初始化拒绝序列；从 iam `server/authorizer.go` 抽取，iam 改用它列为 P-N-7）；`pkg/mq/broadcast`：从 `pkg/iamclient.Broadcast` 抽取通用的 core 广播订阅组件（组件名与指标子系统由构造参数给出，导出 `ErrIgnored` 与 `DomainEvent` 解码函数；`pkg/iamclient.Broadcast` 改为它的薄封装，组件名 `iam-broadcast` 与指标 `iot_iamclient_broadcast_*` 不变）；`pkg/dekstore`：`crypto.DEKStore` 的 PG 实现与 `tenant_data_key` 的 Go 迁移（从 iam `internal/data/dek.go` 抽取，参数化角色名；L-13）；`pkg/httpx`：耗时 histogram 的 `route` 取固定值 `*` 的选项（G-N-6 方案 b，标签维度与帮助文本不变，D19）；`pkg/tdx`：删除 `FromTSL` 与 `TSL*` 常量（映射只在 `protocol/tsl`，TD-17、D21），同步 `types_test.go` | `pkg/authz/caller*.go`、`pkg/mq/broadcast/**`、`pkg/iamclient/broadcast*.go`、`pkg/dekstore/**`、`pkg/httpx/middleware*.go`、`pkg/httpx/metrics_test.go`、`pkg/tdx/types{,_test}.go`、`docs/standards/` 中对应条目 | pkg 覆盖率 ≥ 80%；Authorizer 单测：allowed / denied 都计数、`unknown` 调用方归类、拒绝序列预先初始化；broadcast 单测（含 `ErrIgnored` 计为 ignored）且 iam 的广播单测不改断言；DEKStore 集成测试（RLS、平台策略、哨兵错误）；httpx 指标单测：开启该选项的入口与默认入口共用一个 Registry 时都能注册（与 `TestMetricsDefaultAndCustomBucketsShareRegistry` 同类） |
-| T1 骨架、全部表结构、共享机制 | 0049 | P-C2 | 模块与 `go.work`；`cmd/product/main.go`、`conf`（完整）、`server`（`server`、`infra`、`wire`、`authorizer`、`components`、`migrate`、`tracing`，五个 `register_<domain>.go` 桩）；**全部表结构迁移**（第 8.2 节全部表、RLS（含路由表的写入策略）、COMMENT、品类树种子（不带模板，第 8.2 节清单）、GRANT（含路由表的列级 GRANT）、DEK 表）与迁移集成测试；`biz/errors.go` 全部哨兵 + `service/errors_test.go` + 中英文模板；Transactor、outbox、Auditor 与 `AuditCodec`；service 公共辅助（fieldmask、filter + fuzz、paging、etag、principal）与 `data/listing.go`；iam 客户端与权限广播（L-14）；`wireCtx` 中按租户的物模型限流器（`ratelimit.Local` + `Instrument`，T3 使用）；密钥字段的 `secret` 标签、开发密钥指纹（L-16）与它比对的 `.env.example` product 段、本地示例 `configs/product.yaml`；`register_internal.go` 桩直接注册 `productv1.UnimplementedInternalServiceServer`（内部方法全名取自 `InternalService_ServiceDesc`） | `services/product/{go.mod,cmd,conf}/**`、`server/{server,infra,wire,authorizer,components,migrate,tracing}.go`、`server/register_*.go`（桩）、`server/server_integration_test.go`、`internal/data/{data,outbox,auditor,dek,listing,metrics}*.go`、`internal/data/migrations/` 中的 `migrations.go` 与 `2026120601*` 版本段、`internal/biz/{errors,ports,events,generate}.go`、`internal/biz/mock/mock_ports.go`、`internal/service/{errors,fieldmask,filter,paging,etag,principal,auditcodec}*.go`、`internal/testutil/**`、`go.work`、`configs/product.yaml`、`deploy/compose/.env.example` 的 product 段 | 迁移在空库成功；注释与 RLS 测试（含路由表写入策略与列级 GRANT）；`Serve` 就绪；全部 RPC 返回 UNIMPLEMENTED 且鉴权生效；conf 测试：指纹与 `.env.example` 双向一致，`configs/product.yaml` 加模拟 compose 注入的 secret 在开发环境通过、在生产环境被拒（同 iam 的 `TestDevSecretFingerprintsMatchEnvExample`、`TestComposeConfigAndDevSecretsRejectedInProd`） |
+| T1 骨架、全部表结构、共享机制 | 0049 | P-C2 | 模块与 `go.work`；`cmd/product/main.go`、`conf`（完整）、`server`（`server`、`infra`、`wire`、`authorizer`、`components`、`migrate`、`tracing`，五个 `register_<domain>.go` 桩）；**全部表结构迁移**（第 8.2 节全部表、RLS（含路由表的写入策略）、COMMENT、品类树种子（不带模板，第 8.2 节清单）、GRANT（含路由表的列级 GRANT）、DEK 表）与迁移集成测试；`biz/errors.go` 全部哨兵 + `service/errors_test.go` + 中英文模板；Transactor、outbox、Auditor 与编码注册表 `Codec`（审计前后值与事件载荷各一个实例）；service 公共辅助（fieldmask、filter + fuzz、paging、etag、principal）与 `data/listing.go`；iam 客户端与权限广播（L-14）；`wireCtx` 中按租户的物模型限流器（`ratelimit.Local` + `Instrument`，T3 使用）；密钥字段的 `secret` 标签、开发密钥指纹（L-16）与它比对的 `.env.example` product 段、本地示例 `configs/product.yaml`；`register_internal.go` 桩直接注册 `productv1.UnimplementedInternalServiceServer`（内部方法全名取自 `InternalService_ServiceDesc`） | `services/product/{go.mod,cmd,conf}/**`、`server/{server,infra,wire,authorizer,components,migrate,tracing}.go`、`server/register_*.go`（桩）、`server/server_integration_test.go`（`implemented()` 由 T2～T5 追加，见并行约束）、`internal/data/{data,outbox,auditor,dek,listing,metrics}*.go`、`internal/data/migrations/` 中的 `migrations.go` 与 `2026120601*` 版本段、`internal/biz/{errors,ports,events}.go`、`internal/biz/mock/mock_ports.go`、`internal/service/{errors,fieldmask,filter,paging,etag,principal,auditcodec}*.go`、`internal/testutil/**`、`go.work`、`configs/product.yaml`、`deploy/compose/.env.example` 的 product 段 | 迁移在空库成功；注释与 RLS 测试（含路由表写入策略与列级 GRANT）；`Serve` 就绪；全部 RPC 鉴权生效，未实现的 RPC（桩）返回 UNIMPLEMENTED；conf 测试：指纹与 `.env.example` 双向一致，`configs/product.yaml` 加模拟 compose 注入的 secret 在开发环境通过、在生产环境被拒（同 iam 的 `TestDevSecretFingerprintsMatchEnvExample`、`TestComposeConfigAndDevSecretsRejectedInProd`） |
 | T2 品类、产品与配置 | 0050 | T1、P-C1 | `CategoryService`（平台租户判定）；`ProductService` 全部方法：productKey 生成与路由表（`ON CONFLICT` 换键）、productSecret 生成与信封加密、配置默认值、跨字段规则与省略掩码的叶子合并、状态机、复制、重置与查看密钥（第 6.6 节）、租户用量与配额、删除（`DeviceCounter` 为 `noDeviceService`，D13）；**创建 / 复制时初始化草稿、台账与 Topic 类**（空草稿、空台账，或复制源产品的草稿与 Topic 类、品类模板的规范 JSON）；`product.changed` / `product.deleted`；审计。T2 创建全部 GORM 模型（表结构已由 T1 迁移确定）；**proto ↔ `tsl.Model` 转换器**（品类模板的读写与 T3 的物模型共用，含往返单测与 fuzz）与 `ThingModelAuditSummary` 的生成 | `internal/{biz,service,data}/{category,product,route,secret,device_counter,usage}*.go`、`internal/data/product_init*.go`、`internal/biz/{category,product}_ports.go`、`internal/biz/mock/mock_{category,product}.go`、`internal/service/convert_{category,product}.go`、`internal/service/convert_thing_model*.go`、`server/register_{category,product}*.go`、`internal/data/models_{category,product,thing_model,topic_class,usage}.go` | 在 T2 内可验证的部分：proto ↔ `tsl.Model` 往返一致（单测与 fuzz）；非平台租户写品类被拒；以品类创建的产品，草稿行与模板规范 JSON 相同（data 层断言，模板由测试经 `CreateCategory` 写入）；复制产品复制了草稿与 Topic 类；库中只有密文，`Product` 响应不含密钥；查看密钥审计失败不返回明文；配置默认值已落库，每条跨字段规则一个用例；已发布产品改接入配置被拒；并发 productKey 唯一；产品数与物模型存储配额边界 |
-| T3 物模型草稿、版本、发布与事件 | 0051 | T2、P-C1 | `ThingModelService` 全部方法（使用 T2 的转换器）；草稿 etag；按 D6 的加锁顺序；按租户限流（D14）；发布事务（台账、版本、版本数与存储配额及计费口径、产品 revision、`tsl.published` 与 `product.changed`）；`tsl.Ledger` → `StorageSchema` 转换；回溯、导入（严格解析）、导出（原样返回存储字节并核对摘要）；预算对照测试；事件大小测试（第 10 节）；**标准模板种子迁移**（`2026120603xxxx`，第 8.2 节清单中带模板的品类）与种子模板校验单测 | `internal/{biz,service,data}/thing_model*.go`、`internal/biz/thing_model_ports.go`、`internal/biz/mock/mock_thing_model.go`、`internal/service/convert_storage_schema*.go`、`server/register_thing_model*.go`、`internal/data/budget_golden_test.go`、`internal/data/migrations/2026120603*` | G4 验收；1000 属性发布基准；最坏事件编码 < 512 KiB；发布与草稿更新交错无死锁；种子模板通过 `Parse` + `Validate` 且为规范形式 |
+| T3 物模型草稿、版本、发布与事件 | 0051 | T2、P-C1 | `ThingModelService` 全部方法（使用 T2 的转换器）；草稿 etag；按 D6 的加锁顺序；按租户限流（D14）；发布事务（台账、版本、版本数与存储配额及计费口径、产品 revision、`tsl.published` 与 `product.changed`）；`tsl.Ledger` → `StorageSchema` 转换；回溯、导入（严格解析）、导出（原样返回存储字节并核对摘要）；预算对照测试；事件大小测试（第 10 节）；**标准模板种子迁移**（`2026120603xxxx`，第 8.2 节清单中带模板的品类）与种子模板校验单测 | `internal/{biz,service,data}/thing_model*.go`、`internal/biz/thing_model_ports.go`、`internal/biz/mock/mock_thing_model.go`、`internal/service/convert_storage_schema*.go`、`server/register_thing_model*.go`、`internal/data/budget_golden_test.go`、`internal/data/migrations/2026120603*` | G4 验收；1000 属性发布基准；最坏事件编码 < 512 KiB；发布与草稿更新交错无死锁；种子模板通过 `Parse` + `Validate`、以空台账执行 `Ledger.Plan` 没有错误级问题，且为规范形式 |
 | T4 Topic 类 | 0052 | T2、P-C1 | `TopicClassService`；已发布产品只允许新增；`product.changed`；配额 50（创建事务内锁产品行后计数） | `internal/{biz,service,data}/topic_class*.go`、`internal/biz/topic_class_ports.go`、`internal/biz/mock/mock_topic_class.go`、`internal/service/convert_topic_class.go`、`server/register_topic_class*.go` | G5 验收；Topic 类配额边界并发不超额 |
 | T5 内部接口、广播与 pkg/productclient | 0053 | T3、T4 | `InternalService` 四个方法（路由表查询、`ProductConfig` 在 REPEATABLE READ 只读事务中组装、按协议拼接待签名串的签名校验）与 service 层结构体及其依赖；`internal.callers` 计数；`pkg/productclient`（客户端、缓存、广播组件，第 6.3 节）及单测 | `internal/service/internal.go`、`internal/{biz,service,data}/internal_*.go`、`server/register_internal*.go`、`pkg/productclient/**` | G6 验收；G2 中「重置后旧签名 `VerifyProductSignature` 返回 `valid=false`」；G3 中「`ProductConfig` 的配置项已填充默认值」；内部接口基准测试的 P99 记入改动记录 |
 | T6 apigw 接入与 iam 目录登记 | 0054 | T1 | apigw：后端登记表追加 product 的四个对外服务、`configs/apigw.yaml` 与 `conf.DefaultConfig` 的 `backends.product`（`dns:///product:9000`）、模块内集成测试 `testConfig` 的 product 后端、`backends_test.go`（`TestRouteTableConsistency` 的不可回放集合加入 `ResetProductSecret`、`RevealProductSecret`；`iamRoutes` 改名并去掉「全部 RPC 以 `/iot.iam.v1.` 开头」的断言）；OpenAPI 文档测试 `register_docs_test.go` 的 tags 断言加入 product 的四个服务、`register_docs{_test,_integration_test}.go` 的 operationId 按 RPC 的包名通用解析（不再写死 `/iot.iam.v1.`）；apigw HTTP 耗时 histogram 改用方案 b（`route` 取固定值 `*`），并同步 `apigw.rules.yaml`、`slo/apigw.yaml`、`iot-apigw.json`、规则测试与 runbook 中按 `route` 的耗时查询；iam：第 9.4 节的菜单、模板、`catalog_test.go`、`internal.callers.product` 收紧与 iam 设计 §9.2 / §9.5 / §11 同步 | `services/apigw/server/{backends,http}*.go`、`services/apigw/server/register_docs{_test,_integration_test}.go`、`services/apigw/server/server_integration_test.go`、`services/apigw/conf/conf{,_test}.go`、`configs/apigw.yaml`、apigw 可观测资产中的耗时查询、`services/iam/internal/data/catalog/**`、`services/iam/conf/conf{,_test}.go`、`docs/design/iam.md` 第 9.2、9.5、11 节、`docs/design/apigw.md` 附录 A G-N-6 | apigw 的路由与 OpenAPI 聚合包含 product；apigw 的 `make test-integration` 通过；iam 目录对账测试扫描 `iot.product.v1` 并通过，`TestTemplateCoverage` 通过 |
@@ -1304,7 +1311,7 @@ flowchart LR
 
 并行约束：
 
-- `cmd/product/main.go`、`conf`（连同 conf 测试比对的 `configs/product.yaml` 与 `.env.example` 的 product 段）、`server/{server,infra,wire,authorizer,components}.go` 只在 T1 修改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），T2～T5 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。
+- `cmd/product/main.go`、`conf`（连同 conf 测试比对的 `configs/product.yaml` 与 `.env.example` 的 product 段）、`server/{server,infra,wire,authorizer,components}.go` 只在 T1 修改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），T2～T5 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。唯一的共享文件是 `server/server_integration_test.go`：其中全部 RPC 的鉴权矩阵测试以 `implemented()` 区分桩与真实实现（桩须返回 UNIMPLEMENTED，真实实现须返回业务结果），T2～T5 替换桩时在 `implemented()` 中只追加本任务的服务前缀，不改其他内容。
 - **全部表结构迁移归 T1**：后续任务需要补充（如 T3 的标准模板种子）时按版本段新增文件（T1 `20261206010000`～`20261206019999`，T2 `2026120602xxxx`，T3 `2026120603xxxx`，T4 `2026120604xxxx`，T5 `2026120605xxxx`），不修改已合入的迁移。
 - **接口与 mock 按子领域分文件**：T1 的 `biz/ports.go` 只放共享端口；各任务在 `biz/<domain>_ports.go` 定义自己的仓储，mockgen 按文件生成 `mock/mock_<domain>.go`。
 - T2 与 T3、T4 的接缝：全部 GORM 模型（`models_{category,product,thing_model,topic_class,usage}.go`）与「创建 / 复制时初始化草稿、台账与 Topic 类」的仓储方法（`data/product_init.go`）由 T2 创建，T3、T4 只负责之后的编辑与发布，使用 T2 的模型（需要时只追加字段或方法，不改已有字段）；`CategoryService` 的模板读写需要 proto ↔ `tsl.Model` 转换，转换器与审计摘要因此归 T2，T3 直接使用；规范 JSON 的生成与品类模板的结构校验用 `protocol/tsl`，因此 T2 依赖 P-C1。

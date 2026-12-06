@@ -181,6 +181,8 @@ linters:
               desc: "[LAY-22] biz 层禁止依赖 pkg/egress"
             - pkg: github.com/linxin2429/Starling/pkg/crypto
               desc: "[LAY-22] biz 层禁止依赖 pkg/crypto，请定义 PasswordHasher / SecretSealer 等端口"
+            - pkg: github.com/linxin2429/Starling/pkg/dekstore
+              desc: "[LAY-22] biz 层禁止依赖 pkg/dekstore，DEK 存储由 data 层装配给信封加密"
             - pkg: github.com/linxin2429/Starling/pkg/authn
               desc: "[LAY-22] biz 层禁止依赖 pkg/authn，请定义令牌签发端口"
             - pkg: github.com/linxin2429/Starling/pkg/audit

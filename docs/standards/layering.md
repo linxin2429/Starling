@@ -175,7 +175,7 @@ flowchart LR
 | `biz-layer` | 同上 | 封装基础设施的 `pkg` 包（见下文） | 定义端口，由 data 层实现（LAY-22） |
 | `deprecated-and-archived` | 全部 | `github.com/golang/protobuf`、`github.com/pkg/errors`、`github.com/google/wire`、`io/ioutil`、`math/rand`（精确匹配 v1）、`github.com/sirupsen/logrus`、`go.uber.org/zap` | 见 [依赖管理规范](dependency-management.md) |
 
-`biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`、`pkg/dekstore`（LAY-22，改动记录 0028 起由 depguard 强制；`pkg/dekstore` 尚未加入 depguard 规则，目前靠评审把关）。
+`biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`、`pkg/dekstore`（LAY-22，由 depguard 强制：改动记录 0028 起覆盖前面各包，0050 起加入 `pkg/dekstore`）。
 
 ## 6. 手动依赖注入
 
