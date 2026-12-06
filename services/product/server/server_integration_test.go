@@ -285,7 +285,8 @@ func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) er
 // implemented 判断 method 是否已由子领域任务替换为真实实现。T2～T5 替换各自的桩时在这里追加本服务的前缀。
 func implemented(method string) bool {
 	return strings.HasPrefix(method, "/iot.product.v1.CategoryService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.ProductService/")
+		strings.HasPrefix(method, "/iot.product.v1.ProductService/") ||
+		strings.HasPrefix(method, "/iot.product.v1.ThingModelService/")
 }
 
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；

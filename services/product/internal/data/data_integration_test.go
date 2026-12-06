@@ -180,11 +180,11 @@ WHERE c.deleted_at IS NULL ORDER BY c.code`).Scan(&got).Error)
 		{"gateway", "", false},
 		{"industrial", "", false},
 		{"smart_home", "", false},
-		{"smart_meter", "energy", false},
-		{"smart_plug", "smart_home", false},
-		{"temp_humidity_sensor", "environment", false},
-		{"water_pump", "industrial", false},
-	}, got, "第 8.2 节的内置品类树，不带模板")
+		{"smart_meter", "energy", true},
+		{"smart_plug", "smart_home", true},
+		{"temp_humidity_sensor", "environment", true},
+		{"water_pump", "industrial", true},
+	}, got, "第 8.2 节的内置品类树；T3 的种子迁移为四个二级品类写入标准模板")
 
 	// 品类编码含已删除行全局唯一；平台级表不受 RLS 约束，应用账号可直接读写
 	err := d.App.Conn(t.Context()).Exec(`INSERT INTO product_category (id, code, display_name, created_by, updated_by)
