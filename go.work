@@ -8,5 +8,6 @@ use (
 	./sdk/device-go
 	./services/apigw
 	./services/iam
+	./services/product
 	./test
 )
