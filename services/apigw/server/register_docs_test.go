@@ -25,7 +25,7 @@ func docsWire(t *testing.T, enabled bool) *wireCtx {
 	cfg := conf.DefaultConfig()
 	cfg.Features.APIDocs = enabled
 	return &wireCtx{
-		cfg: &cfg, routes: iamRoutes(t),
+		cfg: &cfg, routes: gatewayRoutes(t),
 		errors: httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: conf.Name + ".iot"},
 	}
 }
@@ -72,13 +72,13 @@ func TestRegisterDocs(t *testing.T) {
 	assert.Equal(t, []string{
 		"AuthService", "AccountService", "TenantService", "SecurityPolicyService", "UserService", "SessionService",
 		"DepartmentService", "RoleService", "MenuService", "AppService", "AuditService",
+		"CategoryService", "ProductService", "ThingModelService", "TopicClassService",
 	}, tags, "只含已登记服务，按登记顺序")
 
 	// 操作与路由表一一对应：operationId 为 <服务>_<方法>，与路由的 RPC 全名对应
 	want := map[string]bool{}
 	for _, r := range w.routes.Routes() {
-		svc, method, _ := strings.Cut(strings.TrimPrefix(r.RPC, "/iot.iam.v1."), "/")
-		want[svc+"_"+method] = true
+		want[operationID(t, r.RPC)] = true
 	}
 	security := map[string][]map[string][]string{}
 	for p, item := range doc.Paths {
@@ -123,6 +123,13 @@ func TestRegisterDocs(t *testing.T) {
 		"AuditService_ListAuditLogs":  {bearer, accessKey},
 		"AppService_CreateAccessKey":  {bearer},
 		"TenantService_DisableTenant": {bearer},
+		// product：应用主体可管理产品与物模型，密钥操作与品类写入只允许用户（product 设计第 9.3 节）
+		"ProductService_GetProduct":                {bearer, accessKey},
+		"ProductService_ResetProductSecret":        {bearer},
+		"ProductService_RevealProductSecret":       {bearer},
+		"CategoryService_CreateCategory":           {bearer},
+		"ThingModelService_PublishThingModelDraft": {bearer, accessKey},
+		"TopicClassService_CreateTopicClass":       {bearer, accessKey},
 	} {
 		assert.Equal(t, sec, security[op], op)
 		assert.NotNil(t, security[op], "%s 显式写入 security", op)
@@ -133,6 +140,20 @@ func TestRegisterDocs(t *testing.T) {
 		name := strings.TrimPrefix(ref, "#/definitions/")
 		assert.Contains(t, doc.Definitions, name, "引用 %s 没有定义", ref)
 	}
+}
+
+// operationID 返回 RPC 全名 /<包>.<服务>/<方法> 在文档中的 operationId：<服务短名>_<方法>（protoc-gen-openapiv2 的默认规则）。
+func operationID(t *testing.T, rpc string) string {
+	t.Helper()
+	svc, method := splitRPC(t, rpc)
+	return svc[strings.LastIndex(svc, ".")+1:] + "_" + method
+}
+
+func TestOperationID(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "UserService_GetUser", operationID(t, "/iot.iam.v1.UserService/GetUser"))
+	assert.Equal(t, "ThingModelService_PublishThingModelDraft",
+		operationID(t, "/iot.product.v1.ThingModelService/PublishThingModelDraft"))
 }
 
 // refs 返回文档中全部 "$ref" 的值（去重）。

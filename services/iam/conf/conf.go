@@ -327,8 +327,9 @@ func DefaultConfig() Config {
 			TrustedClientInfoIssuers: []string{"apigw"},
 		},
 		Internal: InternalConfig{Callers: map[string][]string{
-			"apigw":   {PermResolveAccessKey, PermListTenantStates},
-			"product": {PermResolveRolePermissions, PermExpandDepartments},
+			"apigw": {PermResolveAccessKey, PermListTenantStates},
+			// product 不受部门数据范围约束（product 设计 D15），不调用 ExpandDepartments（最小权限）
+			"product": {PermResolveRolePermissions},
 			"device":  {PermResolveRolePermissions, PermExpandDepartments},
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},
 			"data":    {PermListTenantStates},

@@ -33,8 +33,11 @@ var (
 	errUserBoom  = errors.New("boom")
 )
 
-// userAdminPerms 是测试调用方（系统管理员）的有效权限。
-var userAdminPerms = []string{"iam:*:*", "device:*:*"}
+// userAdminPerms 是测试调用方（系统管理员）的有效权限：须覆盖内置模板 tenant_admin（含其 product 权限）。
+var userAdminPerms = []string{
+	"iam:*:*", "device:*:*",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+}
 
 // userFakeSealer 以「enc:<值>」作为密文，可注入错误。
 type userFakeSealer struct {

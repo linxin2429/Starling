@@ -27,6 +27,8 @@ http:
 backends:
   iam:
     target: dns:///iam:9000
+  product:
+    target: dns:///product:9000
 iam_internal:
   target: dns:///iam:9000
 

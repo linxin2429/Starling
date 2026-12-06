@@ -1322,6 +1322,8 @@ flowchart LR
 
 勘误（确认登记见改动记录 0053 §1.1，背景见 0051 §2.2、§2.5）：T3（0051）另修改了两处上表归属 T1 的文件，已经设计负责人确认：`internal/data/data_integration_test.go` 中 `TestSeedCategories` 的断言（T3 的种子迁移为四个二级品类写入标准模板，其期望改为带模板）；`services/product/go.mod` / `go.sum`（预算对照测试引用 `pkg/tdx` 带来的间接依赖，均为工作区已有依赖）。
 
+勘误（确认登记见改动记录 0054 §2.2）：T6（0054）修改了 iam biz 的两组测试夹具 `user_helpers_test.go`、`grant_test.go`，使系统管理员 / 部门管理员的权限覆盖追加了 product 权限的内置模板，并新增用例固定自定义管理角色的升级行为；原有断言不变。已经设计负责人确认。
+
 ## 20. 开放问题
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |

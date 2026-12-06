@@ -13,7 +13,7 @@ import (
 )
 
 // northboundBuckets 是北向 HTTP 耗时 histogram 的桶（秒，设计第 11 节）：5 秒截止时间全链路传递，10s / 30s 永远不会命中；
-// 含网络与认证往返的网关用不到 1ms 与 2.5ms；保留 1 秒桶供延迟 SLO 使用。每个 (method, route) 组合 13 条序列（OBS-12）。
+// 含网络与认证往返的网关用不到 1ms 与 2.5ms；保留 1 秒桶供延迟 SLO 使用。每个 method 13 条序列（OBS-12）。
 var northboundBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
 
 // newHTTPServer 创建北向 HTTP 服务端（设计第 4 节请求处理管线，httpx.Chain 第一个为最外层）：
@@ -35,7 +35,10 @@ func newHTTPServer(w *wireCtx) (*httpx.Server, error) {
 	}
 	mux.Handle("/", service.NotFound(ew))
 
-	metricsMW, err := httpx.Metrics(a.Metrics(), "api", httpx.WithDurationBuckets(northboundBuckets))
+	// 耗时 histogram 的 route 固定为 "*"（附录 A G-N-6 方案 b）：网关承载全部后端的北向路由，按路由区分会随接入的服务
+	// 增长并超过 OBS-12；按 RPC 的延迟由各后端的 grpc_server_handling_seconds 提供，iot_http_requests_total 仍按路由。
+	metricsMW, err := httpx.Metrics(a.Metrics(), "api", httpx.WithDurationBuckets(northboundBuckets),
+		httpx.WithDurationRouteWildcard())
 	if err != nil {
 		return nil, err
 	}

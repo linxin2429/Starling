@@ -58,6 +58,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.True(t, d.DBPlatform.AllowPlatform)
 	assert.Equal(t, []string{PermResolveAccessKey, PermListTenantStates}, d.Internal.Callers["apigw"],
 		"apigw 不做授权判定，只解析 AK 与读取租户状态（G-N-7）")
+	assert.Equal(t, []string{PermResolveRolePermissions}, d.Internal.Callers["product"],
+		"product 不受数据范围约束，不调用 ExpandDepartments（product 设计第 9.4 节）")
+	assert.Equal(t, []string{PermResolveRolePermissions, PermExpandDepartments}, d.Internal.Callers["device"])
 	require.Error(t, d.Validate(), "默认配置缺少密钥与连接，不能通过校验")
 
 	c := validConfig(t)

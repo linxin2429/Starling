@@ -31,47 +31,80 @@ import (
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
 )
 
-func iamRoutes(t *testing.T) *biz.RouteTable {
+// gatewayRoutes 返回由后端登记表构建的路由表（全部已登记后端）。
+func gatewayRoutes(t *testing.T) *biz.RouteTable {
 	t.Helper()
 	tbl, err := service.BuildRoutes(backends())
 	require.NoError(t, err)
 	return tbl
 }
 
-// TestBackendRoutes 校验 iam 的路由表（设计第 8.1、8.2 节）：65 条、匿名方法与限流类别、InternalService 不可达。
+// splitRPC 把 RPC 全名 /<包>.<服务>/<方法> 拆为服务全名与方法名。
+func splitRPC(t *testing.T, rpc string) (svc, method string) {
+	t.Helper()
+	svc, method, ok := strings.Cut(strings.TrimPrefix(rpc, "/"), "/")
+	require.True(t, ok && strings.HasPrefix(rpc, "/") && svc != "" && method != "", "RPC 全名非法：%s", rpc)
+	return svc, method
+}
+
+// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条）、每条路由的 RPC 属于
+// 该后端登记的服务、匿名方法与限流类别、InternalService 不可达。
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
-	tbl := iamRoutes(t)
-	require.Equal(t, 65, tbl.Len())
+	owner := map[string]string{} // 服务全名 → 后端名
+	for _, b := range backends() {
+		for _, s := range b.Services {
+			owner[string(s.FullName)] = b.Name
+		}
+	}
+	tbl := gatewayRoutes(t)
+	perBackend := map[string]int{}
 	anonymous := map[string]biz.AnonymousClass{}
 	for _, r := range tbl.Routes() {
-		assert.True(t, strings.HasPrefix(r.RPC, "/iot.iam.v1."), r.RPC)
+		svc, _ := splitRPC(t, r.RPC)
+		assert.Equal(t, owner[svc], r.Backend, "%s 路由到登记该服务的后端", r.RPC)
 		assert.NotContains(t, r.RPC, "InternalService")
-		assert.Equal(t, "iam", r.Backend)
+		perBackend[r.Backend]++
 		if r.Anonymous {
 			anonymous[r.RPC] = r.AnonymousClass
 		}
 	}
+	assert.Equal(t, map[string]int{"iam": 65, "product": 29}, perBackend)
+	assert.Equal(t, 65+29, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
 		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/ChangeExpiredPassword": biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/RefreshToken":          biz.AnonymousClassRefresh,
-	}, anonymous)
+	}, anonymous, "product 没有匿名方法")
+
+	specs := map[string]string{}
+	for _, b := range backends() {
+		specs[b.Name] = b.Audience
+	}
+	assert.Equal(t, map[string]string{"iam": authn.AudienceInternalIAM, "product": audienceInternal}, specs,
+		"发往 iam 以外后端的内部令牌受众为 iot-internal（D16）")
+	assert.Equal(t, authn.DefaultPrincipalTokenConfig().Audience, audienceInternal, "与业务服务校验的受众一致")
 	require.NoError(t, checkBackendConfig(backends(), validTestBackends()))
-	require.Error(t, checkBackendConfig(backends(), nil), "缺少 iam")
+	require.Error(t, checkBackendConfig(backends(), nil), "缺少全部后端")
+	require.Error(t, checkBackendConfig(backends(),
+		map[string]grpcx.ClientConfig{"iam": grpcx.DefaultClientConfig("passthrough:///iam")}), "缺少 product")
 }
 
 func validTestBackends() map[string]grpcx.ClientConfig {
-	return map[string]grpcx.ClientConfig{"iam": grpcx.DefaultClientConfig("passthrough:///iam")}
+	return map[string]grpcx.ClientConfig{
+		"iam":     grpcx.DefaultClientConfig("passthrough:///iam"),
+		"product": grpcx.DefaultClientConfig("passthrough:///product"),
+	}
 }
 
-// TestRouteTableConsistency：已认证且非 GET 的路由中，不可回放的恰好是 CreateAccessKey 与 RotateAccessKey（响应含 SK），
-// 且都带 audit = true（代租户审计只补写 audit = false 的读方法，设计第 5.4、8.2 节）。登记新服务导致集合变化时需人工确认。
+// TestRouteTableConsistency：已认证且非 GET 的路由中，不可回放的恰好是 iam 的 CreateAccessKey、RotateAccessKey（响应含 SK）
+// 与 product 的 ResetProductSecret、RevealProductSecret（响应含 productSecret，product 设计第 9.1 节），且都带 audit = true
+// （代租户审计只补写 audit = false 的读方法，设计第 5.4、8.2 节）。登记新服务导致集合变化时需人工确认。
 func TestRouteTableConsistency(t *testing.T) {
 	t.Parallel()
 	var notReplayable []string
-	for _, r := range iamRoutes(t).Routes() {
+	for _, r := range gatewayRoutes(t).Routes() {
 		if r.Anonymous || r.Method == http.MethodGet {
 			continue
 		}
@@ -83,6 +116,7 @@ func TestRouteTableConsistency(t *testing.T) {
 	slices.Sort(notReplayable)
 	assert.Equal(t, []string{
 		"/iot.iam.v1.AppService/CreateAccessKey", "/iot.iam.v1.AppService/RotateAccessKey",
+		"/iot.product.v1.ProductService/ResetProductSecret", "/iot.product.v1.ProductService/RevealProductSecret",
 	}, notReplayable)
 }
 
@@ -132,7 +166,7 @@ func (noAccessKeys) Authenticate(*http.Request, biz.Route) (*principal.Principal
 	return nil, nil, biz.ErrUnauthenticated
 }
 
-// routedGateway 返回注册了全部 iam handler 的 grpc-gateway，后端为 recordingBackend；spy 在认证之后记录解析到的路由。
+// routedGateway 返回注册了全部已登记后端 handler 的 grpc-gateway，后端为 recordingBackend；spy 在认证之后记录解析到的路由。
 func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	t.Helper()
 	backend := &recordingBackend{}
@@ -158,7 +192,7 @@ func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	require.NoError(t, err)
 	ew := httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: "apigw.iot"}
 	mux, err := service.NewGatewayMux(service.GatewayConfig{
-		Routes: iamRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
+		Routes: gatewayRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
 		After: []runtime.Middleware{spy}, ErrorWriter: ew, Metrics: (*data.Metrics)(nil), Clock: clock.Real(),
 	})
 	require.NoError(t, err)
@@ -210,7 +244,7 @@ func samplePath(template string) string {
 func TestGatewayResolvesEveryRoute(t *testing.T) {
 	t.Parallel()
 	h, backend, resolved := routedGateway(t)
-	routes := iamRoutes(t).Routes()
+	routes := gatewayRoutes(t).Routes()
 	posts := map[string]bool{}
 	for _, r := range routes {
 		if r.Method == http.MethodPost {
@@ -260,12 +294,16 @@ func TestGatewayResolvesEveryRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, []string{"/iot.iam.v1.UserService/GetUser"}, backend.take())
 
-	// InternalService 没有对外路由
-	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost,
-		"/iot.iam.v1.InternalService/ResolveAccessKey", http.NoBody)
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusNotFound, w.Code)
+	// 各后端的 InternalService 都没有对外路由
+	for _, p := range []string{
+		"/iot.iam.v1.InternalService/ResolveAccessKey", "/iot.product.v1.InternalService/ResolveProductConfig",
+	} {
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, p, http.NoBody)
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusNotFound, w.Code, p)
+	}
+	assert.Empty(t, backend.take())
 }
 
 func TestSamplePath(t *testing.T) {

@@ -3,8 +3,10 @@ package conf
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +47,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, ":8080", d.HTTP.Addr)
 	assert.Equal(t, "dns:///iam:9000", d.Backends["iam"].Target)
 	assert.Equal(t, 1, d.Backends["iam"].MaxAttempts, "北向不重试")
+	assert.Equal(t, "dns:///product:9000", d.Backends["product"].Target)
+	assert.Equal(t, 1, d.Backends["product"].MaxAttempts, "北向不重试")
+	assert.Len(t, d.Backends, 2, "键集合与后端登记表一致（server.checkBackendConfig）")
 	assert.Equal(t, time.Second, d.IAMInternal.Timeout)
 	assert.Equal(t, 3, d.IAMInternal.MaxAttempts)
 	assert.Equal(t, 200*time.Millisecond, d.Cache.ReadTimeout)
@@ -370,6 +375,12 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	iam, ok := cfg.Backend("iam")
 	require.True(t, ok)
 	assert.Equal(t, "dns:///iam:9000", iam.Target)
+	product, ok := cfg.Backend("product")
+	require.True(t, ok)
+	assert.Equal(t, "dns:///product:9000", product.Target)
+	assert.Equal(t, 1, product.MaxAttempts)
+	assert.ElementsMatch(t, []string{"iam", "product"}, slices.Collect(maps.Keys(cfg.Backends)),
+		"configs/apigw.yaml 的 backends 与后端登记表一致")
 	assert.Equal(t, "dns:///iam:9000", cfg.IAMInternal.Target)
 	assert.Equal(t, time.Second, cfg.IAMInternal.Timeout, "只覆盖 target 时其余字段保持默认值")
 	assert.Equal(t, Name, cfg.Cache.Username)

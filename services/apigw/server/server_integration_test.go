@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -71,15 +72,31 @@ type call struct {
 	deadline time.Duration // 收到请求时距截止时间的剩余时长
 }
 
-// fakeIAM 是 bufconn 上的假 iam：一个匿名方法（Login）与 UserService 的几个方法，记录收到的 metadata 与截止时间。
-type fakeIAM struct {
-	iamv1.UnimplementedAuthServiceServer
-	iamv1.UnimplementedUserServiceServer
+// recorder 记录假后端收到的调用。
+type recorder struct {
 	mu    sync.Mutex
 	calls []call
 }
 
-func (f *fakeIAM) record(ctx context.Context, method string) {
+// fakeIAM 是 bufconn 上的假 iam：一个匿名方法（Login）与 UserService 的几个方法，记录收到的 metadata 与截止时间。
+type fakeIAM struct {
+	iamv1.UnimplementedAuthServiceServer
+	iamv1.UnimplementedUserServiceServer
+	recorder
+}
+
+// fakeProduct 是 bufconn 上的假 product：ProductService.GetProduct，记录收到的 metadata 与截止时间。
+type fakeProduct struct {
+	productv1.UnimplementedProductServiceServer
+	recorder
+}
+
+func (f *fakeProduct) GetProduct(ctx context.Context, req *productv1.GetProductRequest) (*productv1.Product, error) {
+	f.record(ctx, "GetProduct")
+	return &productv1.Product{Name: req.GetName(), DisplayName: "灯"}, nil
+}
+
+func (f *recorder) record(ctx context.Context, method string) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	c := call{method: method, md: md.Copy()}
 	if dl, ok := ctx.Deadline(); ok {
@@ -90,15 +107,15 @@ func (f *fakeIAM) record(ctx context.Context, method string) {
 	f.calls = append(f.calls, c)
 }
 
-func (f *fakeIAM) last(t *testing.T) call {
+func (f *recorder) last(t *testing.T) call {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	require.NotEmpty(t, f.calls, "假 iam 没有收到调用")
+	require.NotEmpty(t, f.calls, "假后端没有收到调用")
 	return f.calls[len(f.calls)-1]
 }
 
-func (f *fakeIAM) count() int {
+func (f *recorder) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
@@ -156,6 +173,7 @@ type env struct {
 	cfg     *conf.Config
 	handle  *Handle
 	iam     *fakeIAM
+	product *fakeProduct
 	jwks    *jwksServer
 	users   *authn.UserTokenIssuer
 	gwKeys  *authn.KeySet
@@ -214,7 +232,9 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 	cfg.App.Log.Level = "info"
 	cfg.App.Shutdown.DrainDelay = 0
 	cfg.HTTP.Addr = "127.0.0.1:0"
-	cfg.Backends = map[string]grpcx.ClientConfig{"iam": {Target: "passthrough:///bufnet"}}
+	cfg.Backends = map[string]grpcx.ClientConfig{
+		"iam": {Target: "passthrough:///bufnet"}, "product": {Target: "passthrough:///bufnet"},
+	}
 	cfg.IAMInternal.Target = "passthrough:///bufnet"
 	cfg.JWKS.URL = jwksURL
 	cfg.Cache.Addrs = []string{valkey.Addr}
@@ -227,12 +247,17 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 
 func startEnv(t *testing.T, o envOptions) *env {
 	t.Helper()
-	e := &env{iam: &fakeIAM{}, jwks: newJWKS(t), logs: &syncBuffer{}, conns: map[string]*grpc.ClientConn{}}
+	e := &env{
+		iam: &fakeIAM{}, product: &fakeProduct{}, jwks: newJWKS(t), logs: &syncBuffer{},
+		conns: map[string]*grpc.ClientConn{},
+	}
 	e.jwks.down.Store(o.jwksDown)
+	// iam 与 product 的假服务注册在同一个 bufconn 上，两个后端连接都拨到这里（按方法全名区分）
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	iamv1.RegisterAuthServiceServer(gs, e.iam)
 	iamv1.RegisterUserServiceServer(gs, e.iam)
+	productv1.RegisterProductServiceServer(gs, e.product)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 
@@ -334,15 +359,21 @@ func (e *env) do(t *testing.T, method, path, body string, headers map[string]str
 // verifyPrincipal 以 apigw 的公钥按受众 iot-internal-iam 校验后端收到的内部令牌。
 func (e *env) verifyPrincipal(t *testing.T, md metadata.MD) *principal.Principal {
 	t.Helper()
+	p, err := e.verifyPrincipalFor(t, md, authn.AudienceInternalIAM)
+	require.NoError(t, err)
+	return p
+}
+
+// verifyPrincipalFor 以 apigw 的公钥按给定受众校验后端收到的内部令牌。
+func (e *env) verifyPrincipalFor(t *testing.T, md metadata.MD, audience string) (*principal.Principal, error) {
+	t.Helper()
 	toks := md.Get("x-iot-principal")
 	require.Len(t, toks, 1)
 	cfg := authn.DefaultPrincipalTokenConfig()
-	cfg.Audience = authn.AudienceInternalIAM
+	cfg.Audience = audience
 	v, err := authn.NewPrincipalTokenVerifier(cfg, e.gwKeys, clock.Real())
 	require.NoError(t, err)
-	p, err := v.VerifyPrincipalToken(context.Background(), toks[0])
-	require.NoError(t, err)
-	return p
+	return v.VerifyPrincipalToken(context.Background(), toks[0])
 }
 
 // whitelist 是设计第 8.3 节的出站 metadata 白名单，transportKeys 为 gRPC 传输层自带的键。
@@ -420,6 +451,44 @@ func TestUserTokenToBackend(t *testing.T) {
 	assert.Equal(t, "user", line["principal_type"])
 	assert.Equal(t, "/api/v1/users", line["route"])
 	assert.NotContains(t, e.logs.String(), e.token(t)[:20], "访问日志不含令牌")
+}
+
+// TestProductBackend 经完整的北向处理链调用 product 的路由（product 设计第 19 节 T6）：请求到达 product 后端，内部令牌的
+// 受众是 iot-internal（不能重放到 iam）；请求计数按路由模板区分，耗时 histogram 的 route 固定为 "*"（G-N-6 方案 b）。
+func TestProductBackend(t *testing.T) {
+	t.Parallel()
+	e := startEnv(t, envOptions{})
+	r := e.do(t, http.MethodGet, "/api/v1/products/"+sampleID, "", map[string]string{
+		"Authorization": "Bearer " + e.token(t), "X-Request-Id": "req-product-1",
+	})
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+	assert.Contains(t, r.raw, `"displayName":"灯"`)
+	assert.Zero(t, e.iam.count(), "product 路由不到达 iam")
+	c := e.product.last(t)
+	assert.Equal(t, "GetProduct", c.method)
+	assertWhitelisted(t, c.md)
+	assert.Equal(t, []string{"req-product-1"}, c.md.Get("x-request-id"))
+	p, err := e.verifyPrincipalFor(t, c.md, "iot-internal")
+	require.NoError(t, err)
+	assert.Equal(t, principal.TypeUser, p.Type)
+	assert.Equal(t, "u1", p.ID)
+	assert.Equal(t, "t1", p.TenantID)
+	_, err = e.verifyPrincipalFor(t, c.md, authn.AudienceInternalIAM)
+	require.Error(t, err, "发往 product 的令牌不能被 iam 接受")
+
+	r = e.do(t, http.MethodGet, "/api/v1/users", "", map[string]string{"Authorization": "Bearer " + e.token(t)})
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+
+	m := e.metrics(t)
+	assert.Contains(t, m, `iot_http_requests_total{code="200",method="GET",route="/api/v1/{name=products/*}",server="api"} 1`)
+	assert.Contains(t, m, `iot_http_requests_total{code="200",method="GET",route="/api/v1/users",server="api"} 1`)
+	assert.Contains(t, m, `iot_http_request_duration_seconds_count{method="GET",route="*",server="api"} 2`,
+		"两个后端的路由合并为一组耗时序列")
+	for l := range strings.Lines(m) {
+		if strings.HasPrefix(l, "iot_http_request_duration_seconds") {
+			assert.Contains(t, l, `route="*"`, "耗时 histogram 不按路由区分：%s", l)
+		}
+	}
 }
 
 // logLine 返回包含 marker 的访问日志行。
@@ -605,7 +674,7 @@ func TestReadinessGate(t *testing.T) {
 	assert.True(t, e.ready())
 
 	m := e.metrics(t)
-	bucket := `iot_http_request_duration_seconds_bucket{method="GET",route="/api/v1/users",server="api",le="%s"}`
+	bucket := `iot_http_request_duration_seconds_bucket{method="GET",route="*",server="api",le="%s"}`
 	assert.Contains(t, m, fmt.Sprintf(bucket, "0.005"), "北向专用桶")
 	assert.NotContains(t, m, fmt.Sprintf(bucket, "0.001"))
 	assert.NotContains(t, m, fmt.Sprintf(bucket, "10"))

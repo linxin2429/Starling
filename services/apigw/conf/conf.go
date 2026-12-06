@@ -241,6 +241,8 @@ type FeaturesConfig struct {
 func DefaultConfig() Config {
 	iam := grpcx.DefaultClientConfig("dns:///iam:9000")
 	iam.MaxAttempts = 1
+	product := grpcx.DefaultClientConfig("dns:///product:9000")
+	product.MaxAttempts = 1
 	iamInternal := grpcx.DefaultClientConfig("dns:///iam:9000")
 	iamInternal.Timeout = time.Second
 	c := Config{
@@ -257,7 +259,7 @@ func DefaultConfig() Config {
 				ExposedHeaders: []string{httpx.HeaderRequestID, "Retry-After", "Idempotent-Replayed"},
 			},
 		},
-		Backends:    map[string]grpcx.ClientConfig{"iam": iam},
+		Backends:    map[string]grpcx.ClientConfig{"iam": iam, "product": product},
 		IAMInternal: iamInternal,
 		JWKS:        authn.DefaultRemoteJWKSConfig(""),
 		JWKSMaxAge:  5 * time.Minute,

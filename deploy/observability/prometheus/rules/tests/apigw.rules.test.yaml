@@ -306,11 +306,12 @@ tests:
             value: 0.004
 
   # 燃烧率：北向请求超过 1 秒的比例 15%（15 倍预算）同时触发 critical 与 warning。
+  # apigw 的耗时 histogram 不按路由区分，route 固定为 *（apigw 设计附录 A G-N-6 方案 b）。
   - interval: 1m
     input_series:
-      - series: 'iot_http_request_duration_seconds_bucket{service="apigw",server="api",method="POST",route="/api/v1/auth:login",le="1"}'
+      - series: 'iot_http_request_duration_seconds_bucket{service="apigw",server="api",method="POST",route="*",le="1"}'
         values: '0+850x240'
-      - series: 'iot_http_request_duration_seconds_count{service="apigw",server="api",method="POST",route="/api/v1/auth:login"}'
+      - series: 'iot_http_request_duration_seconds_count{service="apigw",server="api",method="POST",route="*"}'
         values: '0+1000x240'
     promql_expr_test:
       - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotApigwLatencyBudgetBurn"})
@@ -320,6 +321,11 @@ tests:
             value: 1
           - labels: '{severity="warning"}'
             value: 1
+      - expr: round(service:apigw_api_slow:ratio_rate5m, 0.001)
+        eval_time: 3h
+        exp_samples:
+          - labels: '{service="apigw"}'
+            value: 0.15
 
   # 看板引用、告警没有用到的 iot_apigw_* 指标：按看板中的查询计算，确认名称、标签与聚合方式。
   - interval: 1m

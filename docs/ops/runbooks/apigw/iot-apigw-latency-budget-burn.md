@@ -7,7 +7,7 @@
 | 严重级别 | critical（快速燃烧）/ warning（持续燃烧） |
 | 负责人 | apigw 服务负责人 |
 | 值班组 | 平台值班组（本地开发环境不设值班，由使用者处理） |
-| 看板 | Grafana「IoT 平台 / API 网关 apigw」（UID `iot-apigw`）概览行「P99 耗时（按路由）」 |
+| 看板 | Grafana「IoT 平台 / API 网关 apigw」（UID `iot-apigw`）概览行「P99 耗时（按 HTTP 方法）」，后端行「iam 后端延迟 P99」 |
 | 关联 SLO | `deploy/observability/slo/apigw.yaml` 的 `api-latency`（北向耗时 ≤ 1s 的占比 99%，30 天） |
 | 最后验证 | 未演练（2026-12-05 随 0044 编写；规则由 promtool 单测覆盖） |
 
@@ -31,19 +31,19 @@
 # warning 一条：1d/2h 超过 3 倍或 3d/6h 超过 1 倍，其余相同
 ```
 
-记录规则 `service:apigw_api_slow:ratio_rate<窗口>` = 1 − `le="1"` 桶 ÷ 总数（`iot_http_request_duration_seconds{service="apigw", server="api"}`）。
+记录规则 `service:apigw_api_slow:ratio_rate<窗口>` = 1 − `le="1"` 桶 ÷ 总数（`iot_http_request_duration_seconds{service="apigw", server="api"}`）。apigw 的耗时 histogram 不按路由区分（`route` 固定为 `*`，apigw 设计附录 A G-N-6），按 RPC 的耗时看各后端的 `grpc_server_handling_seconds`，按路由的慢请求看访问日志。
 
 ## 2. 含义
 
 - 触发条件：北向请求耗时超过 1 秒的比例按多窗口燃烧率超过阈值。耗时含认证（Valkey 往返、AK 回源）与后端处理，登录含 argon2id。
-- 常见原因：后端（iam）变慢，尤其是登录的 argon2id 排队（iam 的 `IotIamPasswordHashSaturation`）；Valkey 延迟接近 200ms 上限；AK 缓存命中率下降导致大量回源（每次最多 1 秒）；未知租户的有界等待；apigw 实例 CPU 饱和。
+- 常见原因：后端（iam、product）变慢，尤其是登录的 argon2id 排队（iam 的 `IotIamPasswordHashSaturation`）；Valkey 延迟接近 200ms 上限；AK 缓存命中率下降导致大量回源（每次最多 1 秒）；未知租户的有界等待；apigw 实例 CPU 饱和。
 - 超过 5 秒的请求以 504 结束，同时计入可用性 SLI。
 
 ## 3. 影响
 
 | 维度 | 影响 | 判断方法 |
 |---|---|---|
-| 租户 | 控制台与 OpenAPI 调用变慢，调用方超时后重试会放大负载 | 看板「P99 耗时（按路由）」 |
+| 租户 | 控制台与 OpenAPI 调用变慢，调用方超时后重试会放大负载 | 看板「P99 耗时（按 HTTP 方法）」；受影响的路由按第 5 节的日志查询统计 |
 | 设备 | 不直接影响 | — |
 | 数据 | 不丢数据；超时的写请求结果未知 | `iot_apigw_idempotency_requests_total{result="unknown"}` |
 | 外部系统 | OpenAPI 调用方 | — |
@@ -63,16 +63,16 @@ flowchart TD
   B -->|"认证 P99 高"| C{"auth 为 aksk 还是 jwt"}
   C -->|aksk| D["查 AK 缓存命中率与回源"]
   C -->|jwt| E["查 Valkey 延迟"]
-  B -->|后端| F["查 iam gRPC 延迟与 argon2id 并发"]
+  B -->|后端| F["查后端（iam、product）gRPC 延迟；iam 另查 argon2id 并发"]
   B -->|都不高| G["查 apigw CPU 与 goroutine"]
 ```
 
 1. **拆分耗时**：
 
    ```promql
-   histogram_quantile(0.99, sum by (le, route) (rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api"}[5m])))
+   histogram_quantile(0.99, sum by (le, method) (rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api"}[5m])))
    histogram_quantile(0.99, sum by (le, auth) (rate(iot_apigw_auth_duration_seconds_bucket[5m])))
-   histogram_quantile(0.99, sum by (le, grpc_service, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=~"iot[.]iam[.]v1[.].+"}[5m])))
+   histogram_quantile(0.99, sum by (le, grpc_service, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=~"iot[.](iam|product)[.]v1[.].+"}[5m])))
    sum(rate(iot_apigw_access_key_cache_requests_total{result="hit"}[5m])) / sum(rate(iot_apigw_access_key_cache_requests_total[5m]))
    ```
 

@@ -5,7 +5,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +28,7 @@ func TestDocsEndpoints(t *testing.T) {
 	assert.Equal(t, "nosniff", r.header.Get("X-Content-Type-Options"), "经过安全头中间件")
 	var doc apiDoc
 	require.NoError(t, json.Unmarshal([]byte(r.raw), &doc))
-	routes := iamRoutes(t)
+	routes := gatewayRoutes(t)
 	ops := map[string]bool{}
 	for _, item := range doc.Paths {
 		for _, op := range item {
@@ -37,10 +36,12 @@ func TestDocsEndpoints(t *testing.T) {
 		}
 	}
 	require.Len(t, ops, routes.Len(), "合并结果只含已登记路由，且每条路由恰好一个操作")
+	backendOps := map[string]int{}
 	for _, rt := range routes.Routes() {
-		svc, method, _ := strings.Cut(strings.TrimPrefix(rt.RPC, "/iot.iam.v1."), "/")
-		assert.True(t, ops[svc+"_"+method], rt.RPC)
+		assert.True(t, ops[operationID(t, rt.RPC)], rt.RPC)
+		backendOps[rt.Backend]++
 	}
+	assert.Equal(t, map[string]int{"iam": 65, "product": 29}, backendOps, "聚合文档包含 product 的全部路由")
 
 	r = e.do(t, http.MethodGet, service.DocsPrefix, "", nil)
 	require.Equal(t, http.StatusOK, r.status)

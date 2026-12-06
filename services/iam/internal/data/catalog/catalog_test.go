@@ -12,7 +12,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1" // 注册 iam proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"     // 注册 iam proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1" // 注册 product proto 描述符
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -21,6 +22,7 @@ import (
 // catalog_version，并在此追加新版本的摘要（旧版本的摘要不得修改）：目录同步只在租户库中的版本更小时重写内置角色。
 var templateDigests = map[int]string{
 	1: "7f6e890eb4dd26afd6a489f3b5bc07ed8b3d69a60e5f6eca2f3b925f46d50a99",
+	2: "a009a9910c2f170670fed1abba68bddc7e38a469aa8cca141b0bf4033dbbad93",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -47,33 +49,58 @@ func TestTemplatesVersionDigest(t *testing.T) {
 	}
 }
 
-// protoPermissions 返回 iam proto 中声明的权限码：外部方法与内部方法分开。
+// catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
+var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1"}
+
+// protoPermissions 返回 catalogPackages 的 proto 中声明的权限码：外部方法与内部方法分开。
 func protoPermissions(t *testing.T) (external, internal []string) {
 	t.Helper()
-	protoregistry.GlobalFiles.RangeFilesByPackage("iot.iam.v1", func(fd protoreflect.FileDescriptor) bool {
-		for i := range fd.Services().Len() {
-			sd := fd.Services().Get(i)
-			for j := range sd.Methods().Len() {
-				opts := sd.Methods().Get(j).Options()
-				if opts == nil || !proto.HasExtension(opts, commonv1.E_Auth) {
-					continue
-				}
-				rule, _ := proto.GetExtension(opts, commonv1.E_Auth).(*commonv1.AuthRule)
-				switch {
-				case rule.GetPermission() == "":
-				case rule.GetInternal():
-					internal = append(internal, rule.GetPermission())
-				default:
-					external = append(external, rule.GetPermission())
+	for _, pkg := range catalogPackages {
+		files := 0
+		protoregistry.GlobalFiles.RangeFilesByPackage(pkg, func(fd protoreflect.FileDescriptor) bool {
+			files++
+			for i := range fd.Services().Len() {
+				sd := fd.Services().Get(i)
+				for j := range sd.Methods().Len() {
+					opts := sd.Methods().Get(j).Options()
+					if opts == nil || !proto.HasExtension(opts, commonv1.E_Auth) {
+						continue
+					}
+					rule, _ := proto.GetExtension(opts, commonv1.E_Auth).(*commonv1.AuthRule)
+					switch {
+					case rule.GetPermission() == "":
+					case rule.GetInternal():
+						internal = append(internal, rule.GetPermission())
+					default:
+						external = append(external, rule.GetPermission())
+					}
 				}
 			}
-		}
-		return true
-	})
+			return true
+		})
+		require.Positive(t, files, "proto 包 %s 未注册（缺少生成代码的空导入）", pkg)
+	}
 	slices.Sort(external)
 	slices.Sort(internal)
 	require.NotEmpty(t, external)
 	return slices.Compact(external), slices.Compact(internal)
+}
+
+// TestProtoPermissionsScanProduct 确认对账覆盖 product：外部权限码含品类、产品、物模型与 Topic 类，内部权限码含四个内部方法。
+func TestProtoPermissionsScanProduct(t *testing.T) {
+	t.Parallel()
+	external, internal := protoPermissions(t)
+	for _, p := range []string{
+		"product:category:create", "product:product:revealSecret", "product:thingModel:import", "product:topicClass:read",
+	} {
+		assert.Contains(t, external, p)
+	}
+	for _, p := range []string{
+		"product:productConfig:resolve", "product:thingModel:resolve", "product:storageSchema:resolve",
+		"product:productSecret:verify",
+	} {
+		assert.Contains(t, internal, p)
+	}
 }
 
 func TestMenusReconcileWithProto(t *testing.T) {
@@ -207,6 +234,50 @@ func TestMenuInheritance(t *testing.T) {
 	assert.False(t, c.MatchesPlatformOnly("bad"))
 	assert.Equal(t, "租户管理", mustMenu(t, c, "platform-tenant").Name.In("zh-CN"))
 	assert.Equal(t, "Tenants", mustMenu(t, c, "platform-tenant").Name.In("en-US"))
+}
+
+// TestProductCatalog 校验 product 的菜单与模板登记（product 设计第 9.4 节）：品类写操作平台专用、物模型与 Topic 类是产品页的
+// 页签；租户模板可管理产品但不能写品类，平台运营可写品类。
+func TestProductCatalog(t *testing.T) {
+	t.Parallel()
+	c := load(t)
+	for code, platformOnly := range map[string]bool{
+		"product-category": false, "product-category-create": true, "product-category-update": true,
+		"product-category-delete": true, "product-product": false, "product-product-reveal-secret": false,
+	} {
+		assert.Equal(t, platformOnly, mustMenu(t, c, code).PlatformOnly, code)
+	}
+	for code, parent := range map[string]string{
+		"product-thing-model": "product-product", "product-topic-class": "product-product",
+		"product-thing-model-import": "product-thing-model", "product-topic-class-delete": "product-topic-class",
+	} {
+		assert.Equal(t, parent, mustMenu(t, c, code).Parent, code)
+	}
+	assert.True(t, c.MatchesPlatformOnly("product:*:*"), "product:*:* 会匹配品类写权限码，普通租户模板不能使用")
+	assert.True(t, c.MatchesPlatformOnly("product:category:*"))
+	assert.False(t, c.MatchesPlatformOnly("product:product:*"))
+	assert.False(t, c.MatchesPlatformOnly("product:category:read"))
+
+	set := func(code string) *authz.Set {
+		tpl, ok := c.Template(code)
+		require.True(t, ok, code)
+		return authz.MustNewSet(tpl.Permissions...)
+	}
+	admin, viewer, operator := set("tenant_admin"), set("tenant_viewer"), set("platform_operator")
+	for _, p := range []string{
+		"product:product:create", "product:product:resetSecret", "product:thingModel:publish",
+		"product:topicClass:delete", "product:category:read",
+	} {
+		assert.True(t, admin.AllowsCode(p), p)
+	}
+	assert.False(t, admin.AllowsCode("product:category:create"))
+	assert.True(t, viewer.AllowsCode("product:thingModel:read"))
+	assert.False(t, viewer.AllowsCode("product:product:update"))
+	assert.True(t, operator.AllowsCode("product:category:delete"))
+	assert.False(t, operator.AllowsCode("product:product:read"))
+	for _, s := range []*authz.Set{set("tenant_security_admin"), set("tenant_auditor"), set("platform_auditor")} {
+		assert.False(t, s.AllowsCode("product:product:read"), "三员与平台审计员不含 product 权限")
+	}
 }
 
 func mustMenu(t *testing.T, c *biz.Catalog, code string) biz.Menu {

@@ -3,7 +3,7 @@
 # platform_only 的节点只对平台租户可见，其权限码不能授予普通租户的角色；feature 非空时租户未开通该功能则节点不可见。
 # 一致性由 catalog_test.go 保证：proto 中每个非内部方法的权限码都必须出现在某个节点上（iam:menu:read 除外，
 # 它是控制台加载菜单树所需的根节点隐式权限），节点上的每个权限码都必须能在 proto 中找到。
-# product、device、pki 等服务的菜单随各自的实现任务以单独小提交追加。
+# 已登记 iam 与 product；device、pki 等服务的菜单随各自的实现任务以单独小提交追加。
 menus:
   - code: platform
     kind: directory
@@ -140,3 +140,58 @@ menus:
         path: /audit/login-logs
         icon: login-log
         sort_order: 20
+  # product 设计第 9.4 节：品类的写操作平台专用；物模型与 Topic 类是产品详情页的页签；内部权限码不上菜单
+  - code: product
+    kind: directory
+    name: {zh: 产品管理, en: "Products"}
+    icon: product
+    sort_order: 40
+    children:
+      - code: product-category
+        kind: page
+        name: {zh: 品类, en: "Categories"}
+        permission: product:category:read
+        path: /product/categories
+        icon: category
+        sort_order: 10
+        children:
+          - {code: product-category-create, kind: action, name: {zh: 新建, en: "Create"}, permission: product:category:create, sort_order: 10, platform_only: true}
+          - {code: product-category-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:category:update, sort_order: 20, platform_only: true}
+          - {code: product-category-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: product:category:delete, sort_order: 30, platform_only: true}
+      - code: product-product
+        kind: page
+        name: {zh: 产品, en: "Products"}
+        permission: product:product:read
+        path: /product/products
+        icon: product
+        sort_order: 20
+        children:
+          - {code: product-product-create, kind: action, name: {zh: 新建, en: "Create"}, permission: product:product:create, sort_order: 10}
+          - {code: product-product-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:product:update, sort_order: 20}
+          - {code: product-product-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: product:product:delete, sort_order: 30}
+          - {code: product-product-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: product:product:publish, sort_order: 40}
+          - {code: product-product-unpublish, kind: action, name: {zh: 撤销发布, en: "Unpublish"}, permission: product:product:unpublish, sort_order: 50}
+          - {code: product-product-copy, kind: action, name: {zh: 复制, en: "Copy"}, permission: product:product:copy, sort_order: 60}
+          - {code: product-product-reset-secret, kind: action, name: {zh: 重置密钥, en: "Reset secret"}, permission: product:product:resetSecret, sort_order: 70}
+          - {code: product-product-reveal-secret, kind: action, name: {zh: 查看密钥, en: "Reveal secret"}, permission: product:product:revealSecret, sort_order: 80}
+          - code: product-thing-model
+            kind: page
+            name: {zh: 物模型, en: "Thing model"}
+            permission: product:thingModel:read
+            path: /product/products/:product/thing-model
+            sort_order: 90
+            children:
+              - {code: product-thing-model-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:thingModel:update, sort_order: 10}
+              - {code: product-thing-model-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: product:thingModel:publish, sort_order: 20}
+              - {code: product-thing-model-revert, kind: action, name: {zh: 回溯, en: "Revert"}, permission: product:thingModel:revert, sort_order: 30}
+              - {code: product-thing-model-import, kind: action, name: {zh: 导入, en: "Import"}, permission: product:thingModel:import, sort_order: 40}
+          - code: product-topic-class
+            kind: page
+            name: {zh: Topic 类, en: "Topic classes"}
+            permission: product:topicClass:read
+            path: /product/products/:product/topic-classes
+            sort_order: 100
+            children:
+              - {code: product-topic-class-create, kind: action, name: {zh: 新建, en: "Create"}, permission: product:topicClass:create, sort_order: 10}
+              - {code: product-topic-class-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:topicClass:update, sort_order: 20}
+              - {code: product-topic-class-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: product:topicClass:delete, sort_order: 30}
