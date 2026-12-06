@@ -7,40 +7,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFromTSL(t *testing.T) {
+func TestColumnTypeSQLAndBytes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		tsl    string
-		maxLen int
-		want   string
-		bytes  int
+		typ   ColumnType
+		want  string
+		bytes int
 	}{
-		{TSLInt, 0, "INT", 4},
-		{TSLLong, 0, "BIGINT", 8},
-		{TSLFloat, 0, "FLOAT", 4},
-		{TSLDouble, 0, "DOUBLE", 8},
-		{TSLBool, 0, "BOOL", 1},
-		{TSLEnum, 0, "INT", 4},
-		{TSLDate, 0, "BIGINT", 8},
-		{TSLText, 64, "VARCHAR(64)", 66},
+		{TypeTimestamp, "TIMESTAMP", 8},
+		{TypeBool, "BOOL", 1},
+		{TypeInt, "INT", 4},
+		{TypeBigInt, "BIGINT", 8},
+		{TypeFloat, "FLOAT", 4},
+		{TypeDouble, "DOUBLE", 8},
+		{Varchar(64), "VARCHAR(64)", 66},
+		{Varbinary(16), "VARBINARY(16)", 18},
 	}
 	for _, tt := range tests {
-		t.Run(tt.tsl, func(t *testing.T) {
+		t.Run(tt.want, func(t *testing.T) {
 			t.Parallel()
-			ct, err := FromTSL(tt.tsl, tt.maxLen)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, ct.SQL())
-			assert.Equal(t, tt.want, ct.String())
-			assert.Equal(t, tt.bytes, ct.Bytes())
+			require.NoError(t, tt.typ.Validate())
+			assert.Equal(t, tt.want, tt.typ.SQL())
+			assert.Equal(t, tt.want, tt.typ.String())
+			assert.Equal(t, tt.bytes, tt.typ.Bytes())
 		})
 	}
-	for _, bad := range []struct {
-		tsl    string
-		maxLen int
-	}{{"struct", 0}, {"array", 0}, {TSLText, 0}, {TSLText, MaxVarcharLen + 1}, {"", 0}} {
-		_, err := FromTSL(bad.tsl, bad.maxLen)
-		assert.ErrorIs(t, err, ErrInvalidSchema, bad.tsl)
-	}
+	assert.ErrorIs(t, Varchar(MaxVarcharLen+1).Validate(), ErrInvalidSchema)
 }
 
 func TestParseColumnType(t *testing.T) {

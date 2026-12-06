@@ -234,6 +234,19 @@ type MetricsOption func(*metricsOptions)
 type metricsOptions struct {
 	buckets []float64
 	custom  bool // 调用方显式指定了桶（含 nil / 空），需校验
+	// durationRoute 非空时为耗时 histogram 的 route 固定取值（WithDurationRouteWildcard）
+	durationRoute string
+}
+
+// RouteWildcard 是 WithDurationRouteWildcard 时耗时 histogram 的 route 取值。
+const RouteWildcard = "*"
+
+// WithDurationRouteWildcard 使 iot_http_request_duration_seconds 不按路由区分：route 标签保留、取值固定为
+// RouteWildcard（"*"），序列数只随 method 增长。用于承载大量路由的入口（apigw，G-N-6 方案 b），按 RPC 的延迟由
+// 后端的 grpc_server_handling_seconds 提供。标签名集合与帮助文本不变，因此与按路由取值的入口共用一个 Registry
+// （allinone）时仍能同时注册；iot_http_requests_total 的 route 照常取路由模板。
+func WithDurationRouteWildcard() MetricsOption {
+	return func(o *metricsOptions) { o.durationRoute = RouteWildcard }
 }
 
 // durationHelp 是 iot_http_request_duration_seconds 的帮助文本。它不含具体桶值：client_golang 要求同一
@@ -272,7 +285,8 @@ func methodLabel(method string) string {
 }
 
 // Metrics 记录 RED 指标：iot_http_requests_total 与 iot_http_request_duration_seconds。
-// route 标签取路由模板（低基数），不使用原始路径；method 标签归一到已知方法集合（集合外为 OTHER）。
+// route 标签取路由模板（低基数），不使用原始路径（耗时 histogram 可经 WithDurationRouteWildcard 固定为 "*"）；
+// method 标签归一到已知方法集合（集合外为 OTHER）。
 func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (Middleware, error) {
 	var o metricsOptions
 	for _, opt := range opts {
@@ -306,8 +320,12 @@ func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (M
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
 			route, method := routeOf(r), methodLabel(r.Method)
+			durationRoute := route
+			if o.durationRoute != "" {
+				durationRoute = o.durationRoute
+			}
 			metrics.AddCtx(ctx, requests.WithLabelValues(method, route, strconv.Itoa(rec.code())), 1)
-			metrics.ObserveCtx(ctx, duration.WithLabelValues(method, route), time.Since(start).Seconds())
+			metrics.ObserveCtx(ctx, duration.WithLabelValues(method, durationRoute), time.Since(start).Seconds())
 		})
 	}, nil
 }

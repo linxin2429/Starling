@@ -150,45 +150,6 @@ func ParseColumnType(name string, length int) (ColumnType, error) {
 	}
 }
 
-// 物模型（TSL）数据类型，取值与物模型定义一致。
-const (
-	TSLInt    = "int"
-	TSLLong   = "long"
-	TSLFloat  = "float"
-	TSLDouble = "double"
-	TSLBool   = "bool"
-	TSLEnum   = "enum"
-	TSLDate   = "date"
-	TSLText   = "text"
-)
-
-// FromTSL 按 TD-17 把物模型类型映射为列类型：int→INT、long→BIGINT、float→FLOAT、double→DOUBLE、
-// bool→BOOL、enum→INT、date→BIGINT（UTC 毫秒）、text→VARCHAR(maxLen)。
-// struct 需由调用方展开为多列，array 写入 prop_ext，二者都不在本函数的处理范围内。
-func FromTSL(tslType string, maxLen int) (ColumnType, error) {
-	var t ColumnType
-	switch tslType {
-	case TSLInt, TSLEnum:
-		t = TypeInt
-	case TSLLong, TSLDate:
-		t = TypeBigInt
-	case TSLFloat:
-		t = TypeFloat
-	case TSLDouble:
-		t = TypeDouble
-	case TSLBool:
-		t = TypeBool
-	case TSLText:
-		t = Varchar(maxLen)
-	default:
-		return ColumnType{}, ErrInvalidSchema.WithMessage("无法映射的物模型类型").WithMetadata("tsl_type", truncate(tslType, 40))
-	}
-	if err := t.Validate(); err != nil {
-		return ColumnType{}, err
-	}
-	return t, nil
-}
-
 // Column 是超级表的一列或一个标签。
 type Column struct {
 	// Name 是列名，满足 ValidateIdent。

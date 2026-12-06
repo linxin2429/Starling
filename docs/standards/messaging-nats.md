@@ -102,7 +102,7 @@ flowchart LR
 - **MQ-18 必须**：只向具体的 subject 发布；通配符只用于订阅和 consumer 过滤。
 - **MQ-19 必须**：core NATS（非 JetStream）subject 只用于下行请求-应答、节点控制、同步调用应答和实时推送（下表中类型为 core 的行）。它们是「至多一次」语义，可靠性由上层的超时、重试与回执保证。
   - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共三项，登记在第 9 节：`dom.iam.permission.changed`（ADR-0026；使用 `pkg/authz` 的各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底；apigw 不订阅，ADR-0031）、`dom.iam.app.changed`（ADR-0026；apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）与 `dom.product.product.changed`（ADR-0033，提议；使用产品缓存的各服务副本按产品 `revision` 失效产品配置缓存，TTL 5 分钟兜底）。新增须经 ADR 并登记到第 9 节。
-  - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时处理断线期间可能丢失的消息：iam 的两项清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）；产品缓存由 `pkg/productclient` 实现，按键记录已观测的最大 `revision`（广播只提升不降低；回源结果小于它时不写入缓存并重新回源一次，仍小于它时以权威结果为准并重置已观测值、计数告警，使权威库回退或伪造的超大 revision 不会造成持续不可用），重连与 slow consumer 时把条目标记为待复核、在 TTL 内继续使用并限速回源（不清除已观测 `revision`），避免全部副本同时回源（ADR-0033）。
+  - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时处理断线期间可能丢失的消息：iam 的两项清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）；订阅、计数与重连 / slow consumer 时的重置由通用组件 `pkg/mq/broadcast` 完成，各客户端库只实现按 subject 的处理器；产品缓存由 `pkg/productclient` 实现，按键记录已观测的最大 `revision`（广播只提升不降低；回源结果小于它时不写入缓存并重新回源一次，仍小于它时以权威结果为准并重置已观测值、计数告警，使权威库回退或伪造的超大 revision 不会造成持续不可用），重连与 slow consumer 时把条目标记为待复核、在 TTL 内继续使用并限速回源（不清除已观测 `revision`），避免全部副本同时回源（ADR-0033）。
   - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布，`dom.product.>` 只允许 product 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效或缓存抖动。
 - **MQ-20 必须**：新增 subject 前先在本节表格中登记，并同步更新账号授权（第 13 节）。
 

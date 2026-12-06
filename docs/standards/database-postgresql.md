@@ -281,7 +281,7 @@ if res.RowsAffected == 0 {
 
 ## 8. 迁移
 
-- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。
+- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。受控例外：以下两类改用 goose Go 迁移（`goose.NewGoMigration`，经 `db.WithGoMigrations` 登记），由 `services/<svc>/internal/data/migrations/` 注册、版本号取服务自己的版本段：① 引用部署角色名的语句（平台策略、`GRANT` / `REVOKE`，角色名经 `db.ValidateIdentifier` 校验，PG-03）；② 由 `pkg` 提供结构的共享表（`pkg/mq/outbox` 的 `mq_outbox` / `mq_inbox`、`pkg/dekstore.Migration` 的 `tenant_data_key`）。Go 迁移同样遵守 PG-19、PG-50 至 PG-53。
 - **PG-49 必须**：迁移在 K8s Job / Helm hook 中先于应用发布执行，直连主库；goose 使用会话级 advisory lock 防止并发执行，因此不能经过 PgBouncer 事务池。
 - **PG-50 必须**：生产只前滚。`-- +goose Down` 段只用于本地和测试环境回退；`<svc> migrate down` 在生产模式下拒绝执行；线上回滚通过新的前滚迁移完成。
 - **PG-51 必须**：采用 expand/contract，保证每个迁移执行后新旧两个版本的应用都能运行（滚动升级期间二者并存，即兼容 N-1）。破坏性变更拆到多个发布版本完成，流程见下图。
@@ -291,7 +291,7 @@ if res.RowsAffected == 0 {
 - **PG-55 必须**：`CREATE INDEX CONCURRENTLY`、`DROP INDEX CONCURRENTLY`、`DETACH PARTITION … CONCURRENTLY` 不能在事务块内执行：单独成文件，加 `-- +goose NO TRANSACTION`，一个文件只放一条语句；失败后先删除残留的 INVALID 索引再重试。
 - **PG-56 禁止**：在迁移文件中对租户表执行 DML。`FORCE ROW LEVEL SECURITY` 下迁移账号同样受策略约束，会因为没有设置 `app.tenant_id` 而报错。数据回填写成由 `<svc>_platform` 执行的平台任务：分批（每批不超过 5000 行）、幂等、可断点续跑、记审计。平台级表的种子数据可以写在迁移中。
 - **PG-57 必须**：迁移脚本通过 squawk 检查（CI 规划），确需豁免的规则在迁移文件中用注释写明理由并在评审中确认。
-- **PG-76 禁止**：用 GORM 的 `AutoMigrate` / `Migrator()` 创建或修改表结构（forbidigo 拦截）；表结构、COMMENT、RLS 策略、索引一律写 goose SQL 迁移（PG-48），模型只描述已有的列。
+- **PG-76 禁止**：用 GORM 的 `AutoMigrate` / `Migrator()` 创建或修改表结构（forbidigo 拦截）；表结构、COMMENT、RLS 策略、索引一律写 goose 迁移（SQL 文件，或 PG-48 受控例外中的 Go 迁移），模型只描述已有的列。
 
 | 变更 | 风险 | 安全做法 |
 |---|---|---|

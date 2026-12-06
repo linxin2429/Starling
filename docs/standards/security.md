@@ -47,7 +47,7 @@ sequenceDiagram
 ```
 
 - **SEC-20 必须**：KEK 由 KMS 或 OpenBao Transit 托管，开发环境使用本地 keyring（生产模式会被拒绝，见 SEC-05）；KEK 明文永不离开 KMS。
-- **SEC-21 必须**：DEK 按租户隔离；被 KEK 加密后的 DEK 由使用它的服务保存在自己的库中（数据单一归属）。解密后的 DEK 只在内存中短时缓存，有数量上限和过期时间。
+- **SEC-21 必须**：DEK 按租户隔离；被 KEK 加密后的 DEK 由使用它的服务保存在自己的库中（数据单一归属）；保存在 PostgreSQL 时使用 `pkg/dekstore`（`tenant_data_key` 表的迁移、RLS 与平台策略，以及 `crypto.DEKStore` 实现，经独立连接池读写，不加入业务事务）。解密后的 DEK 只在内存中短时缓存，有数量上限和过期时间。
 - **SEC-22 必须**：字段加密使用 AES-256-GCM，每次加密使用随机 nonce；AAD 绑定 `tenant_id`、表名、列名和行 ID，防止密文在行或租户之间被替换。
 - **SEC-23 必须**：密文列命名 `<字段>_cipher`（`bytea`），同时保存 `key_version`；轮换时新数据使用新版本，旧数据通过 `iotctl` 的重加密任务批量迁移。
 - **SEC-24 必须**：CA 私钥只由 pki 服务持有和使用，私钥不出服务；其他服务需要签发时调用 pki 的 API。

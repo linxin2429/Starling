@@ -66,7 +66,7 @@ flowchart LR
 | `grpc_server_started_total`、`grpc_server_handled_total` | counter | `grpc_type`、`grpc_service`、`grpc_method`（handled 另有 `grpc_code`） |
 | `grpc_server_handling_seconds` | histogram（带 exemplar） | `grpc_type`、`grpc_service`、`grpc_method` |
 | `iot_http_requests_total` | counter | `method`、`route`、`code`（HTTP 状态码），常量标签 `server` |
-| `iot_http_request_duration_seconds` | histogram | `method`、`route`，常量标签 `server` |
+| `iot_http_request_duration_seconds` | histogram | `method`、`route`（入口使用 `httpx.WithDurationRouteWildcard` 时固定为 `*`，按 RPC 的延迟看后端的 `grpc_server_handling_seconds`），常量标签 `server` |
 | `iot_mq_messages_handled_total` | counter | `consumer`、`result`（`ack` / `nak` / `term` / `dlq` / `skipped`） |
 | `iot_mq_handler_duration_seconds` | histogram（带 exemplar） | `consumer` |
 | `iot_mq_consumer_pending_messages` | gauge | `stream`、`consumer` |
@@ -98,8 +98,8 @@ flowchart LR
 |---|---|---|---|
 | `iot_authn_jwks_fetches_total` | counter | `result`（`success` / `error`） | `authn.RemoteJWKS` 拉取远程 JWKS 的次数（`WithRemoteJWKSMetrics`），两个结果在注册时预置 0 |
 | `iot_authn_jwks_last_success_timestamp_seconds` | gauge | — | 最近一次成功拉取的 Unix 时间（秒），从未成功为 0；用于 JWKS 陈旧告警 |
-| `iot_iamclient_broadcast_messages_total` | counter | `subject`、`result`（`applied` / `ignored` / `invalid`） | `iamclient.Broadcast` 处理 iam 缓存失效广播的次数 |
-| `iot_iamclient_broadcast_resets_total` | counter | `subject`、`reason`（`reconnected` / `slow_consumer`） | 因 NATS 重连或 slow consumer 重置本地缓存的次数 |
+| `iot_<子系统>_broadcast_messages_total` | counter | `subject`、`result`（`applied` / `ignored` / `invalid`） | 缓存失效广播组件 `pkg/mq/broadcast` 的处理次数；子系统由使用方给出：`iamclient`（`iamclient.Broadcast`，iam 缓存失效广播）、`productclient`（`productclient.Broadcast`，产品缓存失效广播，product T5） |
+| `iot_<子系统>_broadcast_resets_total` | counter | `subject`、`reason`（`reconnected` / `slow_consumer`） | 同上组件因 NATS 重连或 slow consumer 重置本地缓存的次数 |
 | `iot_cache_pool_total_conns`、`iot_cache_pool_idle_conns`、`iot_cache_pool_pending_requests` | gauge | `pool`（`cache.WithName`，如 `valkey`、`valkey-state-writer`） | Valkey 连接池现状（抓取时读取 go-redis 统计） |
 | `iot_cache_pool_hits_total`、`iot_cache_pool_misses_total`、`iot_cache_pool_timeouts_total`、`iot_cache_pool_waits_total`、`iot_cache_pool_wait_duration_seconds_total`、`iot_cache_pool_stale_conns_total`、`iot_cache_pool_unusable_total` | counter | `pool` | 连接池取连接的命中、未命中、超时、等待与淘汰 |
 | `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败的次数，失败后按 1s～30s 退避重试；注册 consumer 时预置 0 |

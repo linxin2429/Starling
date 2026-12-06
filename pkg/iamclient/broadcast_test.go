@@ -20,6 +20,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/broadcast"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
@@ -96,6 +97,7 @@ func (f *fakeAKCache) snapshot() ([]string, []string, int) {
 }
 
 type broadcastEnv struct {
+	t     *testing.T // 读取指标出错时在此报告
 	pub   *nats.Conn
 	conn  *mq.Conn
 	proxy *mqtest.Proxy
@@ -124,7 +126,7 @@ func newBroadcastEnv(t *testing.T) *broadcastEnv {
 	t.Cleanup(pub.Close)
 
 	e := &broadcastEnv{
-		pub: pub, conn: conn, proxy: proxy, reg: prometheus.NewRegistry(),
+		t: t, pub: pub, conn: conn, proxy: proxy, reg: prometheus.NewRegistry(),
 		obs: &fakeObserver{}, exp: NewOrgExpander(&fakeExpander{version: 1}), ak: &fakeAKCache{},
 	}
 	e.b, err = NewBroadcast(conn, logger, []Handler{
@@ -141,7 +143,7 @@ func newBroadcastEnv(t *testing.T) *broadcastEnv {
 	// 等订阅建立：发送一条无关消息直到被计数。
 	require.Eventually(t, func() bool {
 		e.publish(t, SubjectAppChanged, TypeAppChanged, tenantA, &iamv1.AppChangedPayload{})
-		return testutil.ToFloat64(e.b.messages.WithLabelValues(SubjectAppChanged, resultApplied)) > 0
+		return e.count(SubjectAppChanged, resultApplied) > 0
 	}, 5*time.Second, 20*time.Millisecond)
 	// 订阅经服务器确认之后，Run 重置全部处理器（不计入 resets 指标）
 	require.Eventually(t, func() bool {
@@ -149,7 +151,7 @@ func newBroadcastEnv(t *testing.T) *broadcastEnv {
 		_, _, akPurges := e.ak.snapshot()
 		return permPurges == 1 && akPurges == 1
 	}, 5*time.Second, 10*time.Millisecond)
-	assert.Zero(t, testutil.CollectAndCount(e.b.resets), "订阅确认后的重置不计入 resets")
+	assert.Zero(t, e.resetSeries(t), "订阅确认后的重置不计入 resets")
 	return e
 }
 
@@ -168,8 +170,74 @@ func (e *broadcastEnv) publish(t *testing.T, subject, ceType, tenant string, pay
 	require.NoError(t, e.pub.Flush())
 }
 
+// 广播组件的结果与重置原因（标签取值）。
+const (
+	resultApplied = broadcast.ResultApplied
+	resultIgnored = broadcast.ResultIgnored
+	resultInvalid = broadcast.ResultInvalid
+)
+
+// 已登记的 iam 广播指标名（组件抽取到 pkg/mq/broadcast 后不变）。
+const (
+	metricMessages = "iot_iamclient_broadcast_messages_total"
+	metricResets   = "iot_iamclient_broadcast_resets_total"
+)
+
 func (e *broadcastEnv) count(subject, result string) float64 {
-	return testutil.ToFloat64(e.b.messages.WithLabelValues(subject, result))
+	return counterValue(e.t, e.reg, metricMessages, "result", subject, result)
+}
+
+func (e *broadcastEnv) resets(subject, reason string) float64 {
+	return counterValue(e.t, e.reg, metricResets, "reason", subject, reason)
+}
+
+// resetSeries 返回 resets 指标的序列数。
+func (e *broadcastEnv) resetSeries(t *testing.T) int {
+	t.Helper()
+	n, err := testutil.GatherAndCount(e.reg, metricResets)
+	require.NoError(t, err)
+	return n
+}
+
+// slowConsumer 经 NATS 连接的异步错误回调模拟订阅 subject 发生 slow consumer。
+func (e *broadcastEnv) slowConsumer(t *testing.T, subject string) {
+	t.Helper()
+	nc := e.conn.NATS()
+	sub, err := nc.SubscribeSync(subject)
+	require.NoError(t, err)
+	require.NoError(t, sub.Unsubscribe())
+	nc.ErrorHandler()(nc, sub, nats.ErrSlowConsumer)
+}
+
+// disconnected 经 NATS 连接的断开回调模拟连接断开。
+func (e *broadcastEnv) disconnected() {
+	nc := e.conn.NATS()
+	nc.DisconnectErrHandler()(nc, nil)
+}
+
+// counterValue 从注册表读取计数器（标签 subject 与 key）的值；不存在时为 0。
+// 会在 require.Eventually 的条件 goroutine 中调用，收集失败用 assert 报告（不能 FailNow）并返回 -1。
+func counterValue(t *testing.T, reg *prometheus.Registry, name, key, subject, value string) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if !assert.NoError(t, err, "收集指标") {
+		return -1
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["subject"] == subject && labels[key] == value {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
 }
 
 func TestBroadcastPermissionChanged(t *testing.T) {
@@ -264,17 +332,17 @@ func TestBroadcastResetsOnReconnectAndSlowConsumer(t *testing.T) {
 		_, _, akPurges := e.ak.snapshot()
 		return purges > permStart && akPurges > akStart && v[tenantA] == 0
 	}, 10*time.Second, 10*time.Millisecond)
-	assert.GreaterOrEqual(t, testutil.ToFloat64(e.b.resets.WithLabelValues(SubjectPermissionChanged, "reconnected")), 1.0)
+	assert.GreaterOrEqual(t, e.resets(SubjectPermissionChanged, "reconnected"), 1.0)
 
 	// slow consumer 只重置对应 subject 的处理器。
 	_, permBefore := e.obs.state()
 	_, _, akBefore := e.ak.snapshot()
-	e.b.onConnEvent(mq.ConnEvent{Kind: mq.ConnSlowConsumer, Subject: SubjectAppChanged})
+	e.slowConsumer(t, SubjectAppChanged)
 	_, permAfter := e.obs.state()
 	_, _, akAfter := e.ak.snapshot()
 	assert.Equal(t, permBefore, permAfter)
 	assert.Equal(t, akBefore+1, akAfter)
-	e.b.onConnEvent(mq.ConnEvent{Kind: mq.ConnDisconnected})
+	e.disconnected()
 	_, permAfter = e.obs.state()
 	assert.Equal(t, permBefore, permAfter, "断开时不重置，等重连后重置")
 }
@@ -318,6 +386,23 @@ func TestNewBroadcastValidation(t *testing.T) {
 	h := NewPermissionHandler(nil, nil, 5)
 	h.Reset() // nil 依赖时无操作
 	assert.Equal(t, int64(5), h.maxJump)
+}
+
+// TestBroadcastMetricContract 守护已登记的指标名与帮助文本（看板、告警与 observability.md 依赖它们）。
+func TestBroadcastMetricContract(t *testing.T) {
+	t.Parallel()
+	e := newBroadcastEnv(t)
+	e.slowConsumer(t, SubjectAppChanged)
+	help := map[string]string{}
+	mfs, err := e.reg.Gather()
+	require.NoError(t, err)
+	for _, mf := range mfs {
+		help[mf.GetName()] = mf.GetHelp()
+	}
+	assert.Equal(t, map[string]string{
+		metricMessages: "iam 缓存失效广播的处理次数，result 为 applied / ignored / invalid。",
+		metricResets:   "因 NATS 重连或 slow consumer 重置本地缓存的次数，reason 为 reconnected / slow_consumer。",
+	}, help)
 }
 
 type badSubject struct{ Handler }
