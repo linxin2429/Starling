@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -226,32 +227,37 @@ func TestTenantStateRebuild(t *testing.T) {
 
 func TestTenantStateRebuilderMergesRequests(t *testing.T) {
 	t.Parallel()
-	e := newStateEnv(t)
-	release, entered := make(chan struct{}), make(chan struct{}, 4)
-	e.source.set(func(s *memSource) {
-		s.hook = func(context.Context, string) error {
-			entered <- struct{}{}
-			<-release
-			return nil
+	// 在 synctest bubble 中运行：synctest.Wait 确认 RebuildNow 已并入下一次重建后再放行第一次重建，
+	// 否则它可能晚于工作器取走下一次重建，落到第三次重建而一直等待最小间隔
+	synctest.Test(t, func(t *testing.T) {
+		e := newStateEnv(t)
+		release, entered := make(chan struct{}), make(chan struct{}, 4)
+		e.source.set(func(s *memSource) {
+			s.hook = func(context.Context, string) error {
+				entered <- struct{}{}
+				<-release
+				return nil
+			}
+		})
+		e.tenants.Trigger(biz.RebuildStartup)
+		<-entered
+		// 第一次重建进行中：之后的请求合并为下一次重建
+		for range 3 {
+			e.tenants.Trigger(biz.RebuildUnsynced)
 		}
+		done := make(chan error, 1)
+		go func() { done <- e.tenants.RebuildNow(context.Background(), biz.RebuildUnsynced) }()
+		synctest.Wait()
+		release <- struct{}{}
+		e.waitTimers(t, 1) // 下一次重建等待最小间隔
+		e.clk.Advance(5 * time.Second)
+		<-entered
+		close(release)
+		require.NoError(t, <-done)
+		assert.Equal(t, 2, e.source.callCount())
+		assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildStartup, "ok"))
+		assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 	})
-	e.tenants.Trigger(biz.RebuildStartup)
-	<-entered
-	// 第一次重建进行中：之后的请求合并为下一次重建
-	for range 3 {
-		e.tenants.Trigger(biz.RebuildUnsynced)
-	}
-	done := make(chan error, 1)
-	go func() { done <- e.tenants.RebuildNow(context.Background(), biz.RebuildUnsynced) }()
-	release <- struct{}{}
-	e.waitTimers(t, 1) // 下一次重建等待最小间隔
-	e.clk.Advance(5 * time.Second)
-	<-entered
-	close(release)
-	require.NoError(t, <-done)
-	assert.Equal(t, 2, e.source.callCount())
-	assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildStartup, "ok"))
-	assert.Equal(t, 1, e.metrics.count("rebuild", biz.RebuildUnsynced, "ok"))
 }
 
 func TestTenantStateInvalidate(t *testing.T) {

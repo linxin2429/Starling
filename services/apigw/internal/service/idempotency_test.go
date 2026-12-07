@@ -260,6 +260,9 @@ func TestIdempotencyOutcomes(t *testing.T) {
 		status  int
 		want    biz.IdempotencyOutcome
 		action  biz.IdempotencyAction
+		// anyOrigin 表示不比较 FromBackend：网关的截止时间经 grpc-timeout 传给后端，两端几乎同时到期，后端返回的
+		// DEADLINE_EXCEEDED 可能先于本地超时到达；两种来源的处置相同
+		anyOrigin bool
 	}{
 		{
 			name: "后端 ALREADY_EXISTS", setup: func(e *idemEnv) { e.backend.err = status.Error(codes.AlreadyExists, "x") },
@@ -279,7 +282,8 @@ func TestIdempotencyOutcomes(t *testing.T) {
 		{
 			name: "截止时间到", setup: func(e *idemEnv) { e.backend.gate = make(chan struct{}) },
 			timeout: 300 * time.Millisecond, status: http.StatusGatewayTimeout, action: biz.ActionMarkUnknown,
-			want: biz.IdempotencyOutcome{Sent: true, Ended: true, Code: errorx.CodeDeadlineExceeded},
+			want:      biz.IdempotencyOutcome{Sent: true, Ended: true, Code: errorx.CodeDeadlineExceeded},
+			anyOrigin: true,
 		},
 		{
 			name: "请求未发出（后端不可达）", setup: func(e *idemEnv) { e.server.Stop() },
@@ -303,6 +307,9 @@ func TestIdempotencyOutcomes(t *testing.T) {
 			got := outcomes[0]
 			assert.Equal(t, c.status, got.Response.Status)
 			got.Response = biz.StoredResponse{}
+			if c.anyOrigin {
+				got.FromBackend = c.want.FromBackend
+			}
 			assert.Equal(t, c.want, got)
 			assert.Equal(t, c.action, biz.ClassifyOutcome(outcomes[0]))
 		})
