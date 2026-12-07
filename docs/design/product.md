@@ -1324,6 +1324,8 @@ flowchart LR
 
 勘误（确认登记见改动记录 0054 §2.2）：T6（0054）修改了 iam biz 的两组测试夹具 `user_helpers_test.go`、`grant_test.go`，使系统管理员 / 部门管理员的权限覆盖追加了 product 权限的内置模板，并新增用例固定自定义管理角色的升级行为；原有断言不变。已经设计负责人确认。
 
+勘误（确认登记见改动记录 0055 §2.2 第 1 条）：T7（0055）另同步修改了四处上表未列的文件，使其描述 product 接入后的实际状态，不改变服务代码行为，已经设计负责人确认：`configs/iotctl/dev.yaml`（健康检查加 product）、`test/e2e/doc.go`（包注释列出 product 用例）、`docs/ops/iotctl.md`（本地开发命令与 health 示例）、`docs/standards/messaging-nats.md`（已登记授权加 `PRODUCT_PERMISSIONS`）。
+
 ## 20. 开放问题
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
@@ -1334,7 +1336,7 @@ flowchart LR
 | Q4 | 物模型文档上限 512 KiB、发布台账上限 2 MiB，都超过 PG-17 推荐的单值 64KB | 接受：文档的 text 列与台账的 jsonb 列都经 TOAST 压缩，文档只在编辑、发布与回源时读取（下游按版本缓存），台账只在发布与试算时读取；常见文档与台账 < 64KB；两者的上限都由规则强制（文档由解析器，台账由 `ledger_size_exceeded`）；登记为对 PG-17「推荐」项的偏差 | 待评审 | product 设计者 |
 | Q5 | 对外写方法允许 APP 主体（与 iam「写方法只允许 USER」不同） | 建议采纳：产品与物模型是集成场景的常见自动化对象；密钥操作与平台品类只允许 USER | 待评审 | 仓库所有者 |
 | Q6 | 产品是否受部门数据范围约束 | 不受（D15）；设备受约束 | 待评审 | product 设计者 |
-| Q7 | 演示产品种子（L-26） | 建议 `make seed` 在 iam 种子之后经 apigw REST 以演示管理员创建（不新增 product 运维子命令：product 无法从租户编码解析租户 ID） | 待 T7 | T7 实现者 |
+| Q7 | 演示产品种子（L-26） | 建议 `make seed` 在 iam 种子之后经 apigw REST 以演示管理员创建（不新增 product 运维子命令：product 无法从租户编码解析租户 ID） | 已由 T7（0055）的 `deploy/compose/seed-product.sh` 落实 | T7 实现者 |
 | Q8 | `PropertyReport` 是否新增 `thing_model_version` | 建议新增（兼容），使 data-writer 能判断自己的 schema 缓存是否旧于上报所用的版本 | 待 P2 processor 设计 | processor 设计者 |
 | Q9 | `prop_ext` 的列宽、编码与主键 | 建议 `prop_id VARCHAR(64)`（完整标识符 ≤ 64 字节，D7）、`value VARCHAR(16384)`。编码由 D10 与 TD-17 确定：text 取值存原始 UTF-8（≤ 10240 字节），struct / array 存规范化后的紧凑 JSON（最坏长度 ≤ 16 KiB 由定义期保证）；读写方按 `StorageSchema.ext_properties` 中每个属性的 `encoding` 编解码，不依赖物模型类型（已废弃的属性同样在其中）。主键：`prop_ext` 按 TD-24 为 `(ts, mid)`，同一报文中写入 `prop_ext` 的多个属性 ts 与 mid 都相同，后写的会覆盖先写的；主键第二列必须能区分属性，例如取「报文 mid + prop_id」派生的 32 位十六进制紧凑 ID（重投时派生结果相同，幂等不变），作为 data 设计的验收项（P-N-5）。`event.params` ≤ 16000 字节同样由定义期保证 | 待 P2 data 设计 | data 设计者 |
 | Q10 | TDengine 3.x 的实际容量上限（行长、VARCHAR、列数是否含标签） | 平台常量取保守值（48KB 行、40KB 预算、4096 列含标签）；P2 data 的 spike 实测，若官方上限更宽也不放宽平台预算 | 待 P2 | data 设计者 |

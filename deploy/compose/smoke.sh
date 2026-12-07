@@ -348,6 +348,13 @@ if nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" stream rm -f "$str
 fi
 echo "ok   device: 删除 stream 被拒绝"
 
+# 共用口令的服务用户不能发布 dom.product.>（发布方只有 product，MQ-65）；用 smoke 专用 subject，即使授权失效也不会
+# 发出真实的产品变更广播
+if nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" pub "dom.product.smoke.${S}" "from-device" >/dev/null 2>&1; then
+  echo "FAIL device 用户竟然可以发布 dom.product.>"; exit 1
+fi
+echo "ok   device: 发布 dom.product.> 被拒绝"
+
 # iam 使用独立口令与最小授权（deploy/nats/nats-server.conf 的 IAM_PERMISSIONS）：只读 JetStream 账号信息作为正向对照，
 # 不向 dom.iam / audit.iam 发布（会进入 DOMAIN / AUDIT 并被消费）
 iam() { nats --user iam --password "$IOT_NATS_IAM_PASSWORD" "$@"; }
@@ -395,6 +402,34 @@ if apigw stream rm -f "$stream" >/dev/null 2>&1; then
   echo "FAIL apigw 用户竟然可以删除 stream"; exit 1
 fi
 echo "ok   apigw: 删除 stream 被拒绝"
+
+# product 使用独立口令与最小授权（PRODUCT_PERMISSIONS）：正向只读 JetStream 账号信息与 DOMAIN、AUDIT 状态，不发布
+# dom.product / audit.product（会进入 DOMAIN / AUDIT 并被消费）；伪造 iam 领域事件、发布他人审计与死信、发布自己的死信
+# （product 没有 durable consumer）、查询 DLQ stream 都被拒绝，也不能订阅自己以外的领域事件
+product() { nats --user product --password "$IOT_NATS_PRODUCT_PASSWORD" "$@"; }
+product req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+product req '$JS.API.STREAM.INFO.DOMAIN' '' --raw | grep -q 'stream_info_response'
+product req '$JS.API.STREAM.INFO.AUDIT' '' --raw | grep -q 'stream_info_response'
+echo "ok   product: 以独立口令连接，可调用已授权的 JetStream API"
+for subj in "dom.iam.permission.changed" "dom.device.smoke.${S}" "audit.iam.smoke.${S}" "dlq.product.smoke.${S}" \
+  '$JS.API.STREAM.INFO.DLQ' "$subject"; do
+  if product pub "$subj" "from-product" >/dev/null 2>&1; then
+    echo "FAIL product 竟然可以发布 ${subj}"; exit 1
+  fi
+done
+echo "ok   product: 伪造 iam 领域事件、发布他人审计与死信、查询 DLQ stream 被拒绝"
+for subj in "dom.device.>" "dom.product.>" "dom.iam.app.changed"; do
+  out=$(timeout 5 nats --user product --password "$IOT_NATS_PRODUCT_PASSWORD" sub "$subj" 2>&1 || true)
+  case "$out" in
+    *"Permissions Violation for Subscription"*) ;;
+    *) echo "FAIL product 订阅 ${subj} 未被拒绝：${out}"; exit 1 ;;
+  esac
+done
+echo "ok   product: 订阅 dom.device.>、dom.product.> 与应用变更广播被拒绝"
+if product stream rm -f "$stream" >/dev/null 2>&1; then
+  echo "FAIL product 用户竟然可以删除 stream"; exit 1
+fi
+echo "ok   product: 删除 stream 被拒绝"
 
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"

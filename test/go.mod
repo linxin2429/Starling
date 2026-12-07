@@ -16,6 +16,7 @@ require (
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
 	github.com/mochi-mqtt/server/v2 v2.7.9
@@ -93,6 +94,7 @@ require (
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/v2 v2.4.1 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
+	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magiconair/properties v1.18.12 // indirect
 	github.com/maypok86/otter/v2 v2.4.0 // indirect
@@ -164,6 +166,8 @@ require (
 replace (
 	github.com/linxin2429/Starling/api => ../api
 	github.com/linxin2429/Starling/pkg => ../pkg
+	github.com/linxin2429/Starling/protocol => ../protocol
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
 	github.com/linxin2429/Starling/services/iam => ../services/iam
+	github.com/linxin2429/Starling/services/product => ../services/product
 )

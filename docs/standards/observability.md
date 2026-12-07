@@ -88,6 +88,7 @@ flowchart LR
 | 出站 | `iot_egress_requests_total{result}`、`iot_egress_blocked_total{reason}` |
 | 鉴权与限流 | `iot_authz_decisions_total{result}`、`iot_authz_cache_requests_total{result}`、`iot_ratelimit_requests_total{limiter,result}` |
 | 身份与访问（iam） | `iot_iam_login_attempts_total{result,platform}`、`iot_iam_password_hash_inflight`、`iot_iam_token_refresh_total{result}`、`iot_iam_audit_records_total{result}`（完整清单见下文「iam 业务指标」） |
+| 产品与物模型（product） | `iot_product_tsl_publishes_total{result}`、`iot_product_tsl_row_budget_ratio`、`iot_product_internal_calls_total{caller,method,result}`、`iot_productclient_revision_regressions_total`（完整清单见下文「product 业务指标」） |
 
 - **OBS-14 必须**：延迟类 histogram 默认使用 `metrics.DurationBuckets`（gRPC、HTTP 标准指标同样使用）；数据面的处理延迟根据 SLO（P99 < 1s）在 1s 附近加密桶；自定义桶在指标的帮助文本中说明。
 - **OBS-15 必须**：消费积压指标是扩缩容的依据（KEDA 按 NATS 积压扩缩 processor、data-writer 等），必须准确、及时。
@@ -165,6 +166,33 @@ apigw 的业务指标在 `services/apigw/internal/data/metrics.go` 集中定义�
 - 告警按「增长」判断的固定标签组合在 apigw 启动时预先输出为 0：`auth_requests{auth="jwt"|"aksk", result="unavailable"|"tenant_unknown"}`、`outbound_token_errors{reason="no_auth_result"}`、`state_store_errors{op}`、`access_key_resolves{result="unavailable"|"throttled"}`、`revocation_epoch_resets{reason}`、`tenant_state_events{result="rejected_jump"}`、各 `trigger` 的 `tenant_state_rebuilds{result="error"|"lost"}`、`idempotency_requests{result="record_failed"|"over_quota"|"bytes_over_quota"}`、`delegation_audit{result="error"}`。
 - 北向 HTTP 指标：`iot_http_requests_total` 与 `iot_http_request_duration_seconds` 的常量标签为 `server="api"`；耗时使用北向专用桶 0.005～5 秒（10 个桶，经 `httpx.WithDurationBuckets`，保留 1 秒桶供延迟 SLI 使用）。其他服务同样输出这两个指标，告警与看板按抓取任务附加的 `service="apigw"` 过滤。
 - apigw 依赖的 pkg 指标：`iot_http_*`、`iot_ratelimit_requests_total{limiter="apigw_*"}`（含 AK 回源限额 `apigw_akres`、`apigw_akres_global`）、`iot_authn_jwks_*`、`iot_iamclient_broadcast_*`、`iot_mq_*`（`svc="apigw"`；消费者 `consumer="apigw-dom-token"`、`"apigw-dom-tenant"`）、`iot_cache_pool_*`（`pool="valkey"`、`"valkey-state-writer"`）。gRPC 客户端由 otelgrpc 只生成追踪，没有 Prometheus 指标；iam 后端延迟以 iam 的 `grpc_server_handling_seconds` 观测。
+
+#### product 业务指标
+
+product 的业务指标在 `services/product/internal/data/metrics.go` 集中定义并注册到 `app.Metrics()`，子系统为 `product`，标签有界，不含租户与产品（[product 设计文档](../design/product.md) §15）；按租户定位使用审计与日志。看板 `iot-product.json`、告警 `product.rules.yaml` 只使用本表、下文 `pkg/productclient` 的指标与 pkg 提供的指标。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_product_tsl_publishes_total` | counter | `result`（`published` / `invalid` / `incompatible` / `budget_exceeded` / `warnings_not_acknowledged` / `unchanged` / `conflict` / `quota_exceeded`） | 物模型发布结果 |
+| `iot_product_tsl_publish_duration_seconds` | histogram（带 exemplar） | — | 发布事务耗时（含解析与规划），`metrics.DurationBuckets` |
+| `iot_product_tsl_row_budget_ratio` | histogram | — | 发布后累积行长 ÷ 40960；比例桶 0.1～1.0（10 个，OBS-14 自定义桶） |
+| `iot_product_tenant_tsl_usage_ratio` | histogram | — | 每次写入草稿或版本后，该租户物模型存储计费字节 ÷ `quota.tsl_bytes_per_tenant`；桶同上 |
+| `iot_product_quota_rejections_total` | counter | `quota`（`products_per_tenant` / `tsl_bytes_per_tenant` / `topic_classes_per_product` / `thing_model_versions_per_product`） | 配额拒绝次数 |
+| `iot_product_internal_calls_total` | counter | `caller`（登记的服务名或 `unknown`）、`method`（完整 gRPC 方法名）、`result`（`allowed` / `denied`） | 服务主体调用内部接口的判定结果（与 iam 同构） |
+| `iot_product_signature_verifications_total` | counter | `result`（`valid` / `invalid` / `disabled`） | 动态注册签名校验 |
+| `iot_product_secret_operations_total` | counter | `op`（`reveal` / `reset`） | `productSecret` 的查看与重置 |
+| `iot_product_key_collisions_total` | counter | — | `productKey` 生成冲突（正常恒为 0） |
+
+- 告警与看板按「增长」判断的固定标签组合在 product 启动时预先输出为 0：`tsl_publishes{result}`、`quota_rejections{quota}`、`signature_verifications{result}`、`secret_operations{op}` 的全部取值，以及登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`key_collisions` 无标签，注册即为 0。
+- product 依赖的 pkg 指标：`grpc_server_*`（服务名为 `iot.product.v1.<Service>`；内部接口为 `iot.product.v1.InternalService`）、`iot_db_*`（`pool="postgres"` 为业务池，`"postgres-dek"` 为 DEKStore 的小连接池）、`iot_mq_*`（含 outbox，`svc="product"`；product 没有 durable consumer）、`iot_authz_*`、`iot_iamclient_broadcast_*`（iam 权限广播）、`iot_leader_*`（`election="outbox.product"`）、`iot_ratelimit_requests_total{limiter="product_tsl_compute" | "product_tsl_publish"}`（`ratelimit.Instrument`，按租户、每副本）。
+
+**`pkg/productclient` 指标**（由使用产品缓存的下游服务注册到各自的 `app.Metrics()`：device（P1）、connector、processor、command、data（P2）；product 自身不注册）：
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_productclient_revision_regressions_total` | counter | — | 重新回源的结果仍小于回源开始时的已观测 `revision`、以权威结果为准的次数（主库切换、PITR 或伪造的广播，product 设计第 6.3 节）；告警 `IotProductClientRevisionRegression` 按抓取任务 `job` 汇总 |
+| `iot_productclient_refreshes_total` | counter | `result`（`success`（含产品已不存在）/ `error`（条目在 TTL 内沿用旧值）） | 重连或 slow consumer 后待复核条目的后台限速刷新；两个结果在注册时预置 0 |
+| `iot_productclient_broadcast_messages_total`、`iot_productclient_broadcast_resets_total` | counter | 见上文 `iot_<子系统>_broadcast_*` | 产品缓存失效广播（组件 `product-broadcast`，订阅 `dom.product.product.changed`）；`revision` 未变大的消息计为 `ignored` |
 
 ### 2.4 exemplar
 

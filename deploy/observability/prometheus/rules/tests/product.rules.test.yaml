@@ -1,0 +1,236 @@
+# product 告警规则的 promtool 单元测试（不在 Prometheus 的 rule_files 通配范围内，只供 promtool test rules 使用）：
+#   docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /rules/tests/product.rules.test.yaml
+# 断言查询 ALERTS 序列，只比较告警是否处于 firing 及其标签，不比较注解文本。
+rule_files:
+  - ../product.rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # 「增长」类告警：序列在启动时预先输出为 0。抓取失败（stale）与无新增的进程重启都不触发，首次事件触发；
+  # 放行的内部调用、其他配额的拒绝不触发。
+  - interval: 15s
+    input_series:
+      # 10m15s 起 unknown 调用方被拒 1 次；device 的放行持续增长
+      - series: 'iot_product_internal_calls_total{caller="unknown",method="/iot.product.v1.InternalService/VerifyProductSignature",result="denied"}'
+        values: '0x40 1x40'
+      - series: 'iot_product_internal_calls_total{caller="device",method="/iot.product.v1.InternalService/ResolveProductConfig",result="allowed"}'
+        values: '0+5x80'
+      # 抓取失败后仍为 0，15m30s 起冲突 1 次
+      - series: 'iot_product_key_collisions_total'
+        values: '0x40 stale 0x20 1x40'
+      # 进程重启：旧进程累计 3，重启（stale）后新进程从 0 开始，15m30s 起新增 1 次；产品数配额的拒绝不计入
+      - series: 'iot_product_quota_rejections_total{quota="tsl_bytes_per_tenant"}'
+        values: '3x40 stale 0x20 1x40'
+      - series: 'iot_product_quota_rejections_total{quota="products_per_tenant"}'
+        values: '0+1x80'
+      # 下游 device 的产品缓存：10m15s 起权威 revision 回退 1 次
+      - series: 'iot_productclient_revision_regressions_total{job="device",instance="device-0:9090"}'
+        values: '0x40 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotProductInternalCallsDenied|IotProductKeyCollision|IotProductTslStorageQuotaHit|IotProductClientRevisionRegression"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count by (alertname, caller, method) (ALERTS{alertstate="firing", alertname="IotProductInternalCallsDenied"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotProductInternalCallsDenied", caller="unknown", method="/iot.product.v1.InternalService/VerifyProductSignature"}'
+            value: 1
+      - expr: count by (alertname, job, service, severity) (ALERTS{alertstate="firing", alertname="IotProductClientRevisionRegression"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotProductClientRevisionRegression", job="device", service="product", severity="warning"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotProductKeyCollision|IotProductTslStorageQuotaHit"})
+        eval_time: 12m
+        exp_samples: []
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing", alertname=~"IotProductKeyCollision|IotProductTslStorageQuotaHit"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotProductKeyCollision", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotProductTslStorageQuotaHit", severity="info"}'
+            value: 1
+      # 拒绝在 10 分钟窗口之后不再告警
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotProductInternalCallsDenied"})
+        eval_time: 21m
+        exp_samples: []
+
+  # 签名校验失败：前 20 分钟 invalid 占比 1/3 不触发；之后每分钟 30 次 invalid、10 次 valid，10 分钟内占比 0.75 且超过 100 次触发。
+  - interval: 1m
+    input_series:
+      - series: 'iot_product_signature_verifications_total{result="valid"}'
+        values: '0+10x60'
+      - series: 'iot_product_signature_verifications_total{result="invalid"}'
+        values: '0+5x20 130+30x40'
+      - series: 'iot_product_signature_verifications_total{result="disabled"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotProductSignatureFailureSpike"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing", alertname="IotProductSignatureFailureSpike"})
+        eval_time: 30m
+        exp_samples:
+          - labels: '{alertname="IotProductSignatureFailureSpike", severity="warning"}'
+            value: 1
+
+  # 签名校验失败：占比为 1 但 10 分钟内只有 50 次，不触发（排除零星的错误签名）。
+  - interval: 1m
+    input_series:
+      - series: 'iot_product_signature_verifications_total{result="valid"}'
+        values: '0x60'
+      - series: 'iot_product_signature_verifications_total{result="invalid"}'
+        values: '0+5x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotProductSignatureFailureSpike"})
+        eval_time: 30m
+        exp_samples: []
+
+  # 查看密钥：第一个小时 15 次不触发；之后每分钟 1 次，1 小时内超过 20 次触发并带 team="security"；重置不计入。
+  - interval: 1m
+    input_series:
+      - series: 'iot_product_secret_operations_total{op="reveal"}'
+        values: '0+0.25x60 16+1x60'
+      - series: 'iot_product_secret_operations_total{op="reset"}'
+        values: '0+5x120'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotProductSecretRevealBurst"})
+        eval_time: 60m
+        exp_samples: []
+      - expr: count by (alertname, severity, team) (ALERTS{alertstate="firing", alertname="IotProductSecretRevealBurst"})
+        eval_time: 2h
+        exp_samples:
+          - labels: '{alertname="IotProductSecretRevealBurst", severity="info", team="security"}'
+            value: 1
+
+  # 物模型限流：试算每 15 秒被拒 2 次（10 分钟 80 次）触发；发布每 15 秒 1 次（40 次）与其他服务的限流器不触发。
+  - interval: 15s
+    input_series:
+      - series: 'iot_ratelimit_requests_total{limiter="product_tsl_compute",result="limited"}'
+        values: '0+2x80'
+      - series: 'iot_ratelimit_requests_total{limiter="product_tsl_compute",result="allowed"}'
+        values: '0+20x80'
+      - series: 'iot_ratelimit_requests_total{limiter="product_tsl_publish",result="limited"}'
+        values: '0+1x80'
+      - series: 'iot_ratelimit_requests_total{limiter="apigw_user",result="limited"}'
+        values: '0+10x80'
+    promql_expr_test:
+      - expr: count by (alertname, limiter) (ALERTS{alertstate="firing", alertname="IotProductTslRateLimited"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotProductTslRateLimited", limiter="product_tsl_compute"}'
+            value: 1
+
+  # outbox：leader 的延迟 5m15s～15m 超过 60 秒（非 leader 恒为 0，按 max 聚合），持续 5 分钟后触发、回落后解除；
+  # 10m15s 起有 1 条被隔离的记录。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_outbox_lag_seconds{svc="product",instance="product-0:9090"}'
+        values: '0x20 70x40 0x20'
+      - series: 'iot_mq_outbox_lag_seconds{svc="product",instance="product-1:9090"}'
+        values: '0x80'
+      - series: 'iot_mq_outbox_lag_seconds{svc="iam",instance="iam-0:9090"}'
+        values: '120x80'
+      - series: 'iot_mq_outbox_dead_records{svc="product",instance="product-0:9090"}'
+        values: '0x40 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname=~"IotProductOutboxLagHigh|IotProductOutboxQuarantined"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count by (alertname, svc) (ALERTS{alertstate="firing", alertname=~"IotProductOutboxLagHigh|IotProductOutboxQuarantined"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotProductOutboxLagHigh", svc="product"}'
+            value: 1
+          - labels: '{alertname="IotProductOutboxQuarantined", svc="product"}'
+            value: 1
+      - expr: count by (alertname) (ALERTS{alertstate="firing", alertname="IotProductOutboxLagHigh"})
+        eval_time: 16m
+        exp_samples: []
+
+  # 燃烧率：InternalService 错误比例 0.4%（4 倍预算）只触发 warning（1d/2h 超过 3 倍）；对外接口没有错误，不触发。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveProductConfig",grpc_code="OK"}'
+        values: '0+996x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveProductConfig",grpc_code="Unavailable"}'
+        values: '0+4x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ProductService",grpc_method="GetProduct",grpc_code="OK"}'
+        values: '0+100x240'
+    promql_expr_test:
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing", alertname=~"IotProduct(Internal|Api)AvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{alertname="IotProductInternalAvailabilityBudgetBurn", severity="warning"}'
+            value: 1
+
+  # 燃烧率：InternalService 错误比例 1.5%（15 倍预算）同时触发 critical 与 warning。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveThingModel",grpc_code="OK"}'
+        values: '0+985x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveThingModel",grpc_code="Internal"}'
+        values: '0+15x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotProductInternalAvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+          - labels: '{severity="warning"}'
+            value: 1
+
+  # 燃烧率：对外接口（ProductService）错误比例 1.5% 同时触发 critical 与 warning；业务错误码（InvalidArgument）不计入，
+  # 各对外服务按正则合并；InternalService 没有错误，内部可用性不触发。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ProductService",grpc_method="CreateProduct",grpc_code="OK"}'
+        values: '0+485x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ThingModelService",grpc_method="PublishThingModelDraft",grpc_code="OK"}'
+        values: '0+400x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ThingModelService",grpc_method="PublishThingModelDraft",grpc_code="InvalidArgument"}'
+        values: '0+100x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ProductService",grpc_method="CreateProduct",grpc_code="Unavailable"}'
+        values: '0+15x240'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveProductConfig",grpc_code="OK"}'
+        values: '0+1000x240'
+    promql_expr_test:
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing", alertname=~"IotProduct(Internal|Api)AvailabilityBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{alertname="IotProductApiAvailabilityBudgetBurn", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotProductApiAvailabilityBudgetBurn", severity="warning"}'
+            value: 1
+
+  # 燃烧率：InternalService 耗时超过 100ms 的比例 5%（5 倍预算）只触发 warning。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveProductConfig",le="0.1"}'
+        values: '0+950x240'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveProductConfig"}'
+        values: '0+1000x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotProductInternalLatencyBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+
+  # 燃烧率：InternalService 耗时超过 100ms 的比例 16%（16 倍预算）同时触发 critical 与 warning。
+  - interval: 1m
+    input_series:
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveThingModel",le="0.1"}'
+        values: '0+840x240'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.product.v1.InternalService",grpc_method="ResolveThingModel"}'
+        values: '0+1000x240'
+    promql_expr_test:
+      - expr: count by (severity) (ALERTS{alertstate="firing", alertname="IotProductInternalLatencyBudgetBurn"})
+        eval_time: 3h
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+          - labels: '{severity="warning"}'
+            value: 1

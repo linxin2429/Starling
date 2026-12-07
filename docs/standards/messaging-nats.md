@@ -449,7 +449,7 @@ err := h.pub.Publish(ctx, mq.Event{
   - 每个服务还需要：转发死信的 `dlq.{svc}.>` 发布权（MQ-58，由 `pkg/mq` 写入）；使用 `pkg/leader` 选主时对租约 KV 的访问。租约 key 的形式是「用途.服务」（如 `outbox.iam`），按 key 逐个授权，不能写成 `$KV.<bucket>.<svc>.>`。以默认 bucket `iot_leader`、key `outbox.iam` 为例，publish 需要：`$JS.API.STREAM.INFO.KV_iot_leader`（获取 bucket 与校验 TTL）、`$KV.iot_leader.outbox.iam`（竞选、续约、让出）、`$JS.API.DIRECT.GET.KV_iot_leader.$KV.iot_leader.outbox.iam`（读取）、`$JS.API.CONSUMER.CREATE.KV_iot_leader.*.$KV.iot_leader.outbox.iam`（watch 的有序消费者，名称随机），以及 bucket 级的 `$JS.API.CONSUMER.DELETE.KV_iot_leader.*`（watch 结束时删除有序消费者）与 `$JS.FC.KV_iot_leader.>`（流控应答）；投递经 `_INBOX.>` 订阅。bucket 由 `iotctl nats init` 预建（MQ-11），服务不需要建 bucket 的权限。
   - 拉取自己的 durable 所需的 JetStream API（以 AUDIT 上的 `iam-audit` 为例）：`$JS.API.INFO`、`$JS.API.STREAM.INFO.<启动时校验的 stream>`、`$JS.API.CONSUMER.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.DURABLE.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.INFO.AUDIT.iam-audit`、`$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit`、`$JS.ACK.AUDIT.iam-audit.>`、`$JS.API.STREAM.MSG.GET.AUDIT`（按 MAX_DELIVERIES 通告取回原消息转入 DLQ），并订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.AUDIT.iam-audit`。
 
-已登记的 iam 相关授权（P1；本地落在 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS`、`APIGW_PERMISSIONS`，iam、apigw 使用独立口令，完整 subject 以该文件为准）：
+已登记的 iam 相关授权（P1；本地落在 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS`、`APIGW_PERMISSIONS`、`PRODUCT_PERMISSIONS`，iam、apigw、product 使用独立口令，完整 subject 以该文件为准）：
 
 | NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
 |---|---|---|

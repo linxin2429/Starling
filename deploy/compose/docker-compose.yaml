@@ -7,7 +7,8 @@
 #                  iam-seed、iam-dek-rewrap 依赖 infra 的服务，不能单独启用 --profile tools；直接 run 工具服务时无需带
 #                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
 #   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
-#                  iam-bootstrap）、API 网关 apigw；后续的业务服务与模拟器也加入该 profile
+#                  iam-bootstrap）、product 及其一次性前置服务 product-migrate、API 网关 apigw；后续的业务服务与
+#                  模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
 # 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
@@ -95,6 +96,40 @@ x-iam: &iam
   volumes:
     - ../../configs/iam.yaml:/etc/iot/iam.yaml:ro
 
+# product 镜像的公共部分（serve、migrate 共用同一份配置）：非 secret 配置只来自挂载的 configs/product.yaml，
+# 环境变量只用于以 *_FILE 注入 secret（CFG-30，映射见 configs/product.yaml 头注释）。product 没有平台任务，不注入平台连接；
+# DEKStore 使用 db 配置派生的小连接池，口令同 db.password。
+# 公共段只含 serve 需要的 secret；migrator 口令（库的 owner，可关闭 RLS）只注入 product-migrate（migrate.password 可选）。
+x-product: &product
+  image: starling/product:${COMPOSE_PROJECT_NAME:-starling}
+  pull_policy: never
+  logging: *logging
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment: &product-env
+    IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_PRODUCT_NATS__PASSWORD_FILE: /run/secrets/nats_product_password
+    IOT_PRODUCT_KMS__LOCAL__KEYS_FILE: /run/secrets/product_kek
+    IOT_PRODUCT_PAGINATION__KEY_FILE: /run/secrets/product_pagination_key
+    # product 的服务身份签名私钥（调用 iam；公钥登记在 configs/iam.yaml 的 principal_token.keys.productdev1）
+    IOT_PRODUCT_SERVICE_TOKEN__KEYS__PRODUCTDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_productdev1_key
+    # 各签发方的内部令牌公钥（服务名与主体类型策略在 configs/product.yaml 的 principal_token.keys）
+    IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+    IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__DEVICEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_devicedev1_pub
+    IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
+  secrets:
+    - pg_app_password
+    - nats_product_password
+    - product_kek
+    - product_pagination_key
+    - principal_productdev1_key
+    - principal_apigwdev1_pub
+    - principal_devicedev1_pub
+    - principal_datadev1_pub
+  volumes:
+    - ../../configs/product.yaml:/etc/iot/product.yaml:ro
+
 services:
   # ======================================================================
   # infra：数据与中间件
@@ -181,6 +216,7 @@ services:
       IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
       IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
       IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
+      IOT_NATS_PRODUCT_PASSWORD: ${IOT_NATS_PRODUCT_PASSWORD:?缺少 IOT_NATS_PRODUCT_PASSWORD}
     volumes:
       - nats-data:/data
       - ../nats:/etc/nats:ro
@@ -639,6 +675,60 @@ services:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # ---- product：发布顺序 nats-init / product-migrate → product → apigw（设计文档 product §18） ----
+  # product 只经 outbox 发布到 DOMAIN 与 AUDIT（nats-init 预建），用户与应用主体的鉴权经 iam 解析角色权限，因此依赖 iam healthy；
+  # 内部接口（InternalService）只经 gRPC 端口供下游服务调用，北向 REST 全部经 apigw。
+
+  product-migrate:
+    <<: *product
+    profiles: [demo]
+    restart: "no"
+    command: ["migrate", "up"]
+    # migrate 与 serve 加载同一份完整配置（校验相同），另加 migrator 口令；YAML 合并不拼接列表，secret 需全部列出
+    environment:
+      <<: *product-env
+      IOT_PRODUCT_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+    secrets:
+      - pg_app_password
+      - pg_migrator_password
+      - nats_product_password
+      - product_kek
+      - product_pagination_key
+      - principal_productdev1_key
+      - principal_apigwdev1_pub
+      - principal_devicedev1_pub
+      - principal_datadev1_pub
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  product:
+    <<: *product
+    profiles: [demo]
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      # 没有业务 HTTP 端口；gRPC 与管理端口（/metrics、/readyz，没有认证）都只绑定 127.0.0.1
+      - 127.0.0.1:${IOT_PRODUCT_GRPC_PORT:-19003}:9000
+      - 127.0.0.1:${IOT_PRODUCT_ADMIN_PORT:-19093}:9090
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      product-migrate:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   # ---- apigw：北向 REST 的唯一入口（设计文档 apigw §17：NATS 授权与 Valkey ACL → iam → apigw） ----
   # 非 secret 配置只来自挂载的 configs/apigw.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
   # /readyz 只含「路由表已构建、JWKS 首次拉取成功」，因此依赖 iam healthy；Valkey、NATS 故障只延迟后台组件，不影响就绪
@@ -676,6 +766,9 @@ services:
         condition: service_completed_successfully
       iam:
         condition: service_healthy
+      # apigw 就绪不依赖后端连接；依赖 product 只保证 make up 完成时 product 的北向路由可用
+      product:
+        condition: service_healthy
       otel-collector:
         condition: service_healthy
         required: false
@@ -698,6 +791,7 @@ services:
       IOT_NATS_SERVICE_PASSWORD: ${IOT_NATS_SERVICE_PASSWORD:?缺少 IOT_NATS_SERVICE_PASSWORD}
       IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
       IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
+      IOT_NATS_PRODUCT_PASSWORD: ${IOT_NATS_PRODUCT_PASSWORD:?缺少 IOT_NATS_PRODUCT_PASSWORD}
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
 
   aws-cli:
@@ -762,7 +856,16 @@ secrets:
   # apigw 的内部主体令牌签名私钥（只挂载进 apigw）
   principal_apigwdev1_key:
     file: ./data/secrets/keys/apigwdev1.key
-  # 各签发方的内部令牌公钥（私钥留给对应服务与测试签发方，不挂载进 iam）
+  # product 的 NATS 口令、本地 KEK 密钥环、分页密钥与服务身份签名私钥（只挂载进 product）
+  nats_product_password:
+    file: ./data/secrets/nats_product_password
+  product_kek:
+    file: ./data/secrets/product_kek
+  product_pagination_key:
+    file: ./data/secrets/product_pagination_key
+  principal_productdev1_key:
+    file: ./data/secrets/keys/productdev1.key
+  # 各签发方的内部令牌公钥（私钥留给对应服务与测试签发方；iam、product 只挂载公钥）
   principal_apigwdev1_pub:
     file: ./data/secrets/keys/apigwdev1.pub
   principal_productdev1_pub:

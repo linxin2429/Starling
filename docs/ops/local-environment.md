@@ -6,7 +6,7 @@
 | 入口 | `make up` / `make smoke` / `make verify-obs`（`make help` 的「本地环境」分组） |
 | 配置 | `deploy/compose/docker-compose.yaml`、`deploy/{postgres,valkey,nats,tdengine,seaweedfs,zlm,observability}/**` |
 | 口令与端口 | `deploy/compose/.env`（由 `.env.example` 生成，已被 git 忽略） |
-| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006、0019（demo profile 与示例服务）、0035（iam 接入）、0044（apigw 接入） |
+| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006、0019（demo profile 与示例服务）、0035（iam 接入）、0044（apigw 接入）、0055（product 接入） |
 
 ## 1. 前置条件
 
@@ -25,8 +25,8 @@
 make up          # 生成 .env（首次）与 secret 文件、密钥对 → 构建 demo 镜像 → 启动 infra + observability + demo（含建流、iam 迁移与引导）→ 等待全部 healthy → 执行初始化（TDengine 账号、S3 bucket）
 make smoke       # 冒烟验证：账号权限、存储、追踪 / 日志 / 指标 / 告警链路
 make verify-obs  # 示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联验证（第 9 节）
-make seed        # TDengine 库与种子步骤（iotctl），再写入 iam 演示租户 demo（iam seed demo）
-make e2e         # e2e 用例：依赖与服务就绪（含 iam、apigw 的 /readyz）+ 示例服务 REST + 经 apigw 的 iam REST 与安全用例（需先 make seed）
+make seed        # TDengine 库与种子步骤（iotctl），再写入 iam 演示租户 demo（iam seed demo）与 product 演示产品「演示水泵」
+make e2e         # e2e 用例：依赖与服务就绪（含 iam、product、apigw 的 /readyz）+ 示例服务 REST + 经 apigw 的 iam、product REST 与安全用例（需先 make seed）
 make ps          # 查看状态
 make logs S=nats # 跟踪某个服务的日志（S 可写多个，省略则跟踪全部）
 make down        # 停止并删除容器，保留数据卷
@@ -38,10 +38,10 @@ make clean-data CONFIRM=1   # 删除容器与全部数据卷（不可恢复）
 | 目标 | 作用 |
 |---|---|
 | `make env` | 由 `.env.example` 生成 `.env`（已存在则不覆盖），检查 `.env` 是否缺少模板中新增的变量，生成 compose secret 文件（`deploy/compose/data/secrets/`，已被 git 忽略），并调用 `bin/iotctl jwt keypair` 按需生成本地 Ed25519 密钥对（`data/secrets/keys/`，已存在则跳过，见第 6.7 节） |
-| `make docker-demo` | 构建 demo profile 的镜像（`scripts/docker-build.sh obsdemo iam apigw iotctl`），标签为 `.env` 中的 `COMPOSE_PROJECT_NAME` |
-| `make up` | 先执行 `docker-demo`，再启动 `infra` + `observability` + `demo` 并等待全部常驻服务 healthy：iam 依赖的一次性服务（`nats-init`、`iam-migrate`、`iam-bootstrap`）按依赖顺序执行并须成功退出，之后才启动 iam；最后逐个执行不被依赖的初始化服务（`tdengine-init`、`s3-init`）。任一步失败即中止 |
-| `make seed` | 需先 `make up`：iotctl 初始化 TDengine 库并执行种子步骤，然后运行 `iam-seed`（`iam seed demo`，演示租户 `demo` 与用户 `admin`、`viewer`，口令为 `IOT_IAM_SEED_PASSWORD`；已存在则不修改） |
-| `make e2e` | 需先 `make up` 与 `make seed`：e2e 用例（`test/e2e`，含 `test/e2e/security`），就绪检查包含 iam 与 apigw 的 `/readyz`。iam 的 REST 用例全部经 apigw（`IOT_E2E_APIGW_URL`）：测试租户编码以 `e2e-` 开头、结束时停用；「新建租户后立即代租户写」之前先读 apigw 管理端口的 `/metrics`（`IOT_E2E_APIGW_ADMIN_URL`），确认 `rebuild_min_interval` 内没有全量重建；平台租户的验证码恒为 ALWAYS，平台超级管理员 `admin` 的访问令牌由测试以本地用户令牌签名密钥 `keys/iamdev1.key`（`IOT_E2E_IAM_JWT_KEY_FILE`）签发；安全用例以 demo 租户管理员登录（`IOT_E2E_IAM_SEED_PASSWORD`） |
+| `make docker-demo` | 构建 demo profile 的镜像（`scripts/docker-build.sh obsdemo iam product apigw iotctl`），标签为 `.env` 中的 `COMPOSE_PROJECT_NAME` |
+| `make up` | 先执行 `docker-demo`，再启动 `infra` + `observability` + `demo` 并等待全部常驻服务 healthy：iam 依赖的一次性服务（`nats-init`、`iam-migrate`、`iam-bootstrap`）按依赖顺序执行并须成功退出，之后才启动 iam；product 的 `product-migrate` 同样须成功退出，product 在 iam healthy 之后启动，apigw 在 iam 与 product healthy 之后启动；最后逐个执行不被依赖的初始化服务（`tdengine-init`、`s3-init`）。任一步失败即中止 |
+| `make seed` | 需先 `make up`：iotctl 初始化 TDengine 库并执行种子步骤，然后运行 `iam-seed`（`iam seed demo`，演示租户 `demo` 与用户 `admin`、`viewer`，口令为 `IOT_IAM_SEED_PASSWORD`；已存在则不修改），最后执行 `deploy/compose/seed-product.sh`：经 apigw 以 demo 租户管理员登录，创建演示产品「演示水泵」（品类水泵的标准模板）、发布物模型 v1 并发布产品；已存在时只补齐未完成的步骤（product 设计 §20 Q7） |
+| `make e2e` | 需先 `make up` 与 `make seed`：e2e 用例（`test/e2e`，含 `test/e2e/security`），就绪检查包含 iam、product 与 apigw 的 `/readyz`。iam 与 product 的 REST 用例全部经 apigw（`IOT_E2E_APIGW_URL`）：测试租户编码以 `e2e-` 开头、结束时停用；「新建租户后立即代租户写」之前先读 apigw 管理端口的 `/metrics`（`IOT_E2E_APIGW_ADMIN_URL`），确认 `rebuild_min_interval` 内没有全量重建；平台租户的验证码恒为 ALWAYS，平台超级管理员 `admin` 的访问令牌由测试以本地用户令牌签名密钥 `keys/iamdev1.key`（`IOT_E2E_IAM_JWT_KEY_FILE`）签发；安全用例以 demo 租户管理员登录（`IOT_E2E_IAM_SEED_PASSWORD`）；product 的内部接口由测试以 `keys/devicedev1.key`、`keys/datadev1.key`（`IOT_E2E_KEYS_DIR`）按 device、data 的服务身份签发令牌，经 product 的 gRPC 端口（`IOT_E2E_PRODUCT_GRPC_ADDR`）调用 |
 | `make up-infra` / `make up-obs` | 只启动对应 profile |
 | `make down` | `down --remove-orphans`，保留数据卷 |
 | `make ps` / `make logs` | 查看状态 / 日志 |
@@ -117,7 +117,7 @@ sequenceDiagram
 | `infra` | postgres、valkey、nats、tdengine、tdengine-init、seaweedfs、s3-init、zlmediakit | `*-init` 为一次性初始化服务，幂等，可重复执行 |
 | `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `starling-local/*` |
 | `tools` | nats-box、aws-cli、telemetrygen、iam-seed、iam-dek-rewrap | 一次性工具，用 `run` 指定服务运行，不需要用 `--profile tools` 启用：nats-box、aws-cli、telemetrygen 直接 `docker compose ... run --rm <服务> <命令>`（smoke 也这样用）；iam-seed、iam-dek-rewrap 依赖 infra 的服务，运行时带 `--profile infra --profile demo`（第 9 节）。`iam-seed` 只由 `make seed` 执行。单独启用 `--profile tools` 时，compose 找不到 iam-seed 依赖的 infra 服务，会报 `depends on undefined service` |
-| `demo` | obsdemo（P0 示例服务）；iam 与它的一次性前置服务 nats-init、iam-migrate、iam-bootstrap；apigw；后续的业务服务、模拟器 | 见第 9 节 |
+| `demo` | obsdemo（P0 示例服务）；iam 与它的一次性前置服务 nats-init、iam-migrate、iam-bootstrap；product 与它的一次性前置服务 product-migrate；apigw；后续的业务服务、模拟器 | 见第 9 节 |
 
 镜像版本全部固定：
 
@@ -161,6 +161,7 @@ sequenceDiagram
 | mailpit | 8025 / 1025 | `IOT_MAILPIT_UI_PORT` / `IOT_MAILPIT_SMTP_PORT` | 8025 / 1025 | 固定 127.0.0.1 | 邮件 UI / SMTP |
 | obsdemo | 18080 / 19000 / 19090 | `IOT_DEMO_HTTP_PORT` / `IOT_DEMO_GRPC_PORT` / `IOT_DEMO_ADMIN_PORT` | 8080 / 9000 / 9090 | 固定 127.0.0.1 | 示例服务 REST / gRPC / 管理端口（`/metrics`、`/readyz`） |
 | iam | 18081 / 19001 / 19091 | `IOT_IAM_HTTP_PORT` / `IOT_IAM_GRPC_PORT` / `IOT_IAM_ADMIN_PORT` | 8080 / 9000 / 9090 | 固定 127.0.0.1 | HTTP（只有 `/.well-known/jwks.json`）/ gRPC / 管理端口（`/metrics`、`/readyz`） |
+| product | 19003 / 19093 | `IOT_PRODUCT_GRPC_PORT` / `IOT_PRODUCT_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | gRPC（对外服务经 apigw 转码；`InternalService` 供下游服务与 e2e 调用）/ 管理端口（`/metrics`、`/readyz`）；没有业务 HTTP 端口 |
 | apigw | 18082 / 19092 | `IOT_APIGW_HTTP_PORT` / `IOT_APIGW_ADMIN_PORT` | 8080 / 9090 | 固定 127.0.0.1 | 北向 REST（`/api/v1/...`、`/.well-known/jwks.json`、`/docs`）/ 管理端口（`/metrics`、`/readyz`） |
 
 - RTP 端口要求宿主端口与容器端口一致：设备按 SDP 中的端口推流，ZLMediaKit 只知道容器内的端口。修改这两个变量会同时作用于端口映射和 ZLMediaKit 配置。
@@ -231,11 +232,12 @@ sequenceDiagram
 | `IOT` | `iotctl` | `IOT_NATS_IOTCTL_PASSWORD` | 账号内不受限：stream、KV bucket 的创建、更新、清空、删除 |
 | `IOT` | `iam` | `IOT_NATS_IAM_PASSWORD` | 最小授权（`IAM_PERMISSIONS`）：发布 `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；拉取 AUDIT 上的 `iam-audit`；订阅 `dom.iam.permission.changed`；leader 租约 key `outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam` |
 | `IOT` | `apigw` | `IOT_NATS_APIGW_PASSWORD` | 最小授权（`APIGW_PERMISSIONS`）：发布 `audit.apigw.>`（代租户审计）、`dlq.apigw.>`；查询 DOMAIN 与 DLQ stream，创建、查询、拉取与 ack DOMAIN 上的 `apigw-dom-token`、`apigw-dom-tenant`，读取 DOMAIN 的单条消息（MAX_DELIVERIES 补转）；订阅 `dom.iam.app.changed` 与两个 durable 的 MAX_DELIVERIES 通告 |
-| `IOT` | `push`、`product`、`device`、`pki`、`connector`、`processor`、`data`、`command`、`scheduler`、`script`、`rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 禁止 `$JS.API.STREAM.DELETE.>`、`$JS.API.STREAM.PURGE.>`，其余放行；随各服务的部署任务改为独立口令与最小授权 |
+| `IOT` | `product` | `IOT_NATS_PRODUCT_PASSWORD` | 最小授权（`PRODUCT_PERMISSIONS`）：发布 `dom.product.>`（含产品缓存失效广播）、`audit.product.>`；查询 DOMAIN 与 AUDIT stream；leader 租约 key `outbox.product`；订阅 `dom.iam.permission.changed`；没有 durable consumer，不需要 `dlq.product.>` |
+| `IOT` | `push`、`device`、`pki`、`connector`、`processor`、`data`、`command`、`scheduler`、`script`、`rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 禁止 `$JS.API.STREAM.DELETE.>`、`$JS.API.STREAM.PURGE.>` 与发布 `dom.product.>`，其余放行；随各服务的部署任务改为独立口令与最小授权 |
 
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 10GB）；SYS 与 IOT 的 subject 空间互相隔离。
 - stream 与 leader 租约 bucket 不在服务端配置中：定义的唯一来源是 `pkg/mq`（DOMAIN、AUDIT、DLQ 等）与 `pkg/leader`（`iot_leader`），由 demo profile 的一次性服务 `nats-init`（iotctl 镜像，以 `iotctl` 用户执行 `iotctl nats init`）在 iam 启动前幂等创建（MQ-11）。服务只校验，不建流；检查现状用 `iotctl nats status`。
-- iam、apigw 的完整 subject 列表（含 JetStream API、leader KV 的逐键授权）见 `deploy/nats/nats-server.conf` 与 messaging-nats.md 第 13 节；`make smoke` 验证 iam、apigw 的越权发布、订阅与删除 stream 被拒绝。
+- iam、apigw、product 的完整 subject 列表（含 JetStream API、leader KV 的逐键授权）见 `deploy/nats/nats-server.conf` 与 messaging-nats.md 第 13 节；`make smoke` 验证 iam、apigw、product 的越权发布、订阅与删除 stream 被拒绝，以及共用口令的服务用户发布 `dom.product.>` 被拒绝。MQ-65 的「领域事件发布方唯一」：`dom.product.>` 已由 `SERVICE_PERMISSIONS` 禁止；其他服务用户在收紧之前仍可以发布 `dom.iam.>` 等其他服务的领域事件，随各服务的部署任务落实。
 - 生产 subject 授权方案见第 8 节。
 
 ### 6.4 TDengine
@@ -300,11 +302,27 @@ apigw 的非 secret 配置只来自 `configs/apigw.yaml`（只读挂载为容器
 - iam 的 `user_token.ttl` 不得超过 apigw 的 `user_token.ttl`（apigw 拒绝寿命更长的令牌），`services/apigw/conf` 的单元测试比较两份配置；轮换内部令牌密钥见 [apigw 内部令牌密钥轮换](runbooks/apigw/principal-token-key-rotation.md)。
 - 已有的 `.env` 由旧模板生成时缺少 `IOT_APIGW_HTTP_PORT`、`IOT_APIGW_ADMIN_PORT`、`IOT_VALKEY_APIGW_PASSWORD`：`make env` 会报错并列出变量名，按 `.env.example` 补充即可，`data/secrets/keys/` 下已有的密钥不受影响。
 
+### 6.9 product 的 secret 与密钥
+
+product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为容器内的 `/etc/iot/product.yaml`，`product`、`product-migrate` 共用）；secret 同样由 `make env` 写到 `deploy/compose/data/secrets/`，经 `IOT_PRODUCT_*_FILE` 注入（映射写在 `configs/product.yaml` 头注释中）。product 没有平台任务，不注入平台连接；`productSecret` 的 DEK 由 DEKStore 以 `db` 配置派生的小连接池读写。
+
+| 用途 | `.env` 变量 / 来源 | secret 文件 | 配置键 |
+|---|---|---|---|
+| PostgreSQL | `IOT_PG_APP_PASSWORD`、`IOT_PG_MIGRATOR_PASSWORD` | `pg_app_password`、`pg_migrator_password`（只挂载到 `product-migrate`：migrator 是库的 owner，常驻的 `product` 不需要） | `db`、`migrate` 的 `password` |
+| NATS | `IOT_NATS_PRODUCT_PASSWORD` | `nats_product_password` | `nats.password` |
+| 本地 KEK | `IOT_PRODUCT_KEK`（`<版本>:<base64 32 字节>`） | `product_kek` | `kms.local.keys`（主版本 `kms.local.primary`） |
+| 分页密钥 | `IOT_PRODUCT_PAGINATION_KEY`（≥ 32 字符） | `product_pagination_key` | `pagination.key` |
+| 服务身份签名私钥 | `make env` 生成，kid `productdev1` | `keys/productdev1.key`（compose secret `principal_productdev1_key`） | `service_token.keys.productdev1.private_key`（`service_token.active: productdev1`；公钥登记在 `configs/iam.yaml`，product 以服务身份调用 iam 的 `ResolveRolePermissions`） |
+| 内部令牌公钥 | `make env` 生成，kid `apigwdev1`、`devicedev1`、`datadev1` | `keys/<kid>.pub` | `principal_token.keys.<kid>.public_key`（服务名与主体类型在 `configs/product.yaml`：apigw 为 user / app / service，device、data 只有 service；内部方法按 `internal.callers` 逐方法放行） |
+
+- 五个固定开发值（两个 PostgreSQL 口令、NATS 口令、KEK、分页密钥）登记在 `services/product/conf` 的 `DevSecretFingerprints`，生产环境命中即拒绝启动；单元测试比对 `.env.example`，并以 compose 的注入方式加载 `configs/product.yaml`。
+- 已有的 `.env` 由旧模板生成时缺少 `IOT_PRODUCT_GRPC_PORT`、`IOT_PRODUCT_ADMIN_PORT`、`IOT_NATS_PRODUCT_PASSWORD`、`IOT_PRODUCT_PAGINATION_KEY`、`IOT_PRODUCT_KEK`：`make env` 会报错并列出变量名，按 `.env.example` 补充即可。
+
 ## 7. 可观测性
 
 | 用途 | 地址（默认端口） | 说明 |
 |---|---|---|
-| Grafana | `http://127.0.0.1:3000` | 数据源 Prometheus / Loki / Tempo / Alertmanager 已预置；看板「IoT 平台 / 基础设施」（UID `iot-infra`）、「IoT 平台 / 身份与访问 iam」（UID `iot-iam`）、「IoT 平台 / API 网关 apigw」（UID `iot-apigw`） |
+| Grafana | `http://127.0.0.1:3000` | 数据源 Prometheus / Loki / Tempo / Alertmanager 已预置；看板「IoT 平台 / 基础设施」（UID `iot-infra`）、「IoT 平台 / 身份与访问 iam」（UID `iot-iam`）、「IoT 平台 / API 网关 apigw」（UID `iot-apigw`）、「IoT 平台 / 产品与物模型 product」（UID `iot-product`） |
 | Prometheus | `http://127.0.0.1:9090` | 告警规则 `deploy/observability/prometheus/rules/`；业务服务抓取目标 `file_sd/*.yaml` |
 | Alertmanager | `http://127.0.0.1:9093` | 全部告警发邮件到 Mailpit；`team="security"` 的告警（含 info 级）送安全值班（收件人 `security-oncall@iot.local`），其余 `severity="info"` 不通知；critical 只抑制同一服务同一实例（须带 `instance`）或同名告警的 warning |
 | Mailpit | `http://127.0.0.1:8025` | 查看告警邮件 |
@@ -312,7 +330,7 @@ apigw 的非 secret 配置只来自 `configs/apigw.yaml`（只读挂载为容器
 **服务接入**
 
 - 追踪：`app.telemetry.enabled=true`，`app.telemetry.endpoint=127.0.0.1:4317`（容器内为 `otel-collector:4317`），`app.telemetry.sample_ratio=1.0`。
-- 指标：compose 中运行的服务按 DNS 服务发现抓取管理端口 9090（iam 为 `iam` 任务，apigw 为 `apigw` 任务，obsdemo 为 `iot-demo` 任务，`service` 标签取服务名；容器未运行时不产生 down 目标）；在宿主机上直接运行的服务在 `deploy/observability/prometheus/file_sd/iot-services.yaml` 登记管理端口（格式见文件注释），30 秒内自动生效。抓取都使用 OpenMetrics 格式以保留 exemplar。
+- 指标：compose 中运行的服务按 DNS 服务发现抓取管理端口 9090（iam 为 `iam` 任务，product 为 `product` 任务，apigw 为 `apigw` 任务，obsdemo 为 `iot-demo` 任务，`service` 标签取服务名；容器未运行时不产生 down 目标）；在宿主机上直接运行的服务在 `deploy/observability/prometheus/file_sd/iot-services.yaml` 登记管理端口（格式见文件注释），30 秒内自动生效。抓取都使用 OpenMetrics 格式以保留 exemplar。
 - 日志：以容器运行时直接输出 slog JSON 到 stdout，Collector 自动采集；在宿主机上直接运行的服务，日志不经过 Docker，不会进入 Loki。
 
 **三向关联**（observability.md 第 4 节）
@@ -333,6 +351,8 @@ apigw 的非 secret 配置只来自 `configs/apigw.yaml`（只读挂载为容器
 
 **apigw 告警**：`rules/apigw.rules.yaml`（组 `iot-apigw`，含北向可用性与延迟 SLO 燃烧率告警），runbook 位于 `docs/ops/runbooks/apigw/`；版本跳变、纪元重置、签名失败、回源限额、出站令牌缺失与代租户审计告警带 `team: security`。
 
+**product 告警**：`rules/product.rules.yaml`（组 `iot-product`，含内部接口可用性与延迟、对外接口可用性的 SLO 燃烧率告警），runbook 位于 `docs/ops/runbooks/product/`；`IotProductSecretRevealBurst` 带 `team: security`；`IotProductClientRevisionRegression` 使用下游服务注册的 `iot_productclient_*`，下游接入 `pkg/productclient` 之后生效。`make e2e` 有意让 data 调用 `VerifyProductSignature`、device 调用 `ResolveStorageSchema` 并被拒绝，因此每次运行后 `IotProductInternalCallsDenied`（warning）都会进入 firing 并投递到 Mailpit，10 分钟窗口过后自动解除；只有这两个组合时属于预期（见 [runbook](runbooks/product/iot-product-internal-calls-denied.md)）。
+
 **规则单元测试**：`rules/tests/*.rules.test.yaml` 不在 Prometheus 的 `rule_files` 通配范围内，用 Prometheus 镜像中的 promtool 执行：
 
 ```bash
@@ -344,7 +364,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
 ## 8. NATS 生产环境 subject 授权方案
 
-本地环境中 iam、apigw 已按本节做最小授权（`deploy/nats/nats-server.conf`），其余服务用户暂时只禁止破坏性的 stream 操作。生产环境按 MQ-64、MQ-65 做最小授权：
+本地环境中 iam、apigw、product 已按本节做最小授权（`deploy/nats/nats-server.conf`），其余服务用户暂时只禁止破坏性的 stream 操作。生产环境按 MQ-64、MQ-65 做最小授权：
 
 1. **账号与凭据**：NATS 运行在 operator（JWT）模式，账号与用户由 `nsc` 管理并纳入配置即代码（`deploy/nats/`，私钥不入库）；账号仍为 `SYS` + `IOT`，`IOT` 内**每个部署单元**一个用户（如 `connector-mqtt`、`data-writer`、`data-api`、`rule-eval`、`rule-sink`），用户凭据（`.creds`）经 ExternalSecrets 挂载，服务以 `nats.creds_path` 读取。
 2. **默认拒绝**：每个用户只授予 publish / subscribe 允许列表，禁止 `>` 全通配；JetStream API 只授予自己 durable 相关的 subject。
@@ -379,6 +399,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
    | notify | — | — | `notify-send`（NOTIFY） |
    | iam | — | `dom.iam.permission.changed` | `iam-audit`（AUDIT） |
    | apigw | — | `dom.iam.permission.changed`、`dom.iam.app.changed` | `apigw-dom-token`、`apigw-dom-tenant`（DOMAIN） |
+   | product | — | `dom.iam.permission.changed` | —（只经 outbox 发布 `dom.product.>`、`audit.product.>`） |
    | push | — | `rt.>` | — |
    | video-sip | `iot.up.*` | — | 按 video 设计文档登记 |
    | 其余服务 | `notify.>`（需要发通知时）、`rt.<tenant>.>` 的发布方按设计文档登记 | — | 按设计文档登记的完整 durable 名（如 `<svc>-dom-<用途>`，DOMAIN） |
@@ -415,7 +436,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
 ## 9. demo profile 与关联验证
 
-`demo` profile 运行由本仓库构建的服务：P0 验收用的可观测性示例服务 **obsdemo**（`test/cmd/obsdemo`、`test/obsdemo`，改动记录 0019）、**iam**（改动记录 0035）与 **apigw**（改动记录 0044）；其余业务服务与模拟器按同样的约定加入。
+`demo` profile 运行由本仓库构建的服务：P0 验收用的可观测性示例服务 **obsdemo**（`test/cmd/obsdemo`、`test/obsdemo`，改动记录 0019）、**iam**（改动记录 0035）、**product**（改动记录 0055）与 **apigw**（改动记录 0044）；其余业务服务与模拟器按同样的约定加入。
 
 ```mermaid
 flowchart LR
@@ -539,6 +560,38 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
   run --rm --no-deps apigw revocation reset-epoch
 ```
 
+**product**
+
+产品、物模型与 Topic 类的北向 REST 全部经 apigw 访问；product 没有业务 HTTP 端口，gRPC 端口（宿主 19003）只供下游服务调用内部接口（本地由 e2e 以下游服务的身份调用）。
+
+```mermaid
+flowchart LR
+  C["curl / e2e / make seed<br/>127.0.0.1:18082"] --> G["apigw"]
+  G -->|"gRPC + 内部令牌（apigwdev1）"| P["product :9000"]
+  E["e2e（devicedev1 / datadev1）<br/>127.0.0.1:19003"] -->|"InternalService"| P
+  P -->|"ResolveRolePermissions（productdev1）"| I["iam :9000"]
+  P --> PG[("PostgreSQL iot_product")]
+  P -->|"用户 product：dom.product.* / audit.product.*"| N["NATS"]
+  PR["Prometheus<br/>job product（DNS SD）"] -->|"/metrics"| P
+```
+
+| 项 | 内容 |
+|---|---|
+| 服务 | 一次性 `product-migrate`（`migrate up`，含品类树与标准模板种子）；常驻 `product`（`serve`），依赖 PostgreSQL、NATS、`nats-init` 与 `product-migrate` 成功退出、iam healthy；apigw 依赖 product healthy |
+| 配置 | `configs/product.yaml`（非 secret）+ secret 文件（第 6.9 节） |
+| 后台组件 | outbox relay（leader `outbox.product`）、iam 权限变更广播订阅；就绪只检查 PostgreSQL 与 NATS |
+| 演示数据 | `make seed` 经 apigw 以 demo 租户管理员创建「演示水泵」并发布物模型 v1 与产品（`deploy/compose/seed-product.sh`，幂等） |
+| 指标 / 告警 | Prometheus 任务 `product`（DNS 服务发现，管理端口 9090）；看板 `iot-product`；规则 `rules/product.rules.yaml`，runbook `docs/ops/runbooks/product/` |
+| 就绪检查 | `curl -s http://127.0.0.1:19093/readyz`；`make e2e` 同样检查 |
+| e2e | `test/e2e/product_test.go`（建产品、Topic 类、物模型发布与兼容性、行长预算、导入导出、复制、密钥、BOLA、大物模型草稿的幂等重试，内部接口经 gRPC），见第 2 节 `make e2e` |
+
+```bash
+set -a; . deploy/compose/.env; set +a   # make seed 之后
+TOKEN=$(curl -s -X POST http://127.0.0.1:18082/api/v1/auth:login -H 'Content-Type: application/json' \
+  -d "{\"tenant\":\"demo\",\"username\":\"admin\",\"password\":\"${IOT_IAM_SEED_PASSWORD}\"}" | jq -r .tokens.accessToken)
+curl -s http://127.0.0.1:18082/api/v1/products -H "Authorization: Bearer ${TOKEN}"
+```
+
 ## 10. 多套环境并存
 
 同一台机器上运行多套环境（如并行开发的多个 worktree）时，在各自的 `deploy/compose/.env` 中修改：
@@ -558,11 +611,13 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 | postgres 一直不 healthy | 首次启动会执行建库脚本（约 10 秒）；脚本失败时看 `make logs S=postgres`。数据卷已存在时不会重新执行初始化 |
 | 修改口令后连接失败 | 见第 6 节说明；本地数据不重要时直接 `make clean-data CONFIRM=1 && make up` |
 | tdengine-init 失败：口令不满足复杂度 | 按第 6.4 节要求修改 `IOT_TDENGINE_*_PASSWORD` |
-| NATS 客户端报 `Permissions Violation` | nats-server 日志会记录用户与 subject（`make logs S=nats`）。iam、apigw 是最小授权，对照 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS` / `APIGW_PERMISSIONS` 与 messaging-nats.md 第 13 节补齐；其余服务用户只禁止删除、清空 stream，这类操作改用 iotctl 用户 |
+| NATS 客户端报 `Permissions Violation` | nats-server 日志会记录用户与 subject（`make logs S=nats`）。iam、apigw、product 是最小授权，对照 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS` / `APIGW_PERMISSIONS` / `PRODUCT_PERMISSIONS` 与 messaging-nats.md 第 13 节补齐；其余服务用户只禁止删除、清空 stream，这类操作改用 iotctl 用户 |
 | `make env` 生成密钥对失败 | 只存在 `<kid>.key`、`<kid>.pub` 之一时 iotctl 拒绝覆盖：删除 `deploy/compose/data/secrets/keys/` 下该 kid 残留的文件后重试 |
 | `make up` 失败在 `nats-init` | `make logs S=nats-init`：stream 或 `iot_leader` 已存在但参数与 `pkg/mq` / `pkg/leader` 的定义不一致（如旧环境中由服务自建的 bucket TTL 不同）时报错退出；用 `nats-box` 以 iotctl 用户查看（`nats stream info <名称>`），确认本地数据可丢弃后删除该 stream 或 bucket，再 `make up` |
 | `make up` 失败在 `iam-migrate` / `iam-bootstrap` | `make logs S="iam-migrate iam-bootstrap"`：常见原因是 `.env` 中 iam 的密钥缺失或过短（每个 ≥ 32 字符且互不相同）、`configs/iam.yaml` 与 secret 不一致；`iam-bootstrap` 在平台租户已存在时直接成功，不会修改已有数据 |
 | iam 一直不 healthy | `make logs S=iam`；`curl -s http://127.0.0.1:19091/readyz` 查看未就绪的依赖。启动时校验 DOMAIN / AUDIT / DLQ 失败说明 `nats-init` 未执行成功；Valkey 报 `NOPERM` 对照第 6.2 节的 `iam` 用户 |
+| product 一直不 healthy，或 `make up` 失败在 `product-migrate` | `make logs S="product-migrate product"`；`curl -s http://127.0.0.1:19093/readyz`。启动时校验 DOMAIN / AUDIT 失败说明 `nats-init` 未执行成功；配置校验失败多为 `.env` 缺少 product 的变量或 `keys/` 下缺少 `productdev1`、`devicedev1`、`datadev1` 的密钥文件（`make env` 生成）。apigw 依赖 product healthy，product 不起时 `make up` 同样失败 |
+| `make seed` 的演示产品步骤失败 | 脚本输出失败的步骤与响应体：登录失败先确认 `iam seed demo` 已执行；`UNAVAILABLE` 时确认 product 与 apigw healthy；修复后重新执行 `make seed`（已完成的步骤不会重复） |
 | apigw 一直不 healthy | `make logs S=apigw`；`curl -s http://127.0.0.1:19092/readyz`。就绪只需要路由表与 iam JWKS 首次拉取成功：先确认 iam healthy、`curl -s http://127.0.0.1:18081/.well-known/jwks.json` 返回公钥。Valkey、NATS 不可用不影响就绪，只延迟后台组件 |
 | 经 apigw 的已认证请求返回 503 `UNAVAILABLE`，匿名的登录正常 | apigw 对状态读取 fail closed：Valkey 不可用或单次超过 200ms、租户状态表尚未完成重建（全新部署后的最初几秒）。`curl -s http://127.0.0.1:19092/metrics \| grep -E 'state_store_errors\|tenant_state_rebuilds'`；Valkey 报 `NOPERM` 对照第 6.2 节的 `apigw` 用户 |
 | 新建租户后立即访问该租户（登录后的首个请求、代租户）返回 503「租户状态暂不可用」 | `tenant.created` 尚未经 outbox（空闲时轮询间隔最长 2s）到达 apigw，而回源重建受 `tenant_state.rebuild_min_interval`（5s）限制只能复用更早的重建（apigw 设计第 5.4 节）；按 `Retry-After: 1` 重试即可。e2e 的「新建租户后立即代租户写」不重试，在确认静默之后到请求之间恰有重建开始（周期对账或并行的安全用例）时同样得到 503，概率约为每次运行 0.1s / 600s，重新运行即可 |
@@ -580,7 +635,7 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 |---|---|---|
 | 高可用 | 全部单节点 | 见设计文档 §3、§9 |
 | PostgreSQL | 直连；同类账号共用口令；初始化脚本建库 | CloudNativePG + PgBouncer；iotctl 初始化；每账号独立口令 |
-| NATS | 口令认证；iam、apigw 按 subject 最小授权，其余服务只禁止破坏性 stream 操作；stream 与 bucket 单副本，由 `nats-init` 创建 | operator（JWT）模式；按 subject 最小授权（第 8 节）；R3（`iotctl nats init --replicas 3`） |
+| NATS | 口令认证；iam、apigw、product 按 subject 最小授权，其余服务只禁止破坏性 stream 操作；stream 与 bucket 单副本，由 `nats-init` 创建 | operator（JWT）模式；按 subject 最小授权（第 8 节）；R3（`iotctl nats init --replicas 3`） |
 | TDengine | 单节点，root 口令来自 `.env` | 3+ dnode；`REPLICA 3`；NetworkPolicy 只放行 data |
 | 对象存储 | SeaweedFS 单进程 | 云 OSS / S3 或 Ceph RGW，Loki / Tempo / Thanos 后端同样在 S3 |
 | 可观测性 | 单个 Collector 兼任 agent 与 gateway；Prometheus 无 Thanos；本地文件存储 | DaemonSet agent + gateway；Thanos；S3 后端 |

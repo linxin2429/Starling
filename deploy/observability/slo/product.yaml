@@ -1,0 +1,79 @@
+# product 的 SLO（Sloth 规格，observability.md §6.2；目标与窗口见 product 设计文档 §15）。
+#
+# 仓库尚无 Sloth 生成工具链：本规格对应的多窗口燃烧率告警目前在
+# deploy/observability/prometheus/rules/product.rules.yaml 中手写，窗口与倍数取 Sloth 默认（google-30d）：
+# page 为 critical（1h/5m 14.4 倍或 6h/30m 6 倍），ticket 为 warning（1d/2h 3 倍或 3d/6h 1 倍）。
+# 引入工具链后改为由本文件生成 product.slo.rules.yaml，并删除手写规则（与 iam 设计文档附录 A N-6 相同）。
+version: "prometheus/v1"
+service: "product"
+labels:
+  team: platform
+slos:
+  - name: "internal-availability"
+    objective: 99.9
+    description: "InternalService（ResolveProductConfig、ResolveThingModel、ResolveStorageSchema、VerifyProductSignature）未返回服务端错误码（Unknown / Internal / Unavailable / DataLoss / DeadlineExceeded）的比例，30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.product.v1.InternalService",
+          grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.product.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotProductInternalAvailabilityBudgetBurn
+      labels:
+        service: product
+      annotations:
+        runbook_url: "docs/ops/runbooks/product/iot-product-internal-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+
+  - name: "internal-latency"
+    objective: 99
+    description: "InternalService 耗时在 100ms 以内的比例，30 天窗口（告警口径，宽于 G6 的设计目标 P99 < 20ms）"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.product.v1.InternalService"}[{{.window}}]))
+          - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.product.v1.InternalService", le="0.1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.product.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotProductInternalLatencyBudgetBurn
+      labels:
+        service: product
+      annotations:
+        runbook_url: "docs/ops/runbooks/product/iot-product-internal-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+
+  - name: "api-availability"
+    objective: 99.9
+    description: "对外服务（CategoryService、ProductService、ThingModelService、TopicClassService）未返回服务端错误码的比例，30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service",
+          grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[{{.window}}]))
+    alerting:
+      name: IotProductApiAvailabilityBudgetBurn
+      labels:
+        service: product
+      annotations:
+        runbook_url: "docs/ops/runbooks/product/iot-product-api-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
