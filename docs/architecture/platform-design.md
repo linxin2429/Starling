@@ -227,7 +227,8 @@ sequenceDiagram
 - 状态集：未激活 / 在线 / 离线 / **休眠** / 禁用。
 - 休眠：用于 LwM2M 队列模式和 NB 设备，按 lifetime 判定。
 - 禁用：立即踢线，并拒绝后续认证。
-- 离线防抖：按产品配置，默认 5s。
+- 离线防抖：按产品配置，默认 5s；由 processor 托管给 scheduler 完成（协议 §11.4），device 只按会话 epoch 合并已防抖的状态事件后落库（`docs/design/device.md` §5.3、§6.6）。
+- 对外状态是合成值：管理状态（启用 / 禁用）、激活时间与连接状态分开存储，按 `docs/design/device.md` §5.3 合成上述 5 态。
 - **删除设备 / 注销租户（saga）**：
   1. 写墓碑标记；
   2. 各服务消费领域事件，各自清理后回执；
@@ -395,6 +396,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 
 - key 前缀为 `{tenantId}/…`。
 - 上传下载走预签名 URL，可接 CDN。
+- `iot-exports` 存放导入源文件与导入导出结果（device 的设备导入导出首先使用，长任务框架 `pkg/lro` 与对象存储客户端 `pkg/oss` 见 ADR-0036），生命周期 7 天。
 
 ### 5.6 关键链路
 
@@ -402,7 +404,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
    1. 认证：本地缓存 + singleflight + 负缓存；超出准入限速时回 CONNACK 0x9F。
    2. Valkey 用 INCR 生成 epoch，再用 Lua CAS 写入会话。
    3. 向旧节点发踢线指令。
-   4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 批量更新状态。
+   4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 按 epoch 合并状态事件后落库（逐条条件 UPSERT，是否改为批量写入由 P2 压测决定，`docs/design/device.md` D-N-16）。
 2. **上报**：见 §1 时序图。
 3. **同步调用**：
    1. command 写记录，订阅 `iot.rpc.reply.{mid}`，并在 scheduler 设置超时。
@@ -605,7 +607,7 @@ sequenceDiagram
   - 密钥查看/重置（记审计）
   - 详情、昵称、位置、标签
 - 检索与分组：
-  - 检索 DSL：`product="x" AND tag.region="sh" AND status=online AND fw<"1.2"`，同时用于动态分组和 Job 目标
+  - 检索 DSL：`product_key="x" AND tags.region="sh" AND state=STATE_ONLINE AND firmware_version<"1.2"`（字段与取值跟资源字段一致，`docs/design/device.md` §5.5），同时用于动态分组和 Job 目标
   - 静态 / 动态分组
 - 拓扑、影子（version 乐观锁、delta、上线补发）
 - 远程配置、设备文件

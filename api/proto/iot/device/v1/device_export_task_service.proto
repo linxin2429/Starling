@@ -1,0 +1,318 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/device/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceExportTaskService 管理设备导出任务（API-70～73，设计文档第 5.7、6.9 节，ADR-0036）：按设备检索 DSL 与创建者的
+// 数据范围快照，分步把设备清单写入 CSV（不含密钥，自由文本单元格转义公式注入），任务成功后经
+// GenerateDeviceExportTaskDownloadUrl 签发下载地址（写审计）。导出结果只含创建者可见的设备；每租户排队与运行中的导入导出任务
+// 合计最多 5 个；终态任务保留 30 天，结果文件保留 7 天。
+// 任务的可见性（设计文档第 6.10 节）：数据范围为全部数据的调用方可以读取、取消租户内的全部任务；其他调用方只能读取、取消
+// 自己创建的任务（creator 等于调用方），其他任务一律返回 DEVICE_EXPORT_TASK_NOT_FOUND，列表同样只含这些任务。
+// 任务资源不含下载地址，创建与取消的首次结果可由 apigw 回放；GenerateDeviceExportTaskDownloadUrl 的响应含 SENSITIVITY_SECRET
+// 字段，apigw 不回放。
+service DeviceExportTaskService {
+  // CreateDeviceExportTask 创建导出任务，立即返回 QUEUED 的任务。filter 为设备检索 DSL（与 ListDevices 相同，空表示全部可见设备），
+  // 创建时校验并保存规范形式，同时保存创建者的数据范围快照，执行时结果与之取交集；首步固化编译后的条件与展开后的部门，
+  // 执行期间分组条件或部门树的变化不影响本任务。除本方法声明的权限码外，调用方还须具备 device:device:read（导出读取设备清单），
+  // 否则返回 PERMISSION_DENIED。
+  // 错误：filter 不合法返回 INVALID_ARGUMENT（metadata field.filter）；活动任务数超过配额返回 QUOTA_EXCEEDED
+  //（metadata quota=active_tasks_per_tenant）；当日创建的导出任务超过配额返回 QUOTA_EXCEEDED
+  //（metadata quota=export_tasks_per_tenant_per_day）；按租户限流，超出返回 RATE_LIMITED。
+  // 执行中的失败记入任务的 error：设备数超过导出上限（默认 100000）
+  // DEVICE_EXPORT_LIMIT_EXCEEDED、查询超时 TIMEOUT、条件引用的分组已删除 INVALID_ARGUMENT（rule=group_not_found）。
+  rpc CreateDeviceExportTask(CreateDeviceExportTaskRequest) returns (DeviceExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceExportTasks"
+      body: "device_export_task"
+    };
+    option (google.api.method_signature) = "device_export_task";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceExportTask:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetDeviceExportTask 获取导出任务。任务不存在、属于他租户或对调用方不可见（见服务注释）返回 DEVICE_EXPORT_TASK_NOT_FOUND。
+  rpc GetDeviceExportTask(GetDeviceExportTaskRequest) returns (DeviceExportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=deviceExportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceExportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDeviceExportTasks 按创建时间倒序分页列出调用方可见的导出任务（见服务注释）。可过滤字段（AIP-160 的 AND 子集）：
+  // state（STATE_QUEUED 等）、create_time（RFC 3339，< <= > >=）、creator（= "user:<ID>" 或 "app:<ID>"）。
+  // 过滤不合法返回 INVALID_ARGUMENT。
+  rpc ListDeviceExportTasks(ListDeviceExportTasksRequest) returns (ListDeviceExportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/deviceExportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceExportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CancelDeviceExportTask 取消导出任务：排队中的任务直接变为 CANCELED；运行中的任务记录取消请求（cancel_requested），
+  // 执行者在下一步的事务内锁定任务行后检查取消请求，看到取消就中止分片上传并变为 CANCELED。已请求取消或已是 CANCELED 时
+  // 返回当前任务（不写审计），重复提交是安全的。
+  // 错误：任务不可见返回 DEVICE_EXPORT_TASK_NOT_FOUND；任务已成功或已失败返回 DEVICE_TASK_FINISHED。
+  rpc CancelDeviceExportTask(CancelDeviceExportTaskRequest) returns (DeviceExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceExportTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceExportTask:cancel"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GenerateDeviceExportTaskDownloadUrl 签发导出文件的预签名 GET URL（默认 15 分钟有效），每次调用写审计（不含 URL）。
+  // 可见性同 GetDeviceExportTask；调用方还须具备 device:device:read，否则返回 PERMISSION_DENIED。
+  // 错误：任务不可见返回 DEVICE_EXPORT_TASK_NOT_FOUND；任务尚未结束（rule=not_ready）、已失败或已取消（rule=absent，不会再有
+  // 文件）或文件已过期（rule=expired）返回 DEVICE_TASK_FILE_UNAVAILABLE；对象存储不可用返回 UNAVAILABLE。
+  // 响应含预签名 URL，apigw 不回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 资源 deviceExportTasks 上的自定义方法，URI 动词省略与资源重复的 DeviceExportTask。 --)
+  rpc GenerateDeviceExportTaskDownloadUrl(GenerateDeviceExportTaskDownloadUrlRequest) returns (GenerateDeviceExportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceExportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceExportTask:read"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceExportTask 是设备导出任务（API-72）。
+message DeviceExportTask {
+  option (google.api.resource) = {
+    type: "device.iot/DeviceExportTask"
+    pattern: "deviceExportTasks/{device_export_task}"
+    singular: "deviceExportTask"
+    plural: "deviceExportTasks"
+  };
+
+  // State 任务状态（API-72）。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 资源名，格式 deviceExportTasks/{device_export_task}，{device_export_task} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100：首步计数后按已导出的行数计算（结束前至多 99），成功时为 100。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始执行的时间；排队中为空。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间；未结束时为空。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备检索 DSL（与 ListDevices 的 filter 相同），空表示创建者可见的全部设备；输出为规范形式。不可修改。
+  string filter = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 导出结果；任务成功后给出。
+  DeviceExportResult result = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因（google.rpc.Status，details 含 ErrorInfo）；只在 STATE_FAILED 时填写。
+  google.rpc.Status error = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者的主体标识（PG-15 的 created_by 格式 user:<ID> 或 app:<ID>）：导出结果按其数据范围快照筛选，
+  // 也决定任务对数据范围不是全部数据的调用方是否可见。
+  string creator = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DeviceExportResult 是导出任务的结果。
+message DeviceExportResult {
+  // 导出的设备数。
+  int32 row_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 导出文件 devices.csv（列：device、productKey、deviceName、displayName、state、department、tags、longitude、latitude、
+  // altitude、coordinateSystem、activateTime、createTime；不含密钥）。
+  TaskResultFile file = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateDeviceExportTaskRequest 创建导出任务的请求。
+message CreateDeviceExportTaskRequest {
+  // 要创建的任务。
+  DeviceExportTask device_export_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交会再创建一个任务。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetDeviceExportTaskRequest 获取导出任务的请求。
+message GetDeviceExportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceExportTask",
+    (buf.validate.field).string.pattern = "^deviceExportTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDeviceExportTasksRequest 列出导出任务的请求。
+message ListDeviceExportTasksRequest {
+  // 每页条数，默认 20；超过 100 时按 100 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListDeviceExportTasksResponse 列出导出任务的响应。
+message ListDeviceExportTasksResponse {
+  // 当前页的任务。
+  repeated DeviceExportTask device_export_tasks = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CancelDeviceExportTaskRequest 取消导出任务的请求。
+message CancelDeviceExportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceExportTask",
+    (buf.validate.field).string.pattern = "^deviceExportTasks/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交返回当前任务（已请求取消或已是 CANCELED 时
+  // 不写审计）。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceExportTaskDownloadUrlRequest 签发导出文件下载地址的请求。
+message GenerateDeviceExportTaskDownloadUrlRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceExportTask",
+    (buf.validate.field).string.pattern = "^deviceExportTasks/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再签发一个地址并写一条审计。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceExportTaskDownloadUrlResponse 签发导出文件下载地址的响应。
+message GenerateDeviceExportTaskDownloadUrlResponse {
+  // 预签名 GET URL。它是短期的访问凭据，审计与日志中脱敏。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // download_url 的过期时间。
+  google.protobuf.Timestamp expire_time = 2;
+}

@@ -1,0 +1,883 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceService",
+      "description": "DeviceService 管理租户内的设备：身份（productKey + deviceName）、凭证（deviceSecret）、启用 / 禁用、昵称、位置、\n标签与所属部门（设计文档第 5、6 节）。\n设备受部门数据范围约束（iam 设计第 8.4 节）：按资源名访问时，不存在、已删除、属于他租户与不在调用方数据范围内\n一律返回 DEVICE_NOT_FOUND（BOLA）；列表与检索结果总是与调用方的数据范围取交集。\ndeviceSecret 明文只出现在 CreateDevice、BatchCreateDevices、ResetDeviceSecret 与 RevealDeviceSecret、BatchRevealDeviceSecrets\n的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，\n同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。\nrequest_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。\n对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，\n需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices": {
+      "get": {
+        "summary": "ListDevices 分页列出调用方数据范围内的设备。filter 为设备检索 DSL（AIP-160 子集，设计文档第 5.5 节），字段名与取值\n与 Device 的字段一致：product_key（= !=）、device_name（= !=，= 支持 \"abc*\" 前缀）、display_name（=，支持前缀）、\nstate（STATE_INACTIVE / STATE_ONLINE / STATE_OFFLINE / STATE_SLEEPING / STATE_DISABLED，= !=）、tags.\u003ckey\u003e（= !=，\n以及 tags.\u003ckey\u003e:* 判断存在）、group（\"deviceGroups/\u003cID\u003e\"，=，设备所在的分组）、department（\"departments/\u003cID\u003e\"，= !=，\n不含下级；!= 对未指定部门的设备为真）、name（\"devices/\u003cID\u003e\"，= !=）、create_time 与 activate_time（RFC 3339，\n\u003c \u003c= \u003e \u003e=）；firmware_version 在 P1 不可用。示例：product_key=\"a1B2c3D4e5F\" AND tags.region=\"sh\" AND state=STATE_ONLINE。\n取值按字段格式校验，格式不合法返回 INVALID_ARGUMENT（rule=value_invalid），不会静默返回空结果。\n上限：1024 字节、20 个比较、嵌套深度 10、单值 256 字节、group 引用 5 个。解析失败、未知字段或运算符、超出上限返回\nINVALID_ARGUMENT（metadata field.filter = \"\u003crule\u003e at \u003cpos\u003e\"），引用不存在的分组为 rule=group_not_found。\n排序只允许 create_time（默认 create_time desc）。查询超过语句超时返回 TIMEOUT，应缩小条件；同一租户并发的检索过多时\n返回 RATE_LIMITED。",
+        "operationId": "DeviceService_ListDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；filter 或 order_by 变化后旧令牌失效（返回 INVALID_ARGUMENT）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000；不给出时按键集分页。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "设备检索 DSL（设计文档第 5.5 节），可用字段与上限见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，只允许 \"create_time\" 或 \"create_time desc\"（默认）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDevice 在产品下创建设备，平台生成 deviceId（UUIDv7）与 32 位 deviceSecret，响应中返回一次 deviceSecret 明文\n（设备协议 §2.1）；之后只能经 RevealDeviceSecret 查看或经 ResetDeviceSecret 重置。产品可以是开发中或已发布；产品的节点类型\n可以是直连、网关或子设备（子设备在 P4 拓扑落地前只能登记、不能上线），边缘与视频类型的设备由各自的服务登记（P8 / P9）。\n必填：product、device_name；可选：display_name、tags、location、department。\n错误：产品不存在、属于他租户或已删除返回 DEVICE_PRODUCT_NOT_FOUND；产品的节点类型为边缘或视频返回\nDEVICE_NODE_TYPE_UNSUPPORTED；产品内已有同名的未删除设备返回\nDEVICE_NAME_DUPLICATED；部门不存在或越出调用方数据范围，或调用方的数据范围为部门类（本部门、本部门及下级、自定义）却未指定部门，\n返回 DEVICE_DEPARTMENT_INVALID（全部数据与本人范围的调用方可以不指定部门）；\n标签键以 sys_ 开头（平台保留，不区分大小写）、标签值含控制字符、经纬度越界返回 INVALID_ARGUMENT；\n租户设备数超过配额返回 QUOTA_EXCEEDED（metadata quota=devices_per_tenant）。响应含密钥，apigw 不回放。",
+        "operationId": "DeviceService_CreateDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.CreateDeviceResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "description": "要创建的设备。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.Device"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 处理）；\n绕过 apigw 的重复提交因同名返回 DEVICE_NAME_DUPLICATED。BatchCreateDevices 中的内层请求必须为空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}": {
+      "get": {
+        "summary": "GetDevice 获取单个设备。设备不可见返回 DEVICE_NOT_FOUND。",
+        "operationId": "DeviceService_GetDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.Device"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDevice 删除设备（软删除，同名设备之后可以重新创建，新设备的 deviceId 不同）。同一事务内删除该设备的静态分组成员\n关系与连接状态，并发布 dom.device.device.deleted、dom.device.device.changed（CHANGE_DELETED）与\ndom.device.device.access_revoked（REASON_DELETED，在线设备被踢下线）。产品已删除时仍可删除其下的设备。\n错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。",
+        "operationId": "DeviceService_DeleteDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateDevice 按 update_mask 更新设备。可更新字段：display_name、tags、location、department；tags 与 location 整体替换，\n置空即清除；省略 update_mask 时取请求中非零的这四个字段。\"*\" 按 API-31 全量替换这四个字段：请求中未提供的字段被清空\n（未提供 department 时清空部门：调用方数据范围为部门类（本部门、本部门及下级、自定义）时因此返回 DEVICE_DEPARTMENT_INVALID，\n数据范围为全部数据或本人的调用方可以清空）。\nproduct、device_name 创建后不可修改。\n修改结果与当前值相同时幂等返回（etag 不变）。不发布领域事件（认证上下文不受影响）。\n错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT；update_mask 含不可更新的字段、标签违反规则返回\nINVALID_ARGUMENT；新部门不存在或越出调用方数据范围返回 DEVICE_DEPARTMENT_INVALID。",
+        "operationId": "DeviceService_UpdateDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.Device"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "device",
+            "description": "要更新的设备，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string",
+                  "title": "所属产品的资源名 products/{product}。零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；\n创建后不可修改。"
+                },
+                "productKey": {
+                  "type": "string",
+                  "title": "所属产品的 productKey（创建时从产品取得的不可变副本）。",
+                  "readOnly": true
+                },
+                "deviceName": {
+                  "type": "string",
+                  "title": "设备名 deviceName（设备协议 §2.1）：4～64 个字符，字符集 [A-Za-z0-9_@:-]，区分大小写，在产品内的未删除设备中唯一。\n零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；创建后不可修改。"
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "昵称，可空。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.device.v1.Device.State",
+                  "title": "合成状态。",
+                  "readOnly": true
+                },
+                "connectivity": {
+                  "$ref": "#/definitions/iot.device.v1.DeviceConnectivity",
+                  "title": "连接状态的原始值；从未上线时为空。",
+                  "readOnly": true
+                },
+                "tags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "用户标签，最多 100 个。键 ^[A-Za-z_][A-Za-z0-9_]{0,63}$，以 sys_ 开头（不区分大小写）的键为平台保留、一律拒绝写入；\n值不超过 256 字节、不含控制字符；全部键与值的字节数合计不超过 4096（服务端判定，超过返回 INVALID_ARGUMENT，\nfield.tags 的 rule=too_large；使 500 台设备的列表与批量创建响应远小于 4 MiB，设计文档第 9.7 节）。\n用于检索 DSL 的 tags.\u003ckey\u003e、动态分组与 Job 目标。"
+                },
+                "location": {
+                  "$ref": "#/definitions/iot.common.v1.GeoLocation",
+                  "title": "安装位置（静态），按调用方给出的坐标系原样保存。经度 [-180, 180]、纬度 [-90, 90]、海拔 [-11000, 100000] 米，\n越界返回 INVALID_ARGUMENT（服务端判定）；坐标系未指定按 WGS-84。"
+                },
+                "department": {
+                  "type": "string",
+                  "title": "所属部门的资源名 departments/{department}（数据范围归属）。为空时只有数据范围为全部数据的主体，以及数据范围为本人的\n创建者可见；调用方的数据范围为部门类（本部门、本部门及下级、自定义）时，创建与修改必须指定其范围内的部门，\n否则返回 DEVICE_DEPARTMENT_INVALID（数据范围为全部数据或本人的调用方可以为空）。"
+                },
+                "activateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "激活时间：已处理的状态事件中最早的事件时间（任何上线、休眠、离线事件都说明设备上线过）；只会因乱序到达的更早事件而提前，\n不会推后或清空。未激活时为空。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间（连接状态的变化不计入）。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret\n带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。"
+                }
+              },
+              "title": "要更新的设备，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "product",
+                "deviceName"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:disable": {
+      "post": {
+        "summary": "DisableDevice 禁用设备：设备不能再认证，在线设备被踢下线（connector 消费 dom.device.device.access_revoked，\n原因 disabled，设备协议 §11.7）。已禁用时幂等返回当前设备（不写审计、不发布事件）；否则发布\ndom.device.device.changed（CHANGE_DISABLED）与 dom.device.device.access_revoked（REASON_DISABLED）。\n错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。",
+        "operationId": "DeviceService_DisableDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.Device"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.DisableDeviceBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:enable": {
+      "post": {
+        "summary": "EnableDevice 启用设备。已启用时幂等返回当前设备（不写审计、不发布事件）；否则发布 dom.device.device.changed（CHANGE_ENABLED）。\n错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。",
+        "operationId": "DeviceService_EnableDevice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.Device"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.EnableDeviceBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:resetSecret": {
+      "post": {
+        "summary": "ResetDeviceSecret 重置 deviceSecret：旧值立即失效（没有宽限期），凭证版本 credential_revision 加 1，已签发的 HTTP / CoAP\n令牌随之失效，在线设备被踢下线（原因 credential_reset）后需用新值重连；响应中返回新值明文。允许应用主体\n（产线自动化在丢失创建响应后重置）。发布 dom.device.device.changed（CHANGE_SECRET_RESET）与\ndom.device.device.access_revoked（REASON_CREDENTIAL_RESET）。\n错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT；密钥加密服务不可用返回 UNAVAILABLE；\n超过租户的密钥操作设备数限额（重置与查看合计，按设备数计）返回 RATE_LIMITED（在任何写入之前判定）。\n响应含密钥，apigw 不回放。",
+        "operationId": "DeviceService_ResetDeviceSecret",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ResetDeviceSecretResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.ResetDeviceSecretBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:revealSecret": {
+      "post": {
+        "summary": "RevealDeviceSecret 查看当前 deviceSecret 明文（SEC-25：单独的权限码，每次调用写审计，审计中不含密钥）。\n先在事务外解密（明文只留在内存中），再在事务内提交审计记录，提交成功后才返回明文；解密失败发生在任何写入之前，\n审计无法提交时事务已回滚，两者都返回 UNAVAILABLE 且响应不含明文（设计文档第 6.3 节）。\n只允许用户主体（应用凭据泄露时不能静默读出存量设备的密钥），且不接受平台管理员代租户操作的主体（返回 PERMISSION_DENIED，\n设计文档 D18）。设备不可见返回 DEVICE_NOT_FOUND；超过租户的密钥操作设备数限额返回 RATE_LIMITED（在解密之前判定）。\n响应含密钥，apigw 不回放。",
+        "operationId": "DeviceService_RevealDeviceSecret",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.RevealDeviceSecretResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.RevealDeviceSecretBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices:batchCreate": {
+      "post": {
+        "summary": "BatchCreateDevices 原子地批量创建设备（1～500 个，任一失败则全部不创建，AIP-233）。全部请求必须属于同一产品与同一部门，\n请求内 device_name 不能重复（否则 INVALID_ARGUMENT，metadata field.requests）；与已有设备重名时以第一个冲突的名字返回\nDEVICE_NAME_DUPLICATED（metadata device_name）。其余错误同 CreateDevice；按租户限流，超出返回 RATE_LIMITED\n（在任何写入之前判定）。响应按请求顺序返回每台设备与其 deviceSecret 明文，apigw 不回放。",
+        "operationId": "DeviceService_BatchCreateDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.BatchCreateDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.BatchCreateDevicesRequest"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices:batchRevealSecret": {
+      "post": {
+        "summary": "BatchRevealDeviceSecrets 批量查看 deviceSecret 明文（1～500 台，资源名不重复），用于导入后下载密钥；每台设备写一条审计，\n语义同 RevealDeviceSecret（全部审计提交后才返回明文）。任一设备不可见时整体返回 DEVICE_NOT_FOUND（metadata device 为\n第一个不可见的设备），不写任何审计。按租户限流（请求次数），并计入租户的密钥操作设备数限额（按台数），超出返回\nRATE_LIMITED（在解密之前判定）。只允许用户主体，不接受平台管理员代租户操作的主体（同 RevealDeviceSecret）。\n响应按请求顺序返回，apigw 不回放。",
+        "operationId": "DeviceService_BatchRevealDeviceSecrets",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.BatchRevealDeviceSecretsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.BatchRevealDeviceSecretsRequest"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.common.v1.CoordinateSystem": {
+      "type": "string",
+      "enum": [
+        "COORDINATE_SYSTEM_UNSPECIFIED",
+        "COORDINATE_SYSTEM_WGS84",
+        "COORDINATE_SYSTEM_GCJ02",
+        "COORDINATE_SYSTEM_BD09"
+      ],
+      "default": "COORDINATE_SYSTEM_UNSPECIFIED",
+      "description": "- COORDINATE_SYSTEM_UNSPECIFIED: 未指定（按 WGS-84 处理）。\n - COORDINATE_SYSTEM_WGS84: WGS-84（GPS 原始坐标）。\n - COORDINATE_SYSTEM_GCJ02: GCJ-02（国测局坐标，高德、腾讯地图）。\n - COORDINATE_SYSTEM_BD09: BD-09（百度坐标）。",
+      "title": "CoordinateSystem 是地理坐标系。国内地图服务普遍使用 GCJ-02 / BD-09，需要明确标注以免偏移。"
+    },
+    "iot.common.v1.GeoLocation": {
+      "type": "object",
+      "properties": {
+        "longitude": {
+          "type": "number",
+          "format": "double",
+          "title": "经度，取值 [-180, 180]。"
+        },
+        "latitude": {
+          "type": "number",
+          "format": "double",
+          "title": "纬度，取值 [-90, 90]。"
+        },
+        "altitude": {
+          "type": "number",
+          "format": "double",
+          "title": "海拔（米）。"
+        },
+        "coordinateSystem": {
+          "$ref": "#/definitions/iot.common.v1.CoordinateSystem",
+          "title": "坐标系。"
+        }
+      },
+      "title": "GeoLocation 是地理位置。"
+    },
+    "iot.device.v1.BatchCreateDevicesRequest": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.CreateDeviceRequest"
+          },
+          "title": "逐台设备的创建请求，1～500 个；必须属于同一产品与同一部门，device_name 不重复，内层 request_id 必须为空。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交因同名返回 DEVICE_NAME_DUPLICATED。"
+        }
+      },
+      "title": "BatchCreateDevicesRequest 批量创建设备的请求。",
+      "required": [
+        "requests"
+      ]
+    },
+    "iot.device.v1.BatchCreateDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.CreatedDevice"
+          },
+          "title": "创建的设备与密钥，顺序与请求一致（最多 500 项）。"
+        }
+      },
+      "title": "BatchCreateDevicesResponse 批量创建设备的响应。"
+    },
+    "iot.device.v1.BatchRevealDeviceSecretsRequest": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "设备资源名，1～500 个，不重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再写一批审计并返回同一批明文。"
+        }
+      },
+      "title": "BatchRevealDeviceSecretsRequest 批量查看 deviceSecret 的请求。",
+      "required": [
+        "names"
+      ]
+    },
+    "iot.device.v1.BatchRevealDeviceSecretsResponse": {
+      "type": "object",
+      "properties": {
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.DeviceSecret"
+          },
+          "title": "每台设备的密钥，顺序与请求一致（最多 500 项）。"
+        }
+      },
+      "title": "BatchRevealDeviceSecretsResponse 批量查看 deviceSecret 的响应。"
+    },
+    "iot.device.v1.CreateDeviceRequest": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/iot.device.v1.Device",
+          "title": "要创建的设备。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 处理）；\n绕过 apigw 的重复提交因同名返回 DEVICE_NAME_DUPLICATED。BatchCreateDevices 中的内层请求必须为空。"
+        }
+      },
+      "title": "CreateDeviceRequest 创建设备的请求。",
+      "required": [
+        "device"
+      ]
+    },
+    "iot.device.v1.CreateDeviceResponse": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/iot.device.v1.Device",
+          "title": "创建的设备。"
+        },
+        "deviceSecret": {
+          "type": "string",
+          "title": "deviceSecret 明文（32 位 [A-Za-z0-9]），只在本响应中返回一次；之后经 RevealDeviceSecret 查看。"
+        }
+      },
+      "title": "CreateDeviceResponse 创建设备的响应。"
+    },
+    "iot.device.v1.CreatedDevice": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/iot.device.v1.Device",
+          "title": "创建的设备。"
+        },
+        "deviceSecret": {
+          "type": "string",
+          "title": "deviceSecret 明文，只在本响应中返回一次。"
+        }
+      },
+      "title": "CreatedDevice 是批量创建结果中的一项。"
+    },
+    "iot.device.v1.Device": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 devices/{device}，{device} 为 deviceId（UUIDv7）。"
+        },
+        "product": {
+          "type": "string",
+          "title": "所属产品的资源名 products/{product}。零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；\n创建后不可修改。"
+        },
+        "productKey": {
+          "type": "string",
+          "title": "所属产品的 productKey（创建时从产品取得的不可变副本）。",
+          "readOnly": true
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名 deviceName（设备协议 §2.1）：4～64 个字符，字符集 [A-Za-z0-9_@:-]，区分大小写，在产品内的未删除设备中唯一。\n零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；创建后不可修改。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "昵称，可空。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.device.v1.Device.State",
+          "title": "合成状态。",
+          "readOnly": true
+        },
+        "connectivity": {
+          "$ref": "#/definitions/iot.device.v1.DeviceConnectivity",
+          "title": "连接状态的原始值；从未上线时为空。",
+          "readOnly": true
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "用户标签，最多 100 个。键 ^[A-Za-z_][A-Za-z0-9_]{0,63}$，以 sys_ 开头（不区分大小写）的键为平台保留、一律拒绝写入；\n值不超过 256 字节、不含控制字符；全部键与值的字节数合计不超过 4096（服务端判定，超过返回 INVALID_ARGUMENT，\nfield.tags 的 rule=too_large；使 500 台设备的列表与批量创建响应远小于 4 MiB，设计文档第 9.7 节）。\n用于检索 DSL 的 tags.\u003ckey\u003e、动态分组与 Job 目标。"
+        },
+        "location": {
+          "$ref": "#/definitions/iot.common.v1.GeoLocation",
+          "title": "安装位置（静态），按调用方给出的坐标系原样保存。经度 [-180, 180]、纬度 [-90, 90]、海拔 [-11000, 100000] 米，\n越界返回 INVALID_ARGUMENT（服务端判定）；坐标系未指定按 WGS-84。"
+        },
+        "department": {
+          "type": "string",
+          "title": "所属部门的资源名 departments/{department}（数据范围归属）。为空时只有数据范围为全部数据的主体，以及数据范围为本人的\n创建者可见；调用方的数据范围为部门类（本部门、本部门及下级、自定义）时，创建与修改必须指定其范围内的部门，\n否则返回 DEVICE_DEPARTMENT_INVALID（数据范围为全部数据或本人的调用方可以为空）。"
+        },
+        "activateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "激活时间：已处理的状态事件中最早的事件时间（任何上线、休眠、离线事件都说明设备上线过）；只会因乱序到达的更早事件而提前，\n不会推后或清空。未激活时为空。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间（连接状态的变化不计入）。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret\n带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。"
+        }
+      },
+      "title": "Device 是租户内某个产品下的设备。",
+      "required": [
+        "product",
+        "deviceName"
+      ]
+    },
+    "iot.device.v1.Device.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_INACTIVE",
+        "STATE_ONLINE",
+        "STATE_OFFLINE",
+        "STATE_SLEEPING",
+        "STATE_DISABLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_INACTIVE: 未激活：已启用，从未上线。\n - STATE_ONLINE: 在线：已启用、已激活，连接状态为在线。\n - STATE_OFFLINE: 离线：已启用、已激活，连接状态为离线或尚无连接状态。\n - STATE_SLEEPING: 休眠：已启用、已激活，连接状态为休眠（LwM2M 队列模式等，P6 起产出）。\n - STATE_DISABLED: 已禁用：不论连接状态。",
+      "title": "State 是对外合成的设备状态（只读，设计文档第 5.3 节）：由管理状态（启用标志）、激活时间与连接状态合成，\n检索 DSL 的 state 字段使用同一规则。"
+    },
+    "iot.device.v1.DeviceConnectivity": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/iot.device.v1.DeviceConnectivity.State",
+          "title": "连接状态。",
+          "readOnly": true
+        },
+        "changeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次状态变化的时间（状态事件的事件时间）。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "最近一次变化的原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline（不超过 32 字节）。",
+          "readOnly": true
+        },
+        "protocol": {
+          "type": "string",
+          "title": "最近一次连接使用的接入协议，小写协议名，如 mqtt、http、coap、lwm2m（不超过 16 字节）。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceConnectivity 是设备连接状态的原始值，由 device-status 按会话 epoch 合并已防抖的状态事件后写入\n（设计文档第 5.3 节）。它与管理状态（启用 / 禁用）正交：设备禁用期间连接状态照常更新，对外合成状态显示为禁用。\n连接状态的变化不改变设备的 etag。"
+    },
+    "iot.device.v1.DeviceConnectivity.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ONLINE",
+        "STATE_OFFLINE",
+        "STATE_SLEEPING"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ONLINE: 在线。\n - STATE_OFFLINE: 离线（已由 processor 防抖）。\n - STATE_SLEEPING: 休眠（LwM2M 队列模式等预期内的离线，P6 起产出）。",
+      "title": "State 连接状态。"
+    },
+    "iot.device.v1.DeviceSecret": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "productKey": {
+          "type": "string",
+          "title": "所属产品的 productKey。"
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名 deviceName。"
+        },
+        "deviceSecret": {
+          "type": "string",
+          "title": "deviceSecret 明文。"
+        }
+      },
+      "title": "DeviceSecret 是批量查看结果中的一项。"
+    },
+    "iot.device.v1.DeviceService.DisableDeviceBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交幂等返回当前设备。"
+        }
+      },
+      "title": "DisableDeviceRequest 禁用设备的请求。"
+    },
+    "iot.device.v1.DeviceService.EnableDeviceBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交幂等返回当前设备。"
+        }
+      },
+      "title": "EnableDeviceRequest 启用设备的请求。"
+    },
+    "iot.device.v1.DeviceService.ResetDeviceSecretBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的 etag，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；\n重复提交按新的重置处理：再生成一个新值，前一次响应中的值随即失效。"
+        }
+      },
+      "title": "ResetDeviceSecretRequest 重置 deviceSecret 的请求。"
+    },
+    "iot.device.v1.DeviceService.RevealDeviceSecretBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再写一条审计并返回同一明文。"
+        }
+      },
+      "title": "RevealDeviceSecretRequest 查看 deviceSecret 的请求。"
+    },
+    "iot.device.v1.ListDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.Device"
+          },
+          "title": "当前页的设备。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足条件的设备数，最多数到 100000（大租户的精确计数代价不可控）；超过时为 100000 且 total_size_truncated 为 true。"
+        },
+        "totalSizeTruncated": {
+          "type": "boolean",
+          "title": "total_size 是否被截断（实际数量超过 100000）。"
+        }
+      },
+      "title": "ListDevicesResponse 列出设备的响应。"
+    },
+    "iot.device.v1.ResetDeviceSecretResponse": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/iot.device.v1.Device",
+          "title": "重置后的设备（etag 已变化）。"
+        },
+        "deviceSecret": {
+          "type": "string",
+          "title": "新的 deviceSecret 明文（32 位 [A-Za-z0-9]）；之后只能经 RevealDeviceSecret 再次查看。"
+        }
+      },
+      "title": "ResetDeviceSecretResponse 重置 deviceSecret 的响应。"
+    },
+    "iot.device.v1.RevealDeviceSecretResponse": {
+      "type": "object",
+      "properties": {
+        "deviceSecret": {
+          "type": "string",
+          "title": "deviceSecret 明文。"
+        }
+      },
+      "title": "RevealDeviceSecretResponse 查看 deviceSecret 的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

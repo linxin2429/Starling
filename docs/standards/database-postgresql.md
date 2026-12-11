@@ -85,7 +85,7 @@
   - 状态与枚举用 `text` 加 `CHECK` 约束，取值为小写 snake_case 短名（如 `online`）；禁止 PostgreSQL `ENUM` 类型（取值无法删除，变更需要改类型）；
   - IP 用 `inet`，网段用 `cidr`，二进制用 `bytea`；
   - 列默认 `NOT NULL`；允许为空的列必须在 COMMENT 中写明空值的含义。
-- **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 `GIN (col jsonb_path_ops)` 索引；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
+- **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 GIN 索引（优先 `GIN (col jsonb_path_ops)`；需要 `?` 键存在判断时用默认的 `jsonb_ops`，`jsonb_path_ops` 不支持该运算符，如设备标签 `docs/design/device.md` §8.2）；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
 - **PG-18 禁止**：物理外键（`REFERENCES`）与级联（`ON DELETE CASCADE` 等）。引用关系用逻辑外键列 `<实体>_id uuid NOT NULL` 加索引表达；一致性由应用在同一事务内保证，并由 scheduler 驱动的巡检任务发现孤儿记录、输出指标并告警。
 - **PG-19 必须**：每张表、每个列都写中文 `COMMENT`，说明含义、单位、取值范围、可空原因；新增表或列与其 `COMMENT` 写在同一个迁移文件中。
 - **PG-20 禁止**：用触发器、存储过程、`RULE` 承载业务逻辑。
@@ -319,7 +319,7 @@ flowchart LR
 - **PG-59 必须**：分区由 `pkg/db` 的 partman 维护：至少预建未来 3 个月的分区；未来分区少于 2 个时告警；不建 DEFAULT 分区（数据误入 DEFAULT 分区后会阻塞新分区的创建）。
 - **PG-60 必须**：只有当分区上界早于「当前时间减保留期」时才能删除该分区；审计日志、登录日志的保留期不少于 180 天。删除步骤：`DETACH PARTITION … CONCURRENTLY` → 按需导出到 S3 `iot-archive` → `DROP TABLE`。
 - **PG-61 必须**：查询分区表时带分区键的时间范围条件，保证分区裁剪生效。
-- **PG-62 禁止**：把 last_seen、心跳时间、计数器这类高频写字段放在主表上频繁 UPDATE（会造成表膨胀和锁竞争）。实时值放 Valkey 或 TDengine，PostgreSQL 只记录低频的状态变化（例如设备状态由 device 服务防抖后批量落库）。
+- **PG-62 禁止**：把 last_seen、心跳时间、计数器这类高频写字段放在主表上频繁 UPDATE（会造成表膨胀和锁竞争）。实时值放 Valkey 或 TDengine，PostgreSQL 只记录低频的状态变化（例如设备连接状态由 processor 防抖，device 按会话 epoch 合并后写入独立的窄表 `device_connectivity`，不更新设备主表，`docs/design/device.md` §5.3）。
 
 ```sql
 -- +goose Up
@@ -376,15 +376,18 @@ max_client_conn = 2000
 ```mermaid
 erDiagram
   device ||--o{ device_group_member : "逻辑关联 device_id"
+  device ||--o| device_connectivity : "逻辑关联 device_id"
   device_group ||--o{ device_group_member : "逻辑关联 group_id"
   device {
     uuid id PK "UUIDv7，应用生成"
     uuid tenant_id "租户，RLS 与索引前缀"
     uuid product_id "product 服务的产品 ID，只存 ID"
-    text name "deviceName，产品内唯一"
-    text status "inactive、online、offline、sleeping、disabled"
-    bytea secret_cipher "设备密钥密文"
-    integer key_version "DEK 版本"
+    text name "deviceName，产品内未删除设备中唯一"
+    boolean enabled "管理状态：启用或禁用"
+    timestamptz activate_time "最早的状态事件时间，可空"
+    uuid org_id "所属部门，数据范围，可空"
+    bytea secret_cipher "设备密钥密文，删除时清空"
+    integer key_version "DEK 版本，删除时清空"
     bigint revision "乐观锁，etag 来源"
     timestamptz created_at "创建时间 UTC"
     timestamptz updated_at "更新时间 UTC"
@@ -392,12 +395,20 @@ erDiagram
     text updated_by "更新主体"
     timestamptz deleted_at "软删除时间，可空"
   }
+  device_connectivity {
+    uuid id PK "UUIDv7"
+    uuid tenant_id "租户"
+    uuid device_id "每设备一行"
+    text state "online、offline、sleeping"
+    bigint epoch "会话 epoch，按它合并乱序事件"
+    timestamptz change_time "状态变化时间"
+  }
   device_group {
     uuid id PK "UUIDv7"
     uuid tenant_id "租户"
-    text name "租户内唯一"
-    text kind "static 或 dynamic"
-    text dsl "动态分组的检索 DSL"
+    text display_name "租户内唯一"
+    text type "static 或 dynamic"
+    text filter "动态分组的检索 DSL"
     bigint revision "乐观锁"
     timestamptz created_at "创建时间"
     timestamptz updated_at "更新时间"
@@ -427,10 +438,12 @@ CREATE TABLE device (
     tenant_id     uuid        NOT NULL,
     product_id    uuid        NOT NULL,
     name          text        NOT NULL,
-    nickname      text        NOT NULL DEFAULT '',
-    status        text        NOT NULL DEFAULT 'inactive',
-    secret_cipher bytea       NOT NULL,
-    key_version   integer     NOT NULL,
+    display_name  text        NOT NULL DEFAULT '',
+    enabled       boolean     NOT NULL DEFAULT true,
+    activate_time timestamptz,
+    org_id        uuid,
+    secret_cipher bytea,
+    key_version   integer,
     revision      bigint      NOT NULL DEFAULT 1,
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
@@ -438,24 +451,27 @@ CREATE TABLE device (
     updated_by    text        NOT NULL,
     deleted_at    timestamptz,
     CONSTRAINT pk_device PRIMARY KEY (id),
-    CONSTRAINT ck_device_status CHECK (status IN ('inactive', 'online', 'offline', 'sleeping', 'disabled')),
-    CONSTRAINT ck_device_name CHECK (char_length(name) BETWEEN 1 AND 64 AND strpos(name, '.') = 0),
-    CONSTRAINT ck_device_nickname CHECK (char_length(nickname) <= 64)
+    CONSTRAINT ck_device_name CHECK (name ~ '^[A-Za-z0-9_@:-]{4,64}$'),
+    CONSTRAINT ck_device_display_name CHECK (char_length(display_name) <= 64),
+    -- 未删除的设备必须有密文；删除时清空（已删除设备的密钥没有用途）
+    CONSTRAINT ck_device_secret CHECK (deleted_at IS NOT NULL OR (secret_cipher IS NOT NULL AND key_version IS NOT NULL))
 );
 
-CREATE UNIQUE INDEX uk_device_product_id_name ON device (product_id, name) WHERE deleted_at IS NULL;
-CREATE INDEX idx_device_tenant_id_product_id ON device (tenant_id, product_id) WHERE deleted_at IS NULL;
-CREATE INDEX idx_device_tenant_id_status ON device (tenant_id, status) WHERE deleted_at IS NULL;
+-- 名称只在未删除的设备中唯一，删除后可复用；ON CONFLICT 须重复同一谓词（PG-33）
+CREATE UNIQUE INDEX uk_device_tenant_id_product_id_name ON device (tenant_id, product_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX idx_device_tenant_id_org_id ON device (tenant_id, org_id) WHERE deleted_at IS NULL;
 
-COMMENT ON TABLE device IS '设备：注册信息、凭证与生命周期状态（租户级，启用 RLS）';
+COMMENT ON TABLE device IS '设备：注册信息、凭证与管理状态（租户级，启用 RLS）；连接状态在 device_connectivity';
 COMMENT ON COLUMN device.id IS '设备 ID（UUIDv7，应用生成）';
 COMMENT ON COLUMN device.tenant_id IS '所属租户 ID';
 COMMENT ON COLUMN device.product_id IS '所属产品 ID（product 服务，逻辑引用，无外键）';
-COMMENT ON COLUMN device.name IS 'deviceName：产品内唯一，1 到 64 个字符，不含点号';
-COMMENT ON COLUMN device.nickname IS '设备昵称，空串表示未设置';
-COMMENT ON COLUMN device.status IS '生命周期状态：inactive 未激活、online 在线、offline 离线、sleeping 休眠、disabled 禁用';
-COMMENT ON COLUMN device.secret_cipher IS '设备密钥密文（pkg/crypto 信封加密）';
-COMMENT ON COLUMN device.key_version IS '加密 secret_cipher 所用的 DEK 版本';
+COMMENT ON COLUMN device.name IS 'deviceName：4 到 64 个字符 [A-Za-z0-9_@:-]，产品内未删除的设备中唯一';
+COMMENT ON COLUMN device.display_name IS '设备昵称，空串表示未设置';
+COMMENT ON COLUMN device.enabled IS '管理状态：true 启用，false 禁用（与连接状态正交）';
+COMMENT ON COLUMN device.activate_time IS '激活时间：已处理的状态事件中最早的事件时间，只会提前、不会推后或清空；为空表示未激活';
+COMMENT ON COLUMN device.org_id IS '所属部门 ID（iam，数据范围归属）；为空表示只有全部数据范围与本人范围的创建者可见';
+COMMENT ON COLUMN device.secret_cipher IS '设备密钥密文（pkg/crypto 信封加密）；删除设备时清空';
+COMMENT ON COLUMN device.key_version IS '加密 secret_cipher 所用的 DEK 版本；删除设备时清空';
 COMMENT ON COLUMN device.revision IS '乐观锁版本号，每次更新加 1，API etag 由其生成';
 COMMENT ON COLUMN device.created_at IS '创建时间（UTC）';
 COMMENT ON COLUMN device.updated_at IS '最后更新时间（UTC）';

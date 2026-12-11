@@ -1,0 +1,269 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/device/v1/types.proto";
+
+// InternalService 是只供平台内部服务调用的设备接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
+// apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；device 对服务主体按配置的
+// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
+// 服务主体令牌不带租户：租户由请求参数给出（认证上下文由 productKey 经 product 的路由确定），device 只在该租户的事务内读取。
+// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的结果。
+// 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
+// 设计见第 6.5、6.7、6.11、6.12 节。
+service InternalService {
+  // CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
+  // 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc CountProductDevices(CountProductDevicesRequest) returns (CountProductDevicesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:productDevice:count"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveDeviceAuthContext 按 (productKey, deviceName) 返回设备的认证上下文（含 deviceSecret 明文），供 connector 校验设备签名、
+  // 派生 PSK（设备协议 §2.4、§2.9，ADR-0035）。先经 product 的路由（pkg/productclient，有缓存）按 productKey 定位租户与产品，
+  // 再在该租户的事务内读取设备。设备不存在、已删除、产品不存在或产品已删除（device 中有墓碑）一律返回 DEVICE_NOT_FOUND
+  //（metadata product_key、device_name；connector 映射为与签名错误相同的原因码，避免枚举设备，并可做不超过 30 秒的负缓存）；
+  // 禁用的设备照常返回（disabled = true），由 connector 在签名通过后拒绝。密钥解密失败返回 UNAVAILABLE。
+  // 调用方必须经 pkg/deviceclient 在进程内缓存结果，收到 dom.device.device.changed（core 订阅广播）时按 revision 失效，
+  // 不得在热路径上无缓存地同步调用（LAY-43）。调用方白名单：只允许 connector（device 的配置校验强制）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的认证上下文。 --)
+  rpc ResolveDeviceAuthContext(ResolveDeviceAuthContextRequest) returns (DeviceAuthContext) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceAuthContext:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveDeviceTargets 把目标（设备检索 DSL、分组、设备 ID 列表或设备名列表，四选一）解析为设备集合，键集分页，
+  // 供 command Jobs（含列表 / CSV 目标）、data-api（TD-23）与 ota 确定操作对象。结果总是与 scope（发起者的
+  // 数据范围快照）取交集，并排除已删除的设备；scope.data_scope 未指定时返回空集。分页顺序稳定，可续跑，但调用方不得依赖
+  // 具体排序。结果不缓存，全量遍历由调用方逐页拉取。
+  // 错误：filter 不合法返回 INVALID_ARGUMENT（metadata field.filter）；分组不存在或属于他租户返回 DEVICE_GROUP_NOT_FOUND；
+  // page_token 与本次请求的目标不一致返回 INVALID_ARGUMENT；DATA_SCOPE_SELF 缺少 creator 返回 INVALID_ARGUMENT；
+  // 查询超时（语句超时 3s）返回 TIMEOUT；同一租户并发的设备集合解析过多返回 RATE_LIMITED（与北向列表分别计数，其他租户的查询
+  // 只会使本方法排队、不会使其被拒），调用方超时建议 5s。调用方白名单：command、data（P2 接入）；
+  // ota（P4 接入时登记）；其他服务（如 alarm、push）需要时在接入时登记 internal.callers，未登记返回 PERMISSION_DENIED。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveDeviceTargets(ResolveDeviceTargetsRequest) returns (ResolveDeviceTargetsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceTarget:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveDeviceIdentity 按 (租户, productKey, deviceName) 返回设备的身份（设计文档第 6.12 节），供 pki 签发设备证书前核对
+  // 证书 CN（{productKey}.{deviceName}）对应的设备存在、属于该租户并在发起者的数据范围内，再把证书指纹绑定到返回的 device_id
+  //（设备协议 §2.7.1，同名设备删除后重建时旧证书不能冒充新设备）。不返回密钥。
+  // 设备不存在、已删除、属于他租户、产品已删除（有墓碑）或不在 scope 内一律返回 DEVICE_NOT_FOUND（metadata product_key、
+  // device_name）；禁用的设备照常返回（disabled = true），是否签发由 pki 决定。DATA_SCOPE_SELF 缺少 creator 返回
+  // INVALID_ARGUMENT。调用方白名单：pki。
+  // 只用于签发新证书。设备发起的证书轮换（设备协议 §7.6）以上行消息中经认证的 device_id 为准，不得按 (productKey, deviceName)
+  // 重新解析：同名设备删除后重建时，按名称解析会得到新设备的 device_id（设计文档附录 A D-N-24）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveDeviceIdentity(ResolveDeviceIdentityRequest) returns (ResolveDeviceIdentityResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceIdentity:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// CountProductDevicesRequest 查询产品设备数的请求。
+message CountProductDevicesRequest {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品 ID（UUID 标准形式）。
+  string product_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// CountProductDevicesResponse 查询产品设备数的响应。
+message CountProductDevicesResponse {
+  // 该产品下未删除的设备数。
+  int64 device_count = 1;
+}
+
+// ResolveDeviceAuthContextRequest 查询设备认证上下文的请求。
+message ResolveDeviceAuthContextRequest {
+  // 产品标识（productKey）。
+  string product_key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+  ];
+  // 设备名（deviceName，设备协议 §2.1）。
+  string device_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"
+  ];
+}
+
+// DeviceAuthContext 是设备的认证上下文（ADR-0035）。
+message DeviceAuthContext {
+  // 租户 ID。
+  string tenant_id = 1;
+  // 产品 ID。
+  string product_id = 2;
+  // 设备 ID（deviceId）。
+  string device_id = 3;
+  // deviceSecret 明文（32 位 [A-Za-z0-9]），connector 只保存在进程内存中。
+  string device_secret = 4 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 设备是否已禁用（签名通过后拒绝，设备协议 §2.10）。
+  bool disabled = 5;
+  // 设备 revision，与 dom.device.device.changed 的 revision 比较以判断缓存是否过期。
+  int64 revision = 6;
+  // 凭证版本：创建时为 1，每次重置 deviceSecret 加 1；connector 签发的 HTTP / CoAP 令牌绑定它，不一致即失效（设备协议 §2.8）。
+  int64 credential_revision = 7;
+}
+
+// DeviceIdList 是设备 ID 列表。
+message DeviceIdList {
+  // 设备 ID（UUID 标准形式），1～1000 个，不重复。
+  repeated string device_ids = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// DeviceNameList 是某个产品下的设备名列表。
+message DeviceNameList {
+  // 产品标识（productKey）。
+  string product_key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+  ];
+  // 设备名（deviceName，设备协议 §2.1），1～1000 个，不重复。
+  repeated string device_names = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      unique: true
+      items: {
+        string: {pattern: "^[A-Za-z0-9_@:-]{4,64}$"}
+      }
+    }
+  ];
+}
+
+// ResolveDeviceTargetsRequest 解析设备集合的请求。
+message ResolveDeviceTargetsRequest {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 目标，四选一。
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    // 设备检索 DSL（与 ListDevices 的 filter 相同，设计文档第 5.5 节），非空，不超过 1024 字节。
+    string filter = 2 [(buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    }];
+    // 分组资源名 deviceGroups/{device_group}（静态分组取成员，动态分组按其条件求值）。
+    string group = 3 [
+      (google.api.resource_reference).type = "device.iot/DeviceGroup",
+      (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+    ];
+    // 设备 ID 列表：不存在、已删除或不在范围内的设备被剔除并计入 excluded_count。
+    DeviceIdList device_ids = 4;
+    // 某个产品下的设备名列表（Jobs 的列表 / CSV 目标）：语义同 device_ids，不存在、已删除或不在范围内的设备名被剔除并计入
+    // excluded_count；产品不存在或属于他租户时全部剔除。
+    DeviceNameList device_names = 8;
+  }
+  // 发起者的数据范围快照。
+  TargetScope scope = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 每页条数，0～1000，0 取 1000。
+  int32 page_size = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1000
+    }
+  ];
+  // 上一页响应中的 next_page_token；令牌绑定租户、目标与范围快照，不一致时返回 INVALID_ARGUMENT。
+  string page_token = 7 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeviceTarget 是设备集合中的一台设备。
+message DeviceTarget {
+  // 设备 ID。
+  string device_id = 1;
+  // 设备所属产品的 ID。
+  string product_id = 2;
+}
+
+// ResolveDeviceTargetsResponse 解析设备集合的响应。
+message ResolveDeviceTargetsResponse {
+  // 当前页的设备（顺序稳定，但调用方不得依赖具体排序）。
+  repeated DeviceTarget targets = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 只用于 device_ids 与 device_names 目标：本页处理的条目中不存在、已删除或不在范围内而被剔除的个数；其他目标为 0。
+  int32 excluded_count = 3;
+}
+
+// ResolveDeviceIdentityRequest 查询设备身份的请求。
+message ResolveDeviceIdentityRequest {
+  // 租户 ID（UUID 标准形式），即证书申请所属的租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品标识（productKey），取自证书 CN。
+  string product_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+  ];
+  // 设备名（deviceName），取自证书 CN。
+  string device_name = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"
+  ];
+  // 发起签发者的数据范围快照（同 ResolveDeviceTargets）。
+  TargetScope scope = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// ResolveDeviceIdentityResponse 查询设备身份的响应。
+message ResolveDeviceIdentityResponse {
+  // 产品 ID。
+  string product_id = 1;
+  // 设备 ID（deviceId）：pki 把证书指纹绑定到它，同名设备重建后旧证书因 device_id 不同而失效。
+  string device_id = 2;
+  // 设备是否已禁用。
+  bool disabled = 3;
+}

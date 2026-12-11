@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 5 个，reason 82 个。
+- 错误枚举 6 个，reason 97 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -66,6 +66,32 @@
 | `ROUTE_NOT_FOUND` | `NOT_FOUND` | 404 | HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。 |
 | `METHOD_NOT_ALLOWED` | `UNIMPLEMENTED` | 405 | HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。metadata：无。 |
 | `REQUEST_BODY_TOO_LARGE` | `INVALID_ARGUMENT` | 413 | 请求体超过入口配置的大小上限（SEC-62）。metadata：limit\_bytes（上限字节数）。 |
+
+## iot.device.v1
+
+### DeviceErrorReason
+
+- 定义：`iot/device/v1/errors.proto` 中的 `iot.device.v1.DeviceErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：DeviceErrorReason 是 device 域（ErrorInfo.domain = device.iot）的错误原因。生成的 Reason() 去掉 DEVICE\_ERROR\_REASON\_ 前缀，例如 DEVICE\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA\_EXCEEDED（metadata quota：devices\_per\_tenant、device\_groups\_per\_tenant、devices\_per\_static\_group、active\_tasks\_per\_tenant、import\_uploads\_per\_tenant\_per\_day、export\_tasks\_per\_tenant\_per\_day）；批量操作、密钥操作设备数与按租户的范围查询并发的限流 RATE\_LIMITED（metadata retry\_after\_ms）；字段格式与检索 DSL INVALID\_ARGUMENT（metadata field.\*，DSL 为 field.filter = "<rule> at <pos>"）；查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 设备不存在、已删除、属于他租户或不在调用方的数据范围内（BOLA 统一返回本原因）；认证上下文接口中还包括产品不存在或产品已删除（有墓碑），与设备不存在不区分。metadata：device（按名称查找时为 product\_key、device\_name）。设备协议 §4.5 的专用映射为 404。 |
+| `DEVICE_DISABLED` | `FAILED_PRECONDITION` | 400 | 设备已禁用，不允许需要启用状态的操作。由 device 产生的场景随 P4 的动态注册与 JITP 落地（设计文档附录 A D-N-10、D-N-20）；P1 没有返回本原因的方法。connector 依据认证上下文的 disabled 直接拒绝认证（设备协议 §2.10），不经本原因。metadata：device。设备协议 §4.5 的专用映射为 6901。 |
+| `DEVICE_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 产品内已有同名的未删除设备（deviceName 在产品内唯一，删除后可复用）。metadata：product、device\_name。 |
+| `DEVICE_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 创建设备、批量创建或导入时，产品不存在、属于他租户或已删除（device 中有产品墓碑）。metadata：product。 |
+| `DEVICE_DEPARTMENT_INVALID` | `INVALID_ARGUMENT` | 400 | 部门不存在或不在调用方的数据范围内（两者不区分），或调用方的数据范围为部门类（本部门、本部门及下级、自定义）却未指定部门（全部数据与本人范围的调用方可以不指定部门）。metadata：department。 |
+| `DEVICE_NODE_TYPE_UNSUPPORTED` | `FAILED_PRECONDITION` | 400 | 产品的节点类型不支持经设备接口登记设备：边缘（P8 由 edge 登记）与视频（P9 由 video 登记）。创建设备、批量创建、导入时返回。metadata：product、node\_type。 |
+| `DEVICE_GROUP_NOT_FOUND` | `NOT_FOUND` | 404 | 设备分组不存在、已删除或属于他租户。metadata：device\_group。 |
+| `DEVICE_GROUP_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内已有同名（display\_name）的设备分组。metadata：display\_name。 |
+| `DEVICE_GROUP_TYPE_MISMATCH` | `FAILED_PRECONDITION` | 400 | 分组类型不支持该操作：对动态分组增删成员，或给静态分组设置条件。metadata：device\_group、type。 |
+| `DEVICE_IMPORT_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 导入任务不存在、属于他租户或对调用方不可见（任务按创建者隔离：数据范围不是全部数据的调用方访问他人创建的任务，设计文档第 6.10 节）。metadata：device\_import\_task。 |
+| `DEVICE_EXPORT_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 导出任务不存在、属于他租户或对调用方不可见（按创建者隔离，同上）。metadata：device\_export\_task。 |
+| `DEVICE_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 任务已成功或已失败，或导入任务已进入收尾且目标终态为成功或失败（仍显示为 STATE\_RUNNING），不能取消（对已取消、或收尾目标为取消的任务再次取消返回当前任务，不报错）。metadata：state（终态或收尾的目标终态）。 |
+| `DEVICE_IMPORT_FILE_INVALID` | `INVALID_ARGUMENT` | 400 | 导入文件不合法：上传对象不存在、不是由调用方签发的上传地址上传或超过大小上限，或文件整体不合法（表头缺少 deviceName 或含未知列、编码错误、行数超过上限、单行过长）。创建任务时（对象不存在、超过大小）或任务首步（文件内容）返回，后者记入任务的 error。metadata：rule（upload\_not\_found、too\_large、header、encoding、too\_many\_rows、line\_too\_long）、row（可空）。 |
+| `DEVICE_EXPORT_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 导出的设备数超过上限，任务失败（记入任务的 error），应缩小过滤条件后重新导出。metadata：limit。 |
+| `DEVICE_TASK_FILE_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 任务的结果文件不可下载。metadata：file（failures、result、devices）、rule：not\_ready（任务尚未结束，稍后再试）、absent（任务已结束但没有该文件：导入没有对应的行或终态路径不生成文件，导出未成功）、expired（已按生命周期过期）。 |
 
 ## iot.iam.v1
 

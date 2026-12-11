@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/iam/v1/types.proto";
+
+// DeviceConnectivity 是设备连接状态的原始值，由 device-status 按会话 epoch 合并已防抖的状态事件后写入
+//（设计文档第 5.3 节）。它与管理状态（启用 / 禁用）正交：设备禁用期间连接状态照常更新，对外合成状态显示为禁用。
+// 连接状态的变化不改变设备的 etag。
+message DeviceConnectivity {
+  // State 连接状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 在线。
+    STATE_ONLINE = 1;
+    // 离线（已由 processor 防抖）。
+    STATE_OFFLINE = 2;
+    // 休眠（LwM2M 队列模式等预期内的离线，P6 起产出）。
+    STATE_SLEEPING = 3;
+  }
+
+  // 连接状态。
+  State state = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次状态变化的时间（状态事件的事件时间）。
+  google.protobuf.Timestamp change_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次变化的原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline（不超过 32 字节）。
+  string reason = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次连接使用的接入协议，小写协议名，如 mqtt、http、coap、lwm2m（不超过 16 字节）。
+  string protocol = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// TaskResultFile 是任务结果文件的元数据。资源中不含下载地址：下载地址由各任务服务的 Generate*DownloadUrl 方法签发
+//（写审计，设计文档第 6.10 节）。对象存放在 iot-exports，按生命周期（7 天）删除。
+message TaskResultFile {
+  // 文件大小（字节）。
+  int64 size_bytes = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 对象的过期时间：任务结束时间加上 iot-exports 的生命周期天数。
+  google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 对象已过期（按 expire_time 与当前时间判定，不访问对象存储），不能再下载。
+  bool expired = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// TargetScope 是设备集合解析与设备身份查询时使用的数据范围快照（设计文档第 6.11 节）：调用方在用户创建 Job、OTA 任务、
+// 签发证书等时取自用户主体并随任务保存，执行时原样传入。device 信任白名单内调用方提供的快照（无法核实它来自真实用户），
+// 只保证结果不超出快照；调用方须保存并审计快照的来源用户。data_scope 为 DATA_SCOPE_UNSPECIFIED 时 fail closed，结果为空集。
+message TargetScope {
+  // 数据范围（数值与 pkg/principal.DataScope 一致）；未指定时结果为空集（fail closed）。
+  iot.iam.v1.DataScope data_scope = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 部门 ID（UUID 标准形式），最多 50 个且不重复：DATA_SCOPE_DEPARTMENT_AND_BELOW、DATA_SCOPE_DEPARTMENT 为发起者所在部门
+  //（DEPARTMENT_AND_BELOW 由 device 经 iam 展开下级），DATA_SCOPE_CUSTOM 为角色的自定义部门集合；其他范围忽略。
+  repeated string department_ids = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 发起者的主体标识（PG-15 的 created_by 格式 user:<ID> 或 app:<ID>），DATA_SCOPE_SELF 时必填（由服务端判定，缺失返回
+  // INVALID_ARGUMENT），只匹配 created_by 等于它的设备。
+  string creator = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^(user|app):[0-9a-f-]{36}$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

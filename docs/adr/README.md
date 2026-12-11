@@ -44,17 +44,19 @@
 | ADR-0032 | [代租户读操作由 apigw 审计：apigw 作为审计生产方，读审计以「同步发布并确认、失败即拒绝」代替 outbox](0032-apigw-delegation-read-audit.md) | 提议 | 2026-12-05 | 部分取代 ADR-0028（审计只由业务事务经 outbox 写入：增加 apigw 代租户读审计的例外） |
 | ADR-0033 | [下游以 product 的内部只读接口为权威来源并在进程内缓存，`dom.product.product.changed` 以 core 订阅广播失效各副本缓存，物模型发布事件携带累积存储 schema](0033-product-config-distribution-and-cache-invalidation.md) | 提议 | 2026-12-06 | — |
 | ADR-0034 | [全平台唯一的设备侧业务键（productKey）由服务库中的平台级路由表保证唯一并定位租户，路由表由租户接口在业务事务内写入](0034-global-business-key-routing-table.md) | 提议 | 2026-12-06 | — |
+| ADR-0035 | [connector 经 device 内部接口取得设备认证上下文（含明文密钥）并在进程内缓存，`dom.device.device.changed` 以 core 广播失效各副本缓存，踢线由 connector 消费 `dom.device.device.access_revoked` 执行](0035-device-auth-context-distribution-and-revocation.md) | 提议 | 2026-12-07 | — |
+| ADR-0036 | [服务内长任务以「服务库任务表 + TASKS 流分步消息」实现，检查点与下一步消息经 outbox 同事务提交，公共框架为 `pkg/lro`，结果文件放在 `iot-exports` 并经写审计的专用方法签发短期预签名 URL 下载](0036-long-running-task-framework.md) | 提议 | 2026-12-07 | — |
 
-下一个可用编号：**0035**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0037**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
 | 主题 | ADR |
 |---|---|
 | 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0030 项目命名与模块路径、0003 Go 工具链（已被 0024 取代）、0024 go 指令 1.27.3、0009 手动依赖注入、0015 文档与改动记录 |
-| 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等、0033 产品配置的下游读取与缓存失效广播 |
-| 存储 | 0005 TDengine、0006 PostgreSQL、0029 PostgreSQL 数据访问改用 GORM、0034 全平台唯一业务键的平台级路由表、0013 S3 对象存储、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
-| 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit） |
+| 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等、0033 产品配置的下游读取与缓存失效广播、0035 设备认证上下文的缓存失效广播与踢线、0036 长任务框架（任务表 + TASKS 分步消息） |
+| 存储 | 0005 TDengine、0006 PostgreSQL、0029 PostgreSQL 数据访问改用 GORM、0034 全平台唯一业务键的平台级路由表、0013 S3 对象存储、0036 导入导出结果文件与预签名下载、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
+| 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit）、0035 设备认证上下文的分发 |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
 | 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
 | 身份、权限与审计 | 0025 登录标识与租户路由、0026 会话 / refresh 令牌族与吊销分发、0027 内部主体令牌密钥与服务调用身份、0028 业务审计管道、0031 apigw 吊销表与租户封禁表的丢失检测与恢复、0032 代租户读操作由 apigw 审计 |
@@ -96,7 +98,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0034）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0036）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。

@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
@@ -81,6 +82,60 @@ func domainSample(eventType, aggregateType string, version int64, payload proto.
 			target := payload.ProtoReflect().New().Interface()
 			if err := ev.GetPayload().UnmarshalTo(target); err != nil {
 				return fmt.Errorf("解码载荷 %T: %w", payload, err)
+			}
+			return nil
+		},
+	}
+}
+
+// taskStepSample 构造 TASKS 流上的任务步骤样例（ADR-0036，全平台共用 TaskStep）。
+func taskStepSample(kind string) eventSample {
+	return eventSample{
+		build: func() (proto.Message, error) {
+			return &eventv1.TaskStep{TenantId: sampleTenantID, TaskId: sampleEventID, Kind: kind, Step: 1}, nil
+		},
+		decode: func(data []byte) error {
+			var step eventv1.TaskStep
+			if err := proto.Unmarshal(data, &step); err != nil {
+				return fmt.Errorf("解码 TaskStep: %w", err)
+			}
+			if step.GetKind() != kind {
+				return fmt.Errorf("kind = %q，期望 %q", step.GetKind(), kind)
+			}
+			if step.GetTenantId() == "" || step.GetTaskId() == "" {
+				return errors.New("tenant_id 与 task_id 必须非空")
+			}
+			return nil
+		},
+	}
+}
+
+// deviceEventSample 构造 EVENTS 流上的标准化设备事件样例（DeviceEvent，type 与 payload 一一对应）。
+func deviceEventSample(typ eventv1.DeviceEventType, build func(*eventv1.DeviceEvent)) eventSample {
+	return eventSample{
+		build: func() (proto.Message, error) {
+			ev := &eventv1.DeviceEvent{
+				Mid:         sampleEventID,
+				Type:        typ,
+				TenantId:    sampleTenantID,
+				ProductId:   sampleUserID,
+				DeviceId:    samplePlatformID,
+				EventTime:   timestamppb.New(sampleTime),
+				ReceiveTime: timestamppb.New(sampleTime),
+			}
+			build(ev)
+			return ev, nil
+		},
+		decode: func(data []byte) error {
+			var ev eventv1.DeviceEvent
+			if err := proto.Unmarshal(data, &ev); err != nil {
+				return fmt.Errorf("解码 DeviceEvent: %w", err)
+			}
+			if ev.GetType() != typ {
+				return fmt.Errorf("type = %v，期望 %v", ev.GetType(), typ)
+			}
+			if ev.GetTenantId() == "" || ev.GetDeviceId() == "" || ev.GetPayload() == nil {
+				return errors.New("tenant_id、device_id 与 payload 必须非空")
 			}
 			return nil
 		},
@@ -180,6 +235,30 @@ func eventSamples() map[string]eventSample {
 						{ColumnName: "c_temperature", Type: productv1.StorageColumn_COLUMN_TYPE_DOUBLE, FirstVersion: 1},
 					},
 				},
+			}),
+		"iot.device.device.changed.v1": domainSample("device.device.changed", "device", 2,
+			&devicev1.DeviceChangedPayload{
+				DeviceId: samplePlatformID, ProductId: sampleUserID, ProductKey: "a1B2c3D4e5F", DeviceName: "sensor-001",
+				Revision: 2, Change: devicev1.DeviceChangedPayload_CHANGE_SECRET_RESET, CredentialRevision: 2,
+			}),
+		"iot.device.device.access_revoked.v1": domainSample("device.device.access_revoked", "device", 2,
+			&devicev1.DeviceAccessRevokedPayload{
+				DeviceId: samplePlatformID, ProductId: sampleUserID, ProductKey: "a1B2c3D4e5F", DeviceName: "sensor-001",
+				Reason: devicev1.DeviceAccessRevokedPayload_REASON_CREDENTIAL_RESET, Revision: 2, CredentialRevision: 2,
+			}),
+		"iot.device.device.deleted.v1": domainSample("device.device.deleted", "device", 3,
+			&devicev1.DeviceDeletedPayload{
+				DeviceId: samplePlatformID, ProductId: sampleUserID, ProductKey: "a1B2c3D4e5F", DeviceName: "sensor-001",
+				DeleteTime: timestamppb.New(sampleTime), Cause: devicev1.DeviceDeletedPayload_CAUSE_USER,
+			}),
+		"iot.device.import.step_scheduled.v1": taskStepSample("import"),
+		"iot.device.export.step_scheduled.v1": taskStepSample("export"),
+		"iot.device.status.changed.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_STATUS,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Connectivity{Connectivity: &eventv1.ConnectivityChange{
+					State: eventv1.ConnectivityState_CONNECTIVITY_STATE_ONLINE, Epoch: 1, Node: "mqtt-0",
+					Reason: "connect", Protocol: eventv1.Protocol_PROTOCOL_MQTT,
+				}}
 			}),
 	}
 }

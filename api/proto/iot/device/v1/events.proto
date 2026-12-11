@@ -1,0 +1,118 @@
+syntax = "proto3";
+
+// 本文件定义 device 领域事件的载荷，装入 iot.event.v1.DomainEvent.payload（Any）发布到 DOMAIN 流。
+// 主题、ce-type 与 DomainEvent.type 使用同一组 token（MQ-29），登记见 docs/standards/messaging-nats.md 与 docs/design/device.md 第 10 节。
+// 载荷不含 deviceSecret（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为设备所属租户，aggregate_type 为 device，
+// aggregate_id 为设备 ID，aggregate_version 为变化后的设备 revision。
+// 每次写操作发布哪些事件见设计文档第 6.4 节：创建（含批量创建与导入）、禁用、启用、重置密钥、删除发布 device.changed；
+// 禁用、重置密钥、删除另发布 device.access_revoked；删除另发布 device.deleted。修改昵称、标签、位置、部门与查看密钥不发布。
+// 发布授权：dom.device.> 只允许 device 的 NATS 用户发布（messaging-nats.md 第 13 节）。
+
+package iot.device.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// DeviceChangedPayload 对应 dom.device.device.changed（iot.device.device.changed.v1）：设备对认证可见的状态已变化。
+// 它是缓存失效信号：connector 的每个副本以 core 订阅广播接收（MQ-19 第四项受控例外，ADR-0035），按 (product_key, device_name)
+// 记录已观测的 (device_id, revision)：device_id 相同时只提升 revision，丢弃本地缓存中 revision 小于它的认证上下文；device_id
+// 不同（同名设备删除后重建）时视为另一台设备，直接失效该键的条目并以新值替换已观测值，不比较 revision、不计回退告警。
+// CHANGE_CREATED 无论 revision 大小都清除该键的负缓存。下次使用时经 InternalService.ResolveDeviceAuthContext 回源。
+// 重复、乱序与丢失都安全：丢失由缓存 TTL 兜底，吊销类变化另由 dom.device.device.access_revoked 与 connector 的吊销水位保证。
+message DeviceChangedPayload {
+  // Change 变化类别（只用于观测与清除负缓存；消费者按 revision 判断即可）。
+  enum Change {
+    // 未指定。
+    CHANGE_UNSPECIFIED = 0;
+    // 设备已创建（含批量创建与导入；清除对该 (productKey, deviceName) 的负缓存）。
+    CHANGE_CREATED = 1;
+    // 设备已禁用。
+    CHANGE_DISABLED = 2;
+    // 设备已启用。
+    CHANGE_ENABLED = 3;
+    // deviceSecret 已重置（旧值立即失效）。
+    CHANGE_SECRET_RESET = 4;
+    // 设备已删除。
+    CHANGE_DELETED = 5;
+  }
+
+  // 设备 ID。
+  string device_id = 1;
+  // 产品 ID。
+  string product_id = 2;
+  // 产品标识（productKey），connector 按 (product_key, device_name) 索引缓存。
+  string product_key = 3;
+  // 设备名（deviceName）。
+  string device_name = 4;
+  // 变化后的设备 revision（与 aggregate_version 相同）。
+  int64 revision = 5;
+  // 变化类别。
+  Change change = 6;
+  // 变化后的凭证版本。
+  int64 credential_revision = 7;
+}
+
+// DeviceAccessRevokedPayload 对应 dom.device.device.access_revoked（iot.device.device.access_revoked.v1）：设备的已建立连接
+// 需要断开（禁用、重置密钥、删除）。connector（P2）以 durable connector-dom-device 消费：先把本事件的 revision 作为该设备
+//（按 device_id 存键）的吊销水位写入 connector 的 Valkey，再查会话注册表经 iot.node.{node}.ctl 让所在节点断开（不防抖，
+// 设备协议 §11.7）；会话建立时读到的设备 revision 不小于本事件的 revision 时不踢（该会话已基于新状态认证，避免重投误踢合法的
+// 重连）。新会话建立时所用认证上下文的 revision 小于水位即被拒绝并绕过缓存回源；回源得到的权威 revision 仍小于水位时以权威
+// 结果为准并下调水位、计数告警（伪造的事件或权威库回退不会让设备永久无法上线）。各副本缓存是否收到 device.changed 不影响吊销
+//（ADR-0035 约定 4）。重复执行无副作用。
+message DeviceAccessRevokedPayload {
+  // Reason 断开原因，对应设备协议 §11.7 的原因 disabled / credential_reset / deleted。
+  enum Reason {
+    // 未指定。
+    REASON_UNSPECIFIED = 0;
+    // 设备已禁用。
+    REASON_DISABLED = 1;
+    // deviceSecret 已重置。
+    REASON_CREDENTIAL_RESET = 2;
+    // 设备已删除。
+    REASON_DELETED = 3;
+  }
+
+  // 设备 ID。
+  string device_id = 1;
+  // 产品 ID。
+  string product_id = 2;
+  // 产品标识（productKey）。
+  string product_key = 3;
+  // 设备名（deviceName）。
+  string device_name = 4;
+  // 断开原因。
+  Reason reason = 5;
+  // 变化后的设备 revision（与 aggregate_version 相同）。
+  int64 revision = 6;
+  // 变化后的凭证版本。
+  int64 credential_revision = 7;
+}
+
+// DeviceDeletedPayload 对应 dom.device.device.deleted（iot.device.device.deleted.v1）：设备已删除（软删除）。
+// 删除是终态，事件天然幂等。P4 删除 saga 的各参与方据此清理设备数据（data 删除子表 TD-60、command 清理离线队列、ota 等）；
+// P1 没有消费者。同名设备之后可以重新创建，新设备的 device_id 不同，消费者必须按 device_id 清理。
+// 持有 dom.> 重放权的 data-api 可以伪造本事件，参与方执行不可逆清理前必须先向 device 核实设备确已删除（P4 以兼容新增的
+// 内部方法提供，设计文档附录 A D-N-5）。
+message DeviceDeletedPayload {
+  // Cause 删除原因。
+  enum Cause {
+    // 未指定。
+    CAUSE_UNSPECIFIED = 0;
+    // 用户或应用经 DeleteDevice 删除。
+    CAUSE_USER = 1;
+    // 所属产品已删除，device-dom-product 清理删除前竞态窗口内创建的设备（设计文档第 6.5 节）。
+    CAUSE_PRODUCT_DELETED = 2;
+  }
+
+  // 设备 ID。
+  string device_id = 1;
+  // 产品 ID。
+  string product_id = 2;
+  // 产品标识（productKey）。
+  string product_key = 3;
+  // 设备名（deviceName）。
+  string device_name = 4;
+  // 删除时间。
+  google.protobuf.Timestamp delete_time = 5;
+  // 删除原因。
+  Cause cause = 6;
+}

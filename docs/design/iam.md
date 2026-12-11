@@ -46,7 +46,7 @@
 | 三员分立的互斥绑定校验 | P4；P1 提供三员内置角色模板（权限已互斥），并以「可授予性 + 目标可管理性」保证系统管理员不能开通、重置、禁用或改动安全管理员与审计管理员（第 9.4 节）；三员账号在 P1 由平台超级管理员代租户开通 | 设计 §10 P4「IAM 全量」 |
 | 客户（B2B2C）层级 | 预留：`department.kind` 的 `customer` 取值，P1 只接受 `department` | 设计 §5.10，P7 资产维度一起落地 |
 | 资源授权（对单个资源授权给用户 / 角色） | P1 **只冻结数据模型设计**（第 8.6 节），表与 API 随 P4 一起迁移 | 没有消费方的空表不入库，避免提前固化 schema（PG-52） |
-| 用户批量导入（导入任务） | **后移到 P4**；P1 提供 `BatchCreateUsers`（≤ 100，原子） | 导入任务框架与 S3 由 device 导入（P1）先建立，iam 随后复用；成本不可控 |
+| 用户批量导入（导入任务） | **后移到 P4**；P1 提供 `BatchCreateUsers`（≤ 100，原子） | 导入任务框架（`pkg/lro`）与 S3 客户端（`pkg/oss`）由 device 导入（P1）先建立，iam 随后复用（ADR-0036）；成本不可控 |
 | 审计 / 登录日志导出 | **后移到 P4**（导出任务 + `iot-exports`）；P1 提供游标查询 | 同上；`pkg` 尚无 S3 客户端 |
 | 系统配置、字典、平台运营总览 | P4 | 0004 P1 清单未列 |
 | 平台菜单 / 套餐的在线编辑 | P4；P1 由 iam 内嵌的平台目录发布 | 目录随版本演进，P1 无编辑需求 |
@@ -1207,7 +1207,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
 - 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
 - 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
-- data-api 作为 DLQ 重放方可发布 `dom.>` / `audit.>`（不含 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及 `dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）（messaging-nats.md 第 13 节）。
+- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制与告警。
 
 ## 15. 监控告警
 

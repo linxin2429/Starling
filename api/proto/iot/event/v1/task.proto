@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+// TaskStep 是 TASKS 流上的任务步骤消息（ADR-0036），平台各服务的长任务（device 的导入导出，以后 iam 的用户导入、data 的导出与
+// 重放）共用。subject 为 task.<svc>.<kind>（mq.TaskSubject），ce-type 为 iot.<svc>.<kind>.step_scheduled.v1，Nats-Msg-Id 为
+// outbox 记录 ID；由 pkg/lro 在创建任务或推进检查点的同一事务内经 outbox 写入。
+// 执行者（durable <svc>-task-<kind>）在事务内锁定任务行，任务状态不是排队或运行中、或任务行的 step 与消息不一致时直接 ack
+// 跳过，因此重投与重复投递不会重复执行同一步。消息只携带定位信息，任务参数保存在服务库的任务表中。
+message TaskStep {
+  // 任务所属租户 ID（与 ce-tenant 相同）。
+  string tenant_id = 1;
+  // 任务 ID（UUIDv7）。
+  string task_id = 2;
+  // 任务种类，与 subject 的最后一段相同，如 import、export。
+  string kind = 3;
+  // 要执行的步骤序号，从 0 起；与任务行的检查点 step 一致才执行。
+  int64 step = 4;
+}

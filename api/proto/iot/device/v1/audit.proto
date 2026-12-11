@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+// 本文件定义 device 审计记录（audit.device.{entity}.{action}，iot.event.v1.AuditRecord）中使用的变更前后值摘要，不用于任何 RPC。
+// 设备、分组与任务的前后值使用资源消息本身（Device 与任务资源都不含密钥与下载地址）；device.updated 的前后值只含
+// update_mask 涉及的字段，其中 tags 只含新增、删除或取值变化的键（单台设备的标签键值合计不超过 4 KiB，前后值远小于审计单值
+// 32 KiB 的上限，设计文档 D17）。审计实体与动作见设计文档 D17 与第 8.3 节。
+
+package iot.device.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// DeviceSecretAuditSummary 是 device 实体 secret_reset 与 secret_revealed 审计的前后值：只记录凭证版本，不含密钥。
+message DeviceSecretAuditSummary {
+  // 凭证版本（重置前后各一份；查看时前后相同）。
+  int64 credential_revision = 1;
+}
+
+// DeviceGroupMembershipAuditSummary 是 device_group 实体 devices_added 与 devices_removed 审计的新值。
+message DeviceGroupMembershipAuditSummary {
+  // 本次实际加入或移除的设备资源名（devices/{device}），最多 500 个（与一次请求的上限相同，约 25 KB，小于审计单值上限 32 KiB）。
+  repeated string devices = 1;
+  // 操作后分组的成员数。
+  int32 member_count = 2;
+}
+
+// DeviceTaskCleanupAuditSummary 是平台任务 device_task 实体 cleaned 审计（任务清理，leader task-cleanup.device，设计文档第 8.3 节）
+// 的新值，写入平台租户。
+message DeviceTaskCleanupAuditSummary {
+  // 本次删除的已结束任务数（结束超过保留期）。
+  int32 deleted_count = 1;
+  // 本次因超过 task.stuck_after 未推进（排队中按创建时间、运行中按最近推进时间）而置为失败的任务数。
+  int32 failed_count = 2;
+}
+
+// DeviceImportUploadAuditSummary 是 device_import_upload 实体 upload_url_generated 审计的新值（GenerateDeviceImportUploadUrl）。
+// 不含预签名 URL。
+message DeviceImportUploadAuditSummary {
+  // 上传 ID。
+  string upload_id = 1;
+  // 签入 URL 的文件大小（字节）。
+  int64 content_length_bytes = 2;
+  // URL 的过期时间。
+  google.protobuf.Timestamp expire_time = 3;
+}
+
+// DeviceTaskDownloadAuditSummary 是 device_import_task 与 device_export_task 实体 download_url_generated 审计的新值
+//（Generate*TaskDownloadUrl）。不含预签名 URL。
+message DeviceTaskDownloadAuditSummary {
+  // 文件：failures、result（导入）或 devices（导出）。
+  string file = 1;
+  // URL 的过期时间。
+  google.protobuf.Timestamp expire_time = 2;
+}

@@ -1,0 +1,646 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/common/v1/types.proto";
+import "iot/device/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceService 管理租户内的设备：身份（productKey + deviceName）、凭证（deviceSecret）、启用 / 禁用、昵称、位置、
+// 标签与所属部门（设计文档第 5、6 节）。
+// 设备受部门数据范围约束（iam 设计第 8.4 节）：按资源名访问时，不存在、已删除、属于他租户与不在调用方数据范围内
+// 一律返回 DEVICE_NOT_FOUND（BOLA）；列表与检索结果总是与调用方的数据范围取交集。
+// deviceSecret 明文只出现在 CreateDevice、BatchCreateDevices、ResetDeviceSecret 与 RevealDeviceSecret、BatchRevealDeviceSecrets
+// 的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，
+// 同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。
+// request_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。
+// 对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，
+// 需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。
+service DeviceService {
+  // GetDevice 获取单个设备。设备不可见返回 DEVICE_NOT_FOUND。
+  rpc GetDevice(GetDeviceRequest) returns (Device) {
+    option (google.api.http) = {get: "/api/v1/{name=devices/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:device:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDevices 分页列出调用方数据范围内的设备。filter 为设备检索 DSL（AIP-160 子集，设计文档第 5.5 节），字段名与取值
+  // 与 Device 的字段一致：product_key（= !=）、device_name（= !=，= 支持 "abc*" 前缀）、display_name（=，支持前缀）、
+  // state（STATE_INACTIVE / STATE_ONLINE / STATE_OFFLINE / STATE_SLEEPING / STATE_DISABLED，= !=）、tags.<key>（= !=，
+  // 以及 tags.<key>:* 判断存在）、group（"deviceGroups/<ID>"，=，设备所在的分组）、department（"departments/<ID>"，= !=，
+  // 不含下级；!= 对未指定部门的设备为真）、name（"devices/<ID>"，= !=）、create_time 与 activate_time（RFC 3339，
+  // < <= > >=）；firmware_version 在 P1 不可用。示例：product_key="a1B2c3D4e5F" AND tags.region="sh" AND state=STATE_ONLINE。
+  // 取值按字段格式校验，格式不合法返回 INVALID_ARGUMENT（rule=value_invalid），不会静默返回空结果。
+  // 上限：1024 字节、20 个比较、嵌套深度 10、单值 256 字节、group 引用 5 个。解析失败、未知字段或运算符、超出上限返回
+  // INVALID_ARGUMENT（metadata field.filter = "<rule> at <pos>"），引用不存在的分组为 rule=group_not_found。
+  // 排序只允许 create_time（默认 create_time desc）。查询超过语句超时返回 TIMEOUT，应缩小条件；同一租户并发的检索过多时
+  // 返回 RATE_LIMITED。
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse) {
+    option (google.api.http) = {get: "/api/v1/devices"};
+    option (iot.common.v1.auth) = {
+      permission: "device:device:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateDevice 在产品下创建设备，平台生成 deviceId（UUIDv7）与 32 位 deviceSecret，响应中返回一次 deviceSecret 明文
+  //（设备协议 §2.1）；之后只能经 RevealDeviceSecret 查看或经 ResetDeviceSecret 重置。产品可以是开发中或已发布；产品的节点类型
+  // 可以是直连、网关或子设备（子设备在 P4 拓扑落地前只能登记、不能上线），边缘与视频类型的设备由各自的服务登记（P8 / P9）。
+  // 必填：product、device_name；可选：display_name、tags、location、department。
+  // 错误：产品不存在、属于他租户或已删除返回 DEVICE_PRODUCT_NOT_FOUND；产品的节点类型为边缘或视频返回
+  // DEVICE_NODE_TYPE_UNSUPPORTED；产品内已有同名的未删除设备返回
+  // DEVICE_NAME_DUPLICATED；部门不存在或越出调用方数据范围，或调用方的数据范围为部门类（本部门、本部门及下级、自定义）却未指定部门，
+  // 返回 DEVICE_DEPARTMENT_INVALID（全部数据与本人范围的调用方可以不指定部门）；
+  // 标签键以 sys_ 开头（平台保留，不区分大小写）、标签值含控制字符、经纬度越界返回 INVALID_ARGUMENT；
+  // 租户设备数超过配额返回 QUOTA_EXCEEDED（metadata quota=devices_per_tenant）。响应含密钥，apigw 不回放。
+  // (-- api-linter: core::0133::response-message-name=disabled
+  //     aip.dev/not-precedent: deviceSecret 明文只能放在专用响应中，Device 资源不含密钥（设计文档 D3）。 --)
+  rpc CreateDevice(CreateDeviceRequest) returns (CreateDeviceResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/devices"
+      body: "device"
+    };
+    option (google.api.method_signature) = "device";
+    option (iot.common.v1.auth) = {
+      permission: "device:device:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // BatchCreateDevices 原子地批量创建设备（1～500 个，任一失败则全部不创建，AIP-233）。全部请求必须属于同一产品与同一部门，
+  // 请求内 device_name 不能重复（否则 INVALID_ARGUMENT，metadata field.requests）；与已有设备重名时以第一个冲突的名字返回
+  // DEVICE_NAME_DUPLICATED（metadata device_name）。其余错误同 CreateDevice；按租户限流，超出返回 RATE_LIMITED
+  //（在任何写入之前判定）。响应按请求顺序返回每台设备与其 deviceSecret 明文，apigw 不回放。
+  rpc BatchCreateDevices(BatchCreateDevicesRequest) returns (BatchCreateDevicesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/devices:batchCreate"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UpdateDevice 按 update_mask 更新设备。可更新字段：display_name、tags、location、department；tags 与 location 整体替换，
+  // 置空即清除；省略 update_mask 时取请求中非零的这四个字段。"*" 按 API-31 全量替换这四个字段：请求中未提供的字段被清空
+  //（未提供 department 时清空部门：调用方数据范围为部门类（本部门、本部门及下级、自定义）时因此返回 DEVICE_DEPARTMENT_INVALID，
+  // 数据范围为全部数据或本人的调用方可以清空）。
+  // product、device_name 创建后不可修改。
+  // 修改结果与当前值相同时幂等返回（etag 不变）。不发布领域事件（认证上下文不受影响）。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT；update_mask 含不可更新的字段、标签违反规则返回
+  // INVALID_ARGUMENT；新部门不存在或越出调用方数据范围返回 DEVICE_DEPARTMENT_INVALID。
+  rpc UpdateDevice(UpdateDeviceRequest) returns (Device) {
+    option (google.api.http) = {
+      patch: "/api/v1/{device.name=devices/*}"
+      body: "device"
+    };
+    option (google.api.method_signature) = "device,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "device:device:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DeleteDevice 删除设备（软删除，同名设备之后可以重新创建，新设备的 deviceId 不同）。同一事务内删除该设备的静态分组成员
+  // 关系与连接状态，并发布 dom.device.device.deleted、dom.device.device.changed（CHANGE_DELETED）与
+  // dom.device.device.access_revoked（REASON_DELETED，在线设备被踢下线）。产品已删除时仍可删除其下的设备。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。
+  rpc DeleteDevice(DeleteDeviceRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=devices/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:device:delete"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // EnableDevice 启用设备。已启用时幂等返回当前设备（不写审计、不发布事件）；否则发布 dom.device.device.changed（CHANGE_ENABLED）。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。
+  rpc EnableDevice(EnableDeviceRequest) returns (Device) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:enable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:enable"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DisableDevice 禁用设备：设备不能再认证，在线设备被踢下线（connector 消费 dom.device.device.access_revoked，
+  // 原因 disabled，设备协议 §11.7）。已禁用时幂等返回当前设备（不写审计、不发布事件）；否则发布
+  // dom.device.device.changed（CHANGE_DISABLED）与 dom.device.device.access_revoked（REASON_DISABLED）。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT。
+  rpc DisableDevice(DisableDeviceRequest) returns (Device) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:disable"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ResetDeviceSecret 重置 deviceSecret：旧值立即失效（没有宽限期），凭证版本 credential_revision 加 1，已签发的 HTTP / CoAP
+  // 令牌随之失效，在线设备被踢下线（原因 credential_reset）后需用新值重连；响应中返回新值明文。允许应用主体
+  //（产线自动化在丢失创建响应后重置）。发布 dom.device.device.changed（CHANGE_SECRET_RESET）与
+  // dom.device.device.access_revoked（REASON_CREDENTIAL_RESET）。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；etag 不符返回 CONFLICT；密钥加密服务不可用返回 UNAVAILABLE；
+  // 超过租户的密钥操作设备数限额（重置与查看合计，按设备数计）返回 RATE_LIMITED（在任何写入之前判定）。
+  // 响应含密钥，apigw 不回放。
+  rpc ResetDeviceSecret(ResetDeviceSecretRequest) returns (ResetDeviceSecretResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:resetSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:resetSecret"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // RevealDeviceSecret 查看当前 deviceSecret 明文（SEC-25：单独的权限码，每次调用写审计，审计中不含密钥）。
+  // 先在事务外解密（明文只留在内存中），再在事务内提交审计记录，提交成功后才返回明文；解密失败发生在任何写入之前，
+  // 审计无法提交时事务已回滚，两者都返回 UNAVAILABLE 且响应不含明文（设计文档第 6.3 节）。
+  // 只允许用户主体（应用凭据泄露时不能静默读出存量设备的密钥），且不接受平台管理员代租户操作的主体（返回 PERMISSION_DENIED，
+  // 设计文档 D18）。设备不可见返回 DEVICE_NOT_FOUND；超过租户的密钥操作设备数限额返回 RATE_LIMITED（在解密之前判定）。
+  // 响应含密钥，apigw 不回放。
+  rpc RevealDeviceSecret(RevealDeviceSecretRequest) returns (RevealDeviceSecretResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:revealSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:revealSecret"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // BatchRevealDeviceSecrets 批量查看 deviceSecret 明文（1～500 台，资源名不重复），用于导入后下载密钥；每台设备写一条审计，
+  // 语义同 RevealDeviceSecret（全部审计提交后才返回明文）。任一设备不可见时整体返回 DEVICE_NOT_FOUND（metadata device 为
+  // 第一个不可见的设备），不写任何审计。按租户限流（请求次数），并计入租户的密钥操作设备数限额（按台数），超出返回
+  // RATE_LIMITED（在解密之前判定）。只允许用户主体，不接受平台管理员代租户操作的主体（同 RevealDeviceSecret）。
+  // 响应按请求顺序返回，apigw 不回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 集合 devices 上的批量方法，URI 动词与单台的 :revealSecret 及权限码对应。 --)
+  rpc BatchRevealDeviceSecrets(BatchRevealDeviceSecretsRequest) returns (BatchRevealDeviceSecretsResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/devices:batchRevealSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:revealSecret"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Device 是租户内某个产品下的设备。
+message Device {
+  option (google.api.resource) = {
+    type: "device.iot/Device"
+    pattern: "devices/{device}"
+    singular: "device"
+    plural: "devices"
+  };
+
+  // State 是对外合成的设备状态（只读，设计文档第 5.3 节）：由管理状态（启用标志）、激活时间与连接状态合成，
+  // 检索 DSL 的 state 字段使用同一规则。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 未激活：已启用，从未上线。
+    STATE_INACTIVE = 1;
+    // 在线：已启用、已激活，连接状态为在线。
+    STATE_ONLINE = 2;
+    // 离线：已启用、已激活，连接状态为离线或尚无连接状态。
+    STATE_OFFLINE = 3;
+    // 休眠：已启用、已激活，连接状态为休眠（LwM2M 队列模式等，P6 起产出）。
+    STATE_SLEEPING = 4;
+    // 已禁用：不论连接状态。
+    STATE_DISABLED = 5;
+  }
+
+  // 资源名，格式 devices/{device}，{device} 为 deviceId（UUIDv7）。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 所属产品的资源名 products/{product}。零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；
+  // 创建后不可修改。
+  string product = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 所属产品的 productKey（创建时从产品取得的不可变副本）。
+  string product_key = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备名 deviceName（设备协议 §2.1）：4～64 个字符，字符集 [A-Za-z0-9_@:-]，区分大小写，在产品内的未删除设备中唯一。
+  // 零值不做校验（部分更新时可省略），CreateDevice 时必填由服务端判定（API-113）；创建后不可修改。
+  string device_name = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 昵称，可空。
+  string display_name = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 合成状态。
+  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 连接状态的原始值；从未上线时为空。
+  DeviceConnectivity connectivity = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 用户标签，最多 100 个。键 ^[A-Za-z_][A-Za-z0-9_]{0,63}$，以 sys_ 开头（不区分大小写）的键为平台保留、一律拒绝写入；
+  // 值不超过 256 字节、不含控制字符；全部键与值的字节数合计不超过 4096（服务端判定，超过返回 INVALID_ARGUMENT，
+  // field.tags 的 rule=too_large；使 500 台设备的列表与批量创建响应远小于 4 MiB，设计文档第 9.7 节）。
+  // 用于检索 DSL 的 tags.<key>、动态分组与 Job 目标。
+  map<string, string> tags = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).map = {
+      max_pairs: 100
+      keys: {
+        string: {pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}
+      }
+      values: {
+        string: {max_bytes: 256}
+      }
+    }
+  ];
+  // 安装位置（静态），按调用方给出的坐标系原样保存。经度 [-180, 180]、纬度 [-90, 90]、海拔 [-11000, 100000] 米，
+  // 越界返回 INVALID_ARGUMENT（服务端判定）；坐标系未指定按 WGS-84。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 地理位置是平台共用类型（iot.common.v1），各服务一致表示坐标与坐标系。 --)
+  iot.common.v1.GeoLocation location = 9 [(google.api.field_behavior) = OPTIONAL];
+  // 所属部门的资源名 departments/{department}（数据范围归属）。为空时只有数据范围为全部数据的主体，以及数据范围为本人的
+  // 创建者可见；调用方的数据范围为部门类（本部门、本部门及下级、自定义）时，创建与修改必须指定其范围内的部门，
+  // 否则返回 DEVICE_DEPARTMENT_INVALID（数据范围为全部数据或本人的调用方可以为空）。
+  string department = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 激活时间：已处理的状态事件中最早的事件时间（任何上线、休眠、离线事件都说明设备上线过）；只会因乱序到达的更早事件而提前，
+  // 不会推后或清空。未激活时为空。
+  google.protobuf.Timestamp activate_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间（连接状态的变化不计入）。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret
+  // 带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。
+  string etag = 14 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetDeviceRequest 获取设备的请求。
+message GetDeviceRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDevicesRequest 列出设备的请求。
+message ListDevicesRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；filter 或 order_by 变化后旧令牌失效（返回 INVALID_ARGUMENT）。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000；不给出时按键集分页。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 设备检索 DSL（设计文档第 5.5 节），可用字段与上限见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，只允许 "create_time" 或 "create_time desc"（默认）。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListDevicesResponse 列出设备的响应。
+message ListDevicesResponse {
+  // 当前页的设备。
+  repeated Device devices = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足条件的设备数，最多数到 100000（大租户的精确计数代价不可控）；超过时为 100000 且 total_size_truncated 为 true。
+  int32 total_size = 3;
+  // total_size 是否被截断（实际数量超过 100000）。
+  // (-- api-linter: core::0132::response-unknown-fields=disabled
+  //     aip.dev/not-precedent: 设备表是大表，计数有上限，需告知客户端结果被截断（设计文档 D15）。 --)
+  bool total_size_truncated = 4;
+}
+
+// CreateDeviceRequest 创建设备的请求。
+message CreateDeviceRequest {
+  // 要创建的设备。
+  Device device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 处理）；
+  // 绕过 apigw 的重复提交因同名返回 DEVICE_NAME_DUPLICATED。BatchCreateDevices 中的内层请求必须为空。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CreateDeviceResponse 创建设备的响应。
+message CreateDeviceResponse {
+  // 创建的设备。
+  Device device = 1;
+  // deviceSecret 明文（32 位 [A-Za-z0-9]），只在本响应中返回一次；之后经 RevealDeviceSecret 查看。
+  string device_secret = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// BatchCreateDevicesRequest 批量创建设备的请求。
+message BatchCreateDevicesRequest {
+  // 逐台设备的创建请求，1～500 个；必须属于同一产品与同一部门，device_name 不重复，内层 request_id 必须为空。
+  repeated CreateDeviceRequest requests = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交因同名返回 DEVICE_NAME_DUPLICATED。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CreatedDevice 是批量创建结果中的一项。
+message CreatedDevice {
+  // 创建的设备。
+  Device device = 1;
+  // deviceSecret 明文，只在本响应中返回一次。
+  string device_secret = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// BatchCreateDevicesResponse 批量创建设备的响应。
+// (-- api-linter: core::0233::response-resource-field=disabled
+//     aip.dev/not-precedent: 每台设备需同时返回一次 deviceSecret 明文，结果项为 CreatedDevice 而不是 Device（设计文档 D3）。 --)
+message BatchCreateDevicesResponse {
+  // 创建的设备与密钥，顺序与请求一致（最多 500 项）。
+  repeated CreatedDevice devices = 1;
+}
+
+// UpdateDeviceRequest 更新设备的请求。
+message UpdateDeviceRequest {
+  // 要更新的设备，name 标识目标资源，etag 用于乐观锁。
+  Device device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段，只允许 display_name、tags、location、department；"*" 表示全量替换这四个（未提供的字段被清空，API-31）。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteDeviceRequest 删除设备的请求。
+message DeleteDeviceRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// EnableDeviceRequest 启用设备的请求。
+message EnableDeviceRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交幂等返回当前设备。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableDeviceRequest 禁用设备的请求。
+message DisableDeviceRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交幂等返回当前设备。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetDeviceSecretRequest 重置 deviceSecret 的请求。
+message ResetDeviceSecretRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；
+  // 重复提交按新的重置处理：再生成一个新值，前一次响应中的值随即失效。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetDeviceSecretResponse 重置 deviceSecret 的响应。
+message ResetDeviceSecretResponse {
+  // 重置后的设备（etag 已变化）。
+  Device device = 1;
+  // 新的 deviceSecret 明文（32 位 [A-Za-z0-9]）；之后只能经 RevealDeviceSecret 再次查看。
+  string device_secret = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// RevealDeviceSecretRequest 查看 deviceSecret 的请求。
+message RevealDeviceSecretRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再写一条审计并返回同一明文。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RevealDeviceSecretResponse 查看 deviceSecret 的响应。
+message RevealDeviceSecretResponse {
+  // deviceSecret 明文。
+  string device_secret = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// BatchRevealDeviceSecretsRequest 批量查看 deviceSecret 的请求。
+message BatchRevealDeviceSecretsRequest {
+  // 设备资源名，1～500 个，不重复。
+  repeated string names = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再写一批审计并返回同一批明文。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DeviceSecret 是批量查看结果中的一项。
+message DeviceSecret {
+  // 设备资源名。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 所属产品的 productKey。
+  string product_key = 2;
+  // 设备名 deviceName。
+  string device_name = 3;
+  // deviceSecret 明文。
+  string device_secret = 4 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// BatchRevealDeviceSecretsResponse 批量查看 deviceSecret 的响应。
+message BatchRevealDeviceSecretsResponse {
+  // 每台设备的密钥，顺序与请求一致（最多 500 项）。
+  repeated DeviceSecret secrets = 1;
+}

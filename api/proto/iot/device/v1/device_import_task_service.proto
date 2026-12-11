@@ -1,0 +1,424 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/device/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceImportTaskService 管理设备导入任务（API-70～73，设计文档第 5.7、6.8 节，ADR-0036）。
+// 流程：GenerateDeviceImportUploadUrl 取得预签名 PUT URL → 客户端上传 CSV → CreateDeviceImportTask 创建任务（立即返回 QUEUED）
+// → 后台分步执行（每步一个事务创建至多 500 台设备，按行部分成功）→ GetDeviceImportTask 读取进度与结果文件。
+// 一个任务只导入到一个产品，部门对全部行生效；导入不交付 deviceSecret 明文，结果文件只列出设备，密钥经
+// DeviceService.BatchRevealDeviceSecrets 获取。每租户排队与运行中的导入导出任务合计最多 5 个；终态任务保留 30 天。
+// 任务的可见性（设计文档第 6.10 节）：数据范围为全部数据的调用方可以读取、取消租户内的全部任务；其他调用方只能读取、取消
+// 自己创建的任务（creator 等于调用方），其他任务一律返回 DEVICE_IMPORT_TASK_NOT_FOUND，列表同样只含这些任务。
+// 任务资源不含下载地址，结果文件的下载地址经 GenerateDeviceImportTaskDownloadUrl 签发（写审计）；因此创建与取消的
+// 首次结果可由 apigw 回放，两个 Generate*Url 方法的响应含 SENSITIVITY_SECRET 字段，apigw 不回放。
+service DeviceImportTaskService {
+  // GenerateDeviceImportUploadUrl 生成导入源文件的上传地址：服务端生成 upload_id 与预签名 PUT URL（默认 15 分钟有效），
+  // 文件大小、Content-Type（text/csv）与签发者（对象元数据 x-amz-meta-creator，取调用方的主体标识）签入 URL，客户端 PUT 时
+  // 必须原样携带响应中的 headers；上传只能由签发者本人用于创建导入任务。写审计（不含 URL）。
+  // 源文件在任务首步解析后删除；未被任务引用的上传对象按 iot-exports 的生命周期删除。
+  // 除本方法声明的权限码外，调用方还须具备 device:device:create（导入会创建设备），否则返回 PERMISSION_DENIED。
+  // 错误：content_length_bytes 超过配置的导入文件上限（默认 5 MiB）返回 DEVICE_IMPORT_FILE_INVALID（rule=too_large）；
+  // 租户当日签发的上传地址超过配额返回 QUOTA_EXCEEDED（metadata quota=import_uploads_per_tenant_per_day）；
+  // 按租户限流，超出返回 RATE_LIMITED（在任何写入之前判定）。响应含预签名 URL，apigw 不回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 集合 deviceImportTasks 上的自定义方法，URI 动词省略与集合重复的 DeviceImport。 --)
+  rpc GenerateDeviceImportUploadUrl(GenerateDeviceImportUploadUrlRequest) returns (GenerateDeviceImportUploadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceImportTasks:generateUploadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateDeviceImportTask 创建导入任务，立即返回 QUEUED 的任务。必填：product、upload_id；可选：department（规则同
+  // CreateDevice，对全部行生效）。创建时检查上传对象存在、不超过大小上限且由调用方签发（对象元数据中的签发者等于调用方），
+  // 文件内容在任务首步解析。除本方法声明的权限码外，调用方还须具备 device:device:create，否则返回 PERMISSION_DENIED。
+  // 错误：产品不存在、属于他租户或已删除返回 DEVICE_PRODUCT_NOT_FOUND；产品的节点类型为边缘或视频返回
+  // DEVICE_NODE_TYPE_UNSUPPORTED；部门不合法返回 DEVICE_DEPARTMENT_INVALID；
+  // 上传对象不存在、不是调用方签发的或超过大小上限返回 DEVICE_IMPORT_FILE_INVALID（rule=upload_not_found / too_large，
+  // 前两种不区分）；活动任务数超过配额返回 QUOTA_EXCEEDED（metadata quota=active_tasks_per_tenant）；按租户限流，超出返回
+  // RATE_LIMITED；对象存储不可用返回 UNAVAILABLE。
+  // 执行中的失败记入任务的 error：文件整体不合法或源文件已不存在 DEVICE_IMPORT_FILE_INVALID、产品在导入期间被删除
+  // DEVICE_PRODUCT_NOT_FOUND、租户设备数配额不足 QUOTA_EXCEEDED（该步全部行失败）；单行不合法、文件内重名或与已有设备重名
+  // 只使该行失败，列入失败明细。配额不足、产品被删除与取消时，任务先把未处理的行列入失败明细、写出结果文件，再进入终态
+  //（此前任务保持 RUNNING，设计文档第 6.8 节）。导入创建的设备 created_by 为任务创建者。
+  rpc CreateDeviceImportTask(CreateDeviceImportTaskRequest) returns (DeviceImportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceImportTasks"
+      body: "device_import_task"
+    };
+    option (google.api.method_signature) = "device_import_task";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetDeviceImportTask 获取导入任务。任务不存在、属于他租户或对调用方不可见（见服务注释）返回 DEVICE_IMPORT_TASK_NOT_FOUND。
+  rpc GetDeviceImportTask(GetDeviceImportTaskRequest) returns (DeviceImportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=deviceImportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDeviceImportTasks 按创建时间倒序分页列出调用方可见的导入任务（见服务注释）。可过滤字段（AIP-160 的 AND 子集）：
+  // state（STATE_QUEUED 等）、create_time（RFC 3339，< <= > >=）、creator（= "user:<ID>" 或 "app:<ID>"）。
+  // 过滤不合法返回 INVALID_ARGUMENT。
+  rpc ListDeviceImportTasks(ListDeviceImportTasksRequest) returns (ListDeviceImportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/deviceImportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CancelDeviceImportTask 取消导入任务：排队中的任务直接变为 CANCELED；运行中的任务记录取消请求（cancel_requested），
+  // 执行者在下一步的事务内锁定任务行后检查取消请求，看到取消就不再创建设备，因此取消请求提交后不会再有设备被创建；
+  // 已创建的设备保留，未处理的行列入失败明细（NOT_PROCESSED，计入 failed_count），失败明细与成功明细写出后任务变为 CANCELED。
+  // 已请求取消（cancel_requested 为 true）或已是 CANCELED 时返回当前任务（不写审计），重复提交是安全的。
+  // 任务已进入收尾（已处理完全部行、或已因配额不足或产品已删除确定失败，正在写出明细，仍显示为 STATE_RUNNING）时去向不再改变。
+  // 错误：任务不可见返回 DEVICE_IMPORT_TASK_NOT_FOUND；任务已成功或已失败，或收尾的目标终态为成功或失败，返回
+  // DEVICE_TASK_FINISHED（metadata state 为终态或目标终态，不写审计）。
+  rpc CancelDeviceImportTask(CancelDeviceImportTaskRequest) returns (DeviceImportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceImportTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:cancel"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GenerateDeviceImportTaskDownloadUrl 签发结果文件（失败明细或成功明细）的预签名 GET URL（默认 15 分钟有效），每次调用写审计
+  //（不含 URL）。可见性同 GetDeviceImportTask。
+  // 错误：任务不可见返回 DEVICE_IMPORT_TASK_NOT_FOUND；任务尚未结束（rule=not_ready）、已结束但没有该文件（rule=absent，
+  // 见 DeviceImportResult 的文件字段）或已过期（rule=expired）返回 DEVICE_TASK_FILE_UNAVAILABLE；对象存储不可用返回
+  // UNAVAILABLE。响应含预签名 URL，apigw 不回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 资源 deviceImportTasks 上的自定义方法，URI 动词省略与资源重复的 DeviceImportTask。 --)
+  rpc GenerateDeviceImportTaskDownloadUrl(GenerateDeviceImportTaskDownloadUrlRequest) returns (GenerateDeviceImportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceImportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceImportTask:read"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceImportTask 是设备导入任务（API-72）。
+message DeviceImportTask {
+  option (google.api.resource) = {
+    type: "device.iot/DeviceImportTask"
+    pattern: "deviceImportTasks/{device_import_task}"
+    singular: "deviceImportTask"
+    plural: "deviceImportTasks"
+  };
+
+  // State 任务状态（API-72）。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成（可能有失败的行，见 result.failed_count）。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 资源名，格式 deviceImportTasks/{device_import_task}，{device_import_task} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100（按已处理的行数计算）。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始执行的时间；排队中为空。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间；未结束时为空。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 导入到的产品的资源名 products/{product}，创建时必填，不可修改。
+  string product = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 导入设备所属部门的资源名 departments/{department}，对全部行生效；规则同 Device.department。不可修改。
+  string department = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 源文件的上传 ID（GenerateDeviceImportUploadUrl 的响应），创建时必填，不可修改。
+  string upload_id = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 导入结果：计数随执行推进更新，任何终态都有计数；结果文件在任务进入终态前生成（无法生成的路径见 DeviceImportResult）。
+  DeviceImportResult result = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因（google.rpc.Status，details 含 ErrorInfo）；只在 STATE_FAILED 时填写。
+  google.rpc.Status error = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消（运行中的任务在下一步开始时停止）。
+  bool cancel_requested = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者的主体标识（PG-15 的 created_by 格式 user:<ID> 或 app:<ID>），决定任务对数据范围不是全部数据的调用方是否可见，
+  // 也是导入创建的设备的 created_by 与审计操作者。
+  string creator = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DeviceImportResult 是导入任务的结果。
+message DeviceImportResult {
+  // 源文件的数据行数（不含表头）；首步解析完成后给出。
+  int32 total_rows = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已创建的设备数。
+  int32 created_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败的行数（含格式不合法、文件内重名、与已有设备重名、配额不足与取消或失败时未处理的行）。
+  int32 failed_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败明细 failures.csv（列：rowNumber、deviceName、reason、detail）。成功、失败（文件不合法除外的可预期原因）与运行中取消
+  // 的任务在进入终态前写出；没有失败行、任务尚未结束时为空。以下终态路径不生成两个文件，只有 error 与计数：排队中被取消、
+  // 首步判定文件整体不合法、超过 stuck_after 被清理、步骤重投耗尽。
+  TaskResultFile failure_file = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 成功明细 result.csv（列：rowNumber、deviceName、device，不含密钥），生成时机同 failure_file；没有成功行时为空。
+  // 取消或失败前已创建的设备同样列出，用于经 BatchRevealDeviceSecrets 获取密钥。
+  TaskResultFile result_file = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GenerateDeviceImportUploadUrlRequest 生成导入上传地址的请求。
+message GenerateDeviceImportUploadUrlRequest {
+  // 要上传的文件大小（字节），签入预签名 URL，上传时必须一致。不超过配置的导入文件上限（默认 5 MiB，可配置的最大值 64 MiB）。
+  int64 content_length_bytes = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64 = {
+      gte: 1
+      lte: 67108864
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再签发一个上传地址（占用当日上传配额）。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceImportUploadUrlResponse 生成导入上传地址的响应。
+message GenerateDeviceImportUploadUrlResponse {
+  // 上传 ID（UUIDv7），创建导入任务时引用。
+  string upload_id = 1;
+  // 预签名 PUT URL。它是短期的上传凭据，审计与日志中脱敏。
+  string upload_url = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 客户端 PUT 时必须原样携带的请求头（如 Content-Type、Content-Length、x-amz-meta-creator），最多 8 个。
+  map<string, string> headers = 3;
+  // upload_url 的过期时间。
+  google.protobuf.Timestamp expire_time = 4;
+}
+
+// CreateDeviceImportTaskRequest 创建导入任务的请求。
+message CreateDeviceImportTaskRequest {
+  // 要创建的任务。
+  DeviceImportTask device_import_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交会再创建一个任务：
+  // 前一个任务的首步已删除源文件时，后一个任务以 DEVICE_IMPORT_FILE_INVALID（rule=upload_not_found）失败；两个任务并发解析
+  // 同一文件时，后建设备的行以 DEVICE_NAME_DUPLICATED 失败。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetDeviceImportTaskRequest 获取导入任务的请求。
+message GetDeviceImportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceImportTask",
+    (buf.validate.field).string.pattern = "^deviceImportTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDeviceImportTasksRequest 列出导入任务的请求。
+message ListDeviceImportTasksRequest {
+  // 每页条数，默认 20；超过 100 时按 100 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListDeviceImportTasksResponse 列出导入任务的响应。
+message ListDeviceImportTasksResponse {
+  // 当前页的任务。
+  repeated DeviceImportTask device_import_tasks = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CancelDeviceImportTaskRequest 取消导入任务的请求。
+message CancelDeviceImportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceImportTask",
+    (buf.validate.field).string.pattern = "^deviceImportTasks/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交返回当前任务（已请求取消或已是 CANCELED 时
+  // 不写审计）。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceImportTaskDownloadUrlRequest 签发导入结果文件下载地址的请求。
+message GenerateDeviceImportTaskDownloadUrlRequest {
+  // File 要下载的结果文件。
+  enum File {
+    // 未指定，不允许。
+    FILE_UNSPECIFIED = 0;
+    // 失败明细 failures.csv。
+    FILE_FAILURES = 1;
+    // 成功明细 result.csv。
+    FILE_RESULT = 2;
+  }
+
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceImportTask",
+    (buf.validate.field).string.pattern = "^deviceImportTasks/[0-9a-f-]{36}$"
+  ];
+  // 要下载的文件。
+  File file = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再签发一个地址并写一条审计。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceImportTaskDownloadUrlResponse 签发导入结果文件下载地址的响应。
+message GenerateDeviceImportTaskDownloadUrlResponse {
+  // 预签名 GET URL。它是短期的访问凭据，审计与日志中脱敏。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // download_url 的过期时间。
+  google.protobuf.Timestamp expire_time = 2;
+}

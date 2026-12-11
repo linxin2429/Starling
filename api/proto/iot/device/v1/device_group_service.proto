@@ -1,0 +1,403 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceGroupService 管理设备分组（设计文档第 5.6 节）：静态分组保存成员关系，动态分组保存一条设备检索 DSL、在查询时求值
+//（不物化成员）。分组是租户内共享的定义，不受部门数据范围约束；分组成员的可见性按设备的数据范围过滤。
+// 分组不嵌套；类型创建后不可修改；每租户最多 1000 个分组，静态分组最多 100000 个成员。
+// 查看分组成员不提供单独的方法：使用 DeviceService.ListDevices(filter='group="deviceGroups/<ID>"')，静态与动态分组都适用。
+// P1 不发布分组变化的领域事件；分组成员与条件变化的通知随设计文档附录 A D-N-25 以兼容新增的方式提供。写操作写审计。
+service DeviceGroupService {
+  // GetDeviceGroup 获取单个分组。分组不存在、已删除或属于他租户返回 DEVICE_GROUP_NOT_FOUND。
+  rpc GetDeviceGroup(GetDeviceGroupRequest) returns (DeviceGroup) {
+    option (google.api.http) = {get: "/api/v1/{name=deviceGroups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDeviceGroups 分页列出分组。可过滤字段（AIP-160 的 AND 子集）：display_name（= 或 "abc*" 前缀）、
+  // type（TYPE_STATIC / TYPE_DYNAMIC）、device（= "devices/<ID>"，只匹配该设备所在的静态分组；动态分组需要逐个求值，不支持；
+  // 该设备对调用方不可见（不存在、已删除或不在调用方数据范围内）时结果为空，与设备不存在不可区分）。
+  // 可排序字段：create_time、display_name。过滤或排序不合法返回 INVALID_ARGUMENT（metadata field.filter 或 field.order_by）。
+  rpc ListDeviceGroups(ListDeviceGroupsRequest) returns (ListDeviceGroupsResponse) {
+    option (google.api.http) = {get: "/api/v1/deviceGroups"};
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateDeviceGroup 创建分组。必填：display_name、type；动态分组必填 filter（设备检索 DSL，不能引用 group 字段），
+  // 保存时校验并规范化（同义写法得到相同的存储值）。
+  // 错误：租户内已有同名分组返回 DEVICE_GROUP_NAME_DUPLICATED；给静态分组设置 filter 返回 DEVICE_GROUP_TYPE_MISMATCH；
+  // 动态分组缺少 filter 或 filter 不合法返回 INVALID_ARGUMENT（metadata field.filter，引用 group 为 rule=group_in_group_filter）；
+  // 租户分组数超过配额返回 QUOTA_EXCEEDED（metadata quota=device_groups_per_tenant）。
+  rpc CreateDeviceGroup(CreateDeviceGroupRequest) returns (DeviceGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceGroups"
+      body: "device_group"
+    };
+    option (google.api.method_signature) = "device_group";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UpdateDeviceGroup 按 update_mask 更新分组。可更新字段：display_name、description、filter（只用于动态分组，修改即时生效）；
+  // 省略 update_mask 时取请求中非空的这三个字段；"*" 按 API-31 全量替换：未提供的 description 被清空，未提供 display_name
+  // 或动态分组未提供 filter 返回 INVALID_ARGUMENT。type 创建后不可修改。修改结果与当前值相同时幂等返回（etag 不变）。
+  // 错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；etag 不符返回 CONFLICT；改名与已有分组重名返回 DEVICE_GROUP_NAME_DUPLICATED；
+  // 给静态分组设置 filter 返回 DEVICE_GROUP_TYPE_MISMATCH；filter 不合法或清空动态分组的 filter 返回 INVALID_ARGUMENT；
+  // 修改动态分组的 filter 要求调用方的数据范围为全部数据（分组被 Job、OTA 按发起者的范围引用，范围较小的用户不能改写其条件，
+  // 设计文档第 5.6 节），否则返回 PERMISSION_DENIED（metadata check=data_scope）。
+  rpc UpdateDeviceGroup(UpdateDeviceGroupRequest) returns (DeviceGroup) {
+    option (google.api.http) = {
+      patch: "/api/v1/{device_group.name=deviceGroups/*}"
+      body: "device_group"
+    };
+    option (google.api.method_signature) = "device_group,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DeleteDeviceGroup 删除分组：静态分组的成员关系在同一事务内删除（设备本身不受影响）。之后引用该分组的检索 DSL
+  //（列表、导出、Job 目标）返回 INVALID_ARGUMENT（rule=group_not_found）。
+  // 删除要求调用方的数据范围为全部数据（理由同 UpdateDeviceGroup 修改 filter），否则返回 PERMISSION_DENIED
+  //（metadata check=data_scope）。
+  // 错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；etag 不符返回 CONFLICT。
+  rpc DeleteDeviceGroup(DeleteDeviceGroupRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=deviceGroups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:delete"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // AddDeviceGroupDevices 向静态分组添加设备（1～500 个，资源名不重复）；已是成员的设备跳过（幂等）。
+  // 全部设备都必须对调用方可见，否则整次请求返回 DEVICE_NOT_FOUND（metadata device 为第一个不可见的设备），不做任何修改。
+  // 错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；动态分组返回 DEVICE_GROUP_TYPE_MISMATCH；成员数超过上限返回 QUOTA_EXCEEDED
+  //（metadata quota=devices_per_static_group）；按租户限流，超出返回 RATE_LIMITED。
+  rpc AddDeviceGroupDevices(AddDeviceGroupDevicesRequest) returns (AddDeviceGroupDevicesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceGroups/*}:addDevices"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:addDevices"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // RemoveDeviceGroupDevices 从静态分组移除设备（1～500 个，资源名不重复）；不是成员的设备跳过（幂等）。
+  // 全部设备都必须对调用方可见，否则整次请求返回 DEVICE_NOT_FOUND（metadata device 为第一个不可见的设备），不做任何修改。
+  // 错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；动态分组返回 DEVICE_GROUP_TYPE_MISMATCH；按租户限流，超出返回 RATE_LIMITED。
+  rpc RemoveDeviceGroupDevices(RemoveDeviceGroupDevicesRequest) returns (RemoveDeviceGroupDevicesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceGroups/*}:removeDevices"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGroup:removeDevices"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceGroup 是租户内的设备分组。
+message DeviceGroup {
+  option (google.api.resource) = {
+    type: "device.iot/DeviceGroup"
+    pattern: "deviceGroups/{device_group}"
+    singular: "deviceGroup"
+    plural: "deviceGroups"
+  };
+
+  // Type 分组类型。
+  enum Type {
+    // 未指定：视为未提供（部分更新时可省略），CreateDeviceGroup 时必填。
+    TYPE_UNSPECIFIED = 0;
+    // 静态分组：成员经 AddDeviceGroupDevices / RemoveDeviceGroupDevices 维护。
+    TYPE_STATIC = 1;
+    // 动态分组：成员为满足 filter 的设备，查询时求值。
+    TYPE_DYNAMIC = 2;
+  }
+
+  // 资源名，格式 deviceGroups/{device_group}，{device_group} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateDeviceGroup 时必填由服务端判定（API-113）。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // 分组类型，创建后不可修改。TYPE_UNSPECIFIED 视为未提供，CreateDeviceGroup 时必填由服务端判定。
+  Type type = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 动态分组的条件：设备检索 DSL（与 ListDevices 的 filter 相同，但不能引用 group 字段），动态分组必填，静态分组必须为空。
+  // 输出为规范形式（设计文档第 5.5.6 节）。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 静态分组的成员数（只计未删除的设备，含调用方数据范围之外的设备：它是全组的成员数，用于成员上限，只暴露数量）；
+  // 动态分组为 0。
+  int32 member_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间（成员增删不计入）。
+  google.protobuf.Timestamp update_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记（AIP-154），由分组 revision 生成；UpdateDeviceGroup、DeleteDeviceGroup 带上时校验，不符返回 CONFLICT。
+  // 成员增删不改变 etag。
+  string etag = 9 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetDeviceGroupRequest 获取分组的请求。
+message GetDeviceGroupRequest {
+  // 分组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDeviceGroupsRequest 列出分组的请求。
+message ListDeviceGroupsRequest {
+  // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序（AIP-132），如 "display_name"、"create_time desc"。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListDeviceGroupsResponse 列出分组的响应。
+message ListDeviceGroupsResponse {
+  // 当前页的分组。
+  repeated DeviceGroup device_groups = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CreateDeviceGroupRequest 创建分组的请求。
+message CreateDeviceGroupRequest {
+  // 要创建的分组。
+  DeviceGroup device_group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交因同名返回
+  // DEVICE_GROUP_NAME_DUPLICATED。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateDeviceGroupRequest 更新分组的请求。
+message UpdateDeviceGroupRequest {
+  // 要更新的分组，name 标识目标资源，etag 用于乐观锁。
+  DeviceGroup device_group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段，只允许 display_name、description、filter；"*" 表示全量替换这三个（API-31，见方法注释）。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteDeviceGroupRequest 删除分组的请求。
+message DeleteDeviceGroupRequest {
+  // 分组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+  ];
+  // 期望的 etag，不匹配时返回 CONFLICT。
+  string etag = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AddDeviceGroupDevicesRequest 向静态分组添加设备的请求。
+message AddDeviceGroupDevicesRequest {
+  // 分组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+  ];
+  // 要添加的设备资源名，1～500 个，不重复。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交时已是成员的设备被跳过。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AddDeviceGroupDevicesResponse 向静态分组添加设备的响应。
+message AddDeviceGroupDevicesResponse {
+  // 本次新加入的设备数（已是成员的不计）。
+  int32 added_count = 1;
+  // 添加后分组的成员数。
+  int32 member_count = 2;
+}
+
+// RemoveDeviceGroupDevicesRequest 从静态分组移除设备的请求。
+message RemoveDeviceGroupDevicesRequest {
+  // 分组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+  ];
+  // 要移除的设备资源名，1～500 个，不重复。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交时不是成员的设备被跳过。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RemoveDeviceGroupDevicesResponse 从静态分组移除设备的响应。
+message RemoveDeviceGroupDevicesResponse {
+  // 本次移除的设备数（不是成员的不计）。
+  int32 removed_count = 1;
+  // 移除后分组的成员数。
+  int32 member_count = 2;
+}

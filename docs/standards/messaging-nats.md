@@ -101,9 +101,9 @@ flowchart LR
 - **MQ-17 必须**：租户数据的 subject 带租户段（`iot.evt` 的 `{tenant}`、`sink`、`sub`、`rt`），用于 consumer 过滤与账号授权。
 - **MQ-18 必须**：只向具体的 subject 发布；通配符只用于订阅和 consumer 过滤。
 - **MQ-19 必须**：core NATS（非 JetStream）subject 只用于下行请求-应答、节点控制、同步调用应答和实时推送（下表中类型为 core 的行）。它们是「至多一次」语义，可靠性由上层的超时、重试与回执保证。
-  - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共三项，登记在第 9 节：`dom.iam.permission.changed`（ADR-0026；使用 `pkg/authz` 的各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底；apigw 不订阅，ADR-0031）、`dom.iam.app.changed`（ADR-0026；apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）与 `dom.product.product.changed`（ADR-0033，提议；使用产品缓存的各服务副本按产品 `revision` 失效产品配置缓存，TTL 5 分钟兜底）。新增须经 ADR 并登记到第 9 节。
-  - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时处理断线期间可能丢失的消息：iam 的两项清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）；订阅、计数与重连 / slow consumer 时的重置由通用组件 `pkg/mq/broadcast` 完成，各客户端库只实现按 subject 的处理器；产品缓存由 `pkg/productclient` 实现，按键记录已观测的最大 `revision`（广播只提升不降低；回源结果小于它时不写入缓存并重新回源一次，仍小于它时以权威结果为准并重置已观测值、计数告警，使权威库回退或伪造的超大 revision 不会造成持续不可用），重连与 slow consumer 时把条目标记为待复核、在 TTL 内继续使用并限速回源（不清除已观测 `revision`），避免全部副本同时回源（ADR-0033）。
-  - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布，`dom.product.>` 只允许 product 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效或缓存抖动。
+  - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存的信号，丢失须有缓存 TTL 兜底；当前共四项，登记在第 9 节：`dom.iam.permission.changed`（ADR-0026；使用 `pkg/authz` 的各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底；apigw 不订阅，ADR-0031）、`dom.iam.app.changed`（ADR-0026；apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）、`dom.product.product.changed`（ADR-0033，提议；使用产品缓存的各服务副本按产品 `revision` 失效产品配置缓存，TTL 5 分钟兜底）与 `dom.device.device.changed`（ADR-0035，提议；connector 各副本经 `pkg/deviceclient` 按设备 `revision` 失效认证上下文缓存，TTL 5 分钟兜底，P2 起订阅）。新增须经 ADR 并登记到第 9 节。
+  - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时处理断线期间可能丢失的消息：iam 的两项清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）；订阅、计数与重连 / slow consumer 时的重置由通用组件 `pkg/mq/broadcast` 完成，各客户端库只实现按 subject 的处理器；产品缓存由 `pkg/productclient` 实现，按键记录已观测的最大 `revision`（广播只提升不降低；回源结果小于它时不写入缓存并重新回源一次，仍小于它时以权威结果为准并重置已观测值、计数告警，使权威库回退或伪造的超大 revision 不会造成持续不可用），重连与 slow consumer 时把条目标记为待复核、在 TTL 内继续使用并限速回源（不清除已观测 `revision`），避免全部副本同时回源（ADR-0033）；设备认证上下文缓存由 `pkg/deviceclient` 按同一协议实现（按 `(productKey, deviceName)` 记录已观测的 `(device_id, revision)`，`device_id` 不同即视为同名重建的另一台设备、直接替换且不计回退告警；广播丢失不影响吊销，吊销由 connector 的吊销水位保证，ADR-0035）。
+  - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布，`dom.product.>` 只允许 product 的 NATS 用户发布，`dom.device.>` 只允许 device 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效或缓存抖动。
 - **MQ-20 必须**：新增 subject 前先在本节表格中登记，并同步更新账号授权（第 13 节）。
 
 | Subject | 示例 | 类型 | 用途 |
@@ -170,7 +170,10 @@ flowchart LR
 | 物模型发布 | `dom.product.tsl.published` | `iot.product.tsl.published.v1` | `DomainEvent` + `productv1.TslPublishedPayload`（累积存储 schema，ADR-0033） |
 | 产品配置变化（缓存失效） | `dom.product.product.changed` | `iot.product.product.changed.v1` | `DomainEvent` + `productv1.ProductChangedPayload` |
 | 产品删除 | `dom.product.product.deleted` | `iot.product.product.deleted.v1` | `DomainEvent` + `productv1.ProductDeletedPayload` |
-| 设备删除 | `dom.device.device.deleted` | `iot.device.device.deleted.v1` | `DomainEvent`（`type = device.device.deleted`） |
+| 设备认证状态变化（缓存失效） | `dom.device.device.changed` | `iot.device.device.changed.v1` | `DomainEvent` + `devicev1.DeviceChangedPayload`（ADR-0035） |
+| 设备访问吊销（踢线） | `dom.device.device.access_revoked` | `iot.device.device.access_revoked.v1` | `DomainEvent` + `devicev1.DeviceAccessRevokedPayload`（ADR-0035） |
+| 设备删除 | `dom.device.device.deleted` | `iot.device.device.deleted.v1` | `DomainEvent` + `devicev1.DeviceDeletedPayload` |
+| 设备导入 / 导出任务步骤 | `task.device.import` / `task.device.export` | `iot.device.import.step_scheduled.v1` / `iot.device.export.step_scheduled.v1` | `iot.event.v1.TaskStep`（平台通用的任务步骤消息，ADR-0036） |
 | 业务审计 | `audit.{svc}.{entity}.{action}`，如 `audit.iam.user.updated` | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord`（所有服务共用一种类型，ADR-0028） |
 | 租户创建 | `dom.iam.tenant.created` | `iot.iam.tenant.created.v1` | `DomainEvent` + `iamv1.TenantCreatedPayload` |
 | 租户变更 | `dom.iam.tenant.updated` | `iot.iam.tenant.updated.v1` | `DomainEvent` + `iamv1.TenantUpdatedPayload` |
@@ -234,10 +237,10 @@ func (r *notifyRepo) HandleOnce(ctx context.Context, mid uuid.UUID, fn func(ctx 
 
 - **MQ-38 必须**：领域事件与业务审计一律经 outbox 发出：业务数据与 `mq_outbox` 记录在同一个 PostgreSQL 事务中写入。禁止在事务内直接发布 NATS，也禁止在事务提交后直接发布（两者都会导致数据与事件不一致）。
 - **MQ-39 必须**：每个服务运行一个 outbox relay：多实例经 NATS KV 租约选主（`pkg/leader`），只有持有租约的实例发布；租约 revision 作为 fencing token，每批发布前校验租约仍然有效，失去租约立即停止。
-- **MQ-40 必须**：relay 按记录 ID（UUIDv7，按时间有序）批量读取未发布的记录（`FOR UPDATE SKIP LOCKED`），发布时 `Nats-Msg-Id` 取记录 ID（即 mid），收到 PubAck 后标记已发布。新 leader 接手后从未标记的记录继续，重复发布由去重窗口与消费端幂等吸收。
+- **MQ-40 必须**：relay 按记录 ID（UUIDv7，按时间有序）批量读取未发布的记录（`FOR UPDATE SKIP LOCKED`），发布时 `Nats-Msg-Id` 取记录 ID（即 mid），收到 PubAck 后标记已发布。新 leader 接手后从未标记的记录继续，重复发布由去重窗口与消费端幂等吸收。有时效要求的事件可以配置为优先 subject（`outbox.RelayConfig.PrioritySubjects`）：每批先按记录 ID 取优先 subject 的待发布记录，再用其他记录补满本批；优先记录经部分索引 `idx_mq_outbox_subject_id (subject, id) WHERE published_at IS NULL AND dead_at IS NULL` 定位，探测与年龄统计的代价不随普通积压增长；优先积压的年龄见 `iot_mq_outbox_priority_lag_seconds`（device 设计第 10 节，ADR-0036 约定 9）。
 - **MQ-41 必须**：relay 采用短间隔轮询（默认 200ms，空闲时退避），不依赖 `LISTEN` / `NOTIFY`（PgBouncer 事务池模式下不可用）。
 - **MQ-42 必须**：已发布的记录保留 7 天后由 relay 分批清理；`iot_mq_outbox_lag_seconds`（最老未发布记录的年龄）超过 60 秒时告警。发布失败的记录按失败次数指数退避（`next_attempt_at`，默认 1s 起、上限 30s），退避期内不参与拉取，不得阻塞后续记录；永久错误（消息非法、超过大小上限、消息头损坏）或失败次数达到 `max_attempts` 的记录被隔离（`dead_at`），`iot_mq_outbox_dead_records` 大于 0 时告警，排查根因后用 `outbox.Requeue` 放回。
-- **MQ-43 推荐**：outbox 事件只保证「同一服务内按记录 ID」尽力有序；消费者仍按 MQ-36 处理乱序。
+- **MQ-43 推荐**：outbox 事件只保证「同一服务内按记录 ID」尽力有序；配置了优先 subject 时，优先记录会先于更早写入的其他记录发布，跨 subject 的顺序不再按记录 ID。消费者仍按 MQ-36 处理乱序，按 revision / version 合并，不得依赖跨 subject 的发布顺序。
 
 ```mermaid
 sequenceDiagram
@@ -335,7 +338,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | data（writer） | `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 写 Valkey 最新值 |
 | data（writer） | `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 写 `iot_trace` |
 | rule（eval） | `rule-eval` | `EVENTS_{p}` | `iot.evt.*.>` | 规则评估 |
-| device | `device-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 状态防抖后落库 |
+| device | `device-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 按会话 epoch 合并已防抖的状态事件后落库（防抖由 processor 托管给 scheduler，协议 §11.4）；幂等手段为 epoch 与状态秩的条件 UPSERT，不需要 inbox；MaxDeliver 20（可容忍约 30 分钟的 PG 不可用，DLQ 由 data-api 重放（MQ-59），device 设计第 6.6、10 节） |
 | command | `command-reply` | `EVENTS_{p}` | `iot.evt.*.reply.>` | 指令结果 |
 | ota | `ota-progress` | `EVENTS_{p}` | `iot.evt.*.ota.>` | 升级进度 |
 | rule（sink） | `rule-sink-<分组>` | `SINK_{分组}` | `sink.>` | 外部转发 |
@@ -345,7 +348,10 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户状态（封禁）表，按 `aggregate_version` 合并；`DeliverNew` 创建，durable 将新建或有序号缺口时使表失效，启动、未同步、DLQ 与周期对账时经 `ListTenantStates` 全量重建（ADR-0031） |
 | data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由 |
 | data（P2） | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 按载荷中的累积存储 schema 幂等建超级表、加列、加宽（TD-27、TD-29；幂等手段为幂等 DDL，不需要 inbox；ADR-0033） |
-| device（P1） | `device-dom-product` | `DOMAIN` | `dom.product.product.deleted` | 先绕过缓存向 product 核实产品已不存在，再在 device 库写产品墓碑（建设备事务据此串行化拒绝），清理删除前竞态窗口内创建的设备（product 设计第 6.5 节） |
+| device（P1） | `device-dom-product` | `DOMAIN` | `dom.product.product.deleted` | 先绕过缓存向 product 核实产品已不存在，再在 device 库写产品墓碑（建设备事务据此串行化拒绝），清理删除前竞态窗口内创建的设备（product 设计第 6.5 节）；幂等手段为状态比较（墓碑只写一次、只删除未删除的窗口内设备），不需要 inbox；MaxDeliver 12（以状态实现幂等，覆盖 product 分钟级的不可用，device 设计第 6.5、10 节） |
+| device（P1） | `device-task-import`、`device-task-export` | `TASKS` | `task.device.import`、`task.device.export` | 导入、导出任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为步骤号：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务 |
+| connector（P2） | `connector-dom-device` | `DOMAIN` | `dom.device.device.access_revoked` | 先写该设备的吊销水位（按 `device_id` 存键；回源的权威结果低于水位时由权威结果纠偏），再按会话注册表经 `iot.node.{node}.ctl` 踢线；会话建立时读到的设备 `revision` 不小于事件值时不踢；MaxDeliver 20（MQ-50 的偏差：吊销依赖它送达，写水位与踢线按 revision 幂等），进入 DLQ 时 critical 告警并立即重放；另有经回源与广播刷新的兜底踢线（ADR-0035 约定 4） |
+| connector（P2，每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.device.device.changed` | `pkg/deviceclient`：按已观测的 `(device_id, revision)` 失效认证上下文缓存；重连 / slow consumer 时标记待复核并限速回源（MQ-19 第四项受控例外，ADR-0035） |
 | 使用产品缓存的服务（每个副本：device、connector、processor、command、data） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.product.product.changed` | `pkg/productclient`：按已观测 `revision` 失效产品配置缓存；重连 / slow consumer 时标记待复核并限速回源（MQ-19 第三项受控例外，ADR-0033） |
 | 各服务（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.permission.changed` | `pkg/iamclient` 订阅器：`Authorizer.ObserveVersionBounded` 与清除部门展开缓存；重连 / slow consumer 时 Purge（MQ-19 受控例外，ADR-0026） |
 | apigw（每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.app.changed` | 清除进程内 AK 缓存（`app_id` 为空时清该租户全部）；重连 / slow consumer 时清空（MQ-19 第二项受控例外，ADR-0026） |
@@ -445,20 +451,23 @@ err := h.pub.Publish(ctx, mq.Event{
 - **MQ-66 必须**：客户（托管订阅）不直接连接 NATS，只能经 HTTP / WebSocket API 拉取与 ack。
 - **MQ-67 必须**：链路加密由服务网格 mTLS 或 NATS TLS 提供。
 - MQ-65 的补充（领域事件与审计的发布权归属唯一）：`dom.{svc}.>` 只授予服务 `{svc}` 的 NATS 用户发布；`audit.{svc}.>` 只授予服务 `{svc}` 发布（各服务的 outbox relay 只发布自己前缀下的 subject）。消费端仍须校验消息体与 subject 一致（例如 iam-audit 校验 `source` 等于 subject 第 2 段），作为纵深防御。
-  - **唯一例外：data-api 的 DLQ 重放**（MQ-59 / MQ-60）。重放必须发布回原 subject，因此 data-api 被授予 `dom.>`、`audit.>` 的发布权，但显式拒绝 MQ-19 的三个广播 subject（`dom.iam.permission.changed`、`dom.iam.app.changed`、`dom.product.product.changed`：它们没有 durable 消费者、不会进入 DLQ，也就无需重放）。重放保持原 `ce-id` 与消息体、带 `Iot-Replay` 头、每次写审计；消费端的校验对重放消息照常生效。这使 data-api 成为受信组件：它被攻破时可以伪造审计、吊销与租户状态事件，以及 `dom.product.product.deleted`（device 写产品墓碑前向 product 核实产品已不存在，伪造的事件只会进入 DLQ 并告警，product 设计第 6.5 节），作为剩余风险登记在 iam 设计第 14 节，data-api 的设计须给出相应的访问控制与告警。消费端对不可逆的副作用（如永久封禁、删除）应先向事件的权威来源核实。
+  - **唯一例外：data-api 的 DLQ 重放**（MQ-59 / MQ-60）。重放必须发布回原 subject，因此 data-api 被授予 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ）的发布权，但显式拒绝 MQ-19 的四个广播 subject（`dom.iam.permission.changed`、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.changed`：它们没有 durable 消费者、不会进入 DLQ，也就无需重放）。重放保持原 `ce-id` 与消息体、带 `Iot-Replay` 头、每次写审计；消费端的校验对重放消息照常生效。这使 data-api 成为受信组件：它被攻破时可以伪造审计、吊销与租户状态事件，`dom.product.product.deleted`（device 写产品墓碑前向 product 核实产品已不存在，伪造的事件只会进入 DLQ 并告警，product 设计第 6.5 节），以及 `dom.device.device.access_revoked`（只能让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备在一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4，不会永久无法上线；connector 按 `revision` 判断，不踢基于新状态建立的会话，device 设计第 14 节），以及 `dom.device.device.deleted`（P4 删除 saga 的参与方据此执行不可逆清理，执行前必须向 device 核实设备确已删除，device 设计附录 A D-N-5），以及设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由过期事件突增告警暴露），作为剩余风险登记在 iam 设计第 14 节，data-api 的设计须给出相应的访问控制与告警。消费端对不可逆的副作用（如永久封禁、删除）应先向事件的权威来源核实。
   - 每个服务还需要：转发死信的 `dlq.{svc}.>` 发布权（MQ-58，由 `pkg/mq` 写入）；使用 `pkg/leader` 选主时对租约 KV 的访问。租约 key 的形式是「用途.服务」（如 `outbox.iam`），按 key 逐个授权，不能写成 `$KV.<bucket>.<svc>.>`。以默认 bucket `iot_leader`、key `outbox.iam` 为例，publish 需要：`$JS.API.STREAM.INFO.KV_iot_leader`（获取 bucket 与校验 TTL）、`$KV.iot_leader.outbox.iam`（竞选、续约、让出）、`$JS.API.DIRECT.GET.KV_iot_leader.$KV.iot_leader.outbox.iam`（读取）、`$JS.API.CONSUMER.CREATE.KV_iot_leader.*.$KV.iot_leader.outbox.iam`（watch 的有序消费者，名称随机），以及 bucket 级的 `$JS.API.CONSUMER.DELETE.KV_iot_leader.*`（watch 结束时删除有序消费者）与 `$JS.FC.KV_iot_leader.>`（流控应答）；投递经 `_INBOX.>` 订阅。bucket 由 `iotctl nats init` 预建（MQ-11），服务不需要建 bucket 的权限。
   - 拉取自己的 durable 所需的 JetStream API（以 AUDIT 上的 `iam-audit` 为例）：`$JS.API.INFO`、`$JS.API.STREAM.INFO.<启动时校验的 stream>`、`$JS.API.CONSUMER.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.DURABLE.CREATE.AUDIT.iam-audit`、`$JS.API.CONSUMER.INFO.AUDIT.iam-audit`、`$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit`、`$JS.ACK.AUDIT.iam-audit.>`、`$JS.API.STREAM.MSG.GET.AUDIT`（按 MAX_DELIVERIES 通告取回原消息转入 DLQ），并订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.AUDIT.iam-audit`。
 
-已登记的 iam 相关授权（P1；本地落在 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS`、`APIGW_PERMISSIONS`、`PRODUCT_PERMISSIONS`，iam、apigw、product 使用独立口令，完整 subject 以该文件为准）：
+已登记的 P1 服务授权（本地落在 `deploy/nats/nats-server.conf` 的 `IAM_PERMISSIONS`、`APIGW_PERMISSIONS`、`PRODUCT_PERMISSIONS`，device 的 `DEVICE_PERMISSIONS` 随 device 部署任务加入；iam、apigw、product、device 使用独立口令，完整 subject 以该文件为准）：
 
 | NATS 用户 | publish 允许 | subscribe 允许（除 JetStream API 与 `_INBOX.>` 外） |
 |---|---|---|
 | iam | `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；`iam-audit` 的拉取与 ack；leader 租约 KV（`outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`） | `dom.iam.permission.changed`（core 广播）；`iam-audit` 的 MAX_DELIVERIES 通告 |
 | apigw | `audit.apigw.>`（代租户读操作审计，ADR-0032）、`dlq.apigw.>`；`apigw-dom-token`、`apigw-dom-tenant` 的查询、创建、拉取与 ack；只校验 DOMAIN、DLQ（不需要 AUDIT 的 stream 查询）；apigw 不使用 leader | `dom.iam.app.changed`（core 广播；apigw 不做 `perm_ver` 早期拒绝，不订阅 `dom.iam.permission.changed`，ADR-0031）；两个 durable 的 MAX_DELIVERIES 通告 |
 | product（P1，`PRODUCT_PERMISSIONS`，product 设计第 10 节） | `dom.product.>`、`audit.product.>`；leader 租约 KV（`outbox.product`）；只校验 DOMAIN、AUDIT（P1 没有 durable consumer，不需要 `dlq.product.>` 与拉取授权） | `dom.iam.permission.changed`（core 广播） |
-| 其他使用 `pkg/authz` 的服务（device、pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
+| device（P1，`DEVICE_PERMISSIONS`，独立口令 `IOT_NATS_DEVICE_PASSWORD`，device 设计第 10 节；随 device 部署任务落地） | `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`；leader 租约 KV（`outbox.device`、`task-cleanup.device`）；校验 DOMAIN、AUDIT、TASKS、DLQ、`EVENTS_0`～`EVENTS_7` 与 `KV_iot_leader`；四类 durable（`DOMAIN.device-dom-product`、`EVENTS_{p}.device-status`、`TASKS.device-task-import`、`TASKS.device-task-export`）的查询、创建、拉取与 ack，以及 DOMAIN、`EVENTS_{p}`、TASKS 的 `STREAM.MSG.GET`（MAX_DELIVERIES 转 DLQ） | `dom.iam.permission.changed`、`dom.product.product.changed`（core 广播）；上述 durable 的 MAX_DELIVERIES 通告 |
+| 其他使用 `pkg/authz` 的服务（pki 起） | `dom.{svc}.>`、`audit.{svc}.>`、`dlq.{svc}.>` 与自身 durable 的拉取与 ack；leader KV（若使用） | `dom.iam.permission.changed`（core 广播） |
 | 使用产品缓存的服务（device、connector、processor、command、data-writer 等，不论是否使用 `pkg/authz`） | — | `dom.product.product.changed`（core 广播，ADR-0033）；新增订阅方时同步更新授权（MQ-20） |
-| data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`、`dom.product.product.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
+| connector（P2；只列与 device 相关的部分） | `connector-dom-device` 的查询、创建、拉取与 ack | `dom.device.device.changed`（core 广播，ADR-0035）；`connector-dom-device` 的 MAX_DELIVERIES 通告 |
+| 共用的 `SERVICE_PERMISSIONS`（尚未收紧授权的服务） | 其余放行；deny `$JS.API.STREAM.DELETE.>`、`$JS.API.STREAM.PURGE.>`、`dom.product.>`，device 部署时追加 deny `dom.device.>`、`audit.device.>`、`task.device.>`、device 四类 durable 的 `$JS.API.CONSUMER.{CREATE,DURABLE.CREATE,DELETE,MSG.NEXT}.<stream>.<durable>` 与 `$JS.ACK.<stream>.<durable>.>`、leader 租约键 `$KV.iot_leader.outbox.device` 与 `$KV.iot_leader.task-cleanup.device`（逐个列出，device 设计第 10 节）；processor 部署（P2）时追加 deny `iot.evt.*.status.>`，状态事件只能由 processor 发布（重放除外，device 设计附录 A D-N-21），`iot.evt` 的其他 type 由各自的生产者设计决定 | — |
+| data-api（DLQ 重放；只列与本表相关的部分） | `dom.>`、`audit.>`、`iot.evt.>`（deny `dom.iam.permission.changed`、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.changed`）；`DLQ` 流的读取与删除所需的 JetStream API | — |
 
 ```text
 # deploy/nats 中 processor 用户的授权（示意；完整的 JetStream API 授权以模板为准）
@@ -505,6 +514,7 @@ processor: {
 | `iot_mq_outbox_pending_records` | gauge | `svc` | 未发布的 outbox 记录数（不含被隔离的记录） |
 | `iot_mq_outbox_lag_seconds` | gauge | `svc` | 最老未发布记录的年龄（不含被隔离的记录） |
 | `iot_mq_outbox_dead_records` | gauge | `svc` | 被隔离（`dead_at`）的 outbox 记录数（MQ-42） |
+| `iot_mq_outbox_priority_lag_seconds` | gauge | `svc` | 优先 subject 中最老未发布记录的年龄（MQ-40；只在配置了优先 subject 的服务上有值） |
 | `iot_mq_stream_buffer_seconds` | gauge | `stream` | 有效缓冲时长估算（MQ-10） |
 | `iot_mq_connection_events_total` | counter | `event`（disconnected、reconnected、closed、error、slow_consumer） | NATS 连接事件 |
 | `iot_mq_connected` | gauge | 无 | 连接是否处于已连接状态 |

@@ -228,7 +228,7 @@ message Device {
     plural: "devices"
   };
 
-  // State 设备生命周期状态。
+  // State 设备状态（只读的合成值：由启用标志、激活时间与连接状态合成，docs/design/device.md §5.3）。
   enum State {
     // 未指定。
     STATE_UNSPECIFIED = 0;
@@ -254,11 +254,11 @@ message Device {
     (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$",
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  // 设备名，产品内唯一，不含点号；创建时必填（由 biz 校验，见 API-113），创建后不可修改。
+  // 设备名（设备协议 §2.1），产品内唯一，不含点号；创建时必填（由 biz 校验，见 API-113），创建后不可修改。
   string device_name = 3 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_behavior) = IMMUTABLE,
-    (buf.validate.field).string.pattern = "^[A-Za-z0-9_:@-]{1,64}$",
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$",
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // 显示名。
@@ -412,7 +412,7 @@ message DisableDeviceRequest {
 ## 8. 过滤与排序
 
 - **API-60 必须**：过滤使用 AIP-160 风格的 `filter` 字符串，支持 `=`、`!=`、`<`、`<=`、`>`、`>=`、`:`（包含）、`AND`、`OR`、`NOT` 与括号；每个方法在注释中列出可过滤字段（白名单）。
-- **API-61 必须**：设备检索 DSL（如 `product="x" AND tag.region="sh" AND status=online AND fw<"1.2"`）是该语法的子集，由 `protocol/dsl` 统一解析，同时用于动态分组和 Job 目标。
+- **API-61 必须**：设备检索 DSL（如 `product_key="x" AND tags.region="sh" AND state=STATE_ONLINE AND firmware_version<"1.2"`，字段名与取值跟资源字段一致）是该语法的子集，由 `protocol/dsl` 统一解析，同时用于动态分组和 Job 目标。
 - **API-62 必须**：排序使用 `order_by`（AIP-132），格式 `"create_time desc, display_name"`；只允许有索引支撑的字段。
 - **API-63 必须**：`filter` 长度不超过 1024；解析失败或引用非白名单字段返回 `INVALID_ARGUMENT`（metadata `field.filter` 说明位置与原因）。
 

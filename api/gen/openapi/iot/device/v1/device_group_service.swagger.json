@@ -1,0 +1,488 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceGroupService",
+      "description": "DeviceGroupService 管理设备分组（设计文档第 5.6 节）：静态分组保存成员关系，动态分组保存一条设备检索 DSL、在查询时求值\n（不物化成员）。分组是租户内共享的定义，不受部门数据范围约束；分组成员的可见性按设备的数据范围过滤。\n分组不嵌套；类型创建后不可修改；每租户最多 1000 个分组，静态分组最多 100000 个成员。\n查看分组成员不提供单独的方法：使用 DeviceService.ListDevices(filter='group=\"deviceGroups/\u003cID\u003e\"')，静态与动态分组都适用。\nP1 不发布分组变化的领域事件；分组成员与条件变化的通知随设计文档附录 A D-N-25 以兼容新增的方式提供。写操作写审计。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/deviceGroups": {
+      "get": {
+        "summary": "ListDeviceGroups 分页列出分组。可过滤字段（AIP-160 的 AND 子集）：display_name（= 或 \"abc*\" 前缀）、\ntype（TYPE_STATIC / TYPE_DYNAMIC）、device（= \"devices/\u003cID\u003e\"，只匹配该设备所在的静态分组；动态分组需要逐个求值，不支持；\n该设备对调用方不可见（不存在、已删除或不在调用方数据范围内）时结果为空，与设备不存在不可区分）。\n可排序字段：create_time、display_name。过滤或排序不合法返回 INVALID_ARGUMENT（metadata field.filter 或 field.order_by）。",
+        "operationId": "DeviceGroupService_ListDeviceGroups",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListDeviceGroupsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序（AIP-132），如 \"display_name\"、\"create_time desc\"。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDeviceGroup 创建分组。必填：display_name、type；动态分组必填 filter（设备检索 DSL，不能引用 group 字段），\n保存时校验并规范化（同义写法得到相同的存储值）。\n错误：租户内已有同名分组返回 DEVICE_GROUP_NAME_DUPLICATED；给静态分组设置 filter 返回 DEVICE_GROUP_TYPE_MISMATCH；\n动态分组缺少 filter 或 filter 不合法返回 INVALID_ARGUMENT（metadata field.filter，引用 group 为 rule=group_in_group_filter）；\n租户分组数超过配额返回 QUOTA_EXCEEDED（metadata quota=device_groups_per_tenant）。",
+        "operationId": "DeviceGroupService_CreateDeviceGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "description": "要创建的分组。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroup"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交因同名返回\nDEVICE_GROUP_NAME_DUPLICATED。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      }
+    },
+    "/api/v1/deviceGroups/{deviceGroup}": {
+      "get": {
+        "summary": "GetDeviceGroup 获取单个分组。分组不存在、已删除或属于他租户返回 DEVICE_GROUP_NOT_FOUND。",
+        "operationId": "DeviceGroupService_GetDeviceGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDeviceGroup 删除分组：静态分组的成员关系在同一事务内删除（设备本身不受影响）。之后引用该分组的检索 DSL\n（列表、导出、Job 目标）返回 INVALID_ARGUMENT（rule=group_not_found）。\n删除要求调用方的数据范围为全部数据（理由同 UpdateDeviceGroup 修改 filter），否则返回 PERMISSION_DENIED\n（metadata check=data_scope）。\n错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；etag 不符返回 CONFLICT。",
+        "operationId": "DeviceGroupService_DeleteDeviceGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的 etag，不匹配时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateDeviceGroup 按 update_mask 更新分组。可更新字段：display_name、description、filter（只用于动态分组，修改即时生效）；\n省略 update_mask 时取请求中非空的这三个字段；\"*\" 按 API-31 全量替换：未提供的 description 被清空，未提供 display_name\n或动态分组未提供 filter 返回 INVALID_ARGUMENT。type 创建后不可修改。修改结果与当前值相同时幂等返回（etag 不变）。\n错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；etag 不符返回 CONFLICT；改名与已有分组重名返回 DEVICE_GROUP_NAME_DUPLICATED；\n给静态分组设置 filter 返回 DEVICE_GROUP_TYPE_MISMATCH；filter 不合法或清空动态分组的 filter 返回 INVALID_ARGUMENT；\n修改动态分组的 filter 要求调用方的数据范围为全部数据（分组被 Job、OTA 按发起者的范围引用，范围较小的用户不能改写其条件，\n设计文档第 5.6 节），否则返回 PERMISSION_DENIED（metadata check=data_scope）。",
+        "operationId": "DeviceGroupService_UpdateDeviceGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "deviceGroup",
+            "description": "要更新的分组，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateDeviceGroup 时必填由服务端判定（API-113）。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述。"
+                },
+                "type": {
+                  "$ref": "#/definitions/iot.device.v1.DeviceGroup.Type",
+                  "title": "分组类型，创建后不可修改。TYPE_UNSPECIFIED 视为未提供，CreateDeviceGroup 时必填由服务端判定。"
+                },
+                "filter": {
+                  "type": "string",
+                  "title": "动态分组的条件：设备检索 DSL（与 ListDevices 的 filter 相同，但不能引用 group 字段），动态分组必填，静态分组必须为空。\n输出为规范形式（设计文档第 5.5.6 节）。"
+                },
+                "memberCount": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "静态分组的成员数（只计未删除的设备，含调用方数据范围之外的设备：它是全组的成员数，用于成员上限，只暴露数量）；\n动态分组为 0。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间（成员增删不计入）。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154），由分组 revision 生成；UpdateDeviceGroup、DeleteDeviceGroup 带上时校验，不符返回 CONFLICT。\n成员增删不改变 etag。"
+                }
+              },
+              "title": "要更新的分组，name 标识目标资源，etag 用于乐观锁。",
+              "required": [
+                "displayName",
+                "type"
+              ]
+            }
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      }
+    },
+    "/api/v1/deviceGroups/{deviceGroup}:addDevices": {
+      "post": {
+        "summary": "AddDeviceGroupDevices 向静态分组添加设备（1～500 个，资源名不重复）；已是成员的设备跳过（幂等）。\n全部设备都必须对调用方可见，否则整次请求返回 DEVICE_NOT_FOUND（metadata device 为第一个不可见的设备），不做任何修改。\n错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；动态分组返回 DEVICE_GROUP_TYPE_MISMATCH；成员数超过上限返回 QUOTA_EXCEEDED\n（metadata quota=devices_per_static_group）；按租户限流，超出返回 RATE_LIMITED。",
+        "operationId": "DeviceGroupService_AddDeviceGroupDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.AddDeviceGroupDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroupService.AddDeviceGroupDevicesBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      }
+    },
+    "/api/v1/deviceGroups/{deviceGroup}:removeDevices": {
+      "post": {
+        "summary": "RemoveDeviceGroupDevices 从静态分组移除设备（1～500 个，资源名不重复）；不是成员的设备跳过（幂等）。\n全部设备都必须对调用方可见，否则整次请求返回 DEVICE_NOT_FOUND（metadata device 为第一个不可见的设备），不做任何修改。\n错误：分组不可见返回 DEVICE_GROUP_NOT_FOUND；动态分组返回 DEVICE_GROUP_TYPE_MISMATCH；按租户限流，超出返回 RATE_LIMITED。",
+        "operationId": "DeviceGroupService_RemoveDeviceGroupDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.RemoveDeviceGroupDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceGroupService.RemoveDeviceGroupDevicesBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceGroupService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.device.v1.AddDeviceGroupDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "addedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次新加入的设备数（已是成员的不计）。"
+        },
+        "memberCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "添加后分组的成员数。"
+        }
+      },
+      "title": "AddDeviceGroupDevicesResponse 向静态分组添加设备的响应。"
+    },
+    "iot.device.v1.DeviceGroup": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 deviceGroups/{device_group}，{device_group} 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，租户内唯一。零值不做校验（部分更新时可省略），CreateDeviceGroup 时必填由服务端判定（API-113）。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.device.v1.DeviceGroup.Type",
+          "title": "分组类型，创建后不可修改。TYPE_UNSPECIFIED 视为未提供，CreateDeviceGroup 时必填由服务端判定。"
+        },
+        "filter": {
+          "type": "string",
+          "title": "动态分组的条件：设备检索 DSL（与 ListDevices 的 filter 相同，但不能引用 group 字段），动态分组必填，静态分组必须为空。\n输出为规范形式（设计文档第 5.5.6 节）。"
+        },
+        "memberCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "静态分组的成员数（只计未删除的设备，含调用方数据范围之外的设备：它是全组的成员数，用于成员上限，只暴露数量）；\n动态分组为 0。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间（成员增删不计入）。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154），由分组 revision 生成；UpdateDeviceGroup、DeleteDeviceGroup 带上时校验，不符返回 CONFLICT。\n成员增删不改变 etag。"
+        }
+      },
+      "title": "DeviceGroup 是租户内的设备分组。",
+      "required": [
+        "displayName",
+        "type"
+      ]
+    },
+    "iot.device.v1.DeviceGroup.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_STATIC",
+        "TYPE_DYNAMIC"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定：视为未提供（部分更新时可省略），CreateDeviceGroup 时必填。\n - TYPE_STATIC: 静态分组：成员经 AddDeviceGroupDevices / RemoveDeviceGroupDevices 维护。\n - TYPE_DYNAMIC: 动态分组：成员为满足 filter 的设备，查询时求值。",
+      "title": "Type 分组类型。"
+    },
+    "iot.device.v1.DeviceGroupService.AddDeviceGroupDevicesBody": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "要添加的设备资源名，1～500 个，不重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交时已是成员的设备被跳过。"
+        }
+      },
+      "title": "AddDeviceGroupDevicesRequest 向静态分组添加设备的请求。",
+      "required": [
+        "devices"
+      ]
+    },
+    "iot.device.v1.DeviceGroupService.RemoveDeviceGroupDevicesBody": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "要移除的设备资源名，1～500 个，不重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交时不是成员的设备被跳过。"
+        }
+      },
+      "title": "RemoveDeviceGroupDevicesRequest 从静态分组移除设备的请求。",
+      "required": [
+        "devices"
+      ]
+    },
+    "iot.device.v1.ListDeviceGroupsResponse": {
+      "type": "object",
+      "properties": {
+        "deviceGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.DeviceGroup"
+          },
+          "title": "当前页的分组。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListDeviceGroupsResponse 列出分组的响应。"
+    },
+    "iot.device.v1.RemoveDeviceGroupDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "removedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次移除的设备数（不是成员的不计）。"
+        },
+        "memberCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "移除后分组的成员数。"
+        }
+      },
+      "title": "RemoveDeviceGroupDevicesResponse 从静态分组移除设备的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

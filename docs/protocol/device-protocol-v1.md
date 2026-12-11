@@ -86,7 +86,7 @@ flowchart LR
 | `deviceName` | `^[A-Za-z0-9_@:-]{4,64}$` | 产品内唯一；**不含** `.`、`/`、`+`、`#`、`$` 和空白，保证可以安全拼入 Topic 与 ClientId |
 | ClientId / Username | `{pk}.{dn}` | 两者都**必须**严格等于 `{pk}.{dn}`，大小写敏感 |
 | 物模型标识符（属性、事件、服务） | `^[A-Za-z_][A-Za-z0-9_]{0,63}$` | 自定义模块中的标识符写作 `{module}:{identifier}`。产品定义物模型时另受更严的规则约束（字母开头、不含连续下划线、不以下划线结尾、同一作用域内不区分大小写唯一且模块标识符与默认模块的属性、事件、服务标识符共享作用域、struct 字段不得命名为 `value` 或 `time`、带模块前缀的完整标识符不超过 64 字节，见 `docs/design/product.md` §4 D7、§5.3），设备侧按本列字符集解析即可 |
-| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成，落库前信封加密（SEC-04）。`deviceSecret` 只在创建或重置时返回一次明文（SEC-25）；`productSecret` 创建时不返回明文，经「重置」（响应返回新值）或「查看密钥」（单独权限码，每次写审计，只允许用户主体）获取（`docs/design/product.md` §6.6） |
+| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成，落库前信封加密（SEC-04）。`deviceSecret` 在创建（含批量创建）或重置时返回一次明文，之后可经「查看密钥」获取（单独权限码，每次写审计，只允许用户主体，SEC-25，`docs/design/device.md` §6.3）；`productSecret` 创建时不返回明文，经「重置」（响应返回新值）或「查看密钥」（单独权限码，每次写审计，只允许用户主体）获取（`docs/design/product.md` §6.6） |
 
 接入层在认证前**必须**先按上表校验 ClientId 与 Username 的格式，不合法直接拒绝（2.10 节），防止 Topic 注入。
 
@@ -217,7 +217,7 @@ func Sign(deviceSecret, clientID, username, et string) string {
 
 - **只能通过加密通道**（HTTPS、MQTT over TLS / WSS）注册，明文端口直接拒绝。
 - 同一设备只能注册一次：设备已激活（曾经上线）时返回 6601，需要由用户在平台重置密钥。
-- **每次注册成功都重新生成 `deviceSecret`**：设备激活前重复注册时，平台生成新密钥并使旧密钥立即失效，不返回已有的密钥。同一设备在激活前被重复注册时记录审计并计入指标（`dn` 维度），供安全告警使用。
+- **每次注册成功都重新生成 `deviceSecret`**：设备激活前重复注册时，平台生成新密钥并使旧密钥立即失效，不返回已有的密钥。同一设备在激活前被重复注册时记录审计并计入指标（不按 `dn` 区分，`dn` 只写入审计与日志，OBS-11），供安全告警使用。
 - 注册签名的待签名串为 `"register" + "\n" + pk + "\n" + dn + "\n" + et + "\n" + n`，密钥为 `productSecret` 的 UTF-8 字节，输出小写十六进制（向量 TV-4）。前缀 `register` 用于与设备口令签名做领域隔离。
 - `et` 窗口比口令更严格：`now - 300 < et ≤ now + 600`。
 - `n` 为设备生成的随机串（`^[A-Za-z0-9_-]{8,64}$`），平台在 15 分钟内对 `(pk, dn, n)` 去重，重复返回 6603，防止重放。
@@ -331,7 +331,7 @@ sequenceDiagram
 - 设备与 connector 建立双向 TLS，TLS 在 connector 终止。
 - 设备证书的 Subject CN **必须**为 `{pk}.{dn}`；ClientId 与 Username **必须**等于 CN；Password 留空（平台忽略）。
 - 证书链必须由平台设备 CA（pki 签发）或租户已注册的 CA 签发；推荐 ECDSA P-256 密钥，RSA 至少 2048 位（[安全规范](../standards/security.md) SEC-31）。
-- 连接时校验：链与有效期、吊销状态（connector 本地缓存 CRL，由 pki 推送更新）、证书指纹已绑定到该设备、设备状态未禁用。
+- 连接时校验：链与有效期、吊销状态（connector 本地缓存 CRL，由 pki 推送更新）、证书指纹已绑定到该设备、设备状态未禁用。指纹与 `deviceId` 的绑定由 pki 维护（签发前经 device 核对设备身份）；connector 按指纹取得绑定的 `deviceId`，与认证上下文的 `deviceId` 比较，不一致即拒绝，因此同名设备删除后重建时旧证书不能连接（device 设计第 6.12 节、附录 A D-N-23）。
 - 证书在线轮换见 7.6 节；服务端证书由 connector 热加载。
 
 #### 2.7.2 JITP（即时注册）
@@ -358,8 +358,10 @@ sequenceDiagram
   DV-->>C: 设备不存在
   C->>K: JITP 校验（CA 状态、产品绑定、CRL）
   K-->>C: 通过
-  C->>DV: 创建设备并绑定证书指纹
-  DV-->>C: 设备已创建（未激活）
+  C->>DV: 创建设备
+  DV-->>C: 设备已创建（未激活），返回 deviceId
+  C->>K: 把证书指纹绑定到 deviceId
+  K-->>C: 已绑定
   C-->>D: CONNACK 0x00
   C->>C: 按正常流程注册会话并发送 CONNECT 信封
 ```
@@ -1354,7 +1356,7 @@ sequenceDiagram
 
 ### 7.3 标签上报与删除
 
-设备可以上报自身标签（如固件型号、安装区域），用于设备检索 DSL（`tag.region="sh"`）、动态分组和 Job 目标。
+设备可以上报自身标签（如固件型号、安装区域），用于设备检索 DSL（字段 `reported_tags.region="sh"`，与用户在平台上设置的标签 `tags.<key>` 分开存储，P4，`docs/design/device.md` D10）、动态分组和 Job 目标。
 
 - 上报：`/sys/{pk}/{dn}/thing/deviceinfo/update`，`params` 为 `[{"attrKey": "region", "attrValue": "sh"}]`
 - 删除：`/sys/{pk}/{dn}/thing/deviceinfo/delete`，`params` 为 `[{"attrKey": "region"}]`
@@ -2339,7 +2341,8 @@ sequenceDiagram
 | `job/update` | `job` | command |
 | `shadow/update` | `shadow` | device |
 | `topo/add`、`topo/delete`、`topo/get`、`sub/register` | `req.topo` / `topo` | device |
-| `config/get`、`deviceinfo/*`、`log/post`、`file/upload/request` | `req.config`、`req.tag`、`req.log`、`req.file` | device、data |
+| `config/get`、`deviceinfo/*`、`file/upload/request` | `req.config`、`req.tag`、`req.file` | device（`deviceinfo/*` 写入设备上报标签，与用户标签分开存储，P4） |
+| `log/post` | `req.log` | data |
 | `file/download` | `req.file` | ota、device |
 | `cert/renew` | `req.cert` | pki |
 | 自定义 Topic | `raw` | rule |

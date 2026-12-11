@@ -1,0 +1,424 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceExportTaskService",
+      "description": "DeviceExportTaskService 管理设备导出任务（API-70～73，设计文档第 5.7、6.9 节，ADR-0036）：按设备检索 DSL 与创建者的\n数据范围快照，分步把设备清单写入 CSV（不含密钥，自由文本单元格转义公式注入），任务成功后经\nGenerateDeviceExportTaskDownloadUrl 签发下载地址（写审计）。导出结果只含创建者可见的设备；每租户排队与运行中的导入导出任务\n合计最多 5 个；终态任务保留 30 天，结果文件保留 7 天。\n任务的可见性（设计文档第 6.10 节）：数据范围为全部数据的调用方可以读取、取消租户内的全部任务；其他调用方只能读取、取消\n自己创建的任务（creator 等于调用方），其他任务一律返回 DEVICE_EXPORT_TASK_NOT_FOUND，列表同样只含这些任务。\n任务资源不含下载地址，创建与取消的首次结果可由 apigw 回放；GenerateDeviceExportTaskDownloadUrl 的响应含 SENSITIVITY_SECRET\n字段，apigw 不回放。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/deviceExportTasks": {
+      "get": {
+        "summary": "ListDeviceExportTasks 按创建时间倒序分页列出调用方可见的导出任务（见服务注释）。可过滤字段（AIP-160 的 AND 子集）：\nstate（STATE_QUEUED 等）、create_time（RFC 3339，\u003c \u003c= \u003e \u003e=）、creator（= \"user:\u003cID\u003e\" 或 \"app:\u003cID\u003e\"）。\n过滤不合法返回 INVALID_ARGUMENT。",
+        "operationId": "DeviceExportTaskService_ListDeviceExportTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListDeviceExportTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 100 时按 100 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceExportTaskService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDeviceExportTask 创建导出任务，立即返回 QUEUED 的任务。filter 为设备检索 DSL（与 ListDevices 相同，空表示全部可见设备），\n创建时校验并保存规范形式，同时保存创建者的数据范围快照，执行时结果与之取交集；首步固化编译后的条件与展开后的部门，\n执行期间分组条件或部门树的变化不影响本任务。除本方法声明的权限码外，调用方还须具备 device:device:read（导出读取设备清单），\n否则返回 PERMISSION_DENIED。\n错误：filter 不合法返回 INVALID_ARGUMENT（metadata field.filter）；活动任务数超过配额返回 QUOTA_EXCEEDED\n（metadata quota=active_tasks_per_tenant）；当日创建的导出任务超过配额返回 QUOTA_EXCEEDED\n（metadata quota=export_tasks_per_tenant_per_day）；按租户限流，超出返回 RATE_LIMITED。\n执行中的失败记入任务的 error：设备数超过导出上限（默认 100000）\nDEVICE_EXPORT_LIMIT_EXCEEDED、查询超时 TIMEOUT、条件引用的分组已删除 INVALID_ARGUMENT（rule=group_not_found）。",
+        "operationId": "DeviceExportTaskService_CreateDeviceExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceExportTask",
+            "description": "要创建的任务。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTask"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；绕过 apigw 的重复提交会再创建一个任务。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/deviceExportTasks/{deviceExportTask}": {
+      "get": {
+        "summary": "GetDeviceExportTask 获取导出任务。任务不存在、属于他租户或对调用方不可见（见服务注释）返回 DEVICE_EXPORT_TASK_NOT_FOUND。",
+        "operationId": "DeviceExportTaskService_GetDeviceExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/deviceExportTasks/{deviceExportTask}:cancel": {
+      "post": {
+        "summary": "CancelDeviceExportTask 取消导出任务：排队中的任务直接变为 CANCELED；运行中的任务记录取消请求（cancel_requested），\n执行者在下一步的事务内锁定任务行后检查取消请求，看到取消就中止分片上传并变为 CANCELED。已请求取消或已是 CANCELED 时\n返回当前任务（不写审计），重复提交是安全的。\n错误：任务不可见返回 DEVICE_EXPORT_TASK_NOT_FOUND；任务已成功或已失败返回 DEVICE_TASK_FINISHED。",
+        "operationId": "DeviceExportTaskService_CancelDeviceExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTaskService.CancelDeviceExportTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/deviceExportTasks/{deviceExportTask}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateDeviceExportTaskDownloadUrl 签发导出文件的预签名 GET URL（默认 15 分钟有效），每次调用写审计（不含 URL）。\n可见性同 GetDeviceExportTask；调用方还须具备 device:device:read，否则返回 PERMISSION_DENIED。\n错误：任务不可见返回 DEVICE_EXPORT_TASK_NOT_FOUND；任务尚未结束（rule=not_ready）、已失败或已取消（rule=absent，不会再有\n文件）或文件已过期（rule=expired）返回 DEVICE_TASK_FILE_UNAVAILABLE；对象存储不可用返回 UNAVAILABLE。\n响应含预签名 URL，apigw 不回放。",
+        "operationId": "DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.GenerateDeviceExportTaskDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceExportTaskService.GenerateDeviceExportTaskDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceExportTaskService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.device.v1.DeviceExportResult": {
+      "type": "object",
+      "properties": {
+        "rowCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "导出的设备数。",
+          "readOnly": true
+        },
+        "file": {
+          "$ref": "#/definitions/iot.device.v1.TaskResultFile",
+          "title": "导出文件 devices.csv（列：device、productKey、deviceName、displayName、state、department、tags、longitude、latitude、\naltitude、coordinateSystem、activateTime、createTime；不含密钥）。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceExportResult 是导出任务的结果。"
+    },
+    "iot.device.v1.DeviceExportTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 deviceExportTasks/{device_export_task}，{device_export_task} 为 UUIDv7。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.device.v1.DeviceExportTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "进度百分比，0～100：首步计数后按已导出的行数计算（结束前至多 99），成功时为 100。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始执行的时间；排队中为空。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间；未结束时为空。",
+          "readOnly": true
+        },
+        "filter": {
+          "type": "string",
+          "title": "设备检索 DSL（与 ListDevices 的 filter 相同），空表示创建者可见的全部设备；输出为规范形式。不可修改。"
+        },
+        "result": {
+          "$ref": "#/definitions/iot.device.v1.DeviceExportResult",
+          "title": "导出结果；任务成功后给出。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败原因（google.rpc.Status，details 含 ErrorInfo）；只在 STATE_FAILED 时填写。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "是否已请求取消。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者的主体标识（PG-15 的 created_by 格式 user:\u003cID\u003e 或 app:\u003cID\u003e）：导出结果按其数据范围快照筛选，\n也决定任务对数据范围不是全部数据的调用方是否可见。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceExportTask 是设备导出任务（API-72）。"
+    },
+    "iot.device.v1.DeviceExportTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中。\n - STATE_RUNNING: 运行中。\n - STATE_SUCCEEDED: 已完成。\n - STATE_FAILED: 失败，原因见 error。\n - STATE_CANCELED: 已取消。",
+      "title": "State 任务状态（API-72）。"
+    },
+    "iot.device.v1.DeviceExportTaskService.CancelDeviceExportTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交返回当前任务（已请求取消或已是 CANCELED 时\n不写审计）。"
+        }
+      },
+      "title": "CancelDeviceExportTaskRequest 取消导出任务的请求。"
+    },
+    "iot.device.v1.DeviceExportTaskService.GenerateDeviceExportTaskDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再签发一个地址并写一条审计。"
+        }
+      },
+      "title": "GenerateDeviceExportTaskDownloadUrlRequest 签发导出文件下载地址的请求。"
+    },
+    "iot.device.v1.GenerateDeviceExportTaskDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "预签名 GET URL。它是短期的访问凭据，审计与日志中脱敏。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "download_url 的过期时间。"
+        }
+      },
+      "title": "GenerateDeviceExportTaskDownloadUrlResponse 签发导出文件下载地址的响应。"
+    },
+    "iot.device.v1.ListDeviceExportTasksResponse": {
+      "type": "object",
+      "properties": {
+        "deviceExportTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.DeviceExportTask"
+          },
+          "title": "当前页的任务。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListDeviceExportTasksResponse 列出导出任务的响应。"
+    },
+    "iot.device.v1.TaskResultFile": {
+      "type": "object",
+      "properties": {
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "文件大小（字节）。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "对象的过期时间：任务结束时间加上 iot-exports 的生命周期天数。",
+          "readOnly": true
+        },
+        "expired": {
+          "type": "boolean",
+          "title": "对象已过期（按 expire_time 与当前时间判定，不访问对象存储），不能再下载。",
+          "readOnly": true
+        }
+      },
+      "title": "TaskResultFile 是任务结果文件的元数据。资源中不含下载地址：下载地址由各任务服务的 Generate*DownloadUrl 方法签发\n（写审计，设计文档第 6.10 节）。对象存放在 iot-exports，按生命周期（7 天）删除。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}
