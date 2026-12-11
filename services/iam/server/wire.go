@@ -55,7 +55,6 @@ type wireCtx struct {
 	loginState biz.LoginStateStore
 	versions   *biz.Versions
 	envelope   *crypto.Envelope
-	dekStore   *data.DEKStore
 
 	// 口令与 PII 组件（运维子命令与 serve 共用；argon2id 并发信号量全进程只有一个）。
 	passwords *biz.Passwords
@@ -143,8 +142,11 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	versionRepo := data.NewVersionRepo(w.data)
 	revoker := data.NewRevokerRepo(w.data)
 	w.versions = biz.NewVersions(versionRepo, revoker, revoker, w.events, in.metrics)
-	w.dekStore = data.NewDEKStore(in.dbDEK, in.dbPlatform, a.Clock(), w.ids)
-	if w.envelope, err = crypto.NewEnvelope(in.kms, w.dekStore, a.Clock(), cfg.Envelope); err != nil {
+	dekStore, err := data.NewDEKStore(in.dbDEK, in.dbPlatform, a.Clock(), w.ids)
+	if err != nil {
+		return nil, err
+	}
+	if w.envelope, err = crypto.NewEnvelope(in.kms, dekStore, a.Clock(), cfg.Envelope); err != nil {
 		return nil, fmt.Errorf("iam: 创建信封加密: %w", err)
 	}
 	w.roleResolve = biz.NewRoleResolver(w.tx, versionRepo, versionRepo)

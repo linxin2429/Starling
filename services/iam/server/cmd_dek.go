@@ -10,6 +10,7 @@ import (
 
 	"github.com/linxin2429/Starling/services/iam/conf"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/service"
 )
 
@@ -64,8 +65,9 @@ func runDEKRewrap(ctx context.Context, e *toolEnv, batch int) error {
 	w := e.w
 	service.RegisterDEKAudit(w.auditCodec)
 	m := biz.NewDEKMaintenance(biz.DEKMaintenanceDeps{
-		Tx: w.tx, Auditor: w.auditor, Orphans: w.dekStore, Rewrap: w.envelope.RewrapDEKs,
-		KEKVersion: w.infra.kms.CurrentVersion, Metrics: w.infra.metrics, Clock: w.clock,
+		Tx: w.tx, Auditor: w.auditor, Orphans: data.NewOrphanDEKStore(w.infra.dbDEK, w.infra.dbPlatform),
+		Rewrap: w.envelope.RewrapDEKs, KEKVersion: w.infra.kms.CurrentVersion, Metrics: w.infra.metrics,
+		Clock: w.clock,
 	})
 	res, err := m.Rewrap(ctx, batch)
 	if res != nil {

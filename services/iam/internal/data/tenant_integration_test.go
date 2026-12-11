@@ -301,8 +301,9 @@ func TestTenantProvisionRollback(t *testing.T) {
 	require.NoError(t, err)
 	kr, err := crypto.NewKeyring(1, map[uint32][]byte{1: crypto.GenerateKey()})
 	require.NoError(t, err)
-	envelope, err := crypto.NewEnvelope(crypto.NewLocalKMS(kr), data.NewDEKStore(e.d.DEK, nil, e.clk, idgen.V7{}),
-		e.clk, crypto.DefaultEnvelopeConfig())
+	dekStore, err := data.NewDEKStore(e.d.DEK, nil, e.clk, idgen.V7{})
+	require.NoError(t, err)
+	envelope, err := crypto.NewEnvelope(crypto.NewLocalKMS(kr), dekStore, e.clk, crypto.DefaultEnvelopeConfig())
 	require.NoError(t, err)
 	sealer, err := data.NewPIISealer(envelope, []byte("pii-hmac-key-0123456789abcdef0123456"))
 	require.NoError(t, err)

@@ -14,9 +14,11 @@ func TestMetricsPreinitAlertSeries(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := NewMetrics(reg)
 	require.NoError(t, err)
-	m.InitInternalCallDenials([]string{"apigw", "unknown"}, []string{"/iot.iam.v1.InternalService/ResolveAccessKey"})
+	for _, caller := range []string{"apigw", "unknown"} {
+		m.InitInternalCallDenial(caller, "/iot.iam.v1.InternalService/ResolveAccessKey")
+	}
 	var nilM *Metrics
-	nilM.InitInternalCallDenials([]string{"apigw"}, []string{"/m"})
+	nilM.InitInternalCallDenial("apigw", "/m")
 
 	want := `
 # HELP iot_iam_access_key_resolves_total AK 解析次数，result 为 found / not_found / denied。

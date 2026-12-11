@@ -41,7 +41,8 @@ func TestRepositoriesWrapDriverErrors(t *testing.T) {
 	tenant, id := idgen.New(), idgen.New()
 	roles, versions, revoker := NewBuiltinRoleRepo(d), NewVersionRepo(d), NewRevokerRepo(d)
 	tenants, policies := NewTenantReader(d), NewPolicyReader(d)
-	dek := NewDEKStore(pool, pool, clock.NewFake(testStart), idgen.V7{})
+	dek, err := NewDEKStore(pool, pool, clock.NewFake(testStart), idgen.V7{})
+	require.NoError(t, err)
 	ops := map[string]func(ctx context.Context) error{
 		"读取内置角色": func(ctx context.Context) error { _, err := roles.ListBuiltinRoles(ctx, tenant); return err },
 		"创建内置角色": func(ctx context.Context) error {

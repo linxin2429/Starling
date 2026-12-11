@@ -37,7 +37,7 @@ func (d *WrappedDEK) clone() *WrappedDEK {
 	return &c
 }
 
-// DEKStore 保存租户的 wrapped 数据密钥。各服务在 data 层用自己的数据库实现（推荐表结构见包文档），
+// DEKStore 保存租户的 wrapped 数据密钥。各服务在 data 层用自己的数据库实现（PostgreSQL 使用 pkg/dekstore），
 // 实现必须可并发使用，且所有查询都按 tenant_id 过滤。
 type DEKStore interface {
 	// Current 返回租户版本号最大的 DEK；不存在时返回 ErrDEKNotFound。

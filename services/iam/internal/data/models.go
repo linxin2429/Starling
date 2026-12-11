@@ -54,22 +54,6 @@ func (tenantSettingModel) TableName() string { return "tenant_setting" }
 // versionColumns 是 tenant_setting 的三类版本列（读取与 RETURNING 共用）。
 var versionColumns = []string{"tenant_id", "perm_version", "org_tree_version", "catalog_version"}
 
-// tenantDataKeyModel 对应 tenant_data_key。
-type tenantDataKeyModel struct {
-	ID         uuid.UUID `gorm:"column:id;primaryKey"`
-	TenantID   uuid.UUID `gorm:"column:tenant_id"`
-	Version    int32     `gorm:"column:version"`
-	Wrapped    []byte    `gorm:"column:wrapped"`
-	KEKVersion int32     `gorm:"column:kek_version"`
-	CreatedAt  time.Time `gorm:"column:created_at;autoCreateTime:false"`
-	UpdatedAt  time.Time `gorm:"column:updated_at;autoUpdateTime:false"`
-	CreatedBy  string    `gorm:"column:created_by"`
-	UpdatedBy  string    `gorm:"column:updated_by"`
-}
-
-// TableName 实现 GORM 的 Tabler。
-func (tenantDataKeyModel) TableName() string { return "tenant_data_key" }
-
 // roleModel 对应 role。
 type roleModel struct {
 	ID           uuid.UUID `gorm:"column:id;primaryKey"`

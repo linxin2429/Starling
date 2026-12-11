@@ -196,9 +196,10 @@ func TestDEKStoreAndEnvelope(t *testing.T) {
 	d := testutil.NewDB(t, pg, clk)
 	a := d.CreateTenant(t, testutil.TenantSpec{})
 	ctx := t.Context()
-	store := data.NewDEKStore(d.DEK, d.Platform, clk, idgen.V7{})
+	store, err := data.NewDEKStore(d.DEK, d.Platform, clk, idgen.V7{})
+	require.NoError(t, err)
 
-	_, err := store.Current(ctx, a.String())
+	_, err = store.Current(ctx, a.String())
 	require.ErrorIs(t, err, crypto.ErrDEKNotFound)
 	require.NoError(t, store.Create(ctx, &crypto.WrappedDEK{TenantID: a.String(), Version: 1, Wrapped: []byte{1}, KEKVersion: 1}))
 	require.ErrorIs(t, store.Create(ctx, &crypto.WrappedDEK{TenantID: a.String(), Version: 1, Wrapped: []byte{2}, KEKVersion: 1}),
@@ -216,7 +217,9 @@ func TestDEKStoreAndEnvelope(t *testing.T) {
 	got, err := store.Get(ctx, a.String(), 1)
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), got.KEKVersion)
-	_, err = data.NewDEKStore(d.DEK, nil, clk, idgen.V7{}).ListStale(ctx, 1, 1)
+	noPlatform, err := data.NewDEKStore(d.DEK, nil, clk, idgen.V7{})
+	require.NoError(t, err)
+	_, err = noPlatform.ListStale(ctx, 1, 1)
 	require.Error(t, err, "未配置平台池")
 	_, err = store.Current(ctx, "bad")
 	require.Error(t, err)

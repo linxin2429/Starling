@@ -7,6 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/pkg/metrics"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -114,16 +115,11 @@ func (m *Metrics) preinit() {
 	m.auditRecords.WithLabelValues(biz.AuditIngestTenantMismatch)
 }
 
-// InitInternalCallDenials 为每个调用方与内部方法的组合预先输出 result="denied" 的计数（值为 0），
-// 使首次越权调用也能被 increase(...) > 0 捕获。
-func (m *Metrics) InitInternalCallDenials(callers, methods []string) {
-	if m == nil {
-		return
-	}
-	for _, caller := range callers {
-		for _, method := range methods {
-			m.internalCalls.WithLabelValues(caller, method, "denied")
-		}
+// InitInternalCallDenial 预先输出一个「调用方 × 内部方法」组合 result="denied" 的计数（值为 0），
+// 使首次越权调用也能被 increase(...) > 0 捕获（组合由 authz.CallerAuthorizer.Series 枚举）。
+func (m *Metrics) InitInternalCallDenial(caller, method string) {
+	if m != nil {
+		m.internalCalls.WithLabelValues(caller, method, authz.CallDenied)
 	}
 }
 
@@ -200,7 +196,7 @@ func (m *Metrics) AccessKeyResolved(result string) {
 	}
 }
 
-// InternalCall 记录服务主体调用内部接口的判定结果。
+// InternalCall 记录服务主体调用内部接口的判定结果（authz.CallObserver）。
 func (m *Metrics) InternalCall(caller, method, result string) {
 	if m != nil {
 		m.internalCalls.WithLabelValues(caller, method, result).Inc()

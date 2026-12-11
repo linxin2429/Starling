@@ -10,20 +10,8 @@
 // 被 KEK 加密后由使用它的服务保存在自己的库中（实现 DEKStore）；字段密文使用 AES-256-GCM，
 // AAD 绑定租户、表名、列名与行 ID，防止密文在行或租户之间被替换。
 //
-// 服务在自己的库中保存 wrapped DEK 的推荐表结构（列含义与 WrappedDEK 一一对应）：
-//
-//	CREATE TABLE tenant_data_keys (
-//	    id          uuid        NOT NULL PRIMARY KEY,
-//	    tenant_id   uuid        NOT NULL,
-//	    version     integer     NOT NULL,
-//	    wrapped     bytea       NOT NULL,
-//	    kek_version integer     NOT NULL,
-//	    created_at  timestamptz NOT NULL,
-//	    updated_at  timestamptz NOT NULL,
-//	    created_by  text        NOT NULL,
-//	    updated_by  text        NOT NULL,
-//	    UNIQUE (tenant_id, version)
-//	);
+// 服务在 PostgreSQL 中保存 wrapped DEK 时使用 pkg/dekstore：它提供 DEKStore 的实现，以及 tenant_data_key 表
+// （列含义与 WrappedDEK 一一对应）连同 RLS 与平台策略的迁移。
 //
 // 本包的密文格式（Keyring 与 Envelope 共用）是存储契约，已发布的格式版本不得修改语义：
 //

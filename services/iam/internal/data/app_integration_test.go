@@ -682,8 +682,9 @@ func TestSecretSealerEnvelope(t *testing.T) {
 	ctx := t.Context()
 	ring, err := crypto.NewKeyring(1, map[uint32][]byte{1: crypto.GenerateKey()})
 	require.NoError(t, err)
-	envelope, err := crypto.NewEnvelope(crypto.NewLocalKMS(ring), data.NewDEKStore(a.d.DEK, nil, a.clk, idgen.V7{}),
-		a.clk, crypto.DefaultEnvelopeConfig())
+	dekStore, err := data.NewDEKStore(a.d.DEK, nil, a.clk, idgen.V7{})
+	require.NoError(t, err)
+	envelope, err := crypto.NewEnvelope(crypto.NewLocalKMS(ring), dekStore, a.clk, crypto.DefaultEnvelopeConfig())
 	require.NoError(t, err)
 	sealer, err := data.NewSecretSealer(envelope)
 	require.NoError(t, err)
