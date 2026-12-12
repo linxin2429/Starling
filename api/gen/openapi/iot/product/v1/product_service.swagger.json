@@ -686,6 +686,12 @@
     },
     "iot.product.v1.ProductService.RevealProductSecretBody": {
       "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n重复提交再写一条审计并返回同一明文。"
+        }
+      },
       "title": "RevealProductSecretRequest 查看 productSecret 的请求。"
     },
     "iot.product.v1.ProductService.UnpublishProductBody": {

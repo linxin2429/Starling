@@ -1336,7 +1336,10 @@ func (x *ResetProductSecretResponse) GetProductSecret() string {
 type RevealProductSecretRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 产品资源名。
-	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；
+	// 重复提交再写一条审计并返回同一明文。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1374,6 +1377,13 @@ func (*RevealProductSecretRequest) Descriptor() ([]byte, []int) {
 func (x *RevealProductSecretRequest) GetName() string {
 	if x != nil {
 		return x.Name
+	}
+	return ""
+}
+
+func (x *RevealProductSecretRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
 	}
 	return ""
 }
@@ -1544,10 +1554,12 @@ const file_iot_product_v1_product_service_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"I\n" +
 	"\x1aResetProductSecretResponse\x12+\n" +
-	"\x0eproduct_secret\x18\x01 \x01(\tB\x04\xd8\xf3\x18\x01R\rproductSecret\"m\n" +
+	"\x0eproduct_secret\x18\x01 \x01(\tB\x04\xd8\xf3\x18\x01R\rproductSecret\"\xa5\x01\n" +
 	"\x1aRevealProductSecretRequest\x12O\n" +
 	"\x04name\x18\x01 \x01(\tB;\xe2A\x01\x02\xfaA\x15\n" +
-	"\x13product.iot/Product\xbaH\x1cr\x1a2\x18^products/[0-9a-f-]{36}$R\x04name\"J\n" +
+	"\x13product.iot/Product\xbaH\x1cr\x1a2\x18^products/[0-9a-f-]{36}$R\x04name\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"J\n" +
 	"\x1bRevealProductSecretResponse\x12+\n" +
 	"\x0eproduct_secret\x18\x01 \x01(\tB\x04\xd8\xf3\x18\x01R\rproductSecret2\xa9\r\n" +
 	"\x0eProductService\x12\x90\x01\n" +

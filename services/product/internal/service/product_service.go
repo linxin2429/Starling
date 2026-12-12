@@ -215,7 +215,7 @@ func (s *ProductService) ResetProductSecret(ctx context.Context, req *productv1.
 	return &productv1.ResetProductSecretResponse{ProductSecret: secret}, nil
 }
 
-// RevealProductSecret 实现 ProductService（只允许用户主体，由鉴权保证；审计提交后才返回明文）。
+// RevealProductSecret 实现 ProductService（只允许用户主体，由鉴权保证；审计提交后才返回明文）。request_id 只接受、不去重。
 func (s *ProductService) RevealProductSecret(ctx context.Context, req *productv1.RevealProductSecretRequest,
 ) (*productv1.RevealProductSecretResponse, error) {
 	tenantID, id, err := target(ctx, req.GetName())

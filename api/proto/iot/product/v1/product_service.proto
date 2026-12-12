@@ -613,6 +613,14 @@ message RevealProductSecretRequest {
     (google.api.resource_reference).type = "product.iot/Product",
     (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
   ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；
+  // 重复提交再写一条审计并返回同一明文。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // RevealProductSecretResponse 查看 productSecret 的响应。

@@ -144,6 +144,17 @@ func TestCategoryAndProductFlow(t *testing.T) {
 	revealed, err = f.products.RevealProductSecret(owner, &productv1.RevealProductSecretRequest{Name: product.GetName()})
 	require.NoError(t, err)
 	assert.Equal(t, reset.GetProductSecret(), revealed.GetProductSecret(), "旧值立即失效")
+	// request_id 只接受、不去重：同一 request_id 重复提交返回同一明文（各写一条审计，见下方计数）
+	revealReq := &productv1.RevealProductSecretRequest{Name: product.GetName(), RequestId: uuid.NewString()}
+	for range 2 {
+		revealed, err = f.products.RevealProductSecret(owner, revealReq)
+		require.NoError(t, err)
+		assert.Equal(t, reset.GetProductSecret(), revealed.GetProductSecret())
+	}
+	_, err = f.products.RevealProductSecret(owner, &productv1.RevealProductSecretRequest{
+		Name: product.GetName(), RequestId: "not-a-uuid",
+	})
+	assert.Equal(t, errorx.CodeInvalidArgument, codeOf(err), "request_id 须为 UUID")
 	app := f.as(t, &principal.Principal{
 		Type: principal.TypeApp, ID: "app-1", TenantID: tenant.String(), Roles: []string{"product_admin"},
 		Scopes: []string{"product:*:*"},
@@ -212,7 +223,7 @@ created_by, updated_by) VALUES ($1, $2, $3, 'telemetry/up', 'pub', 's', 's')`, i
 	f.scalar(t, &deleted, "SELECT count(*) FROM mq_outbox WHERE subject = 'dom.product.product.deleted'")
 	f.scalar(t, &revealedAudits, "SELECT count(*) FROM mq_outbox WHERE subject = 'audit.product.product.secret_revealed'")
 	assert.Equal(t, 1, deleted)
-	assert.Equal(t, 2, revealedAudits, "每次查看密钥都写审计")
+	assert.Equal(t, 4, revealedAudits, "每次查看密钥都写审计，同一 request_id 重复提交也写")
 	assert.Equal(t, 5, changed, "创建、重置密钥、更新、复制、删除各一次")
 	// audit: true 的方法成功调用恰好一条审计；失败的调用（跨字段规则、未发布物模型、鉴权拒绝）不写审计
 	for subject, want := range map[string]int{
