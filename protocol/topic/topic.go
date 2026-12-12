@@ -4,6 +4,8 @@ package topic
 import (
 	"fmt"
 	"strings"
+
+	"github.com/linxin2429/Starling/protocol/identity"
 )
 
 // Topic 与自定义 Topic 类的长度上限（设备协议 §2.1、§3.1、§3.3）。
@@ -21,17 +23,16 @@ const (
 )
 
 const (
-	minProductKeyBytes = 8
-	maxProductKeyBytes = 32
-	maxLevelBytes      = 64
-	deviceNameVar      = "${deviceName}"
-	userInfix          = "/user/"
+	maxLevelBytes = 64
+	deviceNameVar = "${deviceName}"
+	userInfix     = "/user/"
 )
 
 // 编译期保证：任何合法的 productKey 与 Topic 类，按 deviceName 最长 64 字节实例化后都不超过 Topic 的长度与层级上限，
 // 因此 ValidateUserClass 不需要单独检查实例化后的长度（设备协议 §3.3：1 + 32 + 1 + 64 + 6 + 150 = 254）。
 const (
-	_ = uint(MaxTopicBytes - (1 + maxProductKeyBytes + 1 + MaxDeviceNameBytes + len(userInfix) + MaxUserPathBytes))
+	_ = uint(MaxTopicBytes -
+		(1 + identity.MaxProductKeyBytes + 1 + MaxDeviceNameBytes + len(userInfix) + MaxUserPathBytes))
 	_ = uint(MaxTopicLevels - (3 + MaxUserPathLevels))
 )
 
@@ -85,7 +86,7 @@ func fail(rule, format string, args ...any) *Error {
 // 总长不超过 150 字节；按 deviceName 最长 64 字节实例化后不超过 256 字节、12 级（设备协议 §3.3，由常量在编译期保证）。
 // 失败返回带 Rule 的 *Error。
 func ValidateUserClass(productKey, path string, access Access) error {
-	if !validProductKey(productKey) {
+	if identity.ValidateProductKey(productKey) != nil {
 		return fail(RuleInvalidProductKey, "productKey 须为 8～32 位字母或数字")
 	}
 	if access < AccessPub || access > AccessAll {
@@ -119,18 +120,6 @@ func ValidateUserClass(productKey, path string, access Access) error {
 // UserTopicTemplate 返回 Topic 类的模板 /{pk}/${deviceName}/user/{path}。
 func UserTopicTemplate(productKey, path string) string {
 	return "/" + productKey + "/" + deviceNameVar + userInfix + path
-}
-
-func validProductKey(pk string) bool {
-	if len(pk) < minProductKeyBytes || len(pk) > maxProductKeyBytes {
-		return false
-	}
-	for i := 0; i < len(pk); i++ {
-		if c := pk[i]; !isAlnum(c) {
-			return false
-		}
-	}
-	return true
 }
 
 func validLevel(lv string) bool {

@@ -4,7 +4,17 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/linxin2429/Starling/protocol/identity"
 )
+
+// TestDeviceNameBoundMatchesIdentity 断言 Topic 长度预算所用的 deviceName 上限与 identity 的规则一致。
+func TestDeviceNameBoundMatchesIdentity(t *testing.T) {
+	t.Parallel()
+	if MaxDeviceNameBytes != identity.MaxDeviceNameBytes {
+		t.Fatalf("topic.MaxDeviceNameBytes = %d，identity.MaxDeviceNameBytes = %d", MaxDeviceNameBytes, identity.MaxDeviceNameBytes)
+	}
+}
 
 const pk = "a1B2c3D4e5F"
 

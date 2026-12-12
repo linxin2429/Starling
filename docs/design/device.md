@@ -264,6 +264,8 @@ ws          = { " " | "\t" } ;
 ```
 
 - **优先级**：`NOT` > `OR` > `AND`（与 AIP-160 一致：`a AND b OR c` 即 `a AND (b OR c)`）。混用时建议加括号；规范输出（第 5.5.6 节）总是给混用处加括号，避免歧义。
+- **关键字**：`AND`、`OR`、`NOT` 只在作为完整单词（`[A-Za-z0-9_]` 的最长连续串）出现时是关键字，`NOTx`、`STATE_ONLINEAND` 都是普通单词；`"1"AND`、`NOT(` 仍按关键字识别。文法中 `NOT` 后只能接 `term`，连续的 `NOT NOT` 须写作 `NOT (NOT …)`。
+- **空条件**：空串或只含空白的条件等同于未填写（`Parse` 返回 nil Filter）。
 - **`*`**：带引号字符串以未转义的 `*` 结尾表示前缀匹配（只允许 `=` 与声明了 `Prefix` 的字段）；`\*` 表示字面的星号；裸值 `*` 只用于 `:`（存在判断，如 `tags.region:*`）。
 - **字符串**：只允许 `\"`、`\\`、`\*` 三种转义；值按 UTF-8 校验，≤ 256 字节。
 
@@ -274,18 +276,19 @@ ws          = { " " | "\t" } ;
 | 字段 | 类型 | 运算符 | 取值（按格式校验） | SQL 编译（`d` 为 `device`；`conn(…)` 为 `EXISTS (SELECT 1 FROM device_connectivity c WHERE c.tenant_id = d.tenant_id AND c.device_id = d.id AND c.state IN (…))` 半连接） | 索引支撑 |
 |---|---|---|---|---|---|
 | `product_key` | 文本 | `=`、`!=` | productKey（`^[A-Za-z0-9]{8,32}$`） | data 先按 `(tenant_id, product_key)` 在 `device_product_state` 中查出产品 ID（墓碑产品照常查到）：`=` → `d.product_id = $id`，`!=` → `d.product_id <> $id`；查不到时 `=` 编译为 `FALSE`、`!=` 编译为 `TRUE`（该产品下没有设备） | `uk_device_tenant_id_product_id_name` |
-| `device_name` | 文本 | `=`、`!=`；`=` 支持前缀 | deviceName（`^[A-Za-z0-9_@:-]{4,64}$`）或其前缀 | `d.name = $v`；前缀：`d.name LIKE $p ESCAPE '\'`（`$p` 为转义 `%`、`_`、`\` 后的前缀再加 `%`） | 与 `product_key` 的 `=` 同时出现时精确匹配用 `uk_device_tenant_id_product_id_name`；单独使用或前缀用 `idx_device_tenant_id_name`（`name text_pattern_ops`） |
+| `device_name` | 文本 | `=`、`!=`；`=` 支持前缀 | deviceName（`^[A-Za-z0-9_@:-]{4,64}$`，`identity.ValidateDeviceName`）或其前缀（1～64 个同样的字符，`identity.ValidateDeviceNamePrefix`） | `d.name = $v`；前缀：`d.name LIKE $p ESCAPE '\'`（`$p` 为转义 `%`、`_`、`\` 后的前缀再加 `%`） | 与 `product_key` 的 `=` 同时出现时精确匹配用 `uk_device_tenant_id_product_id_name`；单独使用或前缀用 `idx_device_tenant_id_name`（`name text_pattern_ops`） |
 | `display_name` | 文本 | `=`；支持前缀 | 昵称或前缀 | 同上（列为 `d.display_name`） | 无（租户内过滤，受语句超时与查询并发限制约束） |
 | `state` | 枚举 | `=`、`!=` | `STATE_INACTIVE` / `STATE_ONLINE` / `STATE_OFFLINE` / `STATE_SLEEPING` / `STATE_DISABLED`（裸值） | 按第 5.3 节：`STATE_ONLINE` → `d.enabled AND d.activate_time IS NOT NULL AND conn('online')`；`STATE_SLEEPING` → `d.enabled AND d.activate_time IS NOT NULL AND conn('sleeping')`；`STATE_OFFLINE` → `d.enabled AND d.activate_time IS NOT NULL AND NOT conn('online','sleeping')`（连接状态缺失按 `offline` 计）；`STATE_INACTIVE` → `d.enabled AND d.activate_time IS NULL`；`STATE_DISABLED` → `NOT d.enabled`。`!=` 编译为 `NOT (该取值的条件)`：各条件中的表达式都不为空（`EXISTS` 只取真或假），取反不受 SQL 三值逻辑影响，结果恰为其余四种状态。不使用左连接加 `COALESCE` 过滤：`COALESCE` 不是严格函数，规划器不能把左连接化简为内连接，条件也不能下推到连接状态的索引；列表与导出展示连接状态所需的左连接只用于取列，不参与过滤 | `idx_device_connectivity_tenant_id_state`（`STATE_ONLINE` / `STATE_SLEEPING` 的半连接以它驱动）；其余取值在租户内过滤（第 8.6 节） |
 | `tags.<key>` | 动态键文本 | `=`、`!=`、`:`（只接受 `*`） | 字符串 | `=`：`d.tags @> jsonb_build_object($k, $v)`；`!=`：`NOT (d.tags @> …)`（没有该标签的设备也满足）；`:*`：`d.tags ? $k` | `idx_device_tags`（GIN `jsonb_ops`，第 20 节 Q8） |
 | `group` | 资源名 | `=` | `deviceGroups/<ID>`（带引号） | 静态：`EXISTS (SELECT 1 FROM device_group_member m WHERE m.tenant_id = d.tenant_id AND m.group_id = $g AND m.device_id = d.id)`；动态：内联该分组的条件（括号包围） | `uk_device_group_member_tenant_id_group_id_device_id` |
 | `department` | 资源名 | `=`、`!=` | `departments/<ID>` | `=` → `d.org_id = $v`；`!=` → `d.org_id IS DISTINCT FROM $v`（未指定部门的设备满足 `!=`）；都不含下级部门 | `idx_device_tenant_id_org_id` |
 | `name` | 资源名 | `=`、`!=` | `devices/<ID>` | `d.id = $v` | 主键 |
-| `create_time` | 时间 | `<`、`<=`、`>`、`>=` | RFC 3339 带时区（带引号） | `d.created_at <op> $v` | `idx_device_tenant_id_created_at_id` |
+| `create_time` | 时间 | `<`、`<=`、`>`、`>=` | RFC 3339 带时区（带引号，格式见第 5.5.3 节） | `d.created_at <op> $v` | `idx_device_tenant_id_created_at_id` |
 | `activate_time` | 时间 | 同上 | 同上 | `d.activate_time <op> $v`（未激活的设备不满足任何比较） | 无 |
 | `firmware_version` | 版本 | 全部比较运算符 | 版本串（带引号，第 5.5.7 节） | **P1 不可用**（`rule=field_unavailable`）；P4 编译为可排序的版本键列比较（D-N-6） | P4 建索引 |
 
 - 字段名小写；枚举取值区分大小写；未登记的字段、运算符一律 `INVALID_ARGUMENT`（metadata `field.filter` 写明字节位置与 `rule`）；取值不符合字段格式（如 `name="abc"`、`group="<裸 ID>"`、productKey 含非法字符）为 `rule=value_invalid`，不静默返回空结果。
+- 取值形式：枚举（`state`）只接受裸值；文本、资源名、时间、版本只接受带引号字符串；形式不符为 `value_invalid`，规范形式因此唯一。资源名为 `{集合}/{uuid}`，uuid 只接受 36 字符小写带连字符形式（与 API 输出一致，不做大小写归一）。
 - 动态分组的条件使用同一张表，但不允许 `group` 字段（`rule=group_in_group_filter`）。
 - `product_key` 用 productKey 而不是产品资源名，便于用户书写（总体设计 §6 的示例）；不校验该产品是否存在（不存在时没有匹配的设备）。经 `device_product_state` 解析为产品 ID，复用产品内名称唯一索引，并能匹配墓碑产品下保留的设备。
 - 第 17 节的 `dslsql` golden 用例覆盖每个字段 × 每个运算符，其中 `state` 为 5 个取值 × `=` / `!=` 共 10 条。
@@ -297,7 +300,7 @@ ws          = { " " | "\t" } ;
 | 缺失值 | 设备没有 `tags.x` 时：`tags.x = "v"` 为假，`tags.x != "v"` 为真，`tags.x:*` 为假；`activate_time` 为空时任何比较为假，`NOT (activate_time > "…")` 为真；未指定部门时 `department = …` 为假、`department != …` 为真；没有连接状态行按 `offline` 计 |
 | `NOT` | 对子表达式取逻辑非；SQL 中空值按上一行的二值语义处理（编译时对可空列补 `IS NOT NULL` / `IS NULL`，或用 `IS DISTINCT FROM`、`EXISTS`），不出现 SQL 三值逻辑导致的「既不满足也不满足取反」 |
 | 前缀 | 只对 `device_name`、`display_name` 的 `=`；前缀本身至少 1 个字符 |
-| 时间 | RFC 3339，必须带时区；按 UTC 比较 |
+| 时间 | RFC 3339 第 5.6 节 `date-time`：`YYYY-MM-DDThh:mm:ss[.小数](Z\|±hh:mm)`，必须带时区，各字段按范围校验且日期须存在；`T`、`Z` 只接受大写（规范形式唯一，并与 Go `time.RFC3339` 一致），不接受闰秒 `60`；按 UTC 比较 |
 | 数据范围 | DSL 的结果总是再与调用方（或任务创建者、范围快照）的数据范围取交集；DSL 不能放宽范围 |
 | 软删除 | 已删除的设备永远不出现在结果中（`d.deleted_at IS NULL` 固定附加） |
 
@@ -312,24 +315,27 @@ ws          = { " " | "\t" } ;
 | `group` 引用 | 5 个；内联动态分组后合计比较 ≤ 50 | `too_many_groups` |
 | 其他 | — | `syntax`、`unknown_field`、`operator_not_allowed`、`value_invalid`、`field_unavailable`、`group_not_found`（分组不存在或属于他租户，与不存在不区分）、`group_in_group_filter` |
 
-解析错误由 `dsl.Error{Pos, Rule}` 表达，service 层映射为 `INVALID_ARGUMENT`（`field.filter` = `"<rule> at <pos>"`）。
+- 字节数与层数的上限同时作用于输入与其规范形式（第 5.5.6 节）：规范形式在 `AND`、`OR` 混用处补的括号计入层数，补的空格计入字节数。输入未超限而规范形式超限时，报 `too_long`（`Pos` 为 0）或 `too_deep`（`Pos` 为超限节点的位置），`Message` 写明是规范形式超限。这样任何被接受的条件，其规范形式也被接受，动态分组保存的条件总能再次解析。
+- `protocol/dsl` 判定除 `group` 三条规则之外的全部规则；`too_many_groups`、`group_not_found`、`group_in_group_filter` 需要查询分组，由 device biz 在 `Parse` 之后用 `Walk` 判定。
+
+解析错误由 `dsl.Error{Pos, Rule, Message}` 表达（`Message` 不回显取值），service 层映射为 `INVALID_ARGUMENT`（`field.filter` = `"<rule> at <pos>"`）；对 `too_long` / `too_deep`，错误说明提示上限也约束规范形式（混用 `AND`、`OR` 时补的括号与空格计入）。
 
 #### 5.5.5 复杂度与安全
 
-- **注入**：SQL 只由编译器内置的固定片段拼接，字段名、运算符来自白名单表，所有取值（含 `tag` 的键）都作为绑定参数；LIKE 的取值转义 `%`、`_`、`\` 并声明 `ESCAPE`。编译器的 fuzz 测试断言：任意通过解析的输入生成的 SQL 只含白名单片段，占位符个数等于参数个数。
+- **注入**：SQL 只由编译器内置的固定片段拼接，字段名、运算符来自白名单表，所有取值（含 `tags.<key>` 的键）都作为绑定参数；LIKE 的取值转义 `%`、`_`、`\` 并声明 `ESCAPE`。编译器的 fuzz 测试断言：任意通过解析的输入生成的 SQL 只含白名单片段，占位符个数等于参数个数。
 - **代价**：每条查询都带 `tenant_id` 条件（RLS 之外显式附加）与软删除条件；比较个数与深度有上限；DSL 列表与计数、设备集合解析的语句超时 3s（`query.statement_timeout`，低于北向 5s 截止时间），导出的计数与分页读取受 `db.statement_timeout`（5s）约束，超时（SQLSTATE 57014）返回 `TIMEOUT` 并计数 `iot_device_query_timeouts_total`，提示调用方缩小条件；列表、计数与设备集合解析只使用独立的查询连接池，每副本每租户至多 2 个并发（D16，本租户超出返回 `RATE_LIMITED`），池满时按到达顺序等待，慢查询再多也不占用业务池，也不会让其他租户的请求被拒；导出的读取在任务步骤内执行，并发由 durable 限定；北向调用频率由 apigw 限流；大租户上的典型查询（第 8.6 节）在 T2 附 `EXPLAIN (ANALYZE, BUFFERS)`（PG-37）。
 - **不支持的写法**：前导通配（`*abc`）、正则、包含匹配、跨字段比较，均因无法使用索引而不提供。
 
 #### 5.5.6 规范形式
 
-`Filter.String()` 输出规范形式：关键字大写、二元运算两侧各一个空格、字符串统一用双引号并只保留必要转义、混用 `AND` / `OR` 处总加括号、去掉多余括号。规范形式是 `Parse` 的不动点（fuzz 断言），用于：
+`Filter.String()` 输出规范形式：关键字大写；比较（含 `:`，如 `tags.region : *`）与 `AND` / `OR` 两侧各一个空格；字符串统一用双引号，只转义 `"`、`\` 与位于末尾的字面 `*`；`AND` 下的 `OR`、`OR` 下的 `AND`、`NOT` 下的复合表达式加括号，其余括号去掉（`AND`、`OR` 各自可结合）；`NOT` 下的 `NOT` 写作 `NOT (NOT …)`，不化简。规范形式可能比输入更长、更深，上限同样约束它（第 5.5.4 节）。规范形式是 `Parse` 的不动点（fuzz 断言），用于：
 
 - 动态分组保存规范化后的条件（同义写法得到相同的存储值）；
 - 分页令牌的 `FilterHash`（租户 + 规范化条件 + 排序），条件变化时旧令牌失效（API-51）。
 
 #### 5.5.7 版本序（`firmware_version`，P1 冻结语义，P4 启用）
 
-`firmware_version` 是设备默认模块（OTA 模块 `default`）上报的固件版本（协议 §8.1 `/ota/device/inform`，由 ota 写入 device，P4）。比较按「版本序」：按 `.`、`-`、`+` 切分为段；两边逐段比较，数字段（`^[0-9]{1,9}$`）按数值，其他段按字节序，数字段小于非数字段；缺少的段视为 `0`；`+` 之后的构建元数据不参与比较。例：`1.2` = `1.2.0` < `1.2.1` < `1.10`；`1.2.0-rc1` 与 `1.2.0` 比较时，第 4 段 `rc1`（非数字）> 缺失的 `0`，因此 `1.2.0-rc1` > `1.2.0`（与 SemVer 的预发布规则不同，平台不区分预发布语义）。`protocol/dsl.VersionKey(v)` 把版本串编码为保持该顺序的字节串（数字段定长编码），P4 写入 `device.fw_version_key` 并建索引，SQL 比较该列；P1 的 fuzz 断言 `VersionKey` 的字节序与逐段比较一致。
+`firmware_version` 是设备默认模块（OTA 模块 `default`）上报的固件版本（协议 §8.1 `/ota/device/inform`，由 ota 写入 device，P4）。版本串的格式为 `main [ "+" build ]`：`main` 与 `build` 都是以 `.` 或 `-` 分隔的非空段，段只含 `[A-Za-z0-9_]`；不另设长度上限（DSL 中受单值 256 字节约束）；不合法时 `rule=value_invalid`（`dsl.ErrInvalidVersion`）。比较按「版本序」：`main` 按 `.`、`-` 切分为段；两边逐段比较，数字段（`^[0-9]{1,9}$`）按数值，其他段按字节序，数字段小于非数字段；缺少的段视为 `0`；`+` 之后的构建元数据不参与比较。例：`1.2` = `1.2.0` < `1.2.1` < `1.10`；`1.2.0-rc1` 与 `1.2.0` 比较时，第 4 段 `rc1`（非数字）> 缺失的 `0`，因此 `1.2.0-rc1` > `1.2.0`（与 SemVer 的预发布规则不同，平台不区分预发布语义）。`protocol/dsl.VersionKey(v)` 把版本串编码为保持该顺序的字节串（P1 冻结）：去掉末尾取值为 0 的数字段（相等的版本编码相同）后逐段输出，数字段为 `0x01` + 4 字节大端数值，非数字段为 `0x02` + 原字节 + `0x00`，编码没有前缀歧义；P4 写入 `device.fw_version_key` 并建索引，SQL 比较该列；P1 的 fuzz 断言 `VersionKey` 的字节序与逐段比较一致，单测以 golden 用例固定编码字节。
 
 ### 5.6 分组
 
@@ -390,28 +396,35 @@ type Value struct {
     Prefix bool   // 带引号字符串以未转义的 * 结尾
 }
 
-// 表达式节点：*And、*Or、*Not、*Compare，均带字节偏移 Pos()。
+// 表达式节点：*And、*Or、*Not、*Compare，均带字节偏移 Pos()；括号不产生节点。
+// Expr 另有未导出方法，只有这 4 种节点实现，编译器（dslsql）可对节点做穷尽的类型分支。
 type Expr interface{ Pos() int }
 type And struct{ Left, Right Expr }
 type Or struct{ Left, Right Expr }
 type Not struct{ X Expr }
 type Compare struct {
-    Field string // 字段名，如 tag
+    Field string // 字段名，如 tags（由调用方的 Schema 决定）
     Key   string // 动态键，如 region；普通字段为空
     Op    Op
     Value Value
 }
 
-type FieldType int // TypeText、TypeEnum、TypeUUID、TypeTime、TypeVersion
+// TypeText（带引号字符串）、TypeEnum（Enum 中的裸值）、TypeUUID（带引号的 "{Collection}/{uuid}"，
+// uuid 为 36 字符小写带连字符形式）、TypeTime（带引号的 RFC 3339，第 5.5.3 节）、TypeVersion（带引号的版本串，第 5.5.7 节）
+type FieldType int
 type Field struct {
     Name        string
-    DynamicKey  bool     // 形如 name.key
+    DynamicKey  bool     // 形如 name.key，必须带键；为 false 时不得带键
     Type        FieldType
     Ops         []Op
     Enum        []string // TypeEnum 的取值
-    Prefix      bool     // 允许 = 的前缀匹配
-    AllowAny    bool     // 允许 : *
+    Prefix      bool     // 允许 = 的前缀匹配（只用于 TypeText）
+    AllowAny    bool     // 允许 : *；与 Ops 中的 OpHas 须同时设置
     Unavailable bool     // 文法上存在但当前不可用（rule=field_unavailable）
+    Collection  string   // TypeUUID 资源名的集合段，如 devices、deviceGroups
+    // 可选的附加格式校验（如 productKey、deviceName 的字符集），类型校验通过后调用；
+    // 返回 false 时 rule=value_invalid。前缀匹配时 Value.Prefix 为 true、Text 为前缀。
+    Validate    func(Value) bool
 }
 type Schema struct {
     Fields []Field
@@ -423,26 +436,35 @@ type Filter struct {
     Root        Expr
     Comparisons int
 }
-// Parse 按文法解析并按 Schema 校验字段、运算符与取值（UUID、RFC 3339、版本串格式）；空串返回 nil Filter。
+// Parse 按文法解析并按 Schema 校验字段、运算符与取值（枚举、UUID 资源名、RFC 3339、版本串格式与字段的 Validate），
+// 最后检查规范形式的字节数与层数（第 5.5.4 节）；空串或只含空白时返回 nil Filter。条件不合法时返回 *Error；
+// Schema 为 nil 或定义不合法时返回非 *Error 的错误（见下方说明）。
 func Parse(src string, s *Schema) (*Filter, error)
 func (f *Filter) String() string                       // 规范形式（第 5.5.6 节）
-func Walk(e Expr, fn func(Expr) bool)                   // 前序遍历
-type Error struct{ Pos int; Rule, Message string }      // Rule 取第 5.5.4 节的取值
+func Walk(e Expr, fn func(Expr) bool)                   // 前序遍历，子节点按源码顺序
+type Error struct{ Pos int; Rule, Message string }      // Rule 取第 5.5.4 节的取值（group 三条除外）；Message 不回显取值
 
 // VersionKey 把版本串编码为保持「版本序」的字节串（第 5.5.7 节）。
 func VersionKey(v string) ([]byte, error)
-func CompareVersion(a, b string) (int, error)
+func CompareVersion(a, b string) (int, error)          // 返回 -1、0、1
+var ErrInvalidVersion error                             // 版本串不合法
 ```
 
 ```go
 package identity // protocol/identity：设备侧身份规则（协议 §2.1）
 
 const (
-    MaxDeviceNameBytes = 64
+    MinProductKeyBytes = 8
+    MaxProductKeyBytes = 32
     MinDeviceNameBytes = 4
+    MaxDeviceNameBytes = 64
 )
-func ValidateProductKey(pk string) error
-func ValidateDeviceName(dn string) error
+// 哨兵错误，错误文本不含输入值。
+var ErrInvalidProductKey, ErrInvalidDeviceName, ErrInvalidDeviceNamePrefix, ErrInvalidClientID error
+
+func ValidateProductKey(pk string) error                // ^[A-Za-z0-9]{8,32}$
+func ValidateDeviceName(dn string) error                // ^[A-Za-z0-9_@:-]{4,64}$
+func ValidateDeviceNamePrefix(p string) error           // 1～64 个 deviceName 字符（DSL 的 device_name 前缀匹配）
 func ClientID(pk, dn string) string                     // {pk}.{dn}
 func ParseClientID(s string) (pk, dn string, err error) // 两段都校验
 ```
@@ -460,10 +482,16 @@ const (
 func ValidateKey(k string) error     // ^[A-Za-z_][A-Za-z0-9_]{0,63}$
 func IsReserved(k string) bool       // 不区分大小写的 sys_ 前缀
 func ValidateValue(v string) error   // UTF-8、≤ 256 字节、无控制字符
-func ValidateSet(tags map[string]string) error // 条数 ≤ 100、合计 ≤ 4096 字节，并逐个校验键值（不检查保留前缀）
+func ValidateSet(tags map[string]string) error // 条数 ≤ 100、合计 ≤ 4096 字节，并按键的字节序逐个校验键值（不检查保留前缀）
+
+// 校验错误；Key 只在键合法而值不合法时填写，Message 不含输入值。
+// Rule：invalid_key、invalid_value、too_many、too_large（保留前缀的 reserved_key 由 biz 用 IsReserved 判定）。
+type Error struct{ Rule, Key, Message string }
 ```
 
-- `protocol/topic` 中未导出的 `validProductKey` 改为调用 `identity.ValidateProductKey`（同一前置任务），`topic.MaxDeviceNameBytes` 保留并与 `identity` 常量对照测试。
+- `dsl.Schema` 的定义检查：`Parse` 对下列定义错误返回非 `*Error` 的错误，使白名单配错在第一次解析时就失败（这些定义在运行时永远匹配不到或设置不生效）：`Limits` 放宽或为负；字段名不符合 `name` 文法；类型未定义；`Ops` 为空或含未定义的运算符；`AllowAny` 与 `OpHas` 不成对；`Prefix` 用于非 `TypeText` 或不含 `OpEq` 的字段；`TypeEnum` 的 `Enum` 为空或含不能写成裸值的取值；`(Name, DynamicKey)` 重复。
+- 设备字段白名单（第 5.5.2 节）的 `Schema` 实例由 device biz 登记（T2）：资源名字段用 `Collection`，`product_key`、`device_name` 的字符集用 `Validate`（调用 `identity`）。
+- `protocol/topic` 中未导出的 `validProductKey` 改为调用 `identity.ValidateProductKey`，长度预算引用 `identity.MaxProductKeyBytes`（同一前置任务）；`topic.MaxDeviceNameBytes` 保留并与 `identity` 常量对照测试。
 - fuzz（TEST-32）：`dsl.Parse`（不 panic；成功则 `String` 后再 `Parse` 得到相同的规范形式）、`VersionKey`（字节序与 `CompareVersion` 一致）、`ParseClientID`（与 `ClientID` 往返）、`tag.ValidateKey`。
 
 ## 6. 关键流程
@@ -1803,6 +1831,8 @@ flowchart LR
 | L-21 NATS 独立口令与授权 | T8（第 10 节） |
 | L-26 演示设备种子 | T8（Q14） |
 | L-33 服务设计文档 | 本设计 |
+
+勘误（确认登记见改动记录 0060 §2.2，已经设计负责人确认）：P-D3（0060）实现时修正了第 5.5、5.8 节中未定义或需要随实现明确的文字，上文已改为实现后的有效行为：`dsl.Field` 增加 `Collection`（资源名的集合段）与 `Validate`（productKey、deviceName 等字符集校验），`Parse` 对 Schema 定义错误返回非 `*Error` 的错误，原 `Field` 无法表达第 5.5.2 节要求的 `value_invalid` 情形；`identity` 增加 `ValidateDeviceNamePrefix`、`MinProductKeyBytes` / `MaxProductKeyBytes` 与哨兵错误，`tag` 增加 `Error{Rule, Key, Message}`，前缀匹配需要比 `ValidateDeviceName` 更短的下限、biz 需要据此生成 `rule`；字节数与层数上限同时约束规范形式（第 5.5.4 节），规范形式在混用处补括号与空格，不这样约束就不能保证它是 `Parse` 的不动点；时间只接受 RFC 3339 `date-time` 的大写 `T`、`Z`、不接受闰秒，取值形式（枚举裸值、其余带引号）与 UUID 小写形式固定，使规范形式与 `FilterHash` 唯一；关键字按整词识别、只含空白等同空条件、`:` 与 `NOT (NOT …)` 的规范写法；`Compare.Field` 的示例由 `tag` 改为白名单中的 `tags`；版本串格式（第 5.5.7 节原文只给出比较规则，`+` 只用于分出构建元数据而不是段分隔符）与 `VersionKey` 编码字节。
 
 ## 20. 开放问题
 
