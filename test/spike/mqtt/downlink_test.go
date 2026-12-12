@@ -124,11 +124,13 @@ func TestPacketIDCollision(t *testing.T) {
 			require.Equal(t, uint16(2), vc.receivedCopy()[1].PacketID)
 			_, err = vc.Publish(ctx, &paho.Publish{Topic: postTopic("pk.dn"), QoS: 1, Payload: payload("u1", 0)})
 			require.NoError(t, err)
-			assert.Equal(t, int64(1), n.Stats().Collisions)
+			// 客户端收到 PUBACK 时，服务端的碰撞计数与回执回调可能尚未执行完，先等待再断言。
+			require.Eventually(t, func() bool { return n.Stats().Collisions == 1 }, waitFor, tick)
 			if guard {
 				assert.Equal(t, []string{"d0"}, got.mids(), "入站完成不产生回执")
 			} else {
-				assert.Equal(t, []string{"d0", "d1"}, got.mids(), "错误回执：设备尚未确认 d1")
+				require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick, "错误回执：设备尚未确认 d1")
+				assert.Equal(t, []string{"d0", "d1"}, got.mids())
 			}
 
 			require.NoError(t, vc.Ack(vc.receivedCopy()[1]))
