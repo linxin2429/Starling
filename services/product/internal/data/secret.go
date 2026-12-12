@@ -2,7 +2,6 @@ package data
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -12,13 +11,10 @@ import (
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
-// productKey 与 productSecret 的生成（设计 D1、D2、第 5.2 节）：base62，crypto/rand 逐字节拒绝采样（≥ 248 的字节丢弃，
-// 248 = 62 × 4，保留的字节对 62 取模是均匀的）。productSecret 以租户 DEK 信封加密，AAD 绑定 {租户, product, secret, 产品 ID}。
+// productKey 与 productSecret 的生成（设计 D1、D2、第 5.2 节）：base62 随机串（pkg/crypto.RandomBase62）。
+// productSecret 以租户 DEK 信封加密，AAD 绑定 {租户, product, secret, 产品 ID}。
 
 const (
-	base62Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	// base62Limit 是拒绝采样的上界：小于它的字节按 62 取模均匀。
-	base62Limit = 248
 	// ProductKeyLength 是平台生成的 productKey 长度（协议允许 8～32 位，约 5.2 × 10^19 种）。
 	ProductKeyLength = 11
 	// ProductSecretLength 是 productSecret 的长度。
@@ -31,23 +27,8 @@ const (
 	secretColumn = "secret"
 )
 
-// RandomBase62 返回 n 位 base62 随机串（crypto/rand 拒绝采样）。
-func RandomBase62(n int) string {
-	out := make([]byte, 0, n)
-	buf := make([]byte, n+n/4+1)
-	for len(out) < n {
-		_, _ = rand.Read(buf) // crypto/rand.Read 不会返回错误（Go 1.24 起失败时进程终止）
-		for _, b := range buf {
-			if b < base62Limit && len(out) < n {
-				out = append(out, base62Alphabet[b%62])
-			}
-		}
-	}
-	return string(out)
-}
-
 // NewProductKey 生成 11 位 base62 的 productKey。
-func NewProductKey() string { return RandomBase62(ProductKeyLength) }
+func NewProductKey() string { return crypto.RandomBase62(ProductKeyLength) }
 
 // FieldCipher 是字段级信封加密（*crypto.Envelope 满足）。
 type FieldCipher interface {
@@ -73,7 +54,7 @@ func secretAAD(tenantID, productID uuid.UUID) crypto.AAD {
 }
 
 // Generate 实现 biz.ProductSecrets。
-func (*ProductSecrets) Generate() string { return RandomBase62(ProductSecretLength) }
+func (*ProductSecrets) Generate() string { return crypto.RandomBase62(ProductSecretLength) }
 
 // Seal 实现 biz.ProductSecrets。必须在业务事务之外调用（可能经 KMS 为租户生成 DEK）。
 func (s *ProductSecrets) Seal(ctx context.Context, tenantID, productID uuid.UUID, secret string,

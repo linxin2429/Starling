@@ -261,6 +261,8 @@ sequenceDiagram
 
 bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`、`iot-archive`、`iot-observability`（设计文档 §5.5），由 s3-init 幂等创建。客户端使用 path-style 访问，endpoint 为 `http://127.0.0.1:8333`，region 任意（如 `us-east-1`），校验和设为 `WhenRequired`。
 
+生命周期：s3-init 为 `iot-exports` 写入「对象 7 天后过期」与「未完成分片上传 1 天后中止」两条规则（ADR-0013 约定 5，device 设计第 8.5 节）。SeaweedFS 4.52 支持这两条规则，执行者是 `weed admin` 调度的 `weed worker -jobType=s3_lifecycle`；本地全栈只运行 `weed server`，不包含这两个进程，因此规则只保存、不执行，导入导出的残留对象与未完成分片上传会一直保留，直到 `make clean-data CONFIRM=1` 删除数据卷（实测见改动记录 0061 第 2.3 节）。生产存储上的规则由部署配置并实测（device 设计附录 A D-N-26）。
+
 ### 6.6 其他
 
 | 组件 | 账号 / 密钥 | 变量 |
@@ -637,7 +639,7 @@ curl -s http://127.0.0.1:18082/api/v1/products -H "Authorization: Bearer ${TOKEN
 | PostgreSQL | 直连；同类账号共用口令；初始化脚本建库 | CloudNativePG + PgBouncer；iotctl 初始化；每账号独立口令 |
 | NATS | 口令认证；iam、apigw、product 按 subject 最小授权，其余服务只禁止破坏性 stream 操作；stream 与 bucket 单副本，由 `nats-init` 创建 | operator（JWT）模式；按 subject 最小授权（第 8 节）；R3（`iotctl nats init --replicas 3`） |
 | TDengine | 单节点，root 口令来自 `.env` | 3+ dnode；`REPLICA 3`；NetworkPolicy 只放行 data |
-| 对象存储 | SeaweedFS 单进程 | 云 OSS / S3 或 Ceph RGW，Loki / Tempo / Thanos 后端同样在 S3 |
+| 对象存储 | SeaweedFS 单进程（生命周期规则只保存、不执行） | 同一环境内自托管的 SeaweedFS 集群（含执行生命周期的 `weed admin` 与 `weed worker`），禁止外部云存储服务（ADR-0037）；Loki / Tempo / Thanos 后端同样在其上 |
 | 可观测性 | 单个 Collector 兼任 agent 与 gateway；Prometheus 无 Thanos；本地文件存储 | DaemonSet agent + gateway；Thanos；S3 后端 |
 | 采样 | 其余请求保留 100% | 10%（以压测结果校准） |
 | 传输加密 | 无（apigw 调用 `ResolveAccessKey` 时 SK 以明文 gRPC 传输，apigw 设计 §13 R-4） | 服务网格 mTLS / 组件 TLS |

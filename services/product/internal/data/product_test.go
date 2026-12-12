@@ -187,10 +187,10 @@ func TestRandomBase62(t *testing.T) {
 	}
 	assert.Len(t, counts, 62, "字母表中的每个字符都会出现")
 	for r, n := range counts {
-		assert.True(t, strings.ContainsRune(base62Alphabet, r))
+		assert.True(t, strings.ContainsRune(crypto.Base62Alphabet, r))
 		assert.InDelta(t, 2000*ProductKeyLength/62, n, 200, "分布近似均匀：%c", r)
 	}
-	assert.Len(t, RandomBase62(0), 0)
+	assert.Len(t, crypto.RandomBase62(0), 0)
 }
 
 // fakeCipher 是可控的字段加密：密文为明文反转加前缀，记录 AAD。

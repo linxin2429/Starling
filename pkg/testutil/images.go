@@ -12,4 +12,6 @@ const (
 	OpenBaoImage = "openbao/openbao:2.7.2"
 	// TDengineImage 为 TDengine 镜像（TD-02：固定到补丁版本，禁止 latest），集成测试与技术验证④共用。
 	TDengineImage = "tdengine/tsdb:3.4.3.9"
+	// SeaweedFSImage 为 SeaweedFS 镜像（S3 兼容对象存储，只用于开发与测试，ADR-0013 约定 8）。
+	SeaweedFSImage = "chrislusf/seaweedfs:4.52"
 )

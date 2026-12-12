@@ -103,3 +103,23 @@ func FuzzParseKeyring(f *testing.F) {
 		require.Equal(t, []byte("p"), got)
 	})
 }
+
+// FuzzAppendBase62：任意字节输入只产生字母表字符；输出依次对应输入中 < 248 的字节对 62 取模，长度不超过 n。
+func FuzzAppendBase62(f *testing.F) {
+	f.Add([]byte{0, 61, 62, 247, 248, 255}, uint8(4))
+	f.Add([]byte{}, uint8(0))
+	f.Add(bytes.Repeat([]byte{255}, 64), uint8(32))
+	f.Fuzz(func(t *testing.T, src []byte, n uint8) {
+		got := appendBase62(nil, src, int(n))
+		var want []byte
+		for _, b := range src {
+			if b < base62Limit && len(want) < int(n) {
+				want = append(want, Base62Alphabet[b%62])
+			}
+		}
+		require.Equal(t, string(want), string(got))
+		for _, c := range got {
+			require.True(t, strings.IndexByte(Base62Alphabet, c) >= 0)
+		}
+	})
+}

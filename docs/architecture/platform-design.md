@@ -161,7 +161,7 @@ sequenceDiagram
 | **TDengine** | 3.4.x（≥3.4.2.8，实施时固定补丁版本） | 设备属性（数值与非数值）、事件、上下线、指令/Job/OTA 流水、报文日志、规则执行记录、计量、资产指标 | 3+ dnode、3 mnode；库 `REPLICA 3`；taosAdapter 无状态多副本 |
 | Valkey | 8.x | 会话、最新值、离线队列、规则状态、定时器、限流、缓存 | Cluster 3 主 3 从；按服务配置 ACL |
 | NATS | 2.15.x（JetStream） | 消息总线、请求应答、KV（选主/租约） | 5 节点；流 R3；每个服务独立账号并做 subject 授权 |
-| S3 兼容存储 | — | 固件、文件、导出、录像、边缘包、归档、Loki/Tempo/Thanos 后端 | 云 OSS/COS/S3 或 Ceph RGW；开发环境用 SeaweedFS |
+| S3 兼容存储 | — | 固件、文件、导出、录像、边缘包、归档、Loki/Tempo/Thanos 后端 | 同一部署环境内自托管的 SeaweedFS 集群，禁止外部云存储服务（ADR-0037）；开发环境用单进程 SeaweedFS |
 | ZLMediaKit | 固定 release | RTP 收流、协议转换、录制 | 多实例，由 video 调度；hostNetwork 暴露 RTP 端口段 |
 
 **可观测性（业界标准栈）**
