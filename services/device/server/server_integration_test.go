@@ -414,7 +414,19 @@ func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) er
 // （InternalService 由 T2 追加 CountProductDevices、T6 追加另外三个）。
 func implemented(method string) bool {
 	return slices.Contains([]string{
-		// 例：devicev1.DeviceService_GetDevice_FullMethodName,
+		// T2：DeviceService 全部方法与 InternalService.CountProductDevices
+		devicev1.DeviceService_GetDevice_FullMethodName,
+		devicev1.DeviceService_ListDevices_FullMethodName,
+		devicev1.DeviceService_CreateDevice_FullMethodName,
+		devicev1.DeviceService_BatchCreateDevices_FullMethodName,
+		devicev1.DeviceService_UpdateDevice_FullMethodName,
+		devicev1.DeviceService_DeleteDevice_FullMethodName,
+		devicev1.DeviceService_EnableDevice_FullMethodName,
+		devicev1.DeviceService_DisableDevice_FullMethodName,
+		devicev1.DeviceService_ResetDeviceSecret_FullMethodName,
+		devicev1.DeviceService_RevealDeviceSecret_FullMethodName,
+		devicev1.DeviceService_BatchRevealDeviceSecrets_FullMethodName,
+		devicev1.InternalService_CountProductDevices_FullMethodName,
 	}, method)
 }
 
