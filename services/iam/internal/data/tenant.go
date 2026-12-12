@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -24,23 +25,23 @@ var tenantColumns = []string{
 var tenantUniqueConstraints = []string{"uk_tenant_code", "pk_tenant", "uk_tenant_is_platform"}
 
 // tenantFilterColumns 是 ListTenants / CountTenants 的过滤白名单（PG-39）。
-var tenantFilterColumns = map[string]Column{
-	"state": {Name: "state", Kind: ColText, Values: map[string]string{
+var tenantFilterColumns = map[string]db.FilterColumn{
+	"state": {Name: "state", Kind: db.ColText, Values: map[string]string{
 		"STATE_ACTIVE": string(biz.TenantActive), "STATE_DISABLED": string(biz.TenantDisabled),
 	}},
-	"plan":         {Name: "plan_code", Kind: ColText},
-	"code":         {Name: "code", Kind: ColText},
-	"display_name": {Name: "display_name", Kind: ColText},
+	"plan":         {Name: "plan_code", Kind: db.ColText},
+	"code":         {Name: "code", Kind: db.ColText},
+	"display_name": {Name: "display_name", Kind: db.ColText},
 }
 
 // tenantOrderColumns 是 ListTenants 的排序白名单；code 按字节序排序，不受数据库默认排序规则影响。
-var tenantOrderColumns = map[string]Column{
+var tenantOrderColumns = map[string]db.FilterColumn{
 	"create_time": {Name: "created_at"},
 	"code":        {Name: `code COLLATE "C"`},
 }
 
 // tenantDefaultOrder 是 ListTenants 的默认排序（create_time 降序）。
-var tenantDefaultOrder = []biz.OrderField{{Field: "create_time", Desc: true}}
+var tenantDefaultOrder = []listing.OrderField{{Field: "create_time", Desc: true}}
 
 // TenantRepo 实现 biz.TenantRepo（tenant 平台级表与新租户的 tenant_setting）。
 type TenantRepo struct{ d *Data }
@@ -185,12 +186,12 @@ func (r *TenantRepo) MarkTenantEnabled(ctx context.Context, id uuid.UUID) (*biz.
 }
 
 // filteredTenants 返回按 filter 过滤的租户查询。
-func filteredTenants(tx *gorm.DB, filter []biz.FilterCondition) (*gorm.DB, error) {
-	return applyFilter(tx.Model(&tenantModel{}), filter, tenantFilterColumns)
+func filteredTenants(tx *gorm.DB, filter []listing.FilterCondition) (*gorm.DB, error) {
+	return db.ApplyFilter(tx.Model(&tenantModel{}), filter, tenantFilterColumns)
 }
 
 // ListTenants 实现 biz.TenantRepo。
-func (r *TenantRepo) ListTenants(ctx context.Context, q biz.ListQuery) ([]*biz.Tenant, error) {
+func (r *TenantRepo) ListTenants(ctx context.Context, q listing.Query) ([]*biz.Tenant, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return nil, err
@@ -199,12 +200,12 @@ func (r *TenantRepo) ListTenants(ctx context.Context, q biz.ListQuery) ([]*biz.T
 	if err != nil {
 		return nil, err
 	}
-	query, err = applyOrder(query, q.OrderBy, tenantOrderColumns, tenantDefaultOrder, "id")
+	query, err = db.ApplyOrder(query, q.OrderBy, tenantOrderColumns, tenantDefaultOrder, "id")
 	if err != nil {
 		return nil, err
 	}
 	var rows []tenantModel
-	if err := applyPage(query.Select(tenantColumns), q.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(query.Select(tenantColumns), q.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出租户", err)
 	}
 	out := make([]*biz.Tenant, len(rows))
@@ -217,7 +218,7 @@ func (r *TenantRepo) ListTenants(ctx context.Context, q biz.ListQuery) ([]*biz.T
 }
 
 // CountTenants 实现 biz.TenantRepo。
-func (r *TenantRepo) CountTenants(ctx context.Context, filter []biz.FilterCondition) (int64, error) {
+func (r *TenantRepo) CountTenants(ctx context.Context, filter []listing.FilterCondition) (int64, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return 0, err

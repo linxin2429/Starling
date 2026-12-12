@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db/dbtest"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -40,7 +41,7 @@ func TestTenantRepoWrapsDriverErrors(t *testing.T) {
 		},
 		"停用租户": func(ctx context.Context) error { _, err := repo.MarkTenantDisabled(ctx, id, testStart); return err },
 		"启用租户": func(ctx context.Context) error { _, err := repo.MarkTenantEnabled(ctx, id); return err },
-		"列出租户": func(ctx context.Context) error { _, err := repo.ListTenants(ctx, biz.ListQuery{}); return err },
+		"列出租户": func(ctx context.Context) error { _, err := repo.ListTenants(ctx, listing.Query{}); return err },
 		"统计租户": func(ctx context.Context) error { _, err := repo.CountTenants(ctx, nil); return err },
 	}
 	for op, fn := range ops {
@@ -106,7 +107,7 @@ func TestTenantRepoRowErrors(t *testing.T) {
 	fake.On(`FROM "tenant"`).Return(tenantColumns, badRow)
 	err := run(func(ctx context.Context) error { _, err := repo.LockTenantRow(ctx, id); return err })
 	require.ErrorContains(t, err, "存储档位")
-	err = run(func(ctx context.Context) error { _, err := repo.ListTenants(ctx, biz.ListQuery{}); return err })
+	err = run(func(ctx context.Context) error { _, err := repo.ListTenants(ctx, listing.Query{}); return err })
 	require.ErrorContains(t, err, "存储档位")
 
 	repo, fake, _ = fakeTenantRepo(t)
@@ -127,15 +128,15 @@ func TestTenantRepoRowErrors(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrTenantNotFound, "更新 0 行")
 
 	repo, _, run = fakeTenantRepo(t)
-	for name, q := range map[string]biz.ListQuery{
-		"filter":   {Filter: []biz.FilterCondition{{Field: "storage_tier", Op: biz.OpEq, Value: "d30"}}},
-		"order_by": {OrderBy: []biz.OrderField{{Field: "display_name"}}},
+	for name, q := range map[string]listing.Query{
+		"filter":   {Filter: []listing.FilterCondition{{Field: "storage_tier", Op: listing.OpEq, Value: "d30"}}},
+		"order_by": {OrderBy: []listing.OrderField{{Field: "display_name"}}},
 	} {
 		err = run(func(ctx context.Context) error { _, err := repo.ListTenants(ctx, q); return err })
 		assert.Contains(t, errorx.From(err).Metadata(), "field."+name, name)
 	}
 	err = run(func(ctx context.Context) error {
-		_, err := repo.CountTenants(ctx, []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "BAD"}})
+		_, err := repo.CountTenants(ctx, []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "BAD"}})
 		return err
 	})
 	assert.Contains(t, errorx.From(err).Metadata(), "field.filter")

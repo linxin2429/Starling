@@ -14,6 +14,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -127,7 +128,7 @@ func TestRoleGetAndList(t *testing.T) {
 	_, err = e.uc.GetRole(ctx, r.ID)
 	require.ErrorIs(t, err, biz.ErrRoleNotFound)
 
-	q := biz.ListQuery{Filter: []biz.FilterCondition{{Field: "builtin", Op: biz.OpEq, Value: "false"}}}
+	q := listing.Query{Filter: []listing.FilterCondition{{Field: "builtin", Op: listing.OpEq, Value: "false"}}}
 	e.roles.EXPECT().ListRoles(gomock.Any(), tenantA, q).Return([]*biz.Role{r}, nil)
 	e.roles.EXPECT().CountRoles(gomock.Any(), tenantA, q.Filter).Return(int64(7), nil)
 	rows, total, err := e.uc.ListRoles(ctx, q)

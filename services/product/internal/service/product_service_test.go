@@ -16,6 +16,8 @@ import (
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -42,9 +44,9 @@ func (f *fixedIDs) New() uuid.UUID {
 	return uuid.MustParse(fmt.Sprintf("0193a1b2-0000-7000-8000-%012d", f.n))
 }
 
-func testPager(t *testing.T) *Pager {
+func testPager(t *testing.T) *pagination.Pager {
 	t.Helper()
-	p, err := NewPager(strings.Repeat("k", 32), "")
+	p, err := pagination.NewPager(strings.Repeat("k", 32), "")
 	require.NoError(t, err)
 	return p
 }
@@ -129,9 +131,9 @@ func TestProductServiceGetAndList(t *testing.T) {
 
 	rows := []*biz.Product{p, p, p}
 	e.products.EXPECT().ListProducts(gomock.Any(), svcTenant, gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ uuid.UUID, q biz.ListQuery) ([]*biz.Product, error) {
-			assert.Equal(t, biz.Page{Limit: 3}, q.Page, "多取 1 条")
-			assert.Equal(t, []biz.OrderField{{Field: "display_name", Desc: true}}, q.OrderBy)
+		func(_ context.Context, _ uuid.UUID, q listing.Query) ([]*biz.Product, error) {
+			assert.Equal(t, listing.Page{Limit: 3}, q.Page, "多取 1 条")
+			assert.Equal(t, []listing.OrderField{{Field: "display_name", Desc: true}}, q.OrderBy)
 			return rows, nil
 		})
 	e.products.EXPECT().CountProducts(gomock.Any(), svcTenant, gomock.Any()).Return(int64(9), nil)

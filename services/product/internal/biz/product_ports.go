@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义产品子领域（T2）的仓储与端口；租户用量端口也在这里（T3 的发布与草稿编辑同样使用）。
@@ -29,9 +31,9 @@ type ProductRepo interface {
 	// GetProduct 读取产品。
 	GetProduct(ctx context.Context, tenantID, id uuid.UUID, lock LockMode) (*Product, error)
 	// ListProducts 按过滤、排序与分页列出产品。
-	ListProducts(ctx context.Context, tenantID uuid.UUID, q ListQuery) ([]*Product, error)
+	ListProducts(ctx context.Context, tenantID uuid.UUID, q listing.Query) ([]*Product, error)
 	// CountProducts 统计满足过滤条件的产品数。
-	CountProducts(ctx context.Context, tenantID uuid.UUID, filter []FilterCondition) (int64, error)
+	CountProducts(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition) (int64, error)
 	// InsertProduct 写入新产品（p.ProductKey 已由 RouteRepo.AllocateKey 分配）与密钥密文，返回带时间与操作者的产品。
 	InsertProduct(ctx context.Context, p *Product, secret SealedSecret) (*Product, error)
 	// UpdateProduct 写入 p 的可变字段（显示名、描述、配置、状态与发布时间），revision + 1，返回更新后的产品。

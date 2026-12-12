@@ -13,10 +13,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
@@ -221,7 +223,7 @@ func TestTenantRepoListAndStates(t *testing.T) {
 		return err
 	})
 
-	list := func(q biz.ListQuery) ([]string, int64) {
+	list := func(q listing.Query) ([]string, int64) {
 		var (
 			out   []string
 			total int64
@@ -239,25 +241,25 @@ func TestTenantRepoListAndStates(t *testing.T) {
 		}))
 		return out, total
 	}
-	eq := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value}
+	eq := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value}
 	}
 
-	got, total := list(biz.ListQuery{})
+	got, total := list(listing.Query{})
 	assert.Equal(t, []string{"gamma", "beta", "alpine", "alpha"}, got, "默认按 create_time 降序")
 	assert.Equal(t, int64(4), total)
-	got, _ = list(biz.ListQuery{OrderBy: []biz.OrderField{{Field: "code"}}, Page: biz.Page{Offset: 1, Limit: 2}})
+	got, _ = list(listing.Query{OrderBy: []listing.OrderField{{Field: "code"}}, Page: listing.Page{Offset: 1, Limit: 2}})
 	assert.Equal(t, []string{"alpine", "beta"}, got, "按编码升序分页")
-	got, total = list(biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_DISABLED")}})
+	got, total = list(listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_DISABLED")}})
 	assert.Equal(t, []string{"gamma"}, got)
 	assert.Equal(t, int64(1), total)
-	got, total = list(biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_ACTIVE"), eq("plan", "basic")}})
+	got, total = list(listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_ACTIVE"), eq("plan", "basic")}})
 	assert.Equal(t, []string{"alpine", "alpha"}, got)
 	assert.Equal(t, int64(2), total)
-	got, _ = list(biz.ListQuery{Filter: []biz.FilterCondition{{Field: "code", Op: biz.OpEq, Value: "alp", Prefix: true}}})
+	got, _ = list(listing.Query{Filter: []listing.FilterCondition{{Field: "code", Op: listing.OpEq, Value: "alp", Prefix: true}}})
 	assert.Equal(t, []string{"alpine", "alpha"}, got)
-	got, _ = list(biz.ListQuery{Filter: []biz.FilterCondition{
-		{Field: "display_name", Op: biz.OpEq, Value: "Beta", Prefix: true},
+	got, _ = list(listing.Query{Filter: []listing.FilterCondition{
+		{Field: "display_name", Op: listing.OpEq, Value: "Beta", Prefix: true},
 	}})
 	assert.Equal(t, []string{"beta"}, got)
 
@@ -311,7 +313,7 @@ func TestTenantProvisionRollback(t *testing.T) {
 	require.NoError(t, err)
 	weak, err := weakpw.Load()
 	require.NoError(t, err)
-	codec := service.NewAuditCodec()
+	codec := aip.NewCodec("审计值")
 	service.RegisterTenantAudit(codec)
 	service.RegisterUserAudit(codec)
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: e.clk})

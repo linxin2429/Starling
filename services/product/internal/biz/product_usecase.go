@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 产品用例（设计第 5.2、6.1、6.5、6.6、7.1、10 节）。一切写事务按 D6 的顺序加锁：先产品行，再草稿、台账、Topic 类，
@@ -80,7 +82,7 @@ func (uc *ProductUsecase) Get(ctx context.Context, tenantID, id uuid.UUID) (*Pro
 }
 
 // List 列出产品。
-func (uc *ProductUsecase) List(ctx context.Context, tenantID uuid.UUID, q ListQuery) (*ProductList, error) {
+func (uc *ProductUsecase) List(ctx context.Context, tenantID uuid.UUID, q listing.Query) (*ProductList, error) {
 	out := &ProductList{}
 	err := uc.d.Tx.InSnapshot(ctx, tenantID, func(ctx context.Context) error {
 		var err error

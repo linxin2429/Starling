@@ -18,7 +18,7 @@ import (
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
-// Encoder 把领域对象转换为 API 表示（proto 消息），由 service 层按类型注册（service.Codec）：
+// Encoder 把领域对象转换为 API 表示（proto 消息），由 service 层按类型注册（aip.Codec）：
 // 审计前后值（ADR-0028 第 2 条）与需要 service 层转换的事件载荷（tsl.published 的存储 schema，设计第 16 节）。
 type Encoder interface {
 	Encode(v any) (proto.Message, error)

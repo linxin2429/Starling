@@ -7,6 +7,12 @@ func InvalidArgument(reason, message string) *Error {
 	return New(CodeInvalidArgument, reason, message)
 }
 
+// InvalidField 表示请求字段校验失败（INVALID_ARGUMENT，reason INVALID_ARGUMENT，消息「请求参数校验失败」），
+// metadata field.<field> 为 message，与 grpcx 的字段违例格式一致。
+func InvalidField(field, message string) *Error {
+	return InvalidArgument(ReasonInvalidArgument, "请求参数校验失败").WithMetadata("field."+field, message)
+}
+
 // FailedPrecondition 表示系统状态不满足操作前提（HTTP 400）。
 func FailedPrecondition(reason, message string) *Error {
 	return New(CodeFailedPrecondition, reason, message)

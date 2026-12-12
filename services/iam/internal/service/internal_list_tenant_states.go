@@ -17,7 +17,7 @@ const tenantStatesPageSize = 1000
 var tenantStatesHash = pagination.FilterHash("tenantStates")
 
 // SetTenantStates 设置 ListTenantStates 的依赖（server 的租户装配钩子在注册 InternalService 之前调用）。
-func (s *InternalService) SetTenantStates(uc *biz.TenantUsecase, pager *Pager) {
+func (s *InternalService) SetTenantStates(uc *biz.TenantUsecase, pager *pagination.Pager) {
 	s.tenants, s.tenantPager = uc, pager
 }
 
@@ -32,7 +32,7 @@ func (s *InternalService) ListTenantStates(ctx context.Context, req *iamv1.ListT
 	}
 	after := uuid.Nil
 	if req.GetPageToken() != "" {
-		tok, err := s.tenantPager.codec.Decode(req.GetPageToken(), tenantStatesHash)
+		tok, err := s.tenantPager.Codec().Decode(req.GetPageToken(), tenantStatesHash)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +55,7 @@ func (s *InternalService) ListTenantStates(ctx context.Context, req *iamv1.ListT
 	if len(rows) > 0 {
 		last = []string{rows[len(rows)-1].ID.String()}
 	}
-	next, err := s.tenantPager.codec.NextKeyset(hasMore, last, tenantStatesHash)
+	next, err := s.tenantPager.Codec().NextKeyset(hasMore, last, tenantStatesHash)
 	if err != nil {
 		return nil, err
 	}

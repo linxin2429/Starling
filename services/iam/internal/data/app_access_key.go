@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -77,7 +78,7 @@ func (r *AccessKeyRepo) GetAccessKeyByAKID(ctx context.Context, tenantID uuid.UU
 }
 
 // ListAccessKeys 实现 biz.AccessKeyRepo。
-func (r *AccessKeyRepo) ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page biz.Page,
+func (r *AccessKeyRepo) ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page listing.Page,
 ) ([]*biz.AccessKey, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
@@ -86,7 +87,7 @@ func (r *AccessKeyRepo) ListAccessKeys(ctx context.Context, tenantID, appID uuid
 	var rows []accessKeyModel
 	q := tx.Select(accessKeyColumns).Where("tenant_id = ? AND app_id = ?", tenantID, appID).
 		Order("created_at DESC").Order("id DESC")
-	if err := applyPage(q, page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q, page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出访问密钥", err)
 	}
 	return accessKeysFromModels(rows), nil

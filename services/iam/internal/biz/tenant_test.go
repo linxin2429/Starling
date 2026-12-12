@@ -12,6 +12,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -52,7 +53,7 @@ func TestTenantRequirePlatformUser(t *testing.T) {
 			calls := map[string]func() error{
 				"Authorize": func() error { return e.uc.Authorize(ctx) },
 				"Get":       func() error { _, err := e.uc.Get(ctx, tenantA); return err },
-				"List":      func() error { _, err := e.uc.List(ctx, biz.ListQuery{}); return err },
+				"List":      func() error { _, err := e.uc.List(ctx, listing.Query{}); return err },
 				"Create":    func() error { _, err := e.uc.Create(ctx, biz.TenantCreate{}); return err },
 				"Update":    func() error { _, err := e.uc.Update(ctx, biz.TenantUpdate{ID: tenantA}); return err },
 				"Disable":   func() error { _, err := e.uc.Disable(ctx, tenantA, 0); return err },
@@ -93,9 +94,9 @@ func TestTenantGetAndList(t *testing.T) {
 	_, err = e.uc.Get(ctx, tenantA)
 	require.ErrorIs(t, err, biz.ErrTenantNotFound)
 
-	q := biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"}},
-		Page:   biz.Page{Limit: 3},
+	q := listing.Query{
+		Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"}},
+		Page:   listing.Page{Limit: 3},
 	}
 	e.repo.EXPECT().ListTenants(gomock.Any(), q).Return([]*biz.Tenant{row, tenantPlatformRow()}, nil)
 	e.repo.EXPECT().CountTenants(gomock.Any(), q.Filter).Return(int64(2), nil)

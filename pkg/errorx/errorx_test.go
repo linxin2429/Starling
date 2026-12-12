@@ -144,6 +144,15 @@ func TestConstructors(t *testing.T) {
 	}
 }
 
+func TestInvalidField(t *testing.T) {
+	t.Parallel()
+	e := errorx.InvalidField("filter", "不支持按字段 x 过滤")
+	assert.Equal(t, errorx.CodeInvalidArgument, e.Code())
+	assert.Equal(t, errorx.ReasonInvalidArgument, e.Reason())
+	assert.Equal(t, "请求参数校验失败", e.Message())
+	assert.Equal(t, map[string]string{"field.filter": "不支持按字段 x 过滤"}, e.Metadata())
+}
+
 func TestCodeStringHTTPAndRetry(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "OK", errorx.CodeOK.String())

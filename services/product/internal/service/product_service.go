@@ -7,6 +7,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -17,11 +19,11 @@ type ProductService struct {
 	productv1.UnimplementedProductServiceServer
 
 	uc    *biz.ProductUsecase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewProductService 创建产品服务。
-func NewProductService(uc *biz.ProductUsecase, pager *Pager) *ProductService {
+func NewProductService(uc *biz.ProductUsecase, pager *pagination.Pager) *ProductService {
 	return &ProductService{uc: uc, pager: pager}
 }
 
@@ -63,7 +65,7 @@ func (s *ProductService) ListProducts(ctx context.Context, req *productv1.ListPr
 	if err != nil {
 		return nil, err
 	}
-	order, err := ParseOrderBy(req.GetOrderBy(), productOrderFields...)
+	order, err := listing.ParseOrderBy(req.GetOrderBy(), productOrderFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +75,11 @@ func (s *ProductService) ListProducts(ctx context.Context, req *productv1.ListPr
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.uc.List(ctx, caller.TenantID, biz.ListQuery{Filter: filter, OrderBy: order, Page: page.Biz()})
+	list, err := s.uc.List(ctx, caller.TenantID, listing.Query{Filter: filter, OrderBy: order, Page: page.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, list.Products)
+	rows, next, err := pagination.Finish(s.pager, page, list.Products)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +122,7 @@ func (s *ProductService) UpdateProduct(ctx context.Context, req *productv1.Updat
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, pb.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, pb.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +142,7 @@ func (s *ProductService) DeleteProduct(ctx context.Context, req *productv1.Delet
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, req.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +172,7 @@ func (s *ProductService) transition(ctx context.Context, name, etag string,
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, etag)
+	rev, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +204,7 @@ func (s *ProductService) ResetProductSecret(ctx context.Context, req *productv1.
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, req.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}

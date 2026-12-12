@@ -8,6 +8,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -17,11 +19,11 @@ type AppService struct {
 	iamv1.UnimplementedAppServiceServer
 
 	apps  *biz.AppUsecase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewAppService 创建应用服务。
-func NewAppService(apps *biz.AppUsecase, pager *Pager) *AppService {
+func NewAppService(apps *biz.AppUsecase, pager *pagination.Pager) *AppService {
 	return &AppService{apps: apps, pager: pager}
 }
 
@@ -44,11 +46,11 @@ func (s *AppService) ListApps(ctx context.Context, req *iamv1.ListAppsRequest) (
 	if err != nil {
 		return nil, err
 	}
-	filter, err := ParseFilter(req.GetFilter(), appFilterFields)
+	filter, err := listing.ParseFilter(req.GetFilter(), appFilterFields)
 	if err != nil {
 		return nil, err
 	}
-	order, err := ParseOrderBy(req.GetOrderBy(), appOrderFields...)
+	order, err := listing.ParseOrderBy(req.GetOrderBy(), appOrderFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -58,11 +60,11 @@ func (s *AppService) ListApps(ctx context.Context, req *iamv1.ListAppsRequest) (
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.apps.List(ctx, biz.ListQuery{Filter: filter, OrderBy: order, Page: page.Biz()})
+	list, err := s.apps.List(ctx, listing.Query{Filter: filter, OrderBy: order, Page: page.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, list.Apps)
+	rows, next, err := pagination.Finish(s.pager, page, list.Apps)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +104,7 @@ func (s *AppService) UpdateApp(ctx context.Context, req *iamv1.UpdateAppRequest)
 	if err != nil {
 		return nil, err
 	}
-	mask, err := ResolveMask(req.GetUpdateMask(), a, appUpdatableFields...)
+	mask, err := aip.ResolveMask(req.GetUpdateMask(), a, appUpdatableFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +112,7 @@ func (s *AppService) UpdateApp(ctx context.Context, req *iamv1.UpdateAppRequest)
 	if err != nil {
 		return nil, err
 	}
-	if in.ExpectedRevision, err = ExpectedRevision(ctx, a.GetEtag()); err != nil {
+	if in.ExpectedRevision, err = aip.ExpectedRevision(ctx, a.GetEtag()); err != nil {
 		return nil, err
 	}
 	in.ID = id
@@ -127,7 +129,7 @@ func (s *AppService) DeleteApp(ctx context.Context, req *iamv1.DeleteAppRequest)
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, req.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -176,11 +178,11 @@ func (s *AppService) ListAccessKeys(ctx context.Context, req *iamv1.ListAccessKe
 	if err != nil {
 		return nil, err
 	}
-	keys, err := s.apps.ListAccessKeys(ctx, appID, page.Biz())
+	keys, err := s.apps.ListAccessKeys(ctx, appID, page.Listing())
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, keys)
+	rows, next, err := pagination.Finish(s.pager, page, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +252,7 @@ func (s *AppService) setState(ctx context.Context, name, etag string,
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, etag)
+	rev, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return nil, err
 	}

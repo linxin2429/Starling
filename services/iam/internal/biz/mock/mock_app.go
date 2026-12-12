@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -44,7 +45,7 @@ func (m *MockAppRepo) EXPECT() *MockAppRepoMockRecorder {
 }
 
 // CountApps mocks base method.
-func (m *MockAppRepo) CountApps(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition, scope biz.OrgScope) (int64, error) {
+func (m *MockAppRepo) CountApps(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition, scope biz.OrgScope) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountApps", ctx, tenantID, filter, scope)
 	ret0, _ := ret[0].(int64)
@@ -102,7 +103,7 @@ func (mr *MockAppRepoMockRecorder) InsertApp(ctx, a any) *gomock.Call {
 }
 
 // ListApps mocks base method.
-func (m *MockAppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, q biz.ListQuery, scope biz.OrgScope) ([]*biz.App, error) {
+func (m *MockAppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, q listing.Query, scope biz.OrgScope) ([]*biz.App, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListApps", ctx, tenantID, q, scope)
 	ret0, _ := ret[0].([]*biz.App)
@@ -290,7 +291,7 @@ func (mr *MockAccessKeyRepoMockRecorder) InsertAccessKey(ctx, k any) *gomock.Cal
 }
 
 // ListAccessKeys mocks base method.
-func (m *MockAccessKeyRepo) ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page biz.Page) ([]*biz.AccessKey, error) {
+func (m *MockAccessKeyRepo) ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page listing.Page) ([]*biz.AccessKey, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListAccessKeys", ctx, tenantID, appID, page)
 	ret0, _ := ret[0].([]*biz.AccessKey)

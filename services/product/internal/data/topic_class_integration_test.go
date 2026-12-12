@@ -18,6 +18,7 @@ import (
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
@@ -43,13 +44,13 @@ func newTCEnv(t *testing.T) *tcEnv {
 	m, err := data.NewMetrics(reg)
 	require.NoError(t, err)
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: e.clk, IDs: idgen.V7{}})
-	auditCodec := service.NewCodec("审计值")
+	auditCodec := aip.NewCodec("审计值")
 	service.RegisterTopicClassAudit(auditCodec)
 	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(e.clk))
 	require.NoError(t, err)
 	repo := data.NewTopicClassRepo(dt)
 	return &tcEnv{repoEnv: e, repo: repo, metrics: &repoEnv{reg: reg}, uc: biz.NewTopicClassUsecase(biz.TopicClassDeps{
-		Tx: e.tx, Events: data.NewEventPublisher(dt, writer, service.NewCodec("事件载荷")),
+		Tx: e.tx, Events: data.NewEventPublisher(dt, writer, aip.NewCodec("事件载荷")),
 		Auditor: data.NewAuditor(dt, rec, auditCodec), IDs: idgen.V7{}, Products: e.products, TopicClasses: repo,
 		Metrics: m,
 	})}

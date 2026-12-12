@@ -9,6 +9,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -22,8 +24,8 @@ const (
 
 // RegisterUserAudit 注册用户审计值（*biz.UserView）的编码：与接口返回相同的 API 表示，由 pkg/audit 按 sensitivity
 // 注解脱敏（审计值本身不含邮箱 / 手机号）。
-func RegisterUserAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(v *biz.UserView) proto.Message { return userToProto(v) })
+func RegisterUserAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.UserView) (proto.Message, error) { return userToProto(v), nil })
 }
 
 // userToProto 把用户转换为 API 表示（邮箱 / 手机号已由 biz 掩码）。
@@ -34,7 +36,7 @@ func userToProto(v *biz.UserView) *iamv1.User {
 		Email: v.Email, Phone: v.Phone, State: userStateToProto(u.State), Locked: v.Locked,
 		PasswordChangeRequired: u.PasswordChangeRequired, PasswordUpdateTime: userTimestamp(u.PasswordUpdatedAt),
 		PlatformAdmin: v.PlatformAdmin, CreateTime: userTimestamp(u.CreatedAt), UpdateTime: userTimestamp(u.UpdatedAt),
-		Etag: Etag(u.Revision),
+		Etag: aip.Etag(u.Revision),
 	}
 	if u.DepartmentID != uuid.Nil {
 		out.Department = userDeptRefPrefix + u.DepartmentID.String()
@@ -137,16 +139,16 @@ func userUpdateFromProto(u *iamv1.User, mask []string) (biz.UserUpdate, error) {
 		return biz.UserUpdate{}, err
 	}
 	in := biz.UserUpdate{ID: id}
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		in.DisplayName = proto.String(u.GetDisplayName())
 	}
-	if MaskHas(mask, "email") {
+	if aip.MaskHas(mask, "email") {
 		in.Email = proto.String(u.GetEmail())
 	}
-	if MaskHas(mask, "phone") {
+	if aip.MaskHas(mask, "phone") {
 		in.Phone = proto.String(u.GetPhone())
 	}
-	if MaskHas(mask, "department") {
+	if aip.MaskHas(mask, "department") {
 		dept, err := parseUserDeptRef(u.GetDepartment())
 		if err != nil {
 			return biz.UserUpdate{}, err
@@ -157,7 +159,7 @@ func userUpdateFromProto(u *iamv1.User, mask []string) (biz.UserUpdate, error) {
 }
 
 // userFilterFields 是 ListUsers 的可过滤字段（见方法注释）。
-var userFilterFields = map[string]FilterField{
+var userFilterFields = map[string]listing.FilterField{
 	"state":        {},
 	"department":   {},
 	"username":     {Prefix: true},
@@ -169,8 +171,8 @@ var userOrderFields = []string{"create_time", "username"}
 
 // parseUserFilter 解析 ListUsers 的过滤：department 的值为部门资源名（转换为部门 ID）；username 按小写比较
 // （登录名统一存小写）。
-func parseUserFilter(s string) ([]biz.FilterCondition, error) {
-	conds, err := ParseFilter(s, userFilterFields)
+func parseUserFilter(s string) ([]listing.FilterCondition, error) {
+	conds, err := listing.ParseFilter(s, userFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +181,7 @@ func parseUserFilter(s string) ([]biz.FilterCondition, error) {
 		case "department":
 			v, ok := strings.CutPrefix(conds[i].Value, userDeptRefPrefix)
 			if _, err := uuid.Parse(v); !ok || err != nil {
-				return nil, invalidFilter(userFilterDeptHint)
+				return nil, listing.InvalidFilter(userFilterDeptHint)
 			}
 			conds[i].Value = v
 		case "username":

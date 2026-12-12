@@ -5,6 +5,7 @@ import (
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -15,11 +16,11 @@ type MenuService struct {
 	iamv1.UnimplementedMenuServiceServer
 
 	menus *biz.MenuReader
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewMenuService 创建菜单服务。
-func NewMenuService(menus *biz.MenuReader, pager *Pager) *MenuService {
+func NewMenuService(menus *biz.MenuReader, pager *pagination.Pager) *MenuService {
 	return &MenuService{menus: menus, pager: pager}
 }
 
@@ -46,7 +47,7 @@ func (s *MenuService) ListMenus(ctx context.Context, req *iamv1.ListMenusRequest
 	if err != nil {
 		return nil, err
 	}
-	conds, err := ParseFilter(req.GetFilter(), menuFilterFields)
+	conds, err := listing.ParseFilter(req.GetFilter(), menuFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +70,9 @@ func (s *MenuService) ListMenus(ctx context.Context, req *iamv1.ListMenusRequest
 			matched = append(matched, &all[i])
 		}
 	}
-	p := page.Biz()
+	p := page.Listing()
 	start := min(int(p.Offset), len(matched))
-	rows, next, err := Finish(s.pager, page, matched[start:min(start+int(p.Limit), len(matched))])
+	rows, next, err := pagination.Finish(s.pager, page, matched[start:min(start+int(p.Limit), len(matched))])
 	if err != nil {
 		return nil, err
 	}

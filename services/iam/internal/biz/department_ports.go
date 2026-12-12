@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义部门（组织树）的领域模型与仓储端口（设计文档第 5.1、8.2 节，T2）。
@@ -200,9 +202,10 @@ type DepartmentRepo interface {
 	// = 与 !=，parent != X 包含根部门）、display_name（支持前缀）、kind（department / customer）；排序字段：depth、
 	// sort_order、display_name、create_time，默认 depth, sort_order, display_name。scope 为调用方可见性约束
 	// （先校验过滤与排序，MatchesNothing 时再直接返回空，非法参数对任何调用方都报错）。
-	ListDepartments(ctx context.Context, tenantID uuid.UUID, q ListQuery, scope OrgScope) ([]*Department, error)
+	ListDepartments(ctx context.Context, tenantID uuid.UUID, q listing.Query, scope OrgScope) ([]*Department, error)
 	// CountDepartments 返回与 ListDepartments 相同条件（不含分页）的总数。
-	CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []FilterCondition, scope OrgScope) (int64, error)
+	CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
+		scope OrgScope) (int64, error)
 	// CountTenantDepartments 返回租户的部门总数（创建前判定 MaxDepartmentsPerTenant，须在 LockTenant 之后调用）。
 	CountTenantDepartments(ctx context.Context, tenantID uuid.UUID) (int, error)
 	// SubtreeMaxDepth 返回以 path 为根的子树（含根）中最深部门的层级（区间查询，用于移动时判定层级上限）；

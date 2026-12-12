@@ -7,10 +7,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// 本文件解析 AuditService 两个 List 方法的过滤（AIP-160 子集，复用 ParseFilter）：occur_time 只允许 >= 与 < 各一次，
+// 本文件解析 AuditService 两个 List 方法的过滤（AIP-160 子集，复用 listing.ParseFilter）：occur_time 只允许 >= 与 < 各一次，
 // 其余字段只允许 = 且各至多一次、值不能为空；枚举字段同时接受完整枚举名与短名。解析结果同时给出规范化的条件列表，
 // 作为 page_token 的条件摘要（两种写法得到相同的令牌）。
 
@@ -45,11 +46,11 @@ type logFilter[F any] struct {
 
 // parseLogFilter 解析过滤表达式：occur_time 由本函数处理，fields 中的其余字段（只允许 =、各至多一次、值非空）交给 apply。
 func parseLogFilter(s string, fields []string, apply func(field, value string) error) (biz.LogTimeRange, error) {
-	spec := map[string]FilterField{logTimeField: {Ordered: true}}
+	spec := map[string]listing.FilterField{logTimeField: {Ordered: true}}
 	for _, f := range fields {
-		spec[f] = FilterField{}
+		spec[f] = listing.FilterField{}
 	}
-	conds, err := ParseFilter(s, spec)
+	conds, err := listing.ParseFilter(s, spec)
 	if err != nil {
 		return biz.LogTimeRange{}, err
 	}
@@ -62,15 +63,15 @@ func parseLogFilter(s string, fields []string, apply func(field, value string) e
 			}
 			continue
 		}
-		if c.Op != biz.OpEq {
-			return biz.LogTimeRange{}, invalidFilter("字段 " + c.Field + " 只支持 =")
+		if c.Op != listing.OpEq {
+			return biz.LogTimeRange{}, listing.InvalidFilter("字段 " + c.Field + " 只支持 =")
 		}
 		if seen[c.Field] {
-			return biz.LogTimeRange{}, invalidFilter("字段 " + c.Field + " 只能出现一次")
+			return biz.LogTimeRange{}, listing.InvalidFilter("字段 " + c.Field + " 只能出现一次")
 		}
 		seen[c.Field] = true
 		if c.Value == "" {
-			return biz.LogTimeRange{}, invalidFilter("字段 " + c.Field + " 的值不能为空")
+			return biz.LogTimeRange{}, listing.InvalidFilter("字段 " + c.Field + " 的值不能为空")
 		}
 		if err := apply(c.Field, c.Value); err != nil {
 			return biz.LogTimeRange{}, err
@@ -83,28 +84,28 @@ func parseLogFilter(s string, fields []string, apply func(field, value string) e
 var logTimeMin = time.Unix(0, 0).UTC()
 
 // setLogTime 处理 occur_time 条件：只允许 >= 与 < 各一次（seen 记录已出现的运算符），值为 RFC 3339 时间。
-func setLogTime(r *biz.LogTimeRange, c biz.FilterCondition, seen map[string]bool) error {
+func setLogTime(r *biz.LogTimeRange, c listing.FilterCondition, seen map[string]bool) error {
 	var key string
 	switch c.Op {
-	case biz.OpGe:
+	case listing.OpGe:
 		key = logTimeField + " >="
-	case biz.OpLt:
+	case listing.OpLt:
 		key = logTimeField + " <"
 	default:
-		return invalidFilter("occur_time 只支持 >= 与 <")
+		return listing.InvalidFilter("occur_time 只支持 >= 与 <")
 	}
 	if seen[key] {
-		return invalidFilter("条件 " + key + " 只能出现一次")
+		return listing.InvalidFilter("条件 " + key + " 只能出现一次")
 	}
 	seen[key] = true
 	t, err := time.Parse(time.RFC3339Nano, c.Value)
 	if err != nil {
-		return invalidFilter("occur_time 须为 RFC 3339 时间，如 2026-11-01T00:00:00Z")
+		return listing.InvalidFilter("occur_time 须为 RFC 3339 时间，如 2026-11-01T00:00:00Z")
 	}
 	if t.Before(logTimeMin) {
-		return invalidFilter("occur_time 不能早于 1970-01-01T00:00:00Z")
+		return listing.InvalidFilter("occur_time 不能早于 1970-01-01T00:00:00Z")
 	}
-	if c.Op == biz.OpGe {
+	if c.Op == listing.OpGe {
 		r.From = t.UTC()
 	} else {
 		r.To = t.UTC()
@@ -133,7 +134,7 @@ func parseFilterName(field, value, prefix string) (uuid.UUID, error) {
 	s, ok := strings.CutPrefix(value, prefix)
 	id, err := uuid.Parse(s)
 	if !ok || err != nil || id == uuid.Nil || len(s) != len(uuid.Nil.String()) {
-		return uuid.Nil, invalidFilter("字段 " + field + " 须为 " + prefix + "{id}")
+		return uuid.Nil, listing.InvalidFilter("字段 " + field + " 须为 " + prefix + "{id}")
 	}
 	return id, nil
 }
@@ -142,7 +143,7 @@ func parseFilterName(field, value, prefix string) (uuid.UUID, error) {
 func parseLogResult(value string) (biz.LogResult, error) {
 	r, ok := logResults[value]
 	if !ok {
-		return "", invalidFilter("result 只支持 RESULT_SUCCEEDED / RESULT_FAILED（或 SUCCEEDED / FAILED）")
+		return "", listing.InvalidFilter("result 只支持 RESULT_SUCCEEDED / RESULT_FAILED（或 SUCCEEDED / FAILED）")
 	}
 	return r, nil
 }
@@ -201,19 +202,19 @@ func parseLoginLogFilter(s string) (*logFilter[biz.LoginLogFilter], error) {
 			f.UserID, err = parseFilterName(field, value, userNamePrefix)
 		case "username":
 			if f.Username = strings.ToLower(strings.TrimSpace(value)); f.Username == "" {
-				err = invalidFilter("字段 username 的值不能为空")
+				err = listing.InvalidFilter("字段 username 的值不能为空")
 			}
 		case "event":
 			var ok bool
 			if f.Event, ok = loginLogEvents[value]; !ok {
-				err = invalidFilter("event 只支持 EVENT_LOGIN / EVENT_LOGOUT / EVENT_CHANGE_EXPIRED_PASSWORD / " +
+				err = listing.InvalidFilter("event 只支持 EVENT_LOGIN / EVENT_LOGOUT / EVENT_CHANGE_EXPIRED_PASSWORD / " +
 					"EVENT_REFRESH_TOKEN_REUSED（或去掉 EVENT_ 前缀的短名）")
 			}
 		case "result":
 			f.Result, err = parseLogResult(value)
 		case "client_ip":
 			if f.ClientIP, err = netip.ParseAddr(value); err != nil || f.ClientIP.Zone() != "" {
-				err = invalidFilter("client_ip 须为 IP 地址")
+				err = listing.InvalidFilter("client_ip 须为 IP 地址")
 			}
 		}
 		return err

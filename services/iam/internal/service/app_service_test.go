@@ -18,6 +18,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -65,7 +67,7 @@ func newAppSvcEnv(t *testing.T) *appSvcEnv {
 		Events: events, Auditor: auditor, Sealer: e.sealer, Credentials: e.creds, Clock: clock.NewFake(appSvcNow),
 		IDs: idgen.V7{},
 	})
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	e.svc = NewAppService(uc, pager)
 	e.ctx = principal.WithPrincipal(t.Context(), &principal.Principal{
@@ -104,12 +106,12 @@ func TestAppServiceList(t *testing.T) {
 	other := appSvcView().App
 	other.ID = uuid.New()
 	filter := `state = STATE_ACTIVE AND display_name = "订单*"`
-	wantFilter := []biz.FilterCondition{
-		{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"},
-		{Field: "display_name", Op: biz.OpEq, Value: "订单", Prefix: true},
+	wantFilter := []listing.FilterCondition{
+		{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"},
+		{Field: "display_name", Op: listing.OpEq, Value: "订单", Prefix: true},
 	}
-	q := biz.ListQuery{
-		Filter: wantFilter, OrderBy: []biz.OrderField{{Field: "display_name"}}, Page: biz.Page{Limit: 2},
+	q := listing.Query{
+		Filter: wantFilter, OrderBy: []listing.OrderField{{Field: "display_name"}}, Page: listing.Page{Limit: 2},
 	}
 	e.apps.EXPECT().ListApps(gomock.Any(), userTestTenant, q, biz.OrgScope{All: true}).
 		Return([]*biz.App{appSvcView().App, other}, nil)
@@ -298,7 +300,7 @@ func TestAppServiceReadAccessKeys(t *testing.T) {
 	_, err = e.svc.ListAccessKeys(e.ctx, &iamv1.ListAccessKeysRequest{Parent: "apps/bad"})
 	require.ErrorIs(t, err, biz.ErrAppNotFound)
 	e.expectLoad(appSvcView().App, biz.LockNone)
-	e.keys.EXPECT().ListAccessKeys(gomock.Any(), userTestTenant, appSvcID, biz.Page{Limit: 2}).
+	e.keys.EXPECT().ListAccessKeys(gomock.Any(), userTestTenant, appSvcID, listing.Page{Limit: 2}).
 		Return([]*biz.AccessKey{appSvcKeyOf(nil), appSvcKeyOf(nil)}, nil)
 	parent := "apps/" + appSvcID.String()
 	resp, err := e.svc.ListAccessKeys(e.ctx, &iamv1.ListAccessKeysRequest{Parent: parent, PageSize: 1})
@@ -315,7 +317,7 @@ func TestAppServiceReadAccessKeys(t *testing.T) {
 
 	// 下一页：offset 1，令牌有效。
 	e.expectLoad(appSvcView().App, biz.LockNone)
-	e.keys.EXPECT().ListAccessKeys(gomock.Any(), userTestTenant, appSvcID, biz.Page{Offset: 1, Limit: 2}).
+	e.keys.EXPECT().ListAccessKeys(gomock.Any(), userTestTenant, appSvcID, listing.Page{Offset: 1, Limit: 2}).
 		Return([]*biz.AccessKey{appSvcKeyOf(nil)}, nil)
 	resp, err = e.svc.ListAccessKeys(e.ctx, &iamv1.ListAccessKeysRequest{
 		Parent: parent, PageSize: 1, PageToken: resp.GetNextPageToken(),

@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -159,7 +161,7 @@ func (r *SessionRepo) scopedSessions(ctx context.Context, tenantID, userID uuid.
 
 // ListSessions 实现 biz.SessionRepo。
 func (r *SessionRepo) ListSessions(ctx context.Context, tenantID, userID uuid.UUID, f biz.SessionFilter,
-	now time.Time, scope biz.OrgScope, page biz.Page,
+	now time.Time, scope biz.OrgScope, page listing.Page,
 ) ([]*biz.Session, error) {
 	q, ok, err := r.scopedSessions(ctx, tenantID, userID, f, now, scope)
 	if err != nil {
@@ -169,7 +171,7 @@ func (r *SessionRepo) ListSessions(ctx context.Context, tenantID, userID uuid.UU
 		return []*biz.Session{}, nil
 	}
 	var rows []sessionModel
-	q = applyPage(q.Select(sessionColumns).Order("session.created_at DESC, session.id DESC"), page)
+	q = db.ApplyPage(q.Select(sessionColumns).Order("session.created_at DESC, session.id DESC"), page)
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, wrap("列出会话", err)
 	}

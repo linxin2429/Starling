@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -98,6 +99,11 @@ func TestAppParseAccessKeyName(t *testing.T) {
 		require.ErrorIs(t, err, biz.ErrAccessKeyNotFound, name)
 		assert.Empty(t, errorx.From(err).Metadata(), "ACCESS_KEY_NOT_FOUND 不带 metadata：%s", name)
 	}
+	// uuid.Nil 格式合法，交给 biz 查询（应用不存在时由仓储返回 APP_NOT_FOUND）。
+	app, id, err = appParseAccessKeyName("apps/" + uuid.Nil.String() + "/accessKeys/" + appSvcKey.String())
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Nil, app)
+	assert.Equal(t, appSvcKey, id)
 }
 
 func TestAccessKeyCreateFromProto(t *testing.T) {
@@ -133,6 +139,9 @@ func TestAppParseNames(t *testing.T) {
 	id, err := appParseName("apps/" + appSvcID.String())
 	require.NoError(t, err)
 	assert.Equal(t, appSvcID, id)
+	id, err = appParseName("apps/" + uuid.Nil.String())
+	require.NoError(t, err, "uuid.Nil 格式合法，交给 biz 查询")
+	assert.Equal(t, uuid.Nil, id)
 	for name, raw := range map[string]string{"apps/bad": "bad", "roles/" + appSvcID.String(): "roles/" + appSvcID.String()} {
 		_, err := appParseName(name)
 		require.ErrorIs(t, err, biz.ErrAppNotFound)
@@ -208,29 +217,29 @@ func TestAppUpdateRequestsValidate(t *testing.T) {
 	} {
 		req := &iamv1.UpdateAppRequest{App: tc.app, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{tc.field}}}
 		require.NoError(t, v.Validate(req), tc.field)
-		mask, err := ResolveMask(req.GetUpdateMask(), req.GetApp(), appUpdatableFields...)
+		mask, err := aip.ResolveMask(req.GetUpdateMask(), req.GetApp(), appUpdatableFields...)
 		require.NoError(t, err)
 		assert.Equal(t, []string{tc.field}, mask)
 	}
 	// rate_limit 的子路径能通过 ResolveMask，由 appUpdateFromProto 拒绝。
-	mask, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"rate_limit.burst"}}, &iamv1.App{}, appUpdatableFields...)
+	mask, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"rate_limit.burst"}}, &iamv1.App{}, appUpdatableFields...)
 	require.NoError(t, err)
 	_, err = appUpdateFromProto(&iamv1.App{}, mask)
 	assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
 	for _, bad := range []string{"name", "state", "etag", "create_time"} {
-		_, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, &iamv1.App{}, appUpdatableFields...)
+		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, &iamv1.App{}, appUpdatableFields...)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
 }
 
 func TestRegisterAppAudit(t *testing.T) {
 	t.Parallel()
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterAppAudit(c)
-	m, err := c.EncodeAuditValue(appSvcView())
+	m, err := c.Encode(appSvcView())
 	require.NoError(t, err)
 	assert.Equal(t, "订单同步", m.(*iamv1.App).GetDisplayName())
-	m, err = c.EncodeAuditValue(&biz.AccessKeyView{Key: &biz.AccessKey{ID: appSvcKey, AppID: appSvcID}})
+	m, err = c.Encode(&biz.AccessKeyView{Key: &biz.AccessKey{ID: appSvcKey, AppID: appSvcID}})
 	require.NoError(t, err)
 	assert.Empty(t, m.(*iamv1.AccessKey).GetSecretAccessKey())
 }

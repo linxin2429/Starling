@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -18,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/product/conf"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
@@ -46,7 +48,7 @@ type wireCtx struct {
 	// 公共依赖。
 	clock clock.Clock
 	ids   biz.IDGenerator
-	pager *service.Pager
+	pager *pagination.Pager
 
 	// data 与共享端口。
 	data    *data.Data
@@ -54,8 +56,8 @@ type wireCtx struct {
 	events  biz.EventPublisher
 	auditor biz.Auditor
 	// auditCodec 与 eventCodec 为审计前后值与事件载荷的编码注册表，由各钩子注册自己的类型。
-	auditCodec *service.Codec
-	eventCodec *service.Codec
+	auditCodec *aip.Codec
+	eventCodec *aip.Codec
 	// envelope 为 productSecret 的信封加密（DEK 存于 tenant_data_key，独立连接池）。
 	envelope *crypto.Envelope
 	dekStore *dekstore.Store
@@ -109,13 +111,13 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 		tracing: newTracing(nil),
 	}
 	var err error
-	if w.pager, err = service.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
-		return nil, err
+	if w.pager, err = pagination.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
+		return nil, fmt.Errorf("product: %w", err)
 	}
 	w.data = data.New(in.db, a.Clock(), w.ids)
 	w.tx = data.NewTransactor(w.data)
-	w.auditCodec = service.NewCodec("审计值")
-	w.eventCodec = service.NewCodec("事件载荷")
+	w.auditCodec = aip.NewCodec("审计值")
+	w.eventCodec = aip.NewCodec("事件载荷")
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: a.Clock(), IDs: idgen.V7{}})
 	w.events = data.NewEventPublisher(w.data, writer, w.eventCodec)
 	recorder, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(a.Clock()))

@@ -33,8 +33,10 @@ func (c Caller) IsPlatformAdmin() bool {
 	return c.Principal.Type == principal.TypeUser && c.Principal.PlatformAdmin
 }
 
-// ParseID 解析资源名中的 UUID；格式非法时按「不存在」处理（与 BOLA 的 NOT_FOUND 一致，不泄露格式信息）。
-func ParseID(s string, notFound *errorx.Error) (uuid.UUID, error) {
+// parseID 解析资源名中的 UUID；格式非法时按「不存在」处理（与 BOLA 的 NOT_FOUND 一致，不泄露格式信息）。
+// 与 aip.ParseID 不同，uuid.Nil 视为合法并交给 biz：Nil 的错误 reason 与优先级由后续的请求校验与仓储查询
+// 决定（如访问密钥名中的应用为 Nil 时返回 APP_NOT_FOUND，update_mask、etag 等校验错误先于 NOT_FOUND）。
+func parseID(s string, notFound *errorx.Error) (uuid.UUID, error) {
 	id, err := uuid.Parse(s)
 	if err != nil {
 		return uuid.Nil, notFound

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 )
 
@@ -204,7 +205,7 @@ func (uc *TenantUsecase) Get(ctx context.Context, id uuid.UUID) (*TenantView, er
 }
 
 // List 分页列出租户（ListTenants）：本页与总数读自同一快照；q.Page 由 service 解析（多取 1 条判断下一页）。
-func (uc *TenantUsecase) List(ctx context.Context, q ListQuery) (*TenantList, error) {
+func (uc *TenantUsecase) List(ctx context.Context, q listing.Query) (*TenantList, error) {
 	if err := requirePlatformUser(ctx); err != nil {
 		return nil, err
 	}

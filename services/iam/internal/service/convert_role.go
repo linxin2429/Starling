@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -39,8 +40,8 @@ func roleScopeFromProto(s iamv1.DataScope) biz.DataScope {
 }
 
 // RegisterRoleAudit 注册角色的审计值编码（审计前后值为 API 表示）。
-func RegisterRoleAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(r *biz.Role) proto.Message { return RoleToProto(r) })
+func RegisterRoleAudit(c *aip.Codec) {
+	aip.Register(c, func(r *biz.Role) (proto.Message, error) { return RoleToProto(r), nil })
 }
 
 // RoleToProto 把角色转换为 API 表示。
@@ -53,7 +54,7 @@ func RoleToProto(r *biz.Role) *iamv1.Role {
 		Name: roleNamePrefix + r.ID.String(), Code: r.Code, DisplayName: r.DisplayName, Description: r.Description,
 		Builtin: r.Builtin(), Permissions: r.Permissions, DataScope: roleScopes[r.DataScope],
 		CustomDepartments: depts, CreateTime: timestamppb.New(r.CreatedAt), UpdateTime: timestamppb.New(r.UpdatedAt),
-		Etag: Etag(r.Revision),
+		Etag: aip.Etag(r.Revision),
 	}
 }
 
@@ -65,7 +66,7 @@ func roleParseName(name string) (uuid.UUID, error) {
 	if !ok {
 		return uuid.Nil, notFound
 	}
-	return ParseID(s, notFound)
+	return parseID(s, notFound)
 }
 
 // roleParseDepartments 解析自定义部门的资源名列表。
@@ -97,24 +98,24 @@ func roleDraftFromProto(r *iamv1.Role) (biz.RoleDraft, error) {
 // rolePatchFromProto 按规范化后的 update_mask 构造 patch：掩码中的字段一律视为显式提供（零值由 biz 判定）。
 func rolePatchFromProto(r *iamv1.Role, mask []string) (biz.RolePatch, error) {
 	var p biz.RolePatch
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		p.DisplayName = proto.String(r.GetDisplayName())
 	}
-	if MaskHas(mask, "description") {
+	if aip.MaskHas(mask, "description") {
 		p.Description = proto.String(r.GetDescription())
 	}
-	if MaskHas(mask, "data_scope") {
+	if aip.MaskHas(mask, "data_scope") {
 		scope := roleScopeFromProto(r.GetDataScope())
 		p.DataScope = &scope
 	}
-	if MaskHas(mask, "permissions") {
+	if aip.MaskHas(mask, "permissions") {
 		perms := r.GetPermissions()
 		if perms == nil {
 			perms = []string{}
 		}
 		p.Permissions = &perms
 	}
-	if MaskHas(mask, "custom_departments") {
+	if aip.MaskHas(mask, "custom_departments") {
 		depts, err := roleParseDepartments(r.GetCustomDepartments())
 		if err != nil {
 			return biz.RolePatch{}, err

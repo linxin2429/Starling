@@ -12,6 +12,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -615,7 +616,7 @@ func TestProductGetAndList(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, p, got)
 
-	q := biz.ListQuery{Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "STATE_PUBLISHED"}}}
+	q := listing.Query{Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "STATE_PUBLISHED"}}}
 	e.products.EXPECT().ListProducts(gomock.Any(), testTenant, q).Return([]*biz.Product{p}, nil)
 	e.products.EXPECT().CountProducts(gomock.Any(), testTenant, q.Filter).Return(int64(7), nil)
 	list, err := e.uc.List(e.ctx, testTenant, q)

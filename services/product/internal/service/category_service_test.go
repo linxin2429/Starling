@@ -11,6 +11,7 @@ import (
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -48,8 +49,8 @@ func TestCategoryServiceRead(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrCategoryNotFound)
 
 	e.repo.EXPECT().ListCategories(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, q biz.ListQuery) ([]*biz.Category, error) {
-			assert.Equal(t, []biz.FilterCondition{{Field: "parent", Op: biz.OpEq}}, q.Filter)
+		func(_ context.Context, q listing.Query) ([]*biz.Category, error) {
+			assert.Equal(t, []listing.FilterCondition{{Field: "parent", Op: listing.OpEq}}, q.Filter)
 			return []*biz.Category{c}, nil
 		})
 	e.repo.EXPECT().CountCategories(gomock.Any(), gomock.Any()).Return(int64(1), nil)

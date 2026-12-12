@@ -13,7 +13,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -56,9 +58,9 @@ func TestTenantToProto(t *testing.T) {
 	assert.Nil(t, got.GetDisableTime())
 	assert.True(t, got.GetPlatform())
 
-	codec := NewAuditCodec()
+	codec := aip.NewCodec("审计值")
 	RegisterTenantAudit(codec)
-	m, err := codec.EncodeAuditValue(v)
+	m, err := codec.Encode(v)
 	require.NoError(t, err)
 	assert.Equal(t, "acme", m.(*iamv1.Tenant).GetCode())
 }
@@ -162,11 +164,11 @@ func TestParseTenantFilter(t *testing.T) {
 	t.Parallel()
 	conds, err := parseTenantFilter(`state = STATE_ACTIVE AND plan = "plans/basic" AND code = "ac*" display_name = "A*"`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"},
-		{Field: "plan", Op: biz.OpEq, Value: "basic"},
-		{Field: "code", Op: biz.OpEq, Value: "ac", Prefix: true},
-		{Field: "display_name", Op: biz.OpEq, Value: "A", Prefix: true},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"},
+		{Field: "plan", Op: listing.OpEq, Value: "basic"},
+		{Field: "code", Op: listing.OpEq, Value: "ac", Prefix: true},
+		{Field: "display_name", Op: listing.OpEq, Value: "A", Prefix: true},
 	}, conds)
 	for _, f := range []string{`plan = basic`, `plan = "plans/"`, `storage_tier = 1`, `plan = "plans/b*"`} {
 		_, err := parseTenantFilter(f)
@@ -190,12 +192,12 @@ func TestTenantUpdateRequestsValidate(t *testing.T) {
 	} {
 		req := &iamv1.UpdateTenantRequest{Tenant: tc.tenant, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{tc.field}}}
 		require.NoError(t, v.Validate(req), tc.field)
-		mask, err := ResolveMask(req.GetUpdateMask(), req.GetTenant(), tenantUpdatableFields...)
+		mask, err := aip.ResolveMask(req.GetUpdateMask(), req.GetTenant(), tenantUpdatableFields...)
 		require.NoError(t, err)
 		assert.Equal(t, []string{tc.field}, mask)
 	}
 	for _, path := range []string{"storage_tier", "code", "feature_overrides.open_api"} {
-		_, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{path}}, &iamv1.Tenant{}, tenantUpdatableFields...)
+		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{path}}, &iamv1.Tenant{}, tenantUpdatableFields...)
 		assert.Contains(t, errorx.From(err).Metadata(), "field.update_mask", path)
 	}
 }

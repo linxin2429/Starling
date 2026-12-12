@@ -21,6 +21,7 @@ import (
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/crypto"
@@ -32,7 +33,6 @@ import (
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/data"
 	"github.com/linxin2429/Starling/services/product/internal/data/migrations"
-	"github.com/linxin2429/Starling/services/product/internal/service"
 	"github.com/linxin2429/Starling/services/product/internal/testutil"
 )
 
@@ -483,9 +483,9 @@ func TestEventsAuditAndEnvelope(t *testing.T) {
 	d := testutil.NewDB(t, pg, clk)
 	dt := data.New(d.App, clk, idgen.V7{})
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk, IDs: idgen.V7{}})
-	codec := service.NewCodec("审计值")
-	service.Register(codec, func(s string) (proto.Message, error) { return wrapperspb.String(s), nil })
-	events := data.NewEventPublisher(dt, writer, service.NewCodec("事件载荷"))
+	codec := aip.NewCodec("审计值")
+	aip.Register(codec, func(s string) (proto.Message, error) { return wrapperspb.String(s), nil })
+	events := data.NewEventPublisher(dt, writer, aip.NewCodec("事件载荷"))
 	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(clk))
 	require.NoError(t, err)
 	auditor := data.NewAuditor(dt, rec, codec)

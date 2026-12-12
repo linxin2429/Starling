@@ -13,7 +13,9 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -185,7 +187,7 @@ func TestProductToProto(t *testing.T) {
 	assert.Nil(t, pb.GetPublishTime())
 	assert.Equal(t, productv1.Product_STATE_DEVELOPING, pb.GetState())
 
-	codec := NewCodec("审计值")
+	codec := aip.NewCodec("审计值")
 	RegisterProductAudit(codec)
 	m, err := codec.Encode(testProduct())
 	require.NoError(t, err)
@@ -212,9 +214,9 @@ func TestProductFilterFromProto(t *testing.T) {
 	t.Parallel()
 	conds, err := productFilterFromProto(`category = "` + CategoryName(testCategoryID) + `" AND state = STATE_PUBLISHED`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "category", Op: biz.OpEq, Value: testCategoryID.String()},
-		{Field: "state", Op: biz.OpEq, Value: "STATE_PUBLISHED"},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "category", Op: listing.OpEq, Value: testCategoryID.String()},
+		{Field: "state", Op: listing.OpEq, Value: "STATE_PUBLISHED"},
 	}, conds)
 	for _, bad := range []string{`category = "x"`, `secret = "x"`, `display_name < "a"`} {
 		_, err := productFilterFromProto(bad)

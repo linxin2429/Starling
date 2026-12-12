@@ -7,13 +7,15 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // RegisterSessionAudit 注册会话审计值（*biz.Session）的编码：与接口返回相同的 API 表示（不含 refresh 盐与代数）。
 // 平台超级管理员登录记 session.created，未注册时审计编码失败会回滚登录事务，因此由认证装配注册。
-func RegisterSessionAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(s *biz.Session) proto.Message { return sessionToProto(s) })
+func RegisterSessionAudit(c *aip.Codec) {
+	aip.Register(c, func(s *biz.Session) (proto.Message, error) { return sessionToProto(s), nil })
 }
 
 // sessionStates 是会话状态到 API 表示的映射。
@@ -85,7 +87,7 @@ const sessionFilterHint = "只支持 state = STATE_ACTIVE / STATE_REVOKED / STAT
 // parseSessionFilter 解析 ListSessions 的过滤：只支持一个 state = X 条件；空串为默认的 ACTIVE。返回的 State 总是
 // 规范化后的非空值（分页令牌按它计算摘要，两种写法得到相同的令牌）。
 func parseSessionFilter(s string) (biz.SessionFilter, error) {
-	conds, err := ParseFilter(s, map[string]FilterField{"state": {}})
+	conds, err := listing.ParseFilter(s, map[string]listing.FilterField{"state": {}})
 	if err != nil {
 		return biz.SessionFilter{}, err
 	}
@@ -94,11 +96,11 @@ func parseSessionFilter(s string) (biz.SessionFilter, error) {
 		return biz.SessionFilter{State: biz.SessionActive}, nil
 	case 1:
 	default:
-		return biz.SessionFilter{}, invalidFilter(sessionFilterHint)
+		return biz.SessionFilter{}, listing.InvalidFilter(sessionFilterHint)
 	}
 	state, ok := sessionFilterStates[conds[0].Value]
-	if conds[0].Op != biz.OpEq || !ok {
-		return biz.SessionFilter{}, invalidFilter(sessionFilterHint)
+	if conds[0].Op != listing.OpEq || !ok {
+		return biz.SessionFilter{}, listing.InvalidFilter(sessionFilterHint)
 	}
 	return biz.SessionFilter{State: state}, nil
 }

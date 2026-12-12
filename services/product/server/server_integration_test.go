@@ -30,6 +30,7 @@ import (
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/crypto"
@@ -44,7 +45,6 @@ import (
 	"github.com/linxin2429/Starling/services/product/conf"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/data"
-	"github.com/linxin2429/Starling/services/product/internal/service"
 	"github.com/linxin2429/Starling/services/product/internal/testutil"
 )
 
@@ -511,7 +511,7 @@ func TestComponentsOutboxRelayAndBroadcast(t *testing.T) {
 	clk := clock.Real()
 	dt := data.New(e.db.App, clk, idgen.V7{})
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk, IDs: idgen.V7{}})
-	pub := data.NewEventPublisher(dt, writer, service.NewCodec("事件载荷"))
+	pub := data.NewEventPublisher(dt, writer, aip.NewCodec("事件载荷"))
 	tenant := idgen.New()
 	require.NoError(t, data.NewTransactor(dt).InTx(context.Background(), tenant, func(ctx context.Context) error {
 		return pub.Publish(ctx, biz.Event{

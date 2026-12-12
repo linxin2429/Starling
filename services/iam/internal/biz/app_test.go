@@ -12,6 +12,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -30,7 +31,7 @@ func TestAppCommonGuards(t *testing.T) {
 	calls := map[string]func(ctx context.Context, uc *biz.AppUsecase) error{
 		"Get": func(ctx context.Context, uc *biz.AppUsecase) error { _, err := uc.Get(ctx, appID); return err },
 		"List": func(ctx context.Context, uc *biz.AppUsecase) error {
-			_, err := uc.List(ctx, biz.ListQuery{})
+			_, err := uc.List(ctx, listing.Query{})
 			return err
 		},
 		"Create": func(ctx context.Context, uc *biz.AppUsecase) error {
@@ -49,7 +50,7 @@ func TestAppCommonGuards(t *testing.T) {
 			return err
 		},
 		"ListAccessKeys": func(ctx context.Context, uc *biz.AppUsecase) error {
-			_, err := uc.ListAccessKeys(ctx, appID, biz.Page{Limit: 1})
+			_, err := uc.ListAccessKeys(ctx, appID, listing.Page{Limit: 1})
 			return err
 		},
 		"CreateAccessKey": func(ctx context.Context, uc *biz.AppUsecase) error {
@@ -95,7 +96,7 @@ func TestAppCreate(t *testing.T) {
 	var inserted *biz.App
 	gomock.InOrder(
 		e.expectLockTenant(),
-		e.apps.EXPECT().CountApps(gomock.Any(), tenantA, []biz.FilterCondition(nil), biz.OrgScope{All: true}).
+		e.apps.EXPECT().CountApps(gomock.Any(), tenantA, []listing.FilterCondition(nil), biz.OrgScope{All: true}).
 			Return(int64(biz.MaxAppsPerTenant-1), nil),
 		e.roles.EXPECT().GetRoles(gomock.Any(), tenantA, []uuid.UUID{appRoleLow}, biz.LockKeyShare).
 			Return([]*biz.Role{lowRole()}, nil),
@@ -425,9 +426,9 @@ func TestAppList(t *testing.T) {
 	e := newAppEnv(t)
 	ctx := e.dept()
 	other := appWith(appApp(), func(a *biz.App) { a.ID = appUserV })
-	q := biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"}},
-		Page:   biz.Page{Limit: 3},
+	q := listing.Query{
+		Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"}},
+		Page:   listing.Page{Limit: 3},
 	}
 	scope := biz.OrgScope{Departments: []uuid.UUID{userDeptA}}
 	e.apps.EXPECT().ListApps(gomock.Any(), tenantA, q, scope).Return([]*biz.App{appApp(), other}, nil)
@@ -445,16 +446,16 @@ func TestAppList(t *testing.T) {
 	e = newAppEnv(t)
 	ctx = e.self()
 	selfScope := biz.OrgScope{CreatedBy: "user:" + userAdminID.String()}
-	e.apps.EXPECT().ListApps(gomock.Any(), tenantA, biz.ListQuery{}, selfScope).Return(nil, nil)
+	e.apps.EXPECT().ListApps(gomock.Any(), tenantA, listing.Query{}, selfScope).Return(nil, nil)
 	e.apps.EXPECT().CountApps(gomock.Any(), tenantA, gomock.Any(), selfScope).Return(int64(0), nil)
-	list, err = e.uc.List(ctx, biz.ListQuery{})
+	list, err = e.uc.List(ctx, listing.Query{})
 	require.NoError(t, err)
 	assert.Empty(t, list.Apps)
 
 	e = newAppEnv(t)
 	ctx = e.admin()
 	e.apps.EXPECT().ListApps(gomock.Any(), tenantA, gomock.Any(), biz.OrgScope{All: true}).Return(nil, errUserBoom)
-	_, err = e.uc.List(ctx, biz.ListQuery{})
+	_, err = e.uc.List(ctx, listing.Query{})
 	require.ErrorIs(t, err, errUserBoom)
 
 	e = newAppEnv(t)
@@ -462,7 +463,7 @@ func TestAppList(t *testing.T) {
 	e.apps.EXPECT().ListApps(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return([]*biz.App{appApp()}, nil)
 	e.apps.EXPECT().CountApps(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	e.roles.EXPECT().SubjectRoleIDs(gomock.Any(), tenantA, biz.SubjectApp, gomock.Any()).Return(nil, errUserBoom)
-	_, err = e.uc.List(ctx, biz.ListQuery{})
+	_, err = e.uc.List(ctx, listing.Query{})
 	require.ErrorIs(t, err, errUserBoom)
 }
 

@@ -16,6 +16,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -29,7 +31,7 @@ type tenantSvcEnv struct {
 	builtin *mock.MockBuiltinRoleRepo
 	roles   *mock.MockRoleRepo
 	users   *mock.MockUserRepo
-	pager   *Pager
+	pager   *pagination.Pager
 	uc      *biz.TenantUsecase
 	svc     *TenantService
 	ctx     context.Context
@@ -50,7 +52,7 @@ func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 	auditor.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	weak.EXPECT().IsWeak(gomock.Any()).Return(false).AnyTimes()
 	hasher.EXPECT().Hash(gomock.Any(), gomock.Any()).Return("h", nil).AnyTimes()
-	e.pager, err = NewPager(strings.Repeat("k", 32), "")
+	e.pager, err = pagination.NewPager(strings.Repeat("k", 32), "")
 	require.NoError(t, err)
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
 		Tx: snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader, nil),
@@ -98,9 +100,9 @@ func TestTenantServiceList(t *testing.T) {
 	rows := []*biz.Tenant{
 		tenantSvcRow(uuid.New(), "a1"), tenantSvcRow(uuid.New(), "a2"), tenantSvcRow(uuid.New(), "a3"),
 	}
-	filter := []biz.FilterCondition{{Field: "plan", Op: biz.OpEq, Value: "standard"}}
-	order := []biz.OrderField{{Field: "code"}}
-	e.repo.EXPECT().ListTenants(gomock.Any(), biz.ListQuery{Filter: filter, OrderBy: order, Page: biz.Page{Limit: 3}}).
+	filter := []listing.FilterCondition{{Field: "plan", Op: listing.OpEq, Value: "standard"}}
+	order := []listing.OrderField{{Field: "code"}}
+	e.repo.EXPECT().ListTenants(gomock.Any(), listing.Query{Filter: filter, OrderBy: order, Page: listing.Page{Limit: 3}}).
 		Return(rows, nil)
 	e.repo.EXPECT().CountTenants(gomock.Any(), filter).Return(int64(3), nil)
 	req := &iamv1.ListTenantsRequest{PageSize: 2, Filter: `plan = "plans/standard"`, OrderBy: "code"}
@@ -110,8 +112,8 @@ func TestTenantServiceList(t *testing.T) {
 	assert.Equal(t, int32(3), resp.GetTotalSize())
 	require.NotEmpty(t, resp.GetNextPageToken())
 
-	e.repo.EXPECT().ListTenants(gomock.Any(), biz.ListQuery{
-		Filter: filter, OrderBy: order, Page: biz.Page{Offset: 2, Limit: 3},
+	e.repo.EXPECT().ListTenants(gomock.Any(), listing.Query{
+		Filter: filter, OrderBy: order, Page: listing.Page{Offset: 2, Limit: 3},
 	}).Return(rows[2:], nil)
 	e.repo.EXPECT().CountTenants(gomock.Any(), filter).Return(int64(3), nil)
 	req.PageToken = resp.GetNextPageToken()

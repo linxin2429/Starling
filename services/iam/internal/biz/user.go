@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件实现用户用例的公共部分与读取（设计文档第 7.2、8.2、9.4 节，T2）。
@@ -215,7 +217,7 @@ func (uc *UserUsecase) Get(ctx context.Context, id uuid.UUID) (*UserView, error)
 // List 按调用方的数据范围分页列出用户（ListUsers）；q.Page 由 service 解析（多取 1 条判断下一页）。
 // 只为前 size 条（页大小）解密 PII：多取的行只用于判断下一页、由 service 截断，不调用 KMS。
 // 本页、总数与角色读自同一快照。
-func (uc *UserUsecase) List(ctx context.Context, q ListQuery, size int) (*UserList, error) {
+func (uc *UserUsecase) List(ctx context.Context, q listing.Query, size int) (*UserList, error) {
 	c, err := uc.d.Callers.Resolve(ctx)
 	if err != nil {
 		return nil, err

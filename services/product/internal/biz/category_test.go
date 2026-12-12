@@ -10,6 +10,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -302,7 +303,7 @@ func TestCategoryRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, c, got)
 
-	q := biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpEq}}}
+	q := listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpEq}}}
 	e.repo.EXPECT().ListCategories(gomock.Any(), q).Return([]*biz.Category{c}, nil)
 	e.repo.EXPECT().CountCategories(gomock.Any(), q.Filter).Return(int64(1), nil)
 	list, err := e.uc.List(e.tenant, q)

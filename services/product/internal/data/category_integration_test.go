@@ -13,6 +13,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -26,7 +27,7 @@ func TestCategoryRepo(t *testing.T) {
 	ctx := t.Context()
 	// 品类是平台级表：在任何租户的事务中都可读写（写方法由 biz 限定平台租户）
 	inTx := func(fn func(ctx context.Context) error) error { return e.tx.InTx(ctx, biz.PlatformTenantID, fn) }
-	codes := func(q biz.ListQuery) []string {
+	codes := func(q listing.Query) []string {
 		var out []string
 		require.NoError(t, e.tx.InSnapshot(ctx, idgen.New(), func(ctx context.Context) error {
 			rows, err := e.categories.ListCategories(ctx, q)
@@ -38,34 +39,34 @@ func TestCategoryRepo(t *testing.T) {
 		}))
 		return out
 	}
-	top := []biz.FilterCondition{{Field: "parent", Op: biz.OpEq}}
-	assert.Equal(t, []string{"environment", "energy", "industrial", "smart_home", "gateway"}, codes(biz.ListQuery{Filter: top}))
-	assert.Equal(t, []string{"temp_humidity_sensor"}, codes(biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpEq, Value: seedEnvironment.String()}},
+	top := []listing.FilterCondition{{Field: "parent", Op: listing.OpEq}}
+	assert.Equal(t, []string{"environment", "energy", "industrial", "smart_home", "gateway"}, codes(listing.Query{Filter: top}))
+	assert.Equal(t, []string{"temp_humidity_sensor"}, codes(listing.Query{
+		Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpEq, Value: seedEnvironment.String()}},
 	}))
-	assert.Equal(t, []string{"smart_plug", "smart_meter", "smart_home"}, codes(biz.ListQuery{
-		Filter:  []biz.FilterCondition{{Field: "code", Op: biz.OpEq, Value: "smart", Prefix: true}},
-		OrderBy: []biz.OrderField{{Field: "code", Desc: true}, {Field: "create_time"}},
+	assert.Equal(t, []string{"smart_plug", "smart_meter", "smart_home"}, codes(listing.Query{
+		Filter:  []listing.FilterCondition{{Field: "code", Op: listing.OpEq, Value: "smart", Prefix: true}},
+		OrderBy: []listing.OrderField{{Field: "code", Desc: true}, {Field: "create_time"}},
 	}))
-	assert.Len(t, codes(biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpNe}}}), 5, "子品类")
-	assert.Len(t, codes(biz.ListQuery{Filter: []biz.FilterCondition{
-		{Field: "parent", Op: biz.OpNe, Value: seedEnvironment.String()},
+	assert.Len(t, codes(listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpNe}}}), 5, "子品类")
+	assert.Len(t, codes(listing.Query{Filter: []listing.FilterCondition{
+		{Field: "parent", Op: listing.OpNe, Value: seedEnvironment.String()},
 	}}), 9)
-	assert.Len(t, codes(biz.ListQuery{Page: biz.Page{Offset: 8, Limit: 5}}), 2)
-	for _, bad := range []biz.FilterCondition{
-		{Field: "parent", Op: biz.OpLt},
-		{Field: "parent", Op: biz.OpEq, Value: "x"},
-		{Field: "parent", Op: biz.OpEq, Value: "x", Prefix: true},
-		{Field: "thing_model", Op: biz.OpEq},
+	assert.Len(t, codes(listing.Query{Page: listing.Page{Offset: 8, Limit: 5}}), 2)
+	for _, bad := range []listing.FilterCondition{
+		{Field: "parent", Op: listing.OpLt},
+		{Field: "parent", Op: listing.OpEq, Value: "x"},
+		{Field: "parent", Op: listing.OpEq, Value: "x", Prefix: true},
+		{Field: "thing_model", Op: listing.OpEq},
 	} {
 		err := e.tx.InSnapshot(ctx, idgen.New(), func(ctx context.Context) error {
-			_, err := e.categories.CountCategories(ctx, []biz.FilterCondition{bad})
+			_, err := e.categories.CountCategories(ctx, []listing.FilterCondition{bad})
 			return err
 		})
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad.Field)
 	}
 	require.Error(t, e.tx.InSnapshot(ctx, idgen.New(), func(ctx context.Context) error {
-		_, err := e.categories.ListCategories(ctx, biz.ListQuery{OrderBy: []biz.OrderField{{Field: "parent"}}})
+		_, err := e.categories.ListCategories(ctx, listing.Query{OrderBy: []listing.OrderField{{Field: "parent"}}})
 		return err
 	}))
 

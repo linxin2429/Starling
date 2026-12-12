@@ -148,6 +148,42 @@ func TestNewCodecValidation(t *testing.T) {
 	require.ErrorContains(t, err, "第 1 个签名密钥")
 	_, err = NewCodec(key1, WithMaxOffset(0))
 	require.ErrorContains(t, err, "max_offset")
+	for _, limits := range [][2]int32{{0, 10}, {-1, 10}, {20, 10}} {
+		_, err = NewCodec(key1, WithPageSizeLimits(limits[0], limits[1]))
+		require.ErrorContains(t, err, "页大小", "%v", limits)
+	}
+}
+
+func TestResolvePageSizeLimits(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		def, max int32
+		in, want int32
+	}{
+		{"default_codec_zero", 0, 0, 0, 20},
+		{"default_codec_cap", 0, 0, 1000, 500},
+		{"targets_zero", 1000, 1000, 0, 1000},
+		{"targets_max_not_truncated", 1000, 1000, 1000, 1000},
+		{"targets_over_max", 1000, 1000, 1001, 1000},
+		{"targets_small", 1000, 1000, 7, 7},
+		{"custom", 50, 200, 0, 50},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var opts []Option
+			if tt.def > 0 {
+				opts = append(opts, WithPageSizeLimits(tt.def, tt.max))
+			}
+			pos, err := newCodec(t, opts...).Resolve(Request{PageSize: tt.in}, "f")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, pos.PageSize)
+		})
+	}
+
+	_, err := newCodec(t, WithPageSizeLimits(1000, 1000)).Resolve(Request{PageSize: -1}, "f")
+	assert.Contains(t, errorx.From(err).Metadata(), fieldPageSize)
 }
 
 func TestEncodeNegativeOffset(t *testing.T) {

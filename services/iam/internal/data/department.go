@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -30,19 +31,19 @@ const departmentSelect = "id, tenant_id, parent_id, kind, display_name, sort_ord
 
 // departmentListColumns 是部门列表的过滤与排序白名单（API 字段 → 列）。parent 过滤由 parentCondition 单独处理
 // （空串表示根部门，只支持 = 与 !=），不参与排序。
-var departmentListColumns = map[string]Column{
-	"display_name": {Name: "display_name", Kind: ColText},
-	"kind": {Name: "kind", Kind: ColText, Values: map[string]string{
+var departmentListColumns = map[string]db.FilterColumn{
+	"display_name": {Name: "display_name", Kind: db.ColText},
+	"kind": {Name: "kind", Kind: db.ColText, Values: map[string]string{
 		string(biz.DepartmentKindDepartment): string(biz.DepartmentKindDepartment),
 		string(biz.DepartmentKindCustomer):   string(biz.DepartmentKindCustomer),
 	}},
-	"depth":       {Name: "depth", Kind: ColInt},
-	"sort_order":  {Name: "sort_order", Kind: ColInt},
-	"create_time": {Name: "created_at", Kind: ColTime},
+	"depth":       {Name: "depth", Kind: db.ColInt},
+	"sort_order":  {Name: "sort_order", Kind: db.ColInt},
+	"create_time": {Name: "created_at", Kind: db.ColTime},
 }
 
 // departmentDefaultOrder 是部门列表的默认排序。
-var departmentDefaultOrder = []biz.OrderField{{Field: "depth"}, {Field: "sort_order"}, {Field: "display_name"}}
+var departmentDefaultOrder = []listing.OrderField{{Field: "depth"}, {Field: "sort_order"}, {Field: "display_name"}}
 
 // subtreeMaxDepthSQL 求以 path 为根的子树的最大层级。参数：租户、下界、上界。
 const subtreeMaxDepthSQL = `SELECT COALESCE(max(depth), 0) AS max_depth
@@ -194,15 +195,15 @@ func (r *DepartmentRepo) GetDepartments(ctx context.Context, tenantID uuid.UUID,
 
 // parentCondition 把 parent 过滤条件翻译为 SQL 条件：空串表示根部门（parent_id 为 NULL），只支持 = 与 !=；
 // != 用 IS DISTINCT FROM，根部门的上级（空串）不等于任何部门 ID。
-func parentCondition(c biz.FilterCondition) (string, []any, error) {
+func parentCondition(c listing.FilterCondition) (string, []any, error) {
 	if c.Prefix {
 		return "", nil, biz.InvalidField("filter", "字段 parent 不支持通配")
 	}
-	if c.Op != biz.OpEq && c.Op != biz.OpNe {
+	if c.Op != listing.OpEq && c.Op != listing.OpNe {
 		return "", nil, biz.InvalidField("filter", "字段 parent 只支持 = 与 !=")
 	}
 	if c.Value == "" {
-		if c.Op == biz.OpEq {
+		if c.Op == listing.OpEq {
 			return "parent_id IS NULL", nil, nil
 		}
 		return "parent_id IS NOT NULL", nil, nil
@@ -211,16 +212,16 @@ func parentCondition(c biz.FilterCondition) (string, []any, error) {
 	if err != nil {
 		return "", nil, biz.InvalidField("filter", "字段 parent 的取值非法")
 	}
-	if c.Op == biz.OpEq {
+	if c.Op == listing.OpEq {
 		return "parent_id = ?", []any{id}, nil
 	}
 	return "parent_id IS DISTINCT FROM ?", []any{id}, nil
 }
 
 // filtered 返回带租户与过滤条件的部门查询；过滤非法时返回 INVALID_ARGUMENT。
-func filtered(tx *gorm.DB, tenantID uuid.UUID, filter []biz.FilterCondition) (*gorm.DB, error) {
+func filtered(tx *gorm.DB, tenantID uuid.UUID, filter []listing.FilterCondition) (*gorm.DB, error) {
 	q := tx.Model(&departmentModel{}).Where("tenant_id = ?", tenantID)
-	var rest []biz.FilterCondition
+	var rest []listing.FilterCondition
 	for _, c := range filter {
 		if c.Field != "parent" {
 			rest = append(rest, c)
@@ -232,7 +233,7 @@ func filtered(tx *gorm.DB, tenantID uuid.UUID, filter []biz.FilterCondition) (*g
 		}
 		q = q.Where(cond, args...)
 	}
-	return applyFilter(q, rest, departmentListColumns)
+	return db.ApplyFilter(q, rest, departmentListColumns)
 }
 
 // visible 给查询追加可见性约束；ok 为 false 表示约束不允许看到任何部门（调用方直接返回空）。
@@ -324,7 +325,7 @@ func scopeCondition(tx *gorm.DB, tenantID uuid.UUID, scope biz.OrgScope) (*claus
 }
 
 // ListDepartments 实现 biz.DepartmentRepo。
-func (r *DepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID, lq biz.ListQuery,
+func (r *DepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID, lq listing.Query,
 	scope biz.OrgScope,
 ) ([]*biz.Department, error) {
 	tx, err := r.d.tx(ctx)
@@ -335,7 +336,8 @@ func (r *DepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	q, err = applyOrder(q.Select(departmentColumns), lq.OrderBy, departmentListColumns, departmentDefaultOrder, "id")
+	q, err = db.ApplyOrder(q.Select(departmentColumns), lq.OrderBy, departmentListColumns, departmentDefaultOrder,
+		"id")
 	if err != nil {
 		return nil, err
 	}
@@ -344,14 +346,14 @@ func (r *DepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID
 		return nil, err
 	}
 	var rows []departmentModel
-	if err := applyPage(q, lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q, lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出部门", err)
 	}
 	return departmentsFromRows(rows), nil
 }
 
 // CountDepartments 实现 biz.DepartmentRepo。
-func (r *DepartmentRepo) CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *DepartmentRepo) CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 	scope biz.OrgScope,
 ) (int64, error) {
 	tx, err := r.d.tx(ctx)

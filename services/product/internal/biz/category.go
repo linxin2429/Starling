@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
@@ -93,7 +94,7 @@ func (uc *CategoryUsecase) Get(ctx context.Context, id uuid.UUID) (*Category, er
 }
 
 // List 列出品类（不含标准模板）。
-func (uc *CategoryUsecase) List(ctx context.Context, q ListQuery) (*CategoryList, error) {
+func (uc *CategoryUsecase) List(ctx context.Context, q listing.Query) (*CategoryList, error) {
 	out := &CategoryList{}
 	err := uc.d.Tx.InSnapshot(ctx, PlatformTenantID, func(ctx context.Context) error {
 		var err error

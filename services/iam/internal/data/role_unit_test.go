@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db/dbtest"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -36,7 +37,7 @@ func TestRoleRepoWrapsDriverErrors(t *testing.T) {
 			_, err := repo.GetRolesByCodes(ctx, tenant, []string{"x"})
 			return err
 		},
-		"列出角色": func(ctx context.Context) error { _, err := repo.ListRoles(ctx, tenant, biz.ListQuery{}); return err },
+		"列出角色": func(ctx context.Context) error { _, err := repo.ListRoles(ctx, tenant, listing.Query{}); return err },
 		"统计角色": func(ctx context.Context) error { _, err := repo.CountRoles(ctx, tenant, nil); return err },
 		"创建角色": func(ctx context.Context) error {
 			return repo.InsertRole(ctx, &biz.Role{ID: id, TenantID: tenant, Code: "x", DataScope: biz.DataScopeAll})
@@ -241,7 +242,7 @@ func TestRoleRepoSecondStepFailures(t *testing.T) {
 		"列表排序字段非法": {
 			setup: func(*dbtest.Driver) {},
 			call: func(ctx context.Context, repo *RoleRepo) error {
-				_, err := repo.ListRoles(ctx, idgen.New(), biz.ListQuery{OrderBy: []biz.OrderField{{Field: "x"}}})
+				_, err := repo.ListRoles(ctx, idgen.New(), listing.Query{OrderBy: []listing.OrderField{{Field: "x"}}})
 				return err
 			},
 			want: "请求参数校验失败", field: "order_by",
@@ -249,7 +250,7 @@ func TestRoleRepoSecondStepFailures(t *testing.T) {
 		"列表过滤字段非法": {
 			setup: func(*dbtest.Driver) {},
 			call: func(ctx context.Context, repo *RoleRepo) error {
-				_, err := repo.ListRoles(ctx, idgen.New(), biz.ListQuery{Filter: []biz.FilterCondition{{Field: "x"}}})
+				_, err := repo.ListRoles(ctx, idgen.New(), listing.Query{Filter: []listing.FilterCondition{{Field: "x"}}})
 				return err
 			},
 			want: "请求参数校验失败", field: "filter",
@@ -257,7 +258,7 @@ func TestRoleRepoSecondStepFailures(t *testing.T) {
 		"统计过滤字段非法": {
 			setup: func(*dbtest.Driver) {},
 			call: func(ctx context.Context, repo *RoleRepo) error {
-				_, err := repo.CountRoles(ctx, idgen.New(), []biz.FilterCondition{{Field: "x"}})
+				_, err := repo.CountRoles(ctx, idgen.New(), []listing.FilterCondition{{Field: "x"}})
 				return err
 			},
 			want: "请求参数校验失败", field: "filter",

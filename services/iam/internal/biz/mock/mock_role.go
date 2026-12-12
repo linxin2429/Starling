@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -43,7 +44,7 @@ func (m *MockRoleRepo) EXPECT() *MockRoleRepoMockRecorder {
 }
 
 // CountRoles mocks base method.
-func (m *MockRoleRepo) CountRoles(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition) (int64, error) {
+func (m *MockRoleRepo) CountRoles(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountRoles", ctx, tenantID, filter)
 	ret0, _ := ret[0].(int64)
@@ -160,7 +161,7 @@ func (mr *MockRoleRepoMockRecorder) InsertSubjectBindings(ctx, tenantID, subject
 }
 
 // ListRoles mocks base method.
-func (m *MockRoleRepo) ListRoles(ctx context.Context, tenantID uuid.UUID, q biz.ListQuery) ([]*biz.Role, error) {
+func (m *MockRoleRepo) ListRoles(ctx context.Context, tenantID uuid.UUID, q listing.Query) ([]*biz.Role, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListRoles", ctx, tenantID, q)
 	ret0, _ := ret[0].([]*biz.Role)

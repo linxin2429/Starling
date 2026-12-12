@@ -6,6 +6,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -32,11 +33,11 @@ var (
 // topicClassParseName 解析 Topic 类资源名，返回产品与 Topic 类 ID；格式不符时按「不存在」处理（TOPIC_CLASS_NOT_FOUND）。
 func topicClassParseName(name string) (uuid.UUID, uuid.UUID, error) {
 	notFound := biz.ErrTopicClassNotFound
-	pid, cid, err := ParseChildName(name, productCollection, topicClassCollection, notFound)
+	pid, cid, err := aip.ParseChildName(name, productCollection, topicClassCollection, notFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
-	id, err := ParseID(cid, notFound)
+	id, err := aip.ParseID(cid, notFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
@@ -51,16 +52,16 @@ func topicClassToProto(c *biz.TopicClass) *productv1.TopicClass {
 	return &productv1.TopicClass{
 		Name: TopicClassName(c.ProductID, c.ID), Path: c.Path, Access: topicAccessToProto[c.Access],
 		Description: c.Description, Topic: c.Template(), CreateTime: timestamppb.New(c.CreatedAt),
-		UpdateTime: timestamppb.New(c.UpdatedAt), Etag: Etag(c.Revision),
+		UpdateTime: timestamppb.New(c.UpdatedAt), Etag: aip.Etag(c.Revision),
 	}
 }
 
 // RegisterTopicClassAudit 注册 Topic 类审计值（*biz.TopicClass）的编码。
-func RegisterTopicClassAudit(c *Codec) {
-	Register(c, func(v *biz.TopicClass) (proto.Message, error) { return topicClassToProto(v), nil })
+func RegisterTopicClassAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.TopicClass) (proto.Message, error) { return topicClassToProto(v), nil })
 }
 
 // topicClassUpdateFields 规范化 UpdateTopicClass 的掩码：只接受 access、description 与 "*"；省略时取请求中已设置的字段。
 func topicClassUpdateFields(req *productv1.UpdateTopicClassRequest) ([]string, error) {
-	return ResolveMask(req.GetUpdateMask(), req.GetTopicClass(), topicClassUpdatableFields...)
+	return aip.ResolveMask(req.GetUpdateMask(), req.GetTopicClass(), topicClassUpdatableFields...)
 }

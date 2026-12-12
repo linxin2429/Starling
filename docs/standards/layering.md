@@ -157,7 +157,7 @@ flowchart LR
 
 - **LAY-20 必须**：service 只调用 biz 的用例和领域类型；data 只依赖 biz 定义的接口和领域类型。
 - **LAY-21 禁止**：biz 依赖任何基础设施客户端、传输层或生成的 proto 代码（depguard `biz-layer` 规则强制）。
-- **LAY-22 禁止**：biz 引用封装了基础设施的 `pkg` 包（`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress` 等）；需要的能力在 biz 中定义接口，由 data 实现。biz 可以使用 `pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/log`、`pkg/principal` 这类纯工具包以及 `protocol` 模块；领域错误在 biz 中用 errorx 哨兵声明，reason 与 proto 枚举保持一致（见 [错误码规范](error-codes.md)）。
+- **LAY-22 禁止**：biz 引用封装了基础设施的 `pkg` 包（`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress` 等）；需要的能力在 biz 中定义接口，由 data 实现。service 层辅助 `pkg/aip`（字段掩码、etag、资源名、编码注册表，依赖 protobuf 与 gRPC）同样禁止。biz 可以使用 `pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/log`、`pkg/principal`、`pkg/listing`（列表查询类型与 filter / order_by 解析）这类纯工具包以及 `protocol` 模块；领域错误在 biz 中用 errorx 哨兵声明，reason 与 proto 枚举保持一致（见 [错误码规范](error-codes.md)）。
   - 说明：由 depguard 的 `biz-layer` 规则强制（第 5.1 节）。
 - **LAY-23 禁止**：service 直接引用 data（目前由评审保证）。
 - **LAY-24 禁止**：任何层引用其他服务的包；`internal` 由编译器保证，模块级由 archcheck 保证。
@@ -175,7 +175,7 @@ flowchart LR
 | `biz-layer` | 同上 | 封装基础设施的 `pkg` 包（见下文） | 定义端口，由 data 层实现（LAY-22） |
 | `deprecated-and-archived` | 全部 | `github.com/golang/protobuf`、`github.com/pkg/errors`、`github.com/google/wire`、`io/ioutil`、`math/rand`（精确匹配 v1）、`github.com/sirupsen/logrus`、`go.uber.org/zap` | 见 [依赖管理规范](dependency-management.md) |
 
-`biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`、`pkg/dekstore`（LAY-22，由 depguard 强制：改动记录 0028 起覆盖前面各包，0050 起加入 `pkg/dekstore`）。
+`biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`、`pkg/dekstore`、`pkg/productclient`、`pkg/oss`、`pkg/lro`、`pkg/aip`（LAY-22，由 depguard 强制：改动记录 0028 起覆盖前面各包，0050 起加入 `pkg/dekstore`，0059 起加入后四个包；`pkg/oss`、`pkg/lro` 可先于包本身登记）。`pkg/listing` 是纯工具包，不在禁止清单中。
 
 ## 6. 手动依赖注入
 

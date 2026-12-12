@@ -14,6 +14,7 @@ import (
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/protocol/tsl/tsltest"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
@@ -101,7 +102,7 @@ func TestTslPublishedWorstEventSize(t *testing.T) {
 	require.Len(t, worst.Columns(), tsltest.WorstColumns)
 	require.Len(t, worst.ExtProperties(), tsltest.WorstExtProperties)
 
-	c := NewCodec("事件载荷")
+	c := aip.NewCodec("事件载荷")
 	RegisterThingModelEvents(c)
 	payload, err := c.Encode(biz.TslPublished{
 		ProductKey: strings.Repeat("k", 32), Version: worst.Version(), ContentSHA256: strings.Repeat("f", 64),

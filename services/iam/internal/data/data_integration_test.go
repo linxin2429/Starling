@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/crypto"
@@ -26,7 +27,6 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
-	"github.com/linxin2429/Starling/services/iam/internal/service"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
@@ -268,7 +268,7 @@ func newEnv(t *testing.T) *env {
 	require.NoError(t, err)
 	e := &env{
 		d: d, data: dd, tx: data.NewTransactor(dd), events: data.NewEventPublisher(dd, writer),
-		auditor: data.NewAuditor(dd, rec, service.NewAuditCodec()), clk: clk,
+		auditor: data.NewAuditor(dd, rec, aip.NewCodec("审计值")), clk: clk,
 	}
 	revoker := data.NewRevokerRepo(dd)
 	e.versions = biz.NewVersions(data.NewVersionRepo(dd), revoker, revoker, e.events, nil)

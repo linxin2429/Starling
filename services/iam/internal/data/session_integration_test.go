@@ -15,6 +15,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
@@ -147,7 +148,7 @@ func TestSessionRepoRoundTrip(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrSessionNotFound)
 	err = s.tx.InTx(t.Context(), other, func(ctx context.Context) error {
 		list, err := s.repo.ListSessions(ctx, s.tenant, uuid.Nil, biz.SessionFilter{}, testNow, biz.OrgScope{All: true},
-			biz.Page{})
+			listing.Page{})
 		if err == nil && len(list) > 0 {
 			return assert.AnError
 		}
@@ -320,7 +321,7 @@ func TestSessionRepoListAndCount(t *testing.T) {
 	s := newSessionEnv(t)
 	f := newSessionListFixture(t, s)
 	all := biz.OrgScope{All: true}
-	list := func(userID uuid.UUID, state biz.SessionState, scope biz.OrgScope, page biz.Page) ([]uuid.UUID, int64) {
+	list := func(userID uuid.UUID, state biz.SessionState, scope biz.OrgScope, page listing.Page) ([]uuid.UUID, int64) {
 		t.Helper()
 		var out []*biz.Session
 		var n int64
@@ -367,14 +368,14 @@ func TestSessionRepoListAndCount(t *testing.T) {
 		owner[x.ID] = x.UserID
 	}
 	for _, c := range cases {
-		ids, n := list(c.user, c.state, c.scope, biz.Page{})
+		ids, n := list(c.user, c.state, c.scope, listing.Page{})
 		assert.Equal(t, sessionIDs(c.want), ids, "%s：%s", c.name, c.reason)
 		assert.Equal(t, int64(len(c.want)), n, "%s：总数", c.name)
 		// 对照：会话的可见性与用户列表（UserRepo.scopedUsers，同一语义）一致。
 		var users []*biz.User
 		require.NoError(t, s.run(t.Context(), func(ctx context.Context) error {
 			var err error
-			users, err = s.userEnv.repo.ListUsers(ctx, s.tenant, biz.ListQuery{}, c.scope)
+			users, err = s.userEnv.repo.ListUsers(ctx, s.tenant, listing.Query{}, c.scope)
 			return err
 		}))
 		visible := userIDs(users)
@@ -383,12 +384,12 @@ func TestSessionRepoListAndCount(t *testing.T) {
 		}
 	}
 
-	ids, n := list(uuid.Nil, biz.SessionActive, all, biz.Page{Offset: 1, Limit: 1})
+	ids, n := list(uuid.Nil, biz.SessionActive, all, listing.Page{Offset: 1, Limit: 1})
 	assert.Equal(t, []uuid.UUID{f.ubLive.ID}, ids, "分页：created_at 降序")
 	assert.Equal(t, int64(3), n, "总数不受分页影响")
 
 	err := s.run(t.Context(), func(ctx context.Context) error {
-		_, err := s.repo.ListSessions(ctx, s.tenant, uuid.Nil, biz.SessionFilter{State: "bogus"}, testNow, all, biz.Page{})
+		_, err := s.repo.ListSessions(ctx, s.tenant, uuid.Nil, biz.SessionFilter{State: "bogus"}, testNow, all, listing.Page{})
 		return err
 	})
 	require.ErrorContains(t, err, "bogus")

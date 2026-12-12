@@ -12,6 +12,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -544,7 +545,7 @@ func TestAppReadAccessKeys(t *testing.T) {
 	// ListAccessKeys：分页透传，逐个计算是否过期。
 	e := newAppEnv(t)
 	ctx := e.admin()
-	page := biz.Page{Offset: 2, Limit: 3}
+	page := listing.Page{Offset: 2, Limit: 3}
 	e.expectGet(appApp(), biz.LockNone)
 	e.expectLoad(appApp(), []*biz.Role{lowRole()}, appUser(appOwnerID, userDeptA), false)
 	e.keys.EXPECT().ListAccessKeys(gomock.Any(), tenantA, appID, page).Return([]*biz.AccessKey{expired, valid}, nil)
@@ -562,7 +563,7 @@ func TestAppReadAccessKeys(t *testing.T) {
 			return err
 		},
 		func(ctx context.Context, uc *biz.AppUsecase) error {
-			_, err := uc.ListAccessKeys(ctx, appID, biz.Page{Limit: 1})
+			_, err := uc.ListAccessKeys(ctx, appID, listing.Page{Limit: 1})
 			return err
 		},
 	} {
@@ -587,6 +588,6 @@ func TestAppReadAccessKeys(t *testing.T) {
 	e.expectGet(appApp(), biz.LockNone)
 	e.expectLoad(appApp(), []*biz.Role{lowRole()}, appUser(appOwnerID, userDeptA), false)
 	e.keys.EXPECT().ListAccessKeys(gomock.Any(), tenantA, appID, gomock.Any()).Return(nil, errUserBoom)
-	_, err = e.uc.ListAccessKeys(ctx, appID, biz.Page{Limit: 1})
+	_, err = e.uc.ListAccessKeys(ctx, appID, listing.Page{Limit: 1})
 	require.ErrorIs(t, err, errUserBoom)
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -16,6 +17,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/conf"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
@@ -41,14 +43,14 @@ type wireCtx struct {
 	ids     biz.IDGenerator
 	catalog *biz.Catalog
 	bounds  biz.PolicyBounds
-	pager   *service.Pager
+	pager   *pagination.Pager
 
 	// data 与共享端口。
 	data       *data.Data
 	tx         biz.Transactor
 	events     biz.EventPublisher
 	auditor    biz.Auditor
-	auditCodec *service.AuditCodec
+	auditCodec *aip.Codec
 	tenants    biz.TenantReader
 	policies   biz.PolicyReader
 	features   *biz.FeatureGate
@@ -121,8 +123,8 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 		return nil, err
 	}
 	w.bounds = policyBounds(cfg)
-	if w.pager, err = service.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
-		return nil, err
+	if w.pager, err = pagination.NewPager(cfg.Pagination.Key, cfg.Pagination.PreviousKey); err != nil {
+		return nil, fmt.Errorf("iam: %w", err)
 	}
 
 	w.data = data.New(in.db, a.Clock(), w.ids)
@@ -133,7 +135,7 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	if err != nil {
 		return nil, err
 	}
-	w.auditCodec = service.NewAuditCodec()
+	w.auditCodec = aip.NewCodec("审计值")
 	w.auditor = data.NewAuditor(w.data, recorder, w.auditCodec)
 	w.tenants = data.NewTenantReader(w.data)
 	w.policies = data.NewPolicyReader(w.data)

@@ -15,6 +15,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -71,7 +73,7 @@ func newUserSvcEnv(t *testing.T) *userSvcEnv {
 		Policies: e.policies, Bounds: biz.DefaultPolicyBounds(), Passwords: biz.NewPasswords(e.hasher, weak),
 		Sealer: e.sealer, LoginState: e.login, Clock: clock.NewFake(userTestNow), IDs: idgen.V7{},
 	})
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	e.svc = NewUserService(uc, pager)
 	e.ctx = principal.WithPrincipal(t.Context(), &principal.Principal{
@@ -114,9 +116,9 @@ func TestUserServiceRead(t *testing.T) {
 	// 列表：多取 1 条判断下一页，总数来自 CountUsers。
 	rows := []*biz.User{u, userSvcTarget(), userSvcTarget()}
 	e.users.EXPECT().ListUsers(gomock.Any(), userTestTenant, gomock.Any(), biz.OrgScope{All: true}).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, q biz.ListQuery, _ biz.OrgScope) ([]*biz.User, error) {
-			assert.Equal(t, biz.Page{Offset: 0, Limit: 3}, q.Page)
-			assert.Equal(t, []biz.OrderField{{Field: "username"}}, q.OrderBy)
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, q listing.Query, _ biz.OrgScope) ([]*biz.User, error) {
+			assert.Equal(t, listing.Page{Offset: 0, Limit: 3}, q.Page)
+			assert.Equal(t, []listing.OrderField{{Field: "username"}}, q.OrderBy)
 			return rows, nil
 		})
 	e.users.EXPECT().CountUsers(gomock.Any(), userTestTenant, gomock.Any(), gomock.Any()).Return(int64(9), nil)

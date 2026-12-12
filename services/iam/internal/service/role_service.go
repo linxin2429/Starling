@@ -7,12 +7,14 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 // roleFilterFields 是 ListRoles 的可过滤字段（proto 方法注释）。
-var roleFilterFields = map[string]FilterField{
+var roleFilterFields = map[string]listing.FilterField{
 	"builtin":      {},
 	"code":         {Prefix: true},
 	"display_name": {Prefix: true},
@@ -26,11 +28,11 @@ type RoleService struct {
 	iamv1.UnimplementedRoleServiceServer
 
 	roles *biz.RoleUseCase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewRoleService 创建角色服务。
-func NewRoleService(roles *biz.RoleUseCase, pager *Pager) *RoleService {
+func NewRoleService(roles *biz.RoleUseCase, pager *pagination.Pager) *RoleService {
 	return &RoleService{roles: roles, pager: pager}
 }
 
@@ -53,11 +55,11 @@ func (s *RoleService) ListRoles(ctx context.Context, req *iamv1.ListRolesRequest
 	if err != nil {
 		return nil, err
 	}
-	filter, err := ParseFilter(req.GetFilter(), roleFilterFields)
+	filter, err := listing.ParseFilter(req.GetFilter(), roleFilterFields)
 	if err != nil {
 		return nil, err
 	}
-	order, err := ParseOrderBy(req.GetOrderBy(), roleOrderFields...)
+	order, err := listing.ParseOrderBy(req.GetOrderBy(), roleOrderFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +69,11 @@ func (s *RoleService) ListRoles(ctx context.Context, req *iamv1.ListRolesRequest
 	if err != nil {
 		return nil, err
 	}
-	rows, total, err := s.roles.ListRoles(ctx, biz.ListQuery{Filter: filter, OrderBy: order, Page: page.Biz()})
+	rows, total, err := s.roles.ListRoles(ctx, listing.Query{Filter: filter, OrderBy: order, Page: page.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, rows)
+	rows, next, err := pagination.Finish(s.pager, page, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +125,7 @@ func (s *RoleService) UpdateRole(ctx context.Context, req *iamv1.UpdateRoleReque
 	if err != nil {
 		return nil, err
 	}
-	mask, err := ResolveMask(req.GetUpdateMask(), in, roleUpdatableFields...)
+	mask, err := aip.ResolveMask(req.GetUpdateMask(), in, roleUpdatableFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +133,7 @@ func (s *RoleService) UpdateRole(ctx context.Context, req *iamv1.UpdateRoleReque
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, in.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, in.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +150,7 @@ func (s *RoleService) DeleteRole(ctx context.Context, req *iamv1.DeleteRoleReque
 	if err != nil {
 		return nil, err
 	}
-	rev, err := ExpectedRevision(ctx, req.GetEtag())
+	rev, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}

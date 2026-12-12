@@ -13,36 +13,38 @@ import (
 	"gorm.io/gorm/clause"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
 // productListColumns 是 ListProducts / CountProducts 的过滤字段白名单（PG-39）。category 的取值为品类 ID
 // （service 层已从资源名 categories/{id} 解析）。
-var productListColumns = map[string]Column{
-	"product_key":  {Name: "product.product_key", Kind: ColText},
-	"display_name": {Name: "product.display_name", Kind: ColText},
-	"node_type": {Name: "product.node_type", Kind: ColText, Values: map[string]string{
+var productListColumns = map[string]db.FilterColumn{
+	"product_key":  {Name: "product.product_key", Kind: db.ColText},
+	"display_name": {Name: "product.display_name", Kind: db.ColText},
+	"node_type": {Name: "product.node_type", Kind: db.ColText, Values: map[string]string{
 		"NODE_TYPE_DIRECT": string(biz.NodeDirect), "NODE_TYPE_GATEWAY": string(biz.NodeGateway),
 		"NODE_TYPE_SUB_DEVICE": string(biz.NodeSubDevice), "NODE_TYPE_EDGE": string(biz.NodeEdge),
 		"NODE_TYPE_VIDEO": string(biz.NodeVideo),
 	}},
-	"data_format": {Name: "product.data_format", Kind: ColText, Values: map[string]string{
+	"data_format": {Name: "product.data_format", Kind: db.ColText, Values: map[string]string{
 		"DATA_FORMAT_ALINK_JSON": string(biz.DataFormatAlinkJSON), "DATA_FORMAT_RAW": string(biz.DataFormatRaw),
 	}},
-	"state": {Name: "product.state", Kind: ColText, Values: map[string]string{
+	"state": {Name: "product.state", Kind: db.ColText, Values: map[string]string{
 		"STATE_DEVELOPING": string(biz.ProductDeveloping), "STATE_PUBLISHED": string(biz.ProductPublished),
 	}},
-	"category": {Name: "product.category_id", Kind: ColUUID},
+	"category": {Name: "product.category_id", Kind: db.ColUUID},
 }
 
 // productOrderColumns 是可排序字段。
-var productOrderColumns = map[string]Column{
-	"create_time":  {Name: "product.created_at", Kind: ColTime},
+var productOrderColumns = map[string]db.FilterColumn{
+	"create_time":  {Name: "product.created_at", Kind: db.ColTime},
 	"display_name": productListColumns["display_name"],
 }
 
 // defaultProductOrder 是列表的默认排序：创建时间倒序（tiebreak 为 id）。
-var defaultProductOrder = []biz.OrderField{{Field: "create_time", Desc: true}}
+var defaultProductOrder = []listing.OrderField{{Field: "create_time", Desc: true}}
 
 // ProductRepo 实现 biz.ProductRepo。全部查询带显式的 tenant_id 条件并排除已删除的行（RLS 之外的第二道约束）。
 type ProductRepo struct{ d *Data }
@@ -125,20 +127,20 @@ func (r *ProductRepo) GetProduct(ctx context.Context, tenantID, id uuid.UUID, lo
 }
 
 // ListProducts 实现 biz.ProductRepo。
-func (r *ProductRepo) ListProducts(ctx context.Context, tenantID uuid.UUID, lq biz.ListQuery,
+func (r *ProductRepo) ListProducts(ctx context.Context, tenantID uuid.UUID, lq listing.Query,
 ) ([]*biz.Product, error) {
 	q, err := r.live(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	if q, err = applyFilter(q, lq.Filter, productListColumns); err != nil {
+	if q, err = db.ApplyFilter(q, lq.Filter, productListColumns); err != nil {
 		return nil, err
 	}
-	if q, err = applyOrder(q, lq.OrderBy, productOrderColumns, defaultProductOrder, "product.id"); err != nil {
+	if q, err = db.ApplyOrder(q, lq.OrderBy, productOrderColumns, defaultProductOrder, "product.id"); err != nil {
 		return nil, err
 	}
 	var rows []productModel
-	if err := applyPage(q.Select(productColumns), lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q.Select(productColumns), lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出产品", err)
 	}
 	out := make([]*biz.Product, 0, len(rows))
@@ -153,13 +155,13 @@ func (r *ProductRepo) ListProducts(ctx context.Context, tenantID uuid.UUID, lq b
 }
 
 // CountProducts 实现 biz.ProductRepo。
-func (r *ProductRepo) CountProducts(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *ProductRepo) CountProducts(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 ) (int64, error) {
 	q, err := r.live(ctx, tenantID)
 	if err != nil {
 		return 0, err
 	}
-	if q, err = applyFilter(q, filter, productListColumns); err != nil {
+	if q, err = db.ApplyFilter(q, filter, productListColumns); err != nil {
 		return 0, err
 	}
 	var n int64

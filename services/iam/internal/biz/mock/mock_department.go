@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -97,7 +98,7 @@ func (mr *MockDepartmentRepoMockRecorder) ClearLeader(ctx, tenantID, userID any)
 }
 
 // CountDepartments mocks base method.
-func (m *MockDepartmentRepo) CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition, scope biz.OrgScope) (int64, error) {
+func (m *MockDepartmentRepo) CountDepartments(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition, scope biz.OrgScope) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountDepartments", ctx, tenantID, filter, scope)
 	ret0, _ := ret[0].(int64)
@@ -245,7 +246,7 @@ func (mr *MockDepartmentRepoMockRecorder) InsertDepartment(ctx, d any) *gomock.C
 }
 
 // ListDepartments mocks base method.
-func (m *MockDepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID, q biz.ListQuery, scope biz.OrgScope) ([]*biz.Department, error) {
+func (m *MockDepartmentRepo) ListDepartments(ctx context.Context, tenantID uuid.UUID, q listing.Query, scope biz.OrgScope) ([]*biz.Department, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListDepartments", ctx, tenantID, q, scope)
 	ret0, _ := ret[0].([]*biz.Department)

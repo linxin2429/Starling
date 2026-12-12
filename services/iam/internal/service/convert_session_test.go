@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -69,16 +70,16 @@ func TestSessionToProto(t *testing.T) {
 // TestRegisterSessionAudit 断言注册后会话审计值可编码，且 API 表示不含 refresh 盐与代数。
 func TestRegisterSessionAudit(t *testing.T) {
 	t.Parallel()
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	s := &biz.Session{
 		ID: uuid.New(), UserID: uuid.New(), State: biz.SessionActive, RefreshSalt: []byte("salt"),
 		RefreshGeneration: 9,
 	}
-	_, err := c.EncodeAuditValue(s)
+	_, err := c.Encode(s)
 	require.Error(t, err, "未注册时报错")
 
 	RegisterSessionAudit(c)
-	m, err := c.EncodeAuditValue(s)
+	m, err := c.Encode(s)
 	require.NoError(t, err)
 	got, ok := m.(*iamv1.Session)
 	require.True(t, ok)

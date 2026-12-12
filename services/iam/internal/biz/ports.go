@@ -134,57 +134,6 @@ func principalCreatedBy(p *principal.Principal) string {
 	}
 }
 
-// Page 是列表分页参数（offset 分页，管理列表）。
-type Page struct {
-	// Offset 为起始偏移。
-	Offset int64
-	// Limit 为本次读取的条数（通常比页大小多 1，用于判断是否还有下一页）。
-	Limit int32
-}
-
-// FilterOp 是过滤比较运算（AIP-160 子集）。
-type FilterOp int
-
-// 过滤比较运算。
-const (
-	OpEq FilterOp = iota + 1
-	OpNe
-	OpLt
-	OpLe
-	OpGt
-	OpGe
-)
-
-// FilterCondition 是一个过滤条件：字段 op 值。多个条件之间为 AND。
-type FilterCondition struct {
-	// Field 为字段名（API 字段名，lower_snake_case），由各列表方法的白名单映射到列。
-	Field string
-	// Op 为比较运算。
-	Op FilterOp
-	// Value 为字面值（字符串形式，由映射按列类型解析）。
-	Value string
-	// Prefix 为 true 表示前缀匹配（字符串值以 * 结尾，只能与 OpEq 组合）。
-	Prefix bool
-}
-
-// OrderField 是排序字段。
-type OrderField struct {
-	// Field 为字段名（API 字段名），由白名单映射到列。
-	Field string
-	// Desc 为 true 时降序。
-	Desc bool
-}
-
-// ListQuery 是管理列表的通用查询参数。
-type ListQuery struct {
-	// Filter 为过滤条件（AND）。
-	Filter []FilterCondition
-	// OrderBy 为排序字段；为空时使用各列表的默认排序。
-	OrderBy []OrderField
-	// Page 为分页。
-	Page Page
-}
-
 // LoginSubject 标识登录状态（验证码、失败计数、锁标记）的主体：租户键 + 登录名。
 // 租户不存在时 TenantID 为零值，data 以 HMAC(租户编码) 作为租户键，与存在的租户对称（设计第 8.5 节）。
 type LoginSubject struct {

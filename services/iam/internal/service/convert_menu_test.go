@@ -13,6 +13,8 @@ import (
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -41,7 +43,7 @@ func menuSvcService(t *testing.T) (*MenuService, context.Context) {
 	require.NoError(t, err)
 	tenants := mock.NewMockTenantReader(gomock.NewController(t))
 	tenants.EXPECT().GetTenant(gomock.Any(), tenant).Return(&biz.Tenant{ID: tenant, PlanCode: "basic"}, nil).AnyTimes()
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil)), pager)
 	ctx := principal.WithPrincipal(context.Background(), &principal.Principal{
@@ -96,7 +98,7 @@ func TestMenuMatcher(t *testing.T) {
 		{filter: `parent = "menus/"`, badValue: true},
 	}
 	for _, c := range cases {
-		conds, err := ParseFilter(c.filter, menuFilterFields)
+		conds, err := listing.ParseFilter(c.filter, menuFilterFields)
 		require.NoError(t, err, c.filter)
 		match, err := menuMatcher(conds)
 		if c.badValue {
@@ -108,7 +110,7 @@ func TestMenuMatcher(t *testing.T) {
 		assert.Equal(t, c.top, match(top), c.filter)
 	}
 	for _, bad := range []string{"kind < KIND_PAGE", "code = x", `parent = "menus/a*"`} {
-		_, err := ParseFilter(bad, menuFilterFields)
+		_, err := listing.ParseFilter(bad, menuFilterFields)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
 }
@@ -163,7 +165,7 @@ func TestMenuServiceTenantError(t *testing.T) {
 	require.NoError(t, err)
 	tenants := mock.NewMockTenantReader(gomock.NewController(t))
 	tenants.EXPECT().GetTenant(gomock.Any(), gomock.Any()).Return(nil, biz.ErrTenantNotFound).Times(2)
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil)), pager)
 	ctx := principal.WithPrincipal(context.Background(), &principal.Principal{

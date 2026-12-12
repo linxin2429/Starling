@@ -9,6 +9,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
@@ -20,11 +22,11 @@ type ThingModelService struct {
 	productv1.UnimplementedThingModelServiceServer
 
 	uc    *biz.ThingModelUsecase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewThingModelService 创建物模型服务。
-func NewThingModelService(uc *biz.ThingModelUsecase, pager *Pager) *ThingModelService {
+func NewThingModelService(uc *biz.ThingModelUsecase, pager *pagination.Pager) *ThingModelService {
 	return &ThingModelService{uc: uc, pager: pager}
 }
 
@@ -35,11 +37,11 @@ const (
 )
 
 // versionFilterFields 是 ListThingModelVersions 可过滤的字段（version 只支持 =、>=、<=）。
-var versionFilterFields = map[string]FilterField{"version": {Ordered: true}}
+var versionFilterFields = map[string]listing.FilterField{"version": {Ordered: true}}
 
 // RegisterThingModelAudit 注册物模型审计值（biz.ThingModelAudit → ThingModelAuditSummary，D16）的编码。
-func RegisterThingModelAudit(c *Codec) {
-	Register(c, func(v biz.ThingModelAudit) (proto.Message, error) {
+func RegisterThingModelAudit(c *aip.Codec) {
+	aip.Register(c, func(v biz.ThingModelAudit) (proto.Message, error) {
 		return ThingModelAuditSummary(v.Model, v.SHA256, v.Version), nil
 	})
 }
@@ -57,11 +59,11 @@ func draftTarget(ctx context.Context, name string) (uuid.UUID, uuid.UUID, error)
 // 格式不符时返回 PRODUCT_TSL_VERSION_NOT_FOUND。
 func versionTarget(name string) (uuid.UUID, uuid.UUID, error) {
 	notFound := biz.ErrThingModelVersionNotFound
-	pid, vid, err := ParseChildName(name, productCollection, versionCollection, notFound)
+	pid, vid, err := aip.ParseChildName(name, productCollection, versionCollection, notFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
-	id, err := ParseID(vid, notFound)
+	id, err := aip.ParseID(vid, notFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
@@ -115,7 +117,7 @@ func (s *ThingModelService) draftWriteTarget(ctx context.Context, name, etag str
 	if err != nil {
 		return biz.DraftTarget{}, err
 	}
-	rev, err := ExpectedRevision(ctx, etag)
+	rev, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return biz.DraftTarget{}, err
 	}
@@ -222,12 +224,12 @@ func (s *ThingModelService) ListThingModelVersions(ctx context.Context, req *pro
 	if err != nil {
 		return nil, err
 	}
-	filter, err := ParseFilter(req.GetFilter(), versionFilterFields)
+	filter, err := listing.ParseFilter(req.GetFilter(), versionFilterFields)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range filter {
-		if c.Op != biz.OpEq && c.Op != biz.OpGe && c.Op != biz.OpLe {
+		if c.Op != listing.OpEq && c.Op != listing.OpGe && c.Op != listing.OpLe {
 			return nil, biz.InvalidField("filter", "version 只支持 =、>=、<=")
 		}
 	}
@@ -236,11 +238,11 @@ func (s *ThingModelService) ListThingModelVersions(ctx context.Context, req *pro
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.uc.ListVersions(ctx, tenantID, productID, biz.ListQuery{Filter: filter, Page: page.Biz()})
+	list, err := s.uc.ListVersions(ctx, tenantID, productID, listing.Query{Filter: filter, Page: page.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, list)
+	rows, next, err := pagination.Finish(s.pager, page, list)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +276,7 @@ func draftToProto(d *biz.ThingModelDraft) *productv1.ThingModelDraft {
 	return &productv1.ThingModelDraft{
 		Name: biz.ThingModelDraftResourceName(d.ProductID), ThingModel: ThingModelFromTSL(d.Model),
 		BaseVersion: d.BaseVersion, Changed: d.Changed, UpdateTime: timestamppb.New(d.UpdatedAt),
-		Etag: Etag(d.Revision),
+		Etag: aip.Etag(d.Revision),
 	}
 }
 

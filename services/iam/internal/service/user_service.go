@@ -8,6 +8,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -18,11 +20,11 @@ type UserService struct {
 	iamv1.UnimplementedUserServiceServer
 
 	users *biz.UserUsecase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewUserService 创建用户服务。
-func NewUserService(users *biz.UserUsecase, pager *Pager) *UserService {
+func NewUserService(users *biz.UserUsecase, pager *pagination.Pager) *UserService {
 	return &UserService{users: users, pager: pager}
 }
 
@@ -49,7 +51,7 @@ func (s *UserService) ListUsers(ctx context.Context, req *iamv1.ListUsersRequest
 	if err != nil {
 		return nil, err
 	}
-	order, err := ParseOrderBy(req.GetOrderBy(), userOrderFields...)
+	order, err := listing.ParseOrderBy(req.GetOrderBy(), userOrderFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -59,11 +61,12 @@ func (s *UserService) ListUsers(ctx context.Context, req *iamv1.ListUsersRequest
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.users.List(ctx, biz.ListQuery{Filter: filter, OrderBy: order, Page: page.Biz()}, int(page.Size()))
+	list, err := s.users.List(ctx, listing.Query{Filter: filter, OrderBy: order, Page: page.Listing()},
+		int(page.Size()))
 	if err != nil {
 		return nil, err
 	}
-	views, next, err := Finish(s.pager, page, list.Users)
+	views, next, err := pagination.Finish(s.pager, page, list.Users)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +141,7 @@ func (s *UserService) BatchCreateUsers(ctx context.Context, req *iamv1.BatchCrea
 
 // UpdateUser 实现 UserService：update_mask 只允许 display_name、email、phone、department。
 func (s *UserService) UpdateUser(ctx context.Context, req *iamv1.UpdateUserRequest) (*iamv1.User, error) {
-	mask, err := ResolveMask(req.GetUpdateMask(), req.GetUser(), userUpdatableFields...)
+	mask, err := aip.ResolveMask(req.GetUpdateMask(), req.GetUser(), userUpdatableFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +149,7 @@ func (s *UserService) UpdateUser(ctx context.Context, req *iamv1.UpdateUserReque
 	if err != nil {
 		return nil, err
 	}
-	if in.ExpectedRevision, err = ExpectedRevision(ctx, req.GetUser().GetEtag()); err != nil {
+	if in.ExpectedRevision, err = aip.ExpectedRevision(ctx, req.GetUser().GetEtag()); err != nil {
 		return nil, err
 	}
 	v, err := s.users.Update(ctx, in)
@@ -239,7 +242,7 @@ func userTarget(ctx context.Context, name, etag string) (uuid.UUID, int64, error
 	if err != nil {
 		return uuid.Nil, 0, err
 	}
-	rev, err := ExpectedRevision(ctx, etag)
+	rev, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return uuid.Nil, 0, err
 	}

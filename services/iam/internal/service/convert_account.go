@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -27,7 +28,7 @@ func accountToProto(v *biz.AccountView, lang string) *iamv1.Account {
 		Name: accountName, User: userToProto(v.User), Tenant: tenantNamePrefix + t.ID.String(), TenantCode: t.Code,
 		TenantDisplayName: t.DisplayName, RoleCodes: append([]string(nil), v.Grant.RoleCodes...),
 		Permissions: append([]string(nil), v.Grant.Permissions...), DataScope: roleScopes[v.Grant.Scope.Scope],
-		Etag: Etag(v.User.User.Revision),
+		Etag: aip.Etag(v.User.User.Revision),
 	}
 	for i := range v.Menus {
 		out.Menus = append(out.Menus, MenuToProto(&v.Menus[i], lang))
@@ -47,25 +48,25 @@ func accountUpdateFromProto(ctx context.Context, req *iamv1.UpdateAccountRequest
 	if err != nil {
 		return biz.AccountUpdate{}, err
 	}
-	mask, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: paths}, user, accountUpdatableFields...)
+	mask, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: paths}, user, accountUpdatableFields...)
 	if err != nil {
 		return biz.AccountUpdate{}, err
 	}
 	var in biz.AccountUpdate
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		in.DisplayName = proto.String(user.GetDisplayName())
 	}
-	if MaskHas(mask, "email") {
+	if aip.MaskHas(mask, "email") {
 		in.Email = proto.String(user.GetEmail())
 	}
-	if MaskHas(mask, "phone") {
+	if aip.MaskHas(mask, "phone") {
 		in.Phone = proto.String(user.GetPhone())
 	}
 	etag := req.GetAccount().GetEtag()
 	if etag == "" {
 		etag = user.GetEtag()
 	}
-	if in.ExpectedRevision, err = ExpectedRevision(ctx, etag); err != nil {
+	if in.ExpectedRevision, err = aip.ExpectedRevision(ctx, etag); err != nil {
 		return biz.AccountUpdate{}, err
 	}
 	return in, nil

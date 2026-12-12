@@ -10,9 +10,10 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// ValueEncoder 把审计的前后值（领域对象）转换为 API 表示（proto 消息），由 service 层注册各资源的转换（ADR-0028 第 2 条）。
+// ValueEncoder 把审计的前后值（领域对象）转换为 API 表示（proto 消息），由 service 层注册各资源的转换
+// （aip.Codec，ADR-0028 第 2 条）。
 type ValueEncoder interface {
-	EncodeAuditValue(v any) (proto.Message, error)
+	Encode(v any) (proto.Message, error)
 }
 
 // Auditor 实现 biz.Auditor：经 pkg/audit 构造 AuditRecord 并在当前事务中写入 outbox。
@@ -73,7 +74,7 @@ func (a *Auditor) encode(v any) (proto.Message, error) {
 	if v == nil {
 		return nil, nil //nolint:nilnil // 没有前值或后值
 	}
-	m, err := a.enc.EncodeAuditValue(v)
+	m, err := a.enc.Encode(v)
 	if err != nil {
 		return nil, fmt.Errorf("编码审计值 %T: %w", v, err)
 	}

@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -120,9 +121,9 @@ func TestDepartmentGetAndList(t *testing.T) {
 	_, err = e.uc.GetDepartment(t.Context(), tr.X.ID)
 	assert.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(err))
 
-	q := biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "kind", Op: biz.OpEq, Value: "department"}},
-		Page:   biz.Page{Limit: 3},
+	q := listing.Query{
+		Filter: []listing.FilterCondition{{Field: "kind", Op: listing.OpEq, Value: "department"}},
+		Page:   listing.Page{Limit: 3},
 	}
 	scope := biz.OrgScope{SubtreeRoots: []uuid.UUID{tr.A.ID}}
 	e.repo.EXPECT().ListDepartments(gomock.Any(), tenantA, q, scope).Return([]*biz.Department{tr.A, tr.A1}, nil)

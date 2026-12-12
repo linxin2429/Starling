@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -20,7 +21,7 @@ type InternalService struct {
 	departments *biz.DepartmentUsecase
 	// tenants 与 tenantPager 供 ListTenantStates 使用（SetTenantStates 设置）。
 	tenants     *biz.TenantUsecase
-	tenantPager *Pager
+	tenantPager *pagination.Pager
 	// accessKeys 供 ResolveAccessKey 使用（SetAccessKeys 设置）。
 	accessKeys *biz.AccessKeyResolver
 }

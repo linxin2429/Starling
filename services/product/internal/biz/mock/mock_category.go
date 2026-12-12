@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/product/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -43,7 +44,7 @@ func (m *MockCategoryRepo) EXPECT() *MockCategoryRepoMockRecorder {
 }
 
 // CountCategories mocks base method.
-func (m *MockCategoryRepo) CountCategories(ctx context.Context, filter []biz.FilterCondition) (int64, error) {
+func (m *MockCategoryRepo) CountCategories(ctx context.Context, filter []listing.FilterCondition) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountCategories", ctx, filter)
 	ret0, _ := ret[0].(int64)
@@ -103,7 +104,7 @@ func (mr *MockCategoryRepoMockRecorder) InsertCategory(ctx, c any) *gomock.Call 
 }
 
 // ListCategories mocks base method.
-func (m *MockCategoryRepo) ListCategories(ctx context.Context, q biz.ListQuery) ([]*biz.Category, error) {
+func (m *MockCategoryRepo) ListCategories(ctx context.Context, q listing.Query) ([]*biz.Category, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListCategories", ctx, q)
 	ret0, _ := ret[0].([]*biz.Category)

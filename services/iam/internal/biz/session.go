@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件实现会话的审计与展示辅助（设计文档第 7.3、17 节，T4），以及管理员的会话管理 SessionService（设计第 9.1 节）：
@@ -129,7 +131,7 @@ func (uc *SessionUsecase) Get(ctx context.Context, userID, sessionID uuid.UUID) 
 
 // List 分页列出会话（ListSessions）：userID 为 uuid.Nil 表示全部可见用户（可见性由数据范围的 SQL 子查询实现），
 // 否则目标用户须存在且可见。列表与总数读自同一快照；page 由 service 解析（多取 1 条判断下一页）。
-func (uc *SessionUsecase) List(ctx context.Context, userID uuid.UUID, f SessionFilter, page Page,
+func (uc *SessionUsecase) List(ctx context.Context, userID uuid.UUID, f SessionFilter, page listing.Page,
 ) (*SessionList, error) {
 	c, err := uc.d.Callers.Resolve(ctx)
 	if err != nil {

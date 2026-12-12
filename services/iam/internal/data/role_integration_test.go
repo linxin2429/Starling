@@ -15,6 +15,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
@@ -293,47 +294,47 @@ func TestRoleRepoList(t *testing.T) {
 	}
 	f.insertRoles(t, roles...)
 
-	eq := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value}
+	eq := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value}
 	}
-	prefix := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value, Prefix: true}
+	prefix := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value, Prefix: true}
 	}
 	cases := map[string]struct {
-		q    biz.ListQuery
+		q    listing.Query
 		want []string
 	}{
 		"默认 create_time 降序": {
-			q:    biz.ListQuery{Filter: []biz.FilterCondition{eq("builtin", "false")}},
+			q:    listing.Query{Filter: []listing.FilterCondition{eq("builtin", "false")}},
 			want: []string{"opsb", "ops_c", "dev_a", "ops_b", "ops_a"},
 		},
 		"只看内置": {
-			q:    biz.ListQuery{Filter: []biz.FilterCondition{eq("builtin", "true")}},
+			q:    listing.Query{Filter: []listing.FilterCondition{eq("builtin", "true")}},
 			want: []string{"tenant_viewer"},
 		},
 		"编码前缀与排序": {
-			q: biz.ListQuery{
-				Filter: []biz.FilterCondition{prefix("code", "ops_")}, OrderBy: []biz.OrderField{{Field: "code"}},
+			q: listing.Query{
+				Filter: []listing.FilterCondition{prefix("code", "ops_")}, OrderBy: []listing.OrderField{{Field: "code"}},
 			},
 			want: []string{"ops_a", "ops_b", "ops_c"},
 		},
 		"编码按字节序升序": {
-			q: biz.ListQuery{
-				Filter: []biz.FilterCondition{prefix("code", "ops")}, OrderBy: []biz.OrderField{{Field: "code"}},
+			q: listing.Query{
+				Filter: []listing.FilterCondition{prefix("code", "ops")}, OrderBy: []listing.OrderField{{Field: "code"}},
 			},
 			want: []string{"ops_a", "ops_b", "ops_c", "opsb"},
 		},
 		"显示名前缀转义通配": {
-			q:    biz.ListQuery{Filter: []biz.FilterCondition{prefix("display_name", "开发_%")}},
+			q:    listing.Query{Filter: []listing.FilterCondition{prefix("display_name", "开发_%")}},
 			want: []string{"dev_a"},
 		},
 		"编码精确匹配": {
-			q:    biz.ListQuery{Filter: []biz.FilterCondition{eq("code", "ops_b")}},
+			q:    listing.Query{Filter: []listing.FilterCondition{eq("code", "ops_b")}},
 			want: []string{"ops_b"},
 		},
 		"分页": {
-			q: biz.ListQuery{
-				OrderBy: []biz.OrderField{{Field: "code", Desc: true}}, Page: biz.Page{Offset: 1, Limit: 2},
+			q: listing.Query{
+				OrderBy: []listing.OrderField{{Field: "code", Desc: true}}, Page: listing.Page{Offset: 1, Limit: 2},
 			},
 			want: []string{"opsb", "ops_c"},
 		},
@@ -349,7 +350,7 @@ func TestRoleRepoList(t *testing.T) {
 				assert.Equal(t, int64(len(tc.want)), n, name)
 			}
 		}
-		got, err := f.repo.ListRoles(ctx, f.tenant, biz.ListQuery{Filter: []biz.FilterCondition{eq("code", "ops_a")}})
+		got, err := f.repo.ListRoles(ctx, f.tenant, listing.Query{Filter: []listing.FilterCondition{eq("code", "ops_a")}})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, []string{"a:b:c"}, got[0].Permissions, "列表结果带权限")
@@ -357,11 +358,11 @@ func TestRoleRepoList(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(6), n, "租户角色总数含内置角色")
 
-		_, err = f.repo.ListRoles(ctx, f.tenant, biz.ListQuery{Filter: []biz.FilterCondition{eq("revision", "1")}})
+		_, err = f.repo.ListRoles(ctx, f.tenant, listing.Query{Filter: []listing.FilterCondition{eq("revision", "1")}})
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "不在过滤白名单")
-		_, err = f.repo.ListRoles(ctx, f.tenant, biz.ListQuery{OrderBy: []biz.OrderField{{Field: "display_name"}}})
+		_, err = f.repo.ListRoles(ctx, f.tenant, listing.Query{OrderBy: []listing.OrderField{{Field: "display_name"}}})
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "不在排序白名单")
-		_, err = f.repo.CountRoles(ctx, f.tenant, []biz.FilterCondition{eq("builtin", "maybe")})
+		_, err = f.repo.CountRoles(ctx, f.tenant, []listing.FilterCondition{eq("builtin", "maybe")})
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "布尔取值非法")
 	})
 }

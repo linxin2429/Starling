@@ -7,6 +7,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -127,7 +128,7 @@ func (s *TopicClassService) writeTarget(ctx context.Context, name, etag string) 
 	if err != nil {
 		return biz.TopicClassTarget{}, err
 	}
-	rev, err := ExpectedRevision(ctx, etag)
+	rev, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return biz.TopicClassTarget{}, err
 	}

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件实现访问密钥的用例（设计文档第 7.4、8.3、9.4 节，T5）。
@@ -101,7 +103,8 @@ func (uc *AppUsecase) GetAccessKey(ctx context.Context, appID, id uuid.UUID) (*A
 
 // ListAccessKeys 列出应用的访问密钥（ListAccessKeys，不含 SK）：含已过期、尚未清理的密钥，按创建时间倒序；
 // page 由 service 解析（多取 1 条判断下一页）。应用不可见返回 APP_NOT_FOUND。
-func (uc *AppUsecase) ListAccessKeys(ctx context.Context, appID uuid.UUID, page Page) ([]*AccessKeyView, error) {
+func (uc *AppUsecase) ListAccessKeys(ctx context.Context, appID uuid.UUID, page listing.Page,
+) ([]*AccessKeyView, error) {
 	c, err := uc.begin(ctx)
 	if err != nil {
 		return nil, err

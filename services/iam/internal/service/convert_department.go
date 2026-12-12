@@ -10,6 +10,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -21,7 +23,7 @@ const (
 
 // deptFilterFields 是 ListDepartments 的可过滤字段（proto 方法注释）：parent 只支持 = 与 !=（空串表示根部门），
 // display_name 支持前缀，kind 取 Department.Kind 的枚举名。
-var deptFilterFields = map[string]FilterField{
+var deptFilterFields = map[string]listing.FilterField{
 	"parent":       {},
 	"display_name": {Prefix: true},
 	"kind":         {},
@@ -124,13 +126,13 @@ func deptToProto(d *biz.Department) (*iamv1.Department, error) {
 		Depth:       int32(d.Depth), //nolint:gosec // ck_department_depth 保证层级为 1～10
 		CreateTime:  timestamppb.New(d.CreatedAt),
 		UpdateTime:  timestamppb.New(d.UpdatedAt),
-		Etag:        Etag(d.Revision),
+		Etag:        aip.Etag(d.Revision),
 	}, nil
 }
 
-// deptAuditValue 是部门审计值的编码。AuditCodec 的编码函数不能返回错误；审计的部门要么由 biz 按
-// ChildDepartmentPath 构造，要么读自受 ck_department_path 约束的行，路径非法说明数据已损坏：panic 由 gRPC
-// recovery 拦截器转为 INTERNAL，事务随之回滚，不会提交缺少审计值的变更。
+// deptAuditValue 是部门审计值的编码。审计的部门要么由 biz 按 ChildDepartmentPath 构造，要么读自受
+// ck_department_path 约束的行，路径非法说明数据已损坏：panic 由 gRPC recovery 拦截器转为 INTERNAL，事务随之回滚，
+// 不会提交缺少审计值的变更。
 func deptAuditValue(d *biz.Department) proto.Message {
 	m, err := deptToProto(d)
 	if err != nil {
@@ -144,14 +146,14 @@ func deptAuditValue(d *biz.Department) proto.Message {
 func deptRoleRefsAuditValue(r *biz.RoleCustomDepartments) proto.Message {
 	return &iamv1.Role{
 		Name: "roles/" + r.ID.String(), Code: r.Code, CustomDepartments: deptRefNames(r.DepartmentIDs),
-		Etag: Etag(r.Revision),
+		Etag: aip.Etag(r.Revision),
 	}
 }
 
 // RegisterDepartmentAuditValues 注册部门审计值的编码（server 的部门装配钩子调用）。
-func RegisterDepartmentAuditValues(c *AuditCodec) {
-	RegisterAuditValue(c, deptAuditValue)
-	RegisterAuditValue(c, deptRoleRefsAuditValue)
+func RegisterDepartmentAuditValues(c *aip.Codec) {
+	aip.Register(c, func(d *biz.Department) (proto.Message, error) { return deptAuditValue(d), nil })
+	aip.Register(c, func(r *biz.RoleCustomDepartments) (proto.Message, error) { return deptRoleRefsAuditValue(r), nil })
 }
 
 // deptToProtos 批量转换部门。
@@ -169,8 +171,8 @@ func deptToProtos(ds []*biz.Department) ([]*iamv1.Department, error) {
 
 // deptFilter 解析 ListDepartments 的过滤条件，并把 API 取值转换为仓储取值：parent 的资源名转换为部门 ID，
 // kind 的枚举名转换为存储值。
-func deptFilter(s string) ([]biz.FilterCondition, error) {
-	conds, err := ParseFilter(s, deptFilterFields)
+func deptFilter(s string) ([]listing.FilterCondition, error) {
+	conds, err := listing.ParseFilter(s, deptFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -182,13 +184,13 @@ func deptFilter(s string) ([]biz.FilterCondition, error) {
 			}
 			raw, ok := strings.CutPrefix(conds[i].Value, deptNamePrefix)
 			if _, err := uuid.Parse(raw); !ok || err != nil {
-				return nil, invalidFilter("字段 parent 须为 departments/{id} 或空串")
+				return nil, listing.InvalidFilter("字段 parent 须为 departments/{id} 或空串")
 			}
 			conds[i].Value = raw
 		case "kind":
 			kind := deptKindFromProto(iamv1.Department_Kind(iamv1.Department_Kind_value[conds[i].Value]))
 			if kind == "" {
-				return nil, invalidFilter("字段 kind 须为 KIND_DEPARTMENT 或 KIND_CUSTOMER")
+				return nil, listing.InvalidFilter("字段 kind 须为 KIND_DEPARTMENT 或 KIND_CUSTOMER")
 			}
 			conds[i].Value = string(kind)
 		default:
@@ -198,7 +200,7 @@ func deptFilter(s string) ([]biz.FilterCondition, error) {
 }
 
 // deptFilterHashParts 把过滤条件展开为分页令牌摘要的组成部分（字段、运算符、取值、前缀标记）。
-func deptFilterHashParts(conds []biz.FilterCondition) []string {
+func deptFilterHashParts(conds []listing.FilterCondition) []string {
 	out := make([]string, 0, len(conds)*4)
 	for _, c := range conds {
 		out = append(out, c.Field, strconv.Itoa(int(c.Op)), c.Value, strconv.FormatBool(c.Prefix))

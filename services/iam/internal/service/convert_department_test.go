@@ -16,8 +16,11 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -85,7 +88,7 @@ func newDsvcEnv(t *testing.T) *dsvcEnv {
 		Versions: biz.NewVersions(e.vrepo, nil, nil, dsvcEvents{}, nil), Events: dsvcEvents{}, Auditor: e.auditor,
 		Clock: dsvcClock{}, IDs: dsvcIDs{id: e.newID},
 	})
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	e.svc = NewDepartmentService(uc, pager)
 	e.ctx = principal.WithPrincipal(t.Context(), &principal.Principal{
@@ -151,13 +154,13 @@ func TestDeptToProto(t *testing.T) {
 
 func TestDeptAuditValues(t *testing.T) {
 	t.Parallel()
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterDepartmentAuditValues(c)
 	root := dsvcNode(nil)
 	child := dsvcNode(root)
 	child.LeaderUserID = uuid.Must(uuid.NewV7())
 
-	m, err := c.EncodeAuditValue(child)
+	m, err := c.Encode(child)
 	require.NoError(t, err)
 	want, err := deptToProto(child)
 	require.NoError(t, err)
@@ -165,14 +168,14 @@ func TestDeptAuditValues(t *testing.T) {
 
 	broken := child.Clone()
 	broken.Path = "/bad/"
-	assert.Panics(t, func() { _, _ = c.EncodeAuditValue(broken) }, "路径非法时不得生成缺少字段的审计值")
+	assert.Panics(t, func() { _, _ = c.Encode(broken) }, "路径非法时不得生成缺少字段的审计值")
 
 	roleID := uuid.Must(uuid.NewV7())
-	before, err := c.EncodeAuditValue(&biz.RoleCustomDepartments{
+	before, err := c.Encode(&biz.RoleCustomDepartments{
 		ID: roleID, Code: "ops", DepartmentIDs: []uuid.UUID{root.ID, child.ID}, Revision: 4,
 	})
 	require.NoError(t, err)
-	after, err := c.EncodeAuditValue(&biz.RoleCustomDepartments{
+	after, err := c.Encode(&biz.RoleCustomDepartments{
 		ID: roleID, Code: "ops", DepartmentIDs: []uuid.UUID{root.ID}, Revision: 5,
 	})
 	require.NoError(t, err)
@@ -181,7 +184,7 @@ func TestDeptAuditValues(t *testing.T) {
 		CustomDepartments: []string{"departments/" + root.ID.String()},
 	}, after))
 	assert.Equal(t, []string{"custom_departments", "etag"}, audit.ChangedFields(before, after))
-	empty, err := c.EncodeAuditValue(&biz.RoleCustomDepartments{ID: roleID, Code: "ops", Revision: 6})
+	empty, err := c.Encode(&biz.RoleCustomDepartments{ID: roleID, Code: "ops", Revision: 6})
 	require.NoError(t, err)
 	assert.Empty(t, empty.(*iamv1.Role).GetCustomDepartments())
 }
@@ -191,15 +194,15 @@ func TestDeptFilter(t *testing.T) {
 	pid := uuid.New()
 	got, err := deptFilter(`parent = "departments/` + pid.String() + `" kind = KIND_DEPARTMENT display_name = "研*"`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "parent", Op: biz.OpEq, Value: pid.String()},
-		{Field: "kind", Op: biz.OpEq, Value: "department"},
-		{Field: "display_name", Op: biz.OpEq, Value: "研", Prefix: true},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "parent", Op: listing.OpEq, Value: pid.String()},
+		{Field: "kind", Op: listing.OpEq, Value: "department"},
+		{Field: "display_name", Op: listing.OpEq, Value: "研", Prefix: true},
 	}, got)
 	got, err = deptFilter(`parent = "" AND kind != KIND_CUSTOMER`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "parent", Op: biz.OpEq, Value: ""}, {Field: "kind", Op: biz.OpNe, Value: "customer"},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "parent", Op: listing.OpEq, Value: ""}, {Field: "kind", Op: listing.OpNe, Value: "customer"},
 	}, got)
 	for _, bad := range []string{
 		"parent = x", `parent = "users/` + pid.String() + `"`, "kind = department", "kind = KIND_UNSPECIFIED",
@@ -208,8 +211,8 @@ func TestDeptFilter(t *testing.T) {
 		_, err := deptFilter(bad)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
-	assert.NotEqual(t, deptFilterHashParts([]biz.FilterCondition{{Field: "kind", Op: biz.OpEq, Value: "a"}}),
-		deptFilterHashParts([]biz.FilterCondition{{Field: "kind", Op: biz.OpNe, Value: "a"}}))
+	assert.NotEqual(t, deptFilterHashParts([]listing.FilterCondition{{Field: "kind", Op: listing.OpEq, Value: "a"}}),
+		deptFilterHashParts([]listing.FilterCondition{{Field: "kind", Op: listing.OpNe, Value: "a"}}))
 }
 
 // TestDeptUpdateRequestsValidate 覆盖「只带单个字段的 PATCH 通过 protovalidate」（设计第 9.1 节）。
@@ -229,7 +232,7 @@ func TestDeptUpdateRequestsValidate(t *testing.T) {
 	} {
 		req := &iamv1.UpdateDepartmentRequest{Department: tc.dept, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{tc.field}}}
 		require.NoError(t, v.Validate(req), tc.field)
-		mask, err := ResolveMask(req.GetUpdateMask(), req.GetDepartment(), deptUpdatable...)
+		mask, err := aip.ResolveMask(req.GetUpdateMask(), req.GetDepartment(), deptUpdatable...)
 		require.NoError(t, err)
 		assert.Equal(t, []string{tc.field}, mask)
 	}
@@ -252,10 +255,10 @@ func TestDeptPatchMask(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrUserNotFound)
 
 	for _, bad := range []string{"parent", "kind", "name", "etag", "depth"} {
-		_, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, in, deptUpdatable...)
+		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, in, deptUpdatable...)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
-	all, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, in, deptUpdatable...)
+	all, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, in, deptUpdatable...)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"display_name", "leader", "sort_order"}, all)
 }
@@ -286,10 +289,10 @@ func TestDepartmentServiceRPCs(t *testing.T) {
 	require.ErrorContains(t, err, `部门路径 "/bad/"`)
 
 	// List：两页，第二页沿用令牌。
-	filter := []biz.FilterCondition{{Field: "parent", Op: biz.OpEq, Value: ""}}
+	filter := []listing.FilterCondition{{Field: "parent", Op: listing.OpEq, Value: ""}}
 	all := biz.OrgScope{All: true}
 	e.repo.EXPECT().ListDepartments(gomock.Any(), dsvcTenant,
-		biz.ListQuery{Filter: filter, Page: biz.Page{Offset: 0, Limit: 2}}, all).Return([]*biz.Department{root, child}, nil)
+		listing.Query{Filter: filter, Page: listing.Page{Offset: 0, Limit: 2}}, all).Return([]*biz.Department{root, child}, nil)
 	e.repo.EXPECT().CountDepartments(gomock.Any(), dsvcTenant, filter, all).Return(int64(2), nil)
 	resp, err := e.svc.ListDepartments(e.ctx, &iamv1.ListDepartmentsRequest{PageSize: 1, Filter: `parent = ""`})
 	require.NoError(t, err)
@@ -297,7 +300,7 @@ func TestDepartmentServiceRPCs(t *testing.T) {
 	assert.Equal(t, int32(2), resp.GetTotalSize())
 	require.NotEmpty(t, resp.GetNextPageToken())
 	e.repo.EXPECT().ListDepartments(gomock.Any(), dsvcTenant,
-		biz.ListQuery{Filter: filter, Page: biz.Page{Offset: 1, Limit: 2}}, all).Return([]*biz.Department{child}, nil)
+		listing.Query{Filter: filter, Page: listing.Page{Offset: 1, Limit: 2}}, all).Return([]*biz.Department{child}, nil)
 	e.repo.EXPECT().CountDepartments(gomock.Any(), dsvcTenant, filter, all).Return(int64(2), nil)
 	resp, err = e.svc.ListDepartments(e.ctx, &iamv1.ListDepartmentsRequest{
 		PageSize: 1, Filter: `parent = ""`, PageToken: resp.GetNextPageToken(),

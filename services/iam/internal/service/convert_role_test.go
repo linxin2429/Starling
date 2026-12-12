@@ -16,9 +16,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -67,7 +70,7 @@ func newRoleSvcEnv(t *testing.T) *roleSvcEnv {
 		Catalog: cat, Roles: e.roles, Departments: e.depts, Versions: versions, Auditor: e.audit,
 		Clock: clock.NewFake(roleSvcNow), IDs: idgen.V7{},
 	})
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	e.svc = NewRoleService(uc, pager)
 	e.ctx = principal.WithPrincipal(context.Background(), &principal.Principal{
@@ -89,9 +92,9 @@ func TestRoleToProto(t *testing.T) {
 	r.TemplateCode = "tenant_admin"
 	assert.True(t, RoleToProto(r).GetBuiltin())
 
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterRoleAudit(c)
-	m, err := c.EncodeAuditValue(roleSvcRole())
+	m, err := c.Encode(roleSvcRole())
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(want, m))
 
@@ -106,6 +109,9 @@ func TestRoleParseNames(t *testing.T) {
 	id, err := roleParseName("roles/" + roleSvcID.String())
 	require.NoError(t, err)
 	assert.Equal(t, roleSvcID, id)
+	id, err = roleParseName("roles/" + uuid.Nil.String())
+	require.NoError(t, err, "uuid.Nil 格式合法，交给 biz 查询")
+	assert.Equal(t, uuid.Nil, id)
 	// metadata role 与其他路径一致为裸值（去掉 roles/ 前缀）。
 	for bad, want := range map[string]string{
 		"": "", "roles/x": "x", "users/" + roleSvcID.String(): "users/" + roleSvcID.String(),
@@ -129,7 +135,7 @@ func TestRolePatchFromProto(t *testing.T) {
 			"departments/" + roleSvcDept.String(),
 		},
 	}
-	mask, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, in, roleUpdatableFields...)
+	mask, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, in, roleUpdatableFields...)
 	require.NoError(t, err)
 	p, err := rolePatchFromProto(in, mask)
 	require.NoError(t, err)
@@ -139,11 +145,11 @@ func TestRolePatchFromProto(t *testing.T) {
 		Permissions: &[]string{}, CustomDepartmentIDs: &[]uuid.UUID{roleSvcDept},
 	}, p, "掩码中的字段一律视为显式提供（零值由 biz 判定）")
 
-	mask, err = ResolveMask(nil, in, roleUpdatableFields...)
+	mask, err = aip.ResolveMask(nil, in, roleUpdatableFields...)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"custom_departments", "data_scope", "display_name"}, mask, "隐式掩码只取已设置的字段")
 	for _, bad := range []string{"code", "builtin", "name", "etag"} {
-		_, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, in, roleUpdatableFields...)
+		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{bad}}, in, roleUpdatableFields...)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
 }
@@ -193,12 +199,12 @@ func TestRoleServiceReadMethods(t *testing.T) {
 	_, err = e.svc.GetRole(e.ctx, &iamv1.GetRoleRequest{Name: "roles/" + roleSvcID.String()})
 	require.ErrorIs(t, err, biz.ErrRoleNotFound)
 
-	filter := []biz.FilterCondition{
-		{Field: "builtin", Op: biz.OpEq, Value: "false"}, {Field: "code", Op: biz.OpEq, Value: "op", Prefix: true},
+	filter := []listing.FilterCondition{
+		{Field: "builtin", Op: listing.OpEq, Value: "false"}, {Field: "code", Op: listing.OpEq, Value: "op", Prefix: true},
 	}
-	order := []biz.OrderField{{Field: "code"}}
-	e.roles.EXPECT().ListRoles(gomock.Any(), roleSvcTenant, biz.ListQuery{
-		Filter: filter, OrderBy: order, Page: biz.Page{Limit: 2},
+	order := []listing.OrderField{{Field: "code"}}
+	e.roles.EXPECT().ListRoles(gomock.Any(), roleSvcTenant, listing.Query{
+		Filter: filter, OrderBy: order, Page: listing.Page{Limit: 2},
 	}).Return([]*biz.Role{r, r}, nil)
 	e.roles.EXPECT().CountRoles(gomock.Any(), roleSvcTenant, filter).Return(int64(3), nil)
 	req := &iamv1.ListRolesRequest{PageSize: 1, Filter: `builtin = false AND code = "op*"`, OrderBy: "code"}
@@ -208,8 +214,8 @@ func TestRoleServiceReadMethods(t *testing.T) {
 	assert.Equal(t, int32(3), resp.GetTotalSize())
 	require.NotEmpty(t, resp.GetNextPageToken())
 
-	e.roles.EXPECT().ListRoles(gomock.Any(), roleSvcTenant, biz.ListQuery{
-		Filter: filter, OrderBy: order, Page: biz.Page{Offset: 1, Limit: 2},
+	e.roles.EXPECT().ListRoles(gomock.Any(), roleSvcTenant, listing.Query{
+		Filter: filter, OrderBy: order, Page: listing.Page{Offset: 1, Limit: 2},
 	}).Return([]*biz.Role{r}, nil)
 	e.roles.EXPECT().CountRoles(gomock.Any(), roleSvcTenant, filter).Return(int64(3), nil)
 	req.PageToken = resp.GetNextPageToken()

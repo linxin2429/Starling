@@ -10,7 +10,9 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -44,7 +46,7 @@ func TestCategoryToProto(t *testing.T) {
 	assert.Empty(t, cmpDiff(ThingModelFromTSL(m), pb.GetThingModel()))
 
 	// 审计值与列表结果不含标准模板
-	codec := NewCodec("审计值")
+	codec := aip.NewCodec("审计值")
 	RegisterCategoryAudit(codec)
 	audit, err := codec.Encode(c)
 	require.NoError(t, err)
@@ -131,13 +133,13 @@ func TestCategoryFilterFromProto(t *testing.T) {
 	t.Parallel()
 	conds, err := categoryFilterFromProto(`parent = "` + CategoryName(testParentID) + `" code = "env*"`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "parent", Op: biz.OpEq, Value: testParentID.String()},
-		{Field: "code", Op: biz.OpEq, Value: "env", Prefix: true},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "parent", Op: listing.OpEq, Value: testParentID.String()},
+		{Field: "code", Op: listing.OpEq, Value: "env", Prefix: true},
 	}, conds)
 	conds, err = categoryFilterFromProto(`parent = ""`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{{Field: "parent", Op: biz.OpEq}}, conds, "空串表示顶级品类")
+	assert.Equal(t, []listing.FilterCondition{{Field: "parent", Op: listing.OpEq}}, conds, "空串表示顶级品类")
 	for _, bad := range []string{`parent = "x"`, `thing_model = "x"`} {
 		_, err := categoryFilterFromProto(bad)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)

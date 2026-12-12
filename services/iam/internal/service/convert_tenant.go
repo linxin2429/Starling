@@ -10,6 +10,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -23,7 +25,7 @@ const (
 var tenantUpdatableFields = []string{"display_name", "plan", "feature_overrides"}
 
 // tenantFilterFields 是 ListTenants 的可过滤字段（proto 方法注释）。
-var tenantFilterFields = map[string]FilterField{
+var tenantFilterFields = map[string]listing.FilterField{
 	"state":        {},
 	"plan":         {},
 	"code":         {Prefix: true},
@@ -48,8 +50,8 @@ var storageTiers = map[biz.StorageTier]iamv1.StorageTier{
 }
 
 // RegisterTenantAudit 注册租户审计值（*biz.TenantView）的编码。
-func RegisterTenantAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(v *biz.TenantView) proto.Message { return tenantToProto(v) })
+func RegisterTenantAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.TenantView) (proto.Message, error) { return tenantToProto(v), nil })
 }
 
 // tenantToProto 把租户转换为 API 表示（从不输出 initial_admin）。
@@ -59,7 +61,7 @@ func tenantToProto(v *biz.TenantView) *iamv1.Tenant {
 		Name: tenantNamePrefix + t.ID.String(), Code: t.Code, DisplayName: t.DisplayName, State: tenantStates[t.State],
 		Plan: planNamePrefix + t.PlanCode, StorageTier: storageTiers[t.StorageTier],
 		FeatureOverrides: maps.Clone(t.FeatureOverrides), Features: slices.Clone(v.Features), Platform: t.IsPlatform,
-		CreateTime: timestamppb.New(t.CreatedAt), UpdateTime: timestamppb.New(t.UpdatedAt), Etag: Etag(t.Revision),
+		CreateTime: timestamppb.New(t.CreatedAt), UpdateTime: timestamppb.New(t.UpdatedAt), Etag: aip.Etag(t.Revision),
 	}
 	if t.DisabledAt != nil {
 		out.DisableTime = timestamppb.New(*t.DisabledAt)
@@ -121,18 +123,18 @@ func tenantCreateFromProto(t *iamv1.Tenant) (biz.TenantCreate, error) {
 // tenantUpdateFromProto 按规范化后的掩码转换 UpdateTenant 的可更新字段（ID 与期望版本由调用方填写）。
 func tenantUpdateFromProto(t *iamv1.Tenant, mask []string) (biz.TenantUpdate, error) {
 	var out biz.TenantUpdate
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		name := t.GetDisplayName()
 		out.DisplayName = &name
 	}
-	if MaskHas(mask, "plan") {
+	if aip.MaskHas(mask, "plan") {
 		plan, err := parsePlanRef(t.GetPlan())
 		if err != nil {
 			return biz.TenantUpdate{}, err
 		}
 		out.PlanCode = &plan
 	}
-	if MaskHas(mask, "feature_overrides") {
+	if aip.MaskHas(mask, "feature_overrides") {
 		overrides := maps.Clone(t.GetFeatureOverrides())
 		if overrides == nil {
 			overrides = map[string]bool{}
@@ -143,8 +145,8 @@ func tenantUpdateFromProto(t *iamv1.Tenant, mask []string) (biz.TenantUpdate, er
 }
 
 // parseTenantFilter 解析 ListTenants 的过滤条件：plan 的取值为套餐资源名，转换为套餐编码。
-func parseTenantFilter(s string) ([]biz.FilterCondition, error) {
-	conds, err := ParseFilter(s, tenantFilterFields)
+func parseTenantFilter(s string) ([]listing.FilterCondition, error) {
+	conds, err := listing.ParseFilter(s, tenantFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +156,7 @@ func parseTenantFilter(s string) ([]biz.FilterCondition, error) {
 		}
 		code, ok := strings.CutPrefix(conds[i].Value, planNamePrefix)
 		if !ok || code == "" {
-			return nil, invalidFilter("plan 的值须为套餐资源名 plans/{plan}")
+			return nil, listing.InvalidFilter("plan 的值须为套餐资源名 plans/{plan}")
 		}
 		conds[i].Value = code
 	}

@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -19,20 +20,20 @@ const constraintCategoryCode = "uk_product_category_code"
 const categoryFieldParent = "parent"
 
 // categoryFilterColumns 是 ListCategories / CountCategories 的过滤字段白名单（PG-39）；parent 单独处理（空串表示 IS NULL）。
-var categoryFilterColumns = map[string]Column{
-	"code":         {Name: "code", Kind: ColText},
-	"display_name": {Name: "display_name", Kind: ColText},
+var categoryFilterColumns = map[string]db.FilterColumn{
+	"code":         {Name: "code", Kind: db.ColText},
+	"display_name": {Name: "display_name", Kind: db.ColText},
 }
 
 // categoryOrderColumns 是可排序字段。
-var categoryOrderColumns = map[string]Column{
-	"sort_order":  {Name: "sort_order", Kind: ColInt},
-	"code":        {Name: "code", Kind: ColText},
-	"create_time": {Name: "created_at", Kind: ColTime},
+var categoryOrderColumns = map[string]db.FilterColumn{
+	"sort_order":  {Name: "sort_order", Kind: db.ColInt},
+	"code":        {Name: "code", Kind: db.ColText},
+	"create_time": {Name: "created_at", Kind: db.ColTime},
 }
 
 // defaultCategoryOrder 是列表的默认排序：同级排序升序（tiebreak 为 id）。
-var defaultCategoryOrder = []biz.OrderField{{Field: "sort_order"}}
+var defaultCategoryOrder = []listing.OrderField{{Field: "sort_order"}}
 
 // CategoryRepo 实现 biz.CategoryRepo（平台级表 product_category，不受 RLS 约束；写入只来自平台租户的品类写方法）。
 type CategoryRepo struct{ d *Data }
@@ -76,12 +77,12 @@ func (r *CategoryRepo) GetCategory(ctx context.Context, id uuid.UUID, lock biz.L
 }
 
 // filtered 返回按过滤条件约束的未删除品类查询。
-func (r *CategoryRepo) filtered(ctx context.Context, filter []biz.FilterCondition) (*gorm.DB, error) {
+func (r *CategoryRepo) filtered(ctx context.Context, filter []listing.FilterCondition) (*gorm.DB, error) {
 	q, err := r.live(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var rest []biz.FilterCondition
+	var rest []listing.FilterCondition
 	for _, c := range filter {
 		if c.Field != categoryFieldParent {
 			rest = append(rest, c)
@@ -91,16 +92,16 @@ func (r *CategoryRepo) filtered(ctx context.Context, filter []biz.FilterConditio
 			return nil, err
 		}
 	}
-	return applyFilter(q, rest, categoryFilterColumns)
+	return db.ApplyFilter(q, rest, categoryFilterColumns)
 }
 
 // parentCondition 追加按上级品类的过滤：只支持 = 与 !=，空串表示顶级品类（parent_id IS NULL）。
-func parentCondition(q *gorm.DB, c biz.FilterCondition) (*gorm.DB, error) {
-	if c.Prefix || c.Op != biz.OpEq && c.Op != biz.OpNe {
+func parentCondition(q *gorm.DB, c listing.FilterCondition) (*gorm.DB, error) {
+	if c.Prefix || c.Op != listing.OpEq && c.Op != listing.OpNe {
 		return q, biz.InvalidField("filter", "字段 parent 只支持 = 与 !=")
 	}
 	if c.Value == "" {
-		if c.Op == biz.OpEq {
+		if c.Op == listing.OpEq {
 			return q.Where("parent_id IS NULL"), nil
 		}
 		return q.Where("parent_id IS NOT NULL"), nil
@@ -109,23 +110,23 @@ func parentCondition(q *gorm.DB, c biz.FilterCondition) (*gorm.DB, error) {
 	if err != nil {
 		return q, biz.InvalidField("filter", "字段 parent 的取值非法")
 	}
-	if c.Op == biz.OpEq {
+	if c.Op == listing.OpEq {
 		return q.Where("parent_id = ?", id), nil
 	}
 	return q.Where("parent_id IS DISTINCT FROM ?", id), nil
 }
 
 // ListCategories 实现 biz.CategoryRepo。
-func (r *CategoryRepo) ListCategories(ctx context.Context, lq biz.ListQuery) ([]*biz.Category, error) {
+func (r *CategoryRepo) ListCategories(ctx context.Context, lq listing.Query) ([]*biz.Category, error) {
 	q, err := r.filtered(ctx, lq.Filter)
 	if err != nil {
 		return nil, err
 	}
-	if q, err = applyOrder(q, lq.OrderBy, categoryOrderColumns, defaultCategoryOrder, "id"); err != nil {
+	if q, err = db.ApplyOrder(q, lq.OrderBy, categoryOrderColumns, defaultCategoryOrder, "id"); err != nil {
 		return nil, err
 	}
 	var rows []categoryModel
-	if err := applyPage(q.Select(categoryListColumns), lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q.Select(categoryListColumns), lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出品类", err)
 	}
 	out := make([]*biz.Category, 0, len(rows))
@@ -140,7 +141,7 @@ func (r *CategoryRepo) ListCategories(ctx context.Context, lq biz.ListQuery) ([]
 }
 
 // CountCategories 实现 biz.CategoryRepo。
-func (r *CategoryRepo) CountCategories(ctx context.Context, filter []biz.FilterCondition) (int64, error) {
+func (r *CategoryRepo) CountCategories(ctx context.Context, filter []listing.FilterCondition) (int64, error) {
 	q, err := r.filtered(ctx, filter)
 	if err != nil {
 		return 0, err

@@ -270,7 +270,7 @@ func TestPolicyCodec(t *testing.T) {
 
 type fakeEncoder struct{}
 
-func (fakeEncoder) EncodeAuditValue(v any) (proto.Message, error) {
+func (fakeEncoder) Encode(v any) (proto.Message, error) {
 	if s, ok := v.(string); ok {
 		return structpb.NewStringValue(s), nil
 	}

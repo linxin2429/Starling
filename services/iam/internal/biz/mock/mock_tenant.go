@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -44,7 +45,7 @@ func (m *MockTenantRepo) EXPECT() *MockTenantRepoMockRecorder {
 }
 
 // CountTenants mocks base method.
-func (m *MockTenantRepo) CountTenants(ctx context.Context, filter []biz.FilterCondition) (int64, error) {
+func (m *MockTenantRepo) CountTenants(ctx context.Context, filter []listing.FilterCondition) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountTenants", ctx, filter)
 	ret0, _ := ret[0].(int64)
@@ -102,7 +103,7 @@ func (mr *MockTenantRepoMockRecorder) ListTenantStates(ctx, after, limit any) *g
 }
 
 // ListTenants mocks base method.
-func (m *MockTenantRepo) ListTenants(ctx context.Context, q biz.ListQuery) ([]*biz.Tenant, error) {
+func (m *MockTenantRepo) ListTenants(ctx context.Context, q listing.Query) ([]*biz.Tenant, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListTenants", ctx, q)
 	ret0, _ := ret[0].([]*biz.Tenant)

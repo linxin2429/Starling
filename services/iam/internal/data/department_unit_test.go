@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -31,7 +32,7 @@ func departmentOps(repo *DepartmentRepo, tenant, id uuid.UUID) map[string]func(c
 			return err
 		},
 		"列出部门": func(ctx context.Context) error {
-			_, err := repo.ListDepartments(ctx, tenant, biz.ListQuery{}, biz.OrgScope{All: true})
+			_, err := repo.ListDepartments(ctx, tenant, listing.Query{}, biz.OrgScope{All: true})
 			return err
 		},
 		"统计部门": func(ctx context.Context) error {
@@ -39,7 +40,7 @@ func departmentOps(repo *DepartmentRepo, tenant, id uuid.UUID) map[string]func(c
 			return err
 		},
 		"读取数据范围根部门": func(ctx context.Context) error {
-			_, err := repo.ListDepartments(ctx, tenant, biz.ListQuery{}, biz.OrgScope{SubtreeRoots: ids})
+			_, err := repo.ListDepartments(ctx, tenant, listing.Query{}, biz.OrgScope{SubtreeRoots: ids})
 			return err
 		},
 		"统计租户部门数": func(ctx context.Context) error {
@@ -130,25 +131,25 @@ func TestParentCondition(t *testing.T) {
 	id := idgen.New()
 	tests := []struct {
 		name     string
-		c        biz.FilterCondition
+		c        listing.FilterCondition
 		wantSQL  string
 		wantArgs []any
 		errMsg   string
 	}{
-		{"根部门", biz.FilterCondition{Op: biz.OpEq}, "parent_id IS NULL", nil, ""},
-		{"非根部门", biz.FilterCondition{Op: biz.OpNe}, "parent_id IS NOT NULL", nil, ""},
-		{"等于部门", biz.FilterCondition{Op: biz.OpEq, Value: id.String()}, "parent_id = ?", []any{id}, ""},
+		{"根部门", listing.FilterCondition{Op: listing.OpEq}, "parent_id IS NULL", nil, ""},
+		{"非根部门", listing.FilterCondition{Op: listing.OpNe}, "parent_id IS NOT NULL", nil, ""},
+		{"等于部门", listing.FilterCondition{Op: listing.OpEq, Value: id.String()}, "parent_id = ?", []any{id}, ""},
 		{
 			"不等于部门（含根部门）",
-			biz.FilterCondition{Op: biz.OpNe, Value: id.String()},
+			listing.FilterCondition{Op: listing.OpNe, Value: id.String()},
 			"parent_id IS DISTINCT FROM ?",
 			[]any{id},
 			"",
 		},
-		{"通配", biz.FilterCondition{Op: biz.OpEq, Value: "a", Prefix: true}, "", nil, "不支持通配"},
-		{"空值比较", biz.FilterCondition{Op: biz.OpLt}, "", nil, "只支持"},
-		{"部门 ID 比较", biz.FilterCondition{Op: biz.OpGt, Value: id.String()}, "", nil, "只支持"},
-		{"取值非法", biz.FilterCondition{Op: biz.OpEq, Value: "x"}, "", nil, "取值非法"},
+		{"通配", listing.FilterCondition{Op: listing.OpEq, Value: "a", Prefix: true}, "", nil, "不支持通配"},
+		{"空值比较", listing.FilterCondition{Op: listing.OpLt}, "", nil, "只支持"},
+		{"部门 ID 比较", listing.FilterCondition{Op: listing.OpGt, Value: id.String()}, "", nil, "只支持"},
+		{"取值非法", listing.FilterCondition{Op: listing.OpEq, Value: "x"}, "", nil, "取值非法"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

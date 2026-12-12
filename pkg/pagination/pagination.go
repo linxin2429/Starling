@@ -17,6 +17,9 @@
 //	rows, err := repo.List(ctx, filter, pos.Offset, pos.FetchSize())   // 多取 1 条判断是否还有下一页
 //	next, err := codec.NextOffset(pos, len(rows), fh)
 //	rows = pagination.Trim(pos, rows)
+//
+// 管理列表的 offset 分页可直接使用 Pager：Resolve 计算条件摘要并解析位置，Page.Listing 给出仓储的
+// listing.Page，Finish 截断多取的一条并签发下一页令牌。
 package pagination
 
 import (
@@ -63,14 +66,19 @@ var ErrInvalidPageToken = errorx.InvalidArgument(errorx.ReasonInvalidArgument, "
 
 // NormalizePageSize 规范化 page_size：0 取默认值 20，超过 500 按 500 处理，负数返回 INVALID_ARGUMENT。
 func NormalizePageSize(size int32) (int32, error) {
+	return normalizePageSize(size, DefaultPageSize, MaxPageSize)
+}
+
+// normalizePageSize 规范化 page_size：0 取 def，超过 limit 按 limit 处理，负数返回 INVALID_ARGUMENT。
+func normalizePageSize(size, def, limit int32) (int32, error) {
 	switch {
 	case size < 0:
 		return 0, errorx.InvalidArgument(errorx.ReasonInvalidArgument, "page_size 不能为负").
 			WithMetadata(fieldPageSize, "必须大于等于 0")
 	case size == 0:
-		return DefaultPageSize, nil
-	case size > MaxPageSize:
-		return MaxPageSize, nil
+		return def, nil
+	case size > limit:
+		return limit, nil
 	default:
 		return size, nil
 	}
@@ -141,8 +149,10 @@ func Trim[T any](p Position, rows []T) []T {
 
 // Codec 负责 page_token 的签名、校验与分页位置解析，并发安全。
 type Codec struct {
-	keys      [][]byte
-	maxOffset int64
+	keys        [][]byte
+	maxOffset   int64
+	defaultSize int32
+	maxSize     int32
 }
 
 // Option 定制 Codec。
@@ -150,6 +160,13 @@ type Option func(*Codec)
 
 // WithMaxOffset 覆盖最大偏移（默认 10000）。
 func WithMaxOffset(n int64) Option { return func(c *Codec) { c.maxOffset = n } }
+
+// WithPageSizeLimits 覆盖 Resolve 规范化 page_size 时的默认值与上限（默认 20 / 500，管理列表）：page_size 为 0
+// 取 def，超过 limit 按 limit 处理。用于页大小约定不同的接口（如设备目标解析的 1000 / 1000），这类接口用同一签名
+// 密钥另建 Codec；def 必须大于 0，limit 不得小于 def。
+func WithPageSizeLimits(def, limit int32) Option {
+	return func(c *Codec) { c.defaultSize, c.maxSize = def, limit }
+}
 
 // WithPreviousKeys 附加轮换前的旧密钥：只用于校验，签名始终使用当前密钥。
 func WithPreviousKeys(keys ...[]byte) Option {
@@ -162,7 +179,10 @@ func WithPreviousKeys(keys ...[]byte) Option {
 
 // NewCodec 创建 Codec。key 为当前签名密钥（至少 32 字节，经 *_FILE 注入，生产环境禁止使用默认值）。
 func NewCodec(key []byte, opts ...Option) (*Codec, error) {
-	c := &Codec{keys: [][]byte{bytes.Clone(key)}, maxOffset: DefaultMaxOffset}
+	c := &Codec{
+		keys: [][]byte{bytes.Clone(key)}, maxOffset: DefaultMaxOffset,
+		defaultSize: DefaultPageSize, maxSize: MaxPageSize,
+	}
 	for _, o := range opts {
 		o(c)
 	}
@@ -173,6 +193,9 @@ func NewCodec(key []byte, opts ...Option) (*Codec, error) {
 	}
 	if c.maxOffset <= 0 {
 		return nil, errors.New("pagination: max_offset 必须大于 0")
+	}
+	if c.defaultSize <= 0 || c.maxSize < c.defaultSize {
+		return nil, fmt.Errorf("pagination: 页大小默认值 %d 必须大于 0 且不大于上限 %d", c.defaultSize, c.maxSize)
 	}
 	return c, nil
 }
@@ -214,9 +237,10 @@ func (c *Codec) Decode(token, filterHash string) (Token, error) {
 	return t, nil
 }
 
-// Resolve 规范化分页参数并解析 page_token，返回本页位置。skip 在令牌位置之后继续跳过（AIP-158）。
+// Resolve 规范化分页参数并解析 page_token，返回本页位置。page_size 按 Codec 的默认值与上限规范化
+// （WithPageSizeLimits，默认 20 / 500）；skip 在令牌位置之后继续跳过（AIP-158）。
 func (c *Codec) Resolve(req Request, filterHash string) (Position, error) {
-	size, err := NormalizePageSize(req.PageSize)
+	size, err := normalizePageSize(req.PageSize, c.defaultSize, c.maxSize)
 	if err != nil {
 		return Position{}, err
 	}

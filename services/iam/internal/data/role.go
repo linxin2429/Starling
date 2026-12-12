@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -25,21 +26,21 @@ var roleColumns = []string{
 var roleChildColumns = []string{"id", "tenant_id", "role_id", "created_at", "updated_at", "created_by", "updated_by"}
 
 // roleFilterColumns 是 ListRoles / CountRoles 的过滤白名单；builtin 映射为布尔表达式（PG-39）。
-var roleFilterColumns = map[string]Column{
-	"builtin":      {Name: "(template_code IS NOT NULL)", Kind: ColBool},
-	"code":         {Name: "code", Kind: ColText},
-	"display_name": {Name: "display_name", Kind: ColText},
+var roleFilterColumns = map[string]db.FilterColumn{
+	"builtin":      {Name: "(template_code IS NOT NULL)", Kind: db.ColBool},
+	"code":         {Name: "code", Kind: db.ColText},
+	"display_name": {Name: "display_name", Kind: db.ColText},
 }
 
 // roleOrderColumns 是 ListRoles 的排序白名单。
 // code 按字节序排序，与 GetRolesByCodes、SubjectRoles 一致，不受数据库默认排序规则影响。
-var roleOrderColumns = map[string]Column{
+var roleOrderColumns = map[string]db.FilterColumn{
 	"create_time": {Name: "created_at"},
 	"code":        {Name: `code COLLATE "C"`},
 }
 
 // roleDefaultOrder 是 ListRoles 的默认排序（create_time 降序）。
-var roleDefaultOrder = []biz.OrderField{{Field: "create_time", Desc: true}}
+var roleDefaultOrder = []listing.OrderField{{Field: "create_time", Desc: true}}
 
 // RoleRepo 实现 biz.RoleRepo（role、role_permission、role_department、role_binding）。
 type RoleRepo struct{ d *Data }
@@ -172,12 +173,12 @@ func (r *RoleRepo) GetRolesByCodes(ctx context.Context, tenantID uuid.UUID, code
 }
 
 // filteredRoles 返回按 filter 过滤的角色查询。
-func filteredRoles(tx *gorm.DB, tenantID uuid.UUID, filter []biz.FilterCondition) (*gorm.DB, error) {
-	return applyFilter(tx.Model(&roleModel{}).Where("tenant_id = ?", tenantID), filter, roleFilterColumns)
+func filteredRoles(tx *gorm.DB, tenantID uuid.UUID, filter []listing.FilterCondition) (*gorm.DB, error) {
+	return db.ApplyFilter(tx.Model(&roleModel{}).Where("tenant_id = ?", tenantID), filter, roleFilterColumns)
 }
 
 // ListRoles 实现 biz.RoleRepo。
-func (r *RoleRepo) ListRoles(ctx context.Context, tenantID uuid.UUID, q biz.ListQuery) ([]*biz.Role, error) {
+func (r *RoleRepo) ListRoles(ctx context.Context, tenantID uuid.UUID, q listing.Query) ([]*biz.Role, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return nil, err
@@ -186,19 +187,20 @@ func (r *RoleRepo) ListRoles(ctx context.Context, tenantID uuid.UUID, q biz.List
 	if err != nil {
 		return nil, err
 	}
-	query, err = applyOrder(query, q.OrderBy, roleOrderColumns, roleDefaultOrder, "id")
+	query, err = db.ApplyOrder(query, q.OrderBy, roleOrderColumns, roleDefaultOrder, "id")
 	if err != nil {
 		return nil, err
 	}
 	var rows []roleModel
-	if err := applyPage(query.Select(roleColumns), q.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(query.Select(roleColumns), q.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出角色", err)
 	}
 	return withRoleDetails(tx, tenantID, rows)
 }
 
 // CountRoles 实现 biz.RoleRepo。
-func (r *RoleRepo) CountRoles(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition) (int64, error) {
+func (r *RoleRepo) CountRoles(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
+) (int64, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return 0, err

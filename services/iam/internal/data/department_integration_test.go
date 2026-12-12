@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
@@ -365,104 +366,104 @@ func TestDepartmentListScope(t *testing.T) {
 	all := biz.OrgScope{All: true}
 	tests := []struct {
 		name   string
-		q      biz.ListQuery
+		q      listing.Query
 		scope  biz.OrgScope
 		want   []uuid.UUID
 		errMsg string
 	}{
 		{
 			"All 默认排序（depth, sort_order, display_name）",
-			biz.ListQuery{},
+			listing.Query{},
 			all,
 			[]uuid.UUID{a.ID, d.ID, e.ID, b.ID, c.ID},
 			"",
 		},
-		{"本部门及下级", biz.ListQuery{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{b.ID}}, []uuid.UUID{b.ID, c.ID}, ""},
-		{"精确部门", biz.ListQuery{}, biz.OrgScope{Departments: []uuid.UUID{d.ID, c.ID}}, []uuid.UUID{d.ID, c.ID}, ""},
-		{"仅本人", biz.ListQuery{}, biz.OrgScope{CreatedBy: "user:self"}, []uuid.UUID{e.ID}, ""},
-		{"组合为 OR", biz.ListQuery{}, biz.OrgScope{
+		{"本部门及下级", listing.Query{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{b.ID}}, []uuid.UUID{b.ID, c.ID}, ""},
+		{"精确部门", listing.Query{}, biz.OrgScope{Departments: []uuid.UUID{d.ID, c.ID}}, []uuid.UUID{d.ID, c.ID}, ""},
+		{"仅本人", listing.Query{}, biz.OrgScope{CreatedBy: "user:self"}, []uuid.UUID{e.ID}, ""},
+		{"组合为 OR", listing.Query{}, biz.OrgScope{
 			SubtreeRoots: []uuid.UUID{b.ID, idgen.New()}, Departments: []uuid.UUID{d.ID}, CreatedBy: "user:self",
 		}, []uuid.UUID{d.ID, e.ID, b.ID, c.ID}, ""},
-		{"不可见", biz.ListQuery{}, biz.OrgScope{}, nil, ""},
-		{"子树根不存在", biz.ListQuery{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{idgen.New()}}, nil, ""},
+		{"不可见", listing.Query{}, biz.OrgScope{}, nil, ""},
+		{"子树根不存在", listing.Query{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{idgen.New()}}, nil, ""},
 		{
 			"根部门过滤与范围为 AND",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpEq}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpEq}}},
 			biz.OrgScope{Departments: []uuid.UUID{d.ID}, CreatedBy: "user:self"},
 			[]uuid.UUID{d.ID},
 			"",
 		},
-		{"单个范围条件与过滤为 AND", biz.ListQuery{Filter: []biz.FilterCondition{
-			{Field: "parent", Op: biz.OpEq, Value: a.ID.String()},
+		{"单个范围条件与过滤为 AND", listing.Query{Filter: []listing.FilterCondition{
+			{Field: "parent", Op: listing.OpEq, Value: a.ID.String()},
 		}}, biz.OrgScope{SubtreeRoots: []uuid.UUID{a.ID}}, []uuid.UUID{e.ID, b.ID}, ""},
 		{
 			"非根部门",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpNe}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpNe}}},
 			all,
 			[]uuid.UUID{e.ID, b.ID, c.ID},
 			"",
 		},
 		{
 			"上级不等于某部门时包含根部门",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpNe, Value: a.ID.String()}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpNe, Value: a.ID.String()}}},
 			all,
 			[]uuid.UUID{a.ID, d.ID, c.ID},
 			"",
 		},
-		{"名称前缀与类型", biz.ListQuery{Filter: []biz.FilterCondition{
-			{Field: "display_name", Op: biz.OpEq, Value: "C", Prefix: true},
-			{Field: "kind", Op: biz.OpEq, Value: "department"},
+		{"名称前缀与类型", listing.Query{Filter: []listing.FilterCondition{
+			{Field: "display_name", Op: listing.OpEq, Value: "C", Prefix: true},
+			{Field: "kind", Op: listing.OpEq, Value: "department"},
 		}}, all, []uuid.UUID{c.ID}, ""},
-		{"排序与分页", biz.ListQuery{
-			OrderBy: []biz.OrderField{{Field: "display_name", Desc: true}}, Page: biz.Page{Offset: 1, Limit: 2},
+		{"排序与分页", listing.Query{
+			OrderBy: []listing.OrderField{{Field: "display_name", Desc: true}}, Page: listing.Page{Offset: 1, Limit: 2},
 		}, all, []uuid.UUID{d.ID, c.ID}, ""},
 		{
 			"不支持的过滤字段",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "path", Op: biz.OpEq, Value: "/"}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "path", Op: listing.OpEq, Value: "/"}}},
 			all, nil, "不支持按字段 path 过滤",
 		},
 		{
 			"parent 空值不支持比较",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpLt}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpLt}}},
 			all, nil, "只支持",
 		},
-		{"parent 空值不支持通配", biz.ListQuery{
-			Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpEq, Prefix: true}},
+		{"parent 空值不支持通配", listing.Query{
+			Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpEq, Prefix: true}},
 		}, all, nil, "不支持通配"},
 		{
 			"parent 部门 ID 不支持比较",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpGe, Value: a.ID.String()}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpGe, Value: a.ID.String()}}},
 			all, nil, "只支持",
 		},
 		{
 			"parent 取值非法",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpEq, Value: "x"}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpEq, Value: "x"}}},
 			all, nil, "取值非法",
 		},
-		{"不支持的排序字段", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "path"}}}, all, nil, "不支持按字段 path 排序"},
-		{"不支持按 parent 排序", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "parent"}}}, all, nil, "不支持按字段 parent 排序"},
+		{"不支持的排序字段", listing.Query{OrderBy: []listing.OrderField{{Field: "path"}}}, all, nil, "不支持按字段 path 排序"},
+		{"不支持按 parent 排序", listing.Query{OrderBy: []listing.OrderField{{Field: "parent"}}}, all, nil, "不支持按字段 parent 排序"},
 		// 非法参数不因调用方看不到任何部门而被忽略。
 		{
 			"不可见时仍校验过滤",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "path", Op: biz.OpEq, Value: "/"}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "path", Op: listing.OpEq, Value: "/"}}},
 			biz.OrgScope{},
 			nil, "不支持按字段 path 过滤",
 		},
 		{
 			"不可见时仍校验 parent",
-			biz.ListQuery{Filter: []biz.FilterCondition{{Field: "parent", Op: biz.OpLt}}},
+			listing.Query{Filter: []listing.FilterCondition{{Field: "parent", Op: listing.OpLt}}},
 			biz.OrgScope{},
 			nil, "只支持",
 		},
 		{
 			"不可见时仍校验排序",
-			biz.ListQuery{OrderBy: []biz.OrderField{{Field: "path"}}},
+			listing.Query{OrderBy: []listing.OrderField{{Field: "path"}}},
 			biz.OrgScope{},
 			nil, "不支持按字段 path 排序",
 		},
 		{
 			"子树根不存在时仍校验排序",
-			biz.ListQuery{OrderBy: []biz.OrderField{{Field: "path"}}},
+			listing.Query{OrderBy: []listing.OrderField{{Field: "path"}}},
 			biz.OrgScope{SubtreeRoots: []uuid.UUID{idgen.New()}},
 			nil, "不支持按字段 path 排序",
 		},
@@ -493,7 +494,7 @@ func TestDepartmentListScope(t *testing.T) {
 			if len(tt.want) > 0 {
 				assert.Equal(t, tt.want, deptIDs(got))
 			}
-			if tt.q.Page == (biz.Page{}) {
+			if tt.q.Page == (listing.Page{}) {
 				assert.Equal(t, int64(len(tt.want)), n, "Count 与 List 条件一致")
 			} else {
 				assert.Equal(t, int64(5), n, "Count 不含分页")
@@ -639,7 +640,7 @@ func TestDepartmentRLS(t *testing.T) {
 		err := de.tx.InTx(t.Context(), other, func(ctx context.Context) error {
 			_, err := de.repo.GetDepartment(ctx, tenant, a.ID, biz.LockUpdate)
 			require.ErrorIs(t, err, biz.ErrDepartmentNotFound)
-			ds, err := de.repo.ListDepartments(ctx, tenant, biz.ListQuery{}, biz.OrgScope{All: true})
+			ds, err := de.repo.ListDepartments(ctx, tenant, listing.Query{}, biz.OrgScope{All: true})
 			require.NoError(t, err)
 			assert.Empty(t, ds)
 			n, err := de.repo.CountTenantDepartments(ctx, tenant)

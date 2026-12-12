@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
@@ -366,7 +367,7 @@ func TestAppRepoListScope(t *testing.T) {
 				want = append(want, apps[k].ID)
 			}
 			require.NoError(t, a.run(ctx, func(ctx context.Context) error {
-				list, err := a.apps.ListApps(ctx, a.tenant, biz.ListQuery{}, c.scope)
+				list, err := a.apps.ListApps(ctx, a.tenant, listing.Query{}, c.scope)
 				require.NoError(t, err)
 				assert.ElementsMatch(t, want, appIDs(list))
 				n, err := a.apps.CountApps(ctx, a.tenant, nil, c.scope)
@@ -379,12 +380,12 @@ func TestAppRepoListScope(t *testing.T) {
 
 	// MatchesNothing 时先校验过滤与排序：非法输入报错而不是返回空。
 	require.NoError(t, a.run(ctx, func(ctx context.Context) error {
-		bad := []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "active"}}
-		_, err := a.apps.ListApps(ctx, a.tenant, biz.ListQuery{Filter: bad}, biz.OrgScope{})
+		bad := []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "active"}}
+		_, err := a.apps.ListApps(ctx, a.tenant, listing.Query{Filter: bad}, biz.OrgScope{})
 		assert.Contains(t, errorx.From(err).Metadata(), "field.filter")
 		_, err = a.apps.CountApps(ctx, a.tenant, bad, biz.OrgScope{})
 		assert.Contains(t, errorx.From(err).Metadata(), "field.filter")
-		_, err = a.apps.ListApps(ctx, a.tenant, biz.ListQuery{OrderBy: []biz.OrderField{{Field: "owner"}}},
+		_, err = a.apps.ListApps(ctx, a.tenant, listing.Query{OrderBy: []listing.OrderField{{Field: "owner"}}},
 			biz.OrgScope{})
 		assert.Contains(t, errorx.From(err).Metadata(), "field.order_by")
 		return nil
@@ -413,37 +414,37 @@ func TestAppRepoListFilterOrderPage(t *testing.T) {
 	noise.TenantID = other
 	require.NoError(t, a.tx.InTx(ctx, other, func(ctx context.Context) error { return a.apps.InsertApp(ctx, noise) }))
 
-	eq := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value}
+	eq := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value}
 	}
-	prefix := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value, Prefix: true}
+	prefix := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value, Prefix: true}
 	}
-	asc := func(f string) []biz.OrderField { return []biz.OrderField{{Field: f}} }
-	desc := func(f string) []biz.OrderField { return []biz.OrderField{{Field: f, Desc: true}} }
+	asc := func(f string) []listing.OrderField { return []listing.OrderField{{Field: f}} }
+	desc := func(f string) []listing.OrderField { return []listing.OrderField{{Field: f, Desc: true}} }
 	cases := []struct {
 		name string
-		q    biz.ListQuery
+		q    listing.Query
 		want []*biz.App
 	}{
-		{"默认创建时间倒序", biz.ListQuery{}, []*biz.App{carol, bob, acx, ax}},
-		{"创建时间升序", biz.ListQuery{OrderBy: asc("create_time")}, []*biz.App{ax, acx, bob, carol}},
-		{"显示名升序", biz.ListQuery{OrderBy: asc("display_name")}, []*biz.App{ax, acx, bob, carol}},
-		{"显示名降序", biz.ListQuery{OrderBy: desc("display_name")}, []*biz.App{carol, bob, acx, ax}},
-		{"状态", biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_DISABLED")}}, []*biz.App{carol}},
+		{"默认创建时间倒序", listing.Query{}, []*biz.App{carol, bob, acx, ax}},
+		{"创建时间升序", listing.Query{OrderBy: asc("create_time")}, []*biz.App{ax, acx, bob, carol}},
+		{"显示名升序", listing.Query{OrderBy: asc("display_name")}, []*biz.App{ax, acx, bob, carol}},
+		{"显示名降序", listing.Query{OrderBy: desc("display_name")}, []*biz.App{carol, bob, acx, ax}},
+		{"状态", listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_DISABLED")}}, []*biz.App{carol}},
 		{
 			"显示名前缀（转义 _）",
-			biz.ListQuery{Filter: []biz.FilterCondition{prefix("display_name", "a_")}},
+			listing.Query{Filter: []listing.FilterCondition{prefix("display_name", "a_")}},
 			[]*biz.App{ax},
 		},
-		{"显示名精确", biz.ListQuery{Filter: []biz.FilterCondition{eq("display_name", "bob")}}, []*biz.App{bob}},
+		{"显示名精确", listing.Query{Filter: []listing.FilterCondition{eq("display_name", "bob")}}, []*biz.App{bob}},
 		{
 			"组合过滤",
-			biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_ACTIVE"), prefix("display_name", "a")}},
+			listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_ACTIVE"), prefix("display_name", "a")}},
 			[]*biz.App{acx, ax},
 		},
-		{"分页", biz.ListQuery{Page: biz.Page{Offset: 1, Limit: 2}}, []*biz.App{bob, acx}},
-		{"越过末尾", biz.ListQuery{Page: biz.Page{Offset: 10, Limit: 2}}, nil},
+		{"分页", listing.Query{Page: listing.Page{Offset: 1, Limit: 2}}, []*biz.App{bob, acx}},
+		{"越过末尾", listing.Query{Page: listing.Page{Offset: 10, Limit: 2}}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -517,13 +518,13 @@ func TestAccessKeyRepo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, n, "长期有效与未来过期计入，已过期与恰好等于 now 不计入")
 
-		list, err := a.keys.ListAccessKeys(ctx, a.tenant, app.ID, biz.Page{Limit: 10})
+		list, err := a.keys.ListAccessKeys(ctx, a.tenant, app.ID, listing.Page{Limit: 10})
 		require.NoError(t, err)
 		assert.Equal(t, []uuid.UUID{atNow.ID, past.ID, future.ID, forever.ID}, keyIDs(list), "创建时间倒序，含已过期")
 		for _, k := range list {
 			assert.Nil(t, k.SecretCipher)
 		}
-		list, err = a.keys.ListAccessKeys(ctx, a.tenant, app.ID, biz.Page{Offset: 1, Limit: 2})
+		list, err = a.keys.ListAccessKeys(ctx, a.tenant, app.ID, listing.Page{Offset: 1, Limit: 2})
 		require.NoError(t, err)
 		assert.Equal(t, []uuid.UUID{past.ID, future.ID}, keyIDs(list))
 

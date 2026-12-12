@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义用户的领域模型、仓储端口、PII 加密端口与口令哈希端口（设计文档第 7.2、8.2、8.3、14 节，T2）。
@@ -138,9 +140,9 @@ type UserRepo interface {
 	GetUsers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*User, error)
 	// ListUsers 按条件分页列出未删除的用户。过滤字段：state（active / disabled）、department（部门 ID 字符串）、
 	// username（支持前缀）、display_name（前缀）；排序字段：create_time（默认降序）、username。scope 为调用方可见性约束。
-	ListUsers(ctx context.Context, tenantID uuid.UUID, q ListQuery, scope OrgScope) ([]*User, error)
+	ListUsers(ctx context.Context, tenantID uuid.UUID, q listing.Query, scope OrgScope) ([]*User, error)
 	// CountUsers 返回与 ListUsers 相同条件（不含分页）的总数。
-	CountUsers(ctx context.Context, tenantID uuid.UUID, filter []FilterCondition, scope OrgScope) (int64, error)
+	CountUsers(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition, scope OrgScope) (int64, error)
 	// InsertUsers 批量创建用户（一条多值 INSERT，CreateUser 传一个）：字段由调用方填好（ID、Revision = 1、
 	// AuthzVersion = 1、口令与历史、PII、时间与操作者）。登录名重复返回 ErrUsernameDuplicated（metadata username；
 	// 批量内部重复由调用方先行判定）。

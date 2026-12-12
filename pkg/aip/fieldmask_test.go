@@ -1,4 +1,4 @@
-package service
+package aip_test
 
 import (
 	"testing"
@@ -8,11 +8,13 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
-// productAllowed 与 productExpand 是 UpdateProduct 形态的白名单与按叶子展开的消息字段（设计第 9.1 节）。
+// productAllowed 与 productExpand 是 UpdateProduct 形态的白名单与按叶子展开的消息字段。
 var (
 	productAllowed = []string{"display_name", "description", "access", "runtime"}
 	productExpand  = []string{"access", "runtime", "access.dynamic_registration"}
@@ -40,11 +42,62 @@ func TestResolveMask(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ResolveMask(tt.mask, p, productAllowed...)
+			got, err := aip.ResolveMask(tt.mask, p, productAllowed...)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestResolveMaskSubPaths 覆盖顶层消息字段的子路径、去重与隐式掩码（iam SecurityPolicy 的形态）。
+func TestResolveMaskSubPaths(t *testing.T) {
+	t.Parallel()
+	msg := &iamv1.SecurityPolicy{
+		LockoutPolicy: &iamv1.SecurityPolicy_LockoutPolicy{MaxFailures: 5},
+		Etag:          "e",
+	}
+	allowed := []string{"password_policy", "lockout_policy", "login_ip_allowlist"}
+
+	got, err := aip.ResolveMask(nil, msg, allowed...)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lockout_policy"}, got, "隐式掩码只取已设置且可更新的字段")
+
+	got, err = aip.ResolveMask(mask("*"), msg, allowed...)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lockout_policy", "login_ip_allowlist", "password_policy"}, got)
+
+	got, err = aip.ResolveMask(mask("lockout_policy.max_failures", "login_ip_allowlist", "lockout_policy.max_failures"),
+		msg, allowed...)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lockout_policy.max_failures", "login_ip_allowlist"}, got)
+	assert.True(t, aip.MaskHas(got, "lockout_policy"))
+	assert.True(t, aip.MaskHas(got, "lockout_policy.max_failures"))
+	assert.False(t, aip.MaskHas(got, "password_policy"))
+	assert.True(t, aip.MaskHas([]string{"lockout_policy"}, "lockout_policy.lock_duration"))
+
+	for _, bad := range [][]string{{"etag"}, {"name"}, {"nope"}, {"lockout_policy.nope"}, {"*", "etag"}} {
+		_, err := aip.ResolveMask(mask(bad...), msg, allowed...)
+		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "%v", bad)
+	}
+}
+
+// TestResolveMaskNestedAllowed 覆盖 allowed 中带点号的路径：通配展开为顶层字段，子路径只对顶层条目放行。
+func TestResolveMaskNestedAllowed(t *testing.T) {
+	t.Parallel()
+	msg := &iamv1.SecurityPolicy{LockoutPolicy: &iamv1.SecurityPolicy_LockoutPolicy{MaxFailures: 5}}
+	allowed := []string{"lockout_policy.max_failures", "login_ip_allowlist"}
+	got, err := aip.ResolveMask(mask("*"), msg, allowed...)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lockout_policy", "login_ip_allowlist"}, got)
+	got, err = aip.ResolveMask(mask("lockout_policy.max_failures"), msg, allowed...)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lockout_policy.max_failures"}, got)
+	_, err = aip.ResolveMask(mask("lockout_policy.lock_duration"), msg, allowed...)
+	assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
+
+	got, err = aip.ResolveMask(nil, &iamv1.SecurityPolicy{}, "lockout_policy")
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestResolveMaskErrors(t *testing.T) {
@@ -62,9 +115,10 @@ func TestResolveMaskErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := ResolveMask(tt.mask, p, productAllowed...)
+			_, err := aip.ResolveMask(tt.mask, p, productAllowed...)
 			e := errorx.From(err)
 			assert.Equal(t, errorx.CodeInvalidArgument, e.Code())
+			assert.Equal(t, "请求参数校验失败", e.Message())
 			assert.Contains(t, e.Metadata(), "field.update_mask")
 		})
 	}
@@ -118,7 +172,7 @@ func TestResolveLeafMask(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ResolveLeafMask(tt.mask, tt.msg, tt.expand, productAllowed...)
+			got, err := aip.ResolveLeafMask(tt.mask, tt.msg, tt.expand, productAllowed...)
 			require.NoError(t, err)
 			if len(tt.want) == 0 {
 				assert.Empty(t, got)
@@ -130,7 +184,7 @@ func TestResolveLeafMask(t *testing.T) {
 
 	t.Run("explicit_not_allowed", func(t *testing.T) {
 		t.Parallel()
-		_, err := ResolveLeafMask(mask("state"), p, productExpand, productAllowed...)
+		_, err := aip.ResolveLeafMask(mask("state"), p, productExpand, productAllowed...)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
 	})
 }
@@ -152,7 +206,7 @@ func TestMaskHas(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, MaskHas(m, tt.path))
+			assert.Equal(t, tt.want, aip.MaskHas(m, tt.path))
 		})
 	}
 }

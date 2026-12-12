@@ -1,4 +1,4 @@
-package service
+package aip
 
 import (
 	"slices"
@@ -8,12 +8,12 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
-	"github.com/linxin2429/Starling/services/iam/internal/biz"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 // ResolveMask 校验并规范化 update_mask（AIP-134、API-41）：
 //
-//   - 路径必须是 allowed 中的字段，或 allowed 中某个消息字段的子路径（如 lockout_policy.max_failures）；
+//   - 路径必须是 allowed 中的字段，或 allowed 中某个顶层消息字段的子路径（如 lockout_policy.max_failures）；
 //   - update_mask 为空时取 msg 中已设置的、可更新的顶层字段（隐式掩码）；
 //   - "*" 表示全量替换全部可更新字段（返回 allowed 的顶层字段）。
 //
@@ -37,17 +37,52 @@ func ResolveMask(mask *fieldmaskpb.FieldMask, msg proto.Message, allowed ...stri
 		return out, nil
 	}
 	if _, err := fieldmaskpb.New(msg, paths...); err != nil {
-		return nil, biz.InvalidField("update_mask", "字段路径不存在")
+		return nil, errorx.InvalidField("update_mask", "字段路径不存在")
 	}
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if p == "*" || !pathAllowed(p, allowed) {
-			return nil, biz.InvalidField("update_mask", "不支持更新字段 "+p)
+			return nil, errorx.InvalidField("update_mask", "不支持更新字段 "+p)
 		}
 		out = append(out, p)
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// ResolveLeafMask 与 ResolveMask 相同，区别在于省略 update_mask 时按叶子展开：expand 列出的消息字段
+// （如 access、runtime、access.dynamic_registration）不作为整体，而是展开为其中已设置的子字段；
+// 已设置指标量非零、bool 为 true、枚举非 0、repeated 非空、消息字段（含 Duration）已赋值。零值视为未提供，
+// 因此省略掩码时不会重置兄弟字段；把字段改回零值或恢复默认值必须使用显式掩码。显式掩码与 "*" 的处理同 ResolveMask
+// （路径指向消息字段时整体替换该消息）。
+func ResolveLeafMask(mask *fieldmaskpb.FieldMask, msg proto.Message, expand []string, allowed ...string,
+) ([]string, error) {
+	if len(mask.GetPaths()) > 0 {
+		return ResolveMask(mask, msg, allowed...)
+	}
+	var out []string
+	for _, leaf := range setLeaves(msg.ProtoReflect(), "", expand) {
+		if pathAllowed(leaf, allowed) {
+			out = append(out, leaf)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// setLeaves 返回 m 中已设置的字段路径；路径在 expand 中的单值消息字段递归展开。
+func setLeaves(m protoreflect.Message, prefix string, expand []string) []string {
+	var out []string
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		path := prefix + string(fd.Name())
+		if fd.Message() != nil && !fd.IsList() && !fd.IsMap() && slices.Contains(expand, path) {
+			out = append(out, setLeaves(v.Message(), path+".", expand)...)
+			return true
+		}
+		out = append(out, path)
+		return true
+	})
+	return out
 }
 
 func pathAllowed(path string, allowed []string) bool {

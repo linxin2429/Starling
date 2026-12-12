@@ -4,6 +4,7 @@ import (
 	"context"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -20,11 +21,11 @@ type AuditService struct {
 
 	audits *biz.AuditLogUsecase
 	logins *biz.LoginLogUsecase
-	pager  *Pager
+	pager  *pagination.Pager
 }
 
 // NewAuditService 创建日志查询服务。
-func NewAuditService(audits *biz.AuditLogUsecase, logins *biz.LoginLogUsecase, pager *Pager) *AuditService {
+func NewAuditService(audits *biz.AuditLogUsecase, logins *biz.LoginLogUsecase, pager *pagination.Pager) *AuditService {
 	return &AuditService{audits: audits, logins: logins, pager: pager}
 }
 
@@ -53,7 +54,7 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, req *iamv1.ListAuditLo
 		return nil, err
 	}
 	hash := logPageHash(auditLogCollection, caller.TenantID, f.Canonical)
-	size, pos, err := s.pager.resolveLogPage(req.GetPageSize(), req.GetPageToken(), hash)
+	size, pos, err := resolveLogPage(s.pager, req.GetPageSize(), req.GetPageToken(), hash)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, req *iamv1.ListAuditLo
 	if page.HasMore {
 		last := page.Items[len(page.Items)-1]
 		cur := biz.LogCursor{CreatedAt: last.CreatedAt, ID: last.ID}
-		if resp.NextPageToken, err = s.pager.nextLogPage(page.Window, cur, hash); err != nil {
+		if resp.NextPageToken, err = nextLogPage(s.pager, page.Window, cur, hash); err != nil {
 			return nil, err
 		}
 	}
@@ -102,7 +103,7 @@ func (s *AuditService) ListLoginLogs(ctx context.Context, req *iamv1.ListLoginLo
 		return nil, err
 	}
 	hash := logPageHash(loginLogCollection, caller.TenantID, f.Canonical)
-	size, pos, err := s.pager.resolveLogPage(req.GetPageSize(), req.GetPageToken(), hash)
+	size, pos, err := resolveLogPage(s.pager, req.GetPageSize(), req.GetPageToken(), hash)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +118,7 @@ func (s *AuditService) ListLoginLogs(ctx context.Context, req *iamv1.ListLoginLo
 	if page.HasMore {
 		last := page.Items[len(page.Items)-1]
 		cur := biz.LogCursor{CreatedAt: last.At, ID: last.ID}
-		if resp.NextPageToken, err = s.pager.nextLogPage(page.Window, cur, hash); err != nil {
+		if resp.NextPageToken, err = nextLogPage(s.pager, page.Window, cur, hash); err != nil {
 			return nil, err
 		}
 	}

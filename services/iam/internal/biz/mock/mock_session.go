@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/iam/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -103,7 +104,7 @@ func (mr *MockSessionRepoMockRecorder) InsertSession(ctx, s any) *gomock.Call {
 }
 
 // ListSessions mocks base method.
-func (m *MockSessionRepo) ListSessions(ctx context.Context, tenantID, userID uuid.UUID, f biz.SessionFilter, now time.Time, scope biz.OrgScope, page biz.Page) ([]*biz.Session, error) {
+func (m *MockSessionRepo) ListSessions(ctx context.Context, tenantID, userID uuid.UUID, f biz.SessionFilter, now time.Time, scope biz.OrgScope, page listing.Page) ([]*biz.Session, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListSessions", ctx, tenantID, userID, f, now, scope, page)
 	ret0, _ := ret[0].([]*biz.Session)

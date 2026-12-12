@@ -59,20 +59,20 @@ func TestInternalListTenantStates(t *testing.T) {
 	assert.Empty(t, resp.GetTenantStates(), "没有租户时返回空列表")
 
 	// 篡改或不属于本方法的令牌被拒。
-	good, err := e.pager.codec.NextKeyset(true, []string{a.String()}, tenantStatesHash)
+	good, err := e.pager.Codec().NextKeyset(true, []string{a.String()}, tenantStatesHash)
 	require.NoError(t, err)
 	suffix := "AA"
 	if strings.HasSuffix(good, suffix) {
 		suffix = "BB"
 	}
 	tampered := good[:len(good)-2] + suffix
-	twoKeys, err := e.pager.codec.Encode(pagination.Token{Keyset: []string{a.String(), b.String()}}, tenantStatesHash)
+	twoKeys, err := e.pager.Codec().Encode(pagination.Token{Keyset: []string{a.String(), b.String()}}, tenantStatesHash)
 	require.NoError(t, err)
-	notUUID, err := e.pager.codec.NextKeyset(true, []string{"x"}, tenantStatesHash)
+	notUUID, err := e.pager.Codec().NextKeyset(true, []string{"x"}, tenantStatesHash)
 	require.NoError(t, err)
-	offset, err := e.pager.codec.Encode(pagination.Token{Offset: 10}, tenantStatesHash)
+	offset, err := e.pager.Codec().Encode(pagination.Token{Offset: 10}, tenantStatesHash)
 	require.NoError(t, err)
-	otherHash, err := e.pager.codec.NextKeyset(true, []string{a.String()}, pagination.FilterHash("plans"))
+	otherHash, err := e.pager.Codec().NextKeyset(true, []string{a.String()}, pagination.FilterHash("plans"))
 	require.NoError(t, err)
 	for name, tok := range map[string]string{
 		"篡改": tampered, "两个键": twoKeys, "键不是 UUID": notUUID, "offset 令牌": offset, "其他查询的令牌": otherHash,

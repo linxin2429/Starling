@@ -15,11 +15,11 @@ type SessionService struct {
 	iamv1.UnimplementedSessionServiceServer
 
 	sessions *biz.SessionUsecase
-	pager    *Pager
+	pager    *pagination.Pager
 }
 
 // NewSessionService 创建会话管理服务。
-func NewSessionService(sessions *biz.SessionUsecase, pager *Pager) *SessionService {
+func NewSessionService(sessions *biz.SessionUsecase, pager *pagination.Pager) *SessionService {
 	return &SessionService{sessions: sessions, pager: pager}
 }
 
@@ -57,11 +57,11 @@ func (s *SessionService) ListSessions(ctx context.Context, req *iamv1.ListSessio
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.sessions.List(ctx, uid, filter, page.Biz())
+	list, err := s.sessions.List(ctx, uid, filter, page.Listing())
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, list.Sessions)
+	rows, next, err := pagination.Finish(s.pager, page, list.Sessions)
 	if err != nil {
 		return nil, err
 	}

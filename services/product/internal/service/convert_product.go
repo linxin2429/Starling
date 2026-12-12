@@ -11,6 +11,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -24,7 +26,7 @@ var productUpdatableFields = []string{"display_name", "description", "access", "
 var productMaskExpand = []string{"access", "runtime", "access.dynamic_registration"}
 
 // productFilterFields 是 ListProducts 可过滤的字段。
-var productFilterFields = map[string]FilterField{
+var productFilterFields = map[string]listing.FilterField{
 	"product_key":  {},
 	"display_name": {Prefix: true},
 	"node_type":    {},
@@ -66,7 +68,7 @@ func enumKey[K, V comparable](m map[K]V, v V) K {
 
 // productParseName 解析产品资源名；非法时按「不存在」处理（BOLA）。
 func productParseName(name string) (uuid.UUID, error) {
-	return ParseName(name, productCollection, biz.ErrProductNotFound)
+	return aip.ParseName(name, productCollection, biz.ErrProductNotFound)
 }
 
 // ProductName 返回产品资源名 products/{id}。
@@ -79,7 +81,7 @@ func productToProto(p *biz.Product) *productv1.Product {
 		NodeType: enumKey(nodeTypes, p.NodeType), DataFormat: enumKey(dataFormats, p.DataFormat),
 		State: productStates[p.State], Access: accessToProto(p.Access), Runtime: runtimeToProto(p.Runtime),
 		ThingModelVersion: p.ThingModelVersion, CreateTime: timestamppb.New(p.CreatedAt),
-		UpdateTime: timestamppb.New(p.UpdatedAt), Etag: Etag(p.Revision),
+		UpdateTime: timestamppb.New(p.UpdatedAt), Etag: aip.Etag(p.Revision),
 	}
 	if p.CategoryID != uuid.Nil {
 		out.Category = CategoryName(p.CategoryID)
@@ -91,8 +93,8 @@ func productToProto(p *biz.Product) *productv1.Product {
 }
 
 // RegisterProductAudit 注册产品审计值（*biz.Product）的编码。
-func RegisterProductAudit(c *Codec) {
-	Register(c, func(v *biz.Product) (proto.Message, error) { return productToProto(v), nil })
+func RegisterProductAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.Product) (proto.Message, error) { return productToProto(v), nil })
 }
 
 func accessToProto(a biz.AccessConfig) *productv1.AccessConfig {
@@ -167,7 +169,7 @@ func productCreateFromProto(tenantID uuid.UUID, p *productv1.Product) (biz.Creat
 		DataFormat: dataFormats[p.GetDataFormat()],
 	}
 	if c := p.GetCategory(); c != "" {
-		id, err := ParseName(c, categoryCollection, biz.InvalidField("product.category", "须为品类资源名"))
+		id, err := aip.ParseName(c, categoryCollection, biz.InvalidField("product.category", "须为品类资源名"))
 		if err != nil {
 			return biz.CreateProductInput{}, err
 		}
@@ -179,7 +181,7 @@ func productCreateFromProto(tenantID uuid.UUID, p *productv1.Product) (biz.Creat
 // productUpdateFields 计算 UpdateProduct 要修改的叶子：显式掩码按白名单规范化后展开（消息字段整体替换），
 // 省略掩码时只取请求中非零的叶子（ResolveLeafMask）。
 func productUpdateFields(req *productv1.UpdateProductRequest) ([]string, error) {
-	paths, err := ResolveLeafMask(req.GetUpdateMask(), req.GetProduct(), productMaskExpand,
+	paths, err := aip.ResolveLeafMask(req.GetUpdateMask(), req.GetProduct(), productMaskExpand,
 		productUpdatableFields...)
 	if err != nil {
 		return nil, err
@@ -197,8 +199,8 @@ func productUpdateFields(req *productv1.UpdateProductRequest) ([]string, error) 
 }
 
 // productFilterFromProto 解析产品列表的过滤条件：category 的取值为品类资源名，转换为品类 ID。
-func productFilterFromProto(filter string) ([]biz.FilterCondition, error) {
-	conds, err := ParseFilter(filter, productFilterFields)
+func productFilterFromProto(filter string) ([]listing.FilterCondition, error) {
+	conds, err := listing.ParseFilter(filter, productFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +208,7 @@ func productFilterFromProto(filter string) ([]biz.FilterCondition, error) {
 		if conds[i].Field != "category" {
 			continue
 		}
-		id, err := ParseName(conds[i].Value, categoryCollection, biz.InvalidField("filter", "category 须为品类资源名"))
+		id, err := aip.ParseName(conds[i].Value, categoryCollection, biz.InvalidField("filter", "category 须为品类资源名"))
 		if err != nil {
 			return nil, err
 		}

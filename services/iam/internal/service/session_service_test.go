@@ -14,6 +14,8 @@ import (
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -103,7 +105,7 @@ func newSessionSvcEnv(t *testing.T) *sessionSvcEnv {
 		sessions: mock.NewMockSessionRepo(ctrl), users: mock.NewMockUserRepo(ctrl),
 		revoker: mock.NewMockSessionRevokeRepo(ctrl),
 	}
-	pager, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	tx := snapshotTx{}
 	uc := biz.NewSessionUsecase(biz.SessionDeps{
@@ -218,7 +220,7 @@ func TestSessionServiceList(t *testing.T) {
 	}
 
 	e.sessions.EXPECT().ListSessions(gomock.Any(), sessionSvcTenant, uuid.Nil, active, sessionSvcNow, all,
-		biz.Page{Offset: 0, Limit: 3}).Return(rows, nil)
+		listing.Page{Offset: 0, Limit: 3}).Return(rows, nil)
 	e.sessions.EXPECT().CountSessions(gomock.Any(), sessionSvcTenant, uuid.Nil, active, sessionSvcNow, all).
 		Return(int64(5), nil)
 	resp, err := e.svc.ListSessions(ctx, &iamv1.ListSessionsRequest{Parent: "users/-", PageSize: 2})
@@ -231,7 +233,7 @@ func TestSessionServiceList(t *testing.T) {
 
 	// 同一状态的另一种写法沿用令牌。
 	e.sessions.EXPECT().ListSessions(gomock.Any(), sessionSvcTenant, uuid.Nil, active, sessionSvcNow, all,
-		biz.Page{Offset: 2, Limit: 3}).Return(rows[2:], nil)
+		listing.Page{Offset: 2, Limit: 3}).Return(rows[2:], nil)
 	e.sessions.EXPECT().CountSessions(gomock.Any(), sessionSvcTenant, uuid.Nil, active, sessionSvcNow, all).
 		Return(int64(5), nil)
 	resp, err = e.svc.ListSessions(ctx, &iamv1.ListSessionsRequest{

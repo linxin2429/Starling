@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义开放平台应用、访问密钥的领域模型与端口（设计文档第 7.4、8.2、8.3、9.4 节，T5）。
@@ -124,9 +126,9 @@ type AppRepo interface {
 	// ListApps 按条件分页列出应用。过滤字段：state（STATE_ACTIVE / STATE_DISABLED）、display_name（支持前缀）；
 	// 排序字段：create_time（默认降序）、display_name。scope 为调用方可见性约束：部门类按负责人（未删除用户）的
 	// 所属部门，CreatedBy 按 app.created_by；MatchesNothing 时先校验过滤与排序再返回空。
-	ListApps(ctx context.Context, tenantID uuid.UUID, q ListQuery, scope OrgScope) ([]*App, error)
+	ListApps(ctx context.Context, tenantID uuid.UUID, q listing.Query, scope OrgScope) ([]*App, error)
 	// CountApps 返回与 ListApps 相同条件（不含分页）的总数；filter 为空、scope.All 时即租户应用总数。
-	CountApps(ctx context.Context, tenantID uuid.UUID, filter []FilterCondition, scope OrgScope) (int64, error)
+	CountApps(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition, scope OrgScope) (int64, error)
 	// InsertApp 创建应用（字段由调用方填好：ID、Revision = 1、时间与操作者）；显示名重复返回
 	// ErrAppNameDuplicated（metadata display_name）。
 	InsertApp(ctx context.Context, a *App) error
@@ -149,7 +151,7 @@ type AccessKeyRepo interface {
 	// GetAccessKeyByAKID 按 AK 字符串读取（含密文，ResolveAccessKey 使用）；不存在返回 ErrAccessKeyNotFound。
 	GetAccessKeyByAKID(ctx context.Context, tenantID uuid.UUID, accessKeyID string) (*AccessKey, error)
 	// ListAccessKeys 列出应用的密钥（含已过期），按 created_at、id 降序，offset 分页。
-	ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page Page) ([]*AccessKey, error)
+	ListAccessKeys(ctx context.Context, tenantID, appID uuid.UUID, page listing.Page) ([]*AccessKey, error)
 	// AccessKeyIDsOfApp 返回应用全部密钥的 AK 字符串（升序，app.changed 使用）。
 	AccessKeyIDsOfApp(ctx context.Context, tenantID, appID uuid.UUID) ([]string, error)
 	// CountValidAccessKeys 返回应用在 now 时刻有效的密钥数。

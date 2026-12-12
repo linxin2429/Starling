@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -254,7 +255,7 @@ func TestTopicAccessMapping(t *testing.T) {
 
 func TestRegisterTopicClassAudit(t *testing.T) {
 	t.Parallel()
-	c := NewCodec("审计值")
+	c := aip.NewCodec("审计值")
 	RegisterTopicClassAudit(c)
 	tc := tcSvcClass()
 	tc.ProductKey = "a1B2c3D4e5F"

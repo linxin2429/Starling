@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
@@ -59,8 +60,8 @@ func policySetLeaves(p *iamv1.SecurityPolicy) []string {
 }
 
 // RegisterPolicyAudit 注册安全策略审计值（*biz.SecurityPolicy）的编码。
-func RegisterPolicyAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(p *biz.SecurityPolicy) proto.Message { return policyToProto(p) })
+func RegisterPolicyAudit(c *aip.Codec) {
+	aip.Register(c, func(p *biz.SecurityPolicy) (proto.Message, error) { return policyToProto(p), nil })
 }
 
 // policyToProto 把安全策略转换为 API 表示。
@@ -90,7 +91,7 @@ func policyToProto(p *biz.SecurityPolicy) *iamv1.SecurityPolicy {
 			MaxSessionsPerUser: policyInt32(se.MaxSessionsPerUser),
 		},
 		LoginIpAllowlist: allow,
-		Etag:             Etag(p.Revision),
+		Etag:             aip.Etag(p.Revision),
 	}
 	if !p.UpdatedAt.IsZero() {
 		out.UpdateTime = timestamppb.New(p.UpdatedAt)
@@ -148,7 +149,7 @@ func policyFields(req *iamv1.UpdateSecurityPolicyRequest) ([]string, error) {
 	if len(req.GetUpdateMask().GetPaths()) == 0 {
 		return policySetLeaves(sp), nil
 	}
-	paths, err := ResolveMask(req.GetUpdateMask(), sp, policyUpdatableFields...)
+	paths, err := aip.ResolveMask(req.GetUpdateMask(), sp, policyUpdatableFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +183,7 @@ func policyUpdateFromProto(ctx context.Context, req *iamv1.UpdateSecurityPolicyR
 			return biz.SecurityPolicyUpdate{}, prefixFieldError(err, "security_policy.")
 		}
 	}
-	if in.ExpectedRevision, err = ExpectedRevision(ctx, sp.GetEtag()); err != nil {
+	if in.ExpectedRevision, err = aip.ExpectedRevision(ctx, sp.GetEtag()); err != nil {
 		return biz.SecurityPolicyUpdate{}, err
 	}
 	if ci := grpcx.ClientInfoFrom(ctx); ci.Trusted {

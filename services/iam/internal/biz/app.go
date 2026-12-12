@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 )
 
@@ -207,7 +208,7 @@ func (uc *AppUsecase) Get(ctx context.Context, id uuid.UUID) (*AppView, error) {
 
 // List 按调用方的数据范围分页列出应用（ListApps）；q.Page 由 service 解析（多取 1 条判断下一页）。
 // 本页、总数与角色读自同一快照。
-func (uc *AppUsecase) List(ctx context.Context, q ListQuery) (*AppList, error) {
+func (uc *AppUsecase) List(ctx context.Context, q listing.Query) (*AppList, error) {
 	c, err := uc.begin(ctx)
 	if err != nil {
 		return nil, err

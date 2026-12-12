@@ -19,9 +19,11 @@ import (
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/protocol/tsl"
@@ -49,7 +51,7 @@ func newTMEnv(t *testing.T, quota biz.Quota) *tmEnv {
 	m, err := data.NewMetrics(nil)
 	require.NoError(t, err)
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: e.clk, IDs: idgen.V7{}})
-	eventCodec, auditCodec := service.NewCodec("事件载荷"), service.NewCodec("审计值")
+	eventCodec, auditCodec := aip.NewCodec("事件载荷"), aip.NewCodec("审计值")
 	service.RegisterThingModelEvents(eventCodec)
 	service.RegisterThingModelAudit(auditCodec)
 	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(e.clk))
@@ -314,12 +316,12 @@ func TestThingModelPublishFlow(t *testing.T) {
 	assert.Equal(t, int64(2), v2.Version)
 
 	// 版本列表按版本号降序；导出原样返回存储的字节
-	list, err := e.uc.ListVersions(ctx, tenant, p.ID, biz.ListQuery{Page: biz.Page{Limit: 10}})
+	list, err := e.uc.ListVersions(ctx, tenant, p.ID, listing.Query{Page: listing.Page{Limit: 10}})
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 	assert.Equal(t, []int64{2, 1}, []int64{list[0].Version, list[1].Version})
-	list, err = e.uc.ListVersions(ctx, tenant, p.ID, biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "version", Op: biz.OpLe, Value: "1"}}, Page: biz.Page{Limit: 10},
+	list, err = e.uc.ListVersions(ctx, tenant, p.ID, listing.Query{
+		Filter: []listing.FilterCondition{{Field: "version", Op: listing.OpLe, Value: "1"}}, Page: listing.Page{Limit: 10},
 	})
 	require.NoError(t, err)
 	require.Len(t, list, 1)

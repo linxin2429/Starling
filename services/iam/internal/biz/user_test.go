@@ -10,6 +10,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -121,7 +122,7 @@ func TestUserList(t *testing.T) {
 		t.Parallel()
 		e := newUserEnv(t)
 		ctx := e.deptAdmin()
-		q := biz.ListQuery{Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"}}}
+		q := listing.Query{Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"}}}
 		scope := biz.OrgScope{Departments: []uuid.UUID{userDeptA}}
 		other := userWith(userTarget(), func(u *biz.User) { u.ID, u.PII = uuid.New(), biz.SealedPII{} })
 		e.users.EXPECT().ListUsers(gomock.Any(), tenantA, q, scope).Return([]*biz.User{userTarget(), other}, nil)
@@ -147,7 +148,7 @@ func TestUserList(t *testing.T) {
 			Return([]*biz.User{userTarget(), extra}, nil)
 		e.users.EXPECT().CountUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(int64(5), nil)
 		e.roles.EXPECT().SubjectRoleIDs(gomock.Any(), tenantA, biz.SubjectUser, gomock.Any()).Return(nil, nil)
-		list, err := e.uc.List(ctx, biz.ListQuery{Page: biz.Page{Limit: 2}}, 1)
+		list, err := e.uc.List(ctx, listing.Query{Page: listing.Page{Limit: 2}}, 1)
 		require.NoError(t, err)
 		require.Len(t, list.Users, 2, "多取的一行仍返回，供 service 判断下一页")
 		assert.Equal(t, "z***@example.com", list.Users[0].Email)
@@ -162,7 +163,7 @@ func TestUserList(t *testing.T) {
 		scope := biz.OrgScope{CreatedBy: "user:" + userAdminID.String()}
 		e.users.EXPECT().ListUsers(gomock.Any(), tenantA, gomock.Any(), scope).Return(nil, nil)
 		e.users.EXPECT().CountUsers(gomock.Any(), tenantA, gomock.Any(), scope).Return(int64(0), nil)
-		list, err := e.uc.List(ctx, biz.ListQuery{}, 10)
+		list, err := e.uc.List(ctx, listing.Query{}, 10)
 		require.NoError(t, err)
 		assert.Empty(t, list.Users)
 	})
@@ -182,7 +183,7 @@ func TestUserList(t *testing.T) {
 			Return(map[uuid.UUID][]uuid.UUID{userTargetID: {padm.ID}}, nil)
 		e.roles.EXPECT().GetRolesByCodes(gomock.Any(), biz.PlatformTenantID, []string{biz.TemplatePlatformSuperAdmin}).
 			Return([]*biz.Role{padm}, nil)
-		list, err := e.uc.List(ctx, biz.ListQuery{}, 10)
+		list, err := e.uc.List(ctx, listing.Query{}, 10)
 		require.NoError(t, err)
 		assert.True(t, list.Users[0].PlatformAdmin)
 	})
@@ -191,19 +192,19 @@ func TestUserList(t *testing.T) {
 		e := newUserEnv(t)
 		ctx := e.admin()
 		e.users.EXPECT().ListUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(nil, errUserBoom)
-		_, err := e.uc.List(ctx, biz.ListQuery{}, 10)
+		_, err := e.uc.List(ctx, listing.Query{}, 10)
 		require.ErrorIs(t, err, errUserBoom)
 
 		e.users.EXPECT().ListUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(nil, nil)
 		e.users.EXPECT().CountUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(int64(0), errUserBoom)
-		_, err = e.uc.List(ctx, biz.ListQuery{}, 10)
+		_, err = e.uc.List(ctx, listing.Query{}, 10)
 		require.ErrorIs(t, err, errUserBoom)
 
 		e.users.EXPECT().ListUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).
 			Return([]*biz.User{userTarget()}, nil)
 		e.users.EXPECT().CountUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(int64(1), nil)
 		e.roles.EXPECT().SubjectRoleIDs(gomock.Any(), tenantA, biz.SubjectUser, gomock.Any()).Return(nil, errUserBoom)
-		_, err = e.uc.List(ctx, biz.ListQuery{}, 10)
+		_, err = e.uc.List(ctx, listing.Query{}, 10)
 		require.ErrorIs(t, err, errUserBoom)
 
 		e.sealer.openErr = errUserBoom
@@ -211,7 +212,7 @@ func TestUserList(t *testing.T) {
 			Return([]*biz.User{userTarget()}, nil)
 		e.users.EXPECT().CountUsers(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Return(int64(1), nil)
 		e.roles.EXPECT().SubjectRoleIDs(gomock.Any(), tenantA, biz.SubjectUser, gomock.Any()).Return(nil, nil)
-		_, err = e.uc.List(ctx, biz.ListQuery{}, 10)
+		_, err = e.uc.List(ctx, listing.Query{}, 10)
 		require.ErrorIs(t, err, errUserBoom)
 	})
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
@@ -33,7 +34,7 @@ type ThingModelRepo interface {
 	GetVersionByNumber(ctx context.Context, tenantID, productID uuid.UUID, version int64, withContent bool,
 	) (*ThingModelVersion, error)
 	// ListVersions 按版本号降序、过滤与分页列出版本（不含文档内容）。
-	ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q ListQuery) ([]*ThingModelVersion, error)
+	ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q listing.Query) ([]*ThingModelVersion, error)
 	// InsertVersion 写入新版本，返回带创建时间与发布者的版本。
 	InsertVersion(ctx context.Context, v *ThingModelVersion) (*ThingModelVersion, error)
 	// SetThingModelVersion 把产品的最新物模型版本号更新为 version 并 revision + 1，返回更新后的产品。

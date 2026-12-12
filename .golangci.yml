@@ -164,7 +164,8 @@ linters:
               desc: biz 层禁止依赖生成的 proto 代码，请使用领域模型
             - pkg: google.golang.org/protobuf
               desc: biz 层禁止依赖 protobuf，请使用领域模型
-            # LAY-22：封装了基础设施的 pkg 包只能在 data / service / server 使用，biz 定义端口由 data 实现
+            # LAY-22：封装了基础设施的 pkg 包只能在 data / service / server 使用，biz 定义端口由 data 实现；
+            # 纯工具包（pkg/listing、pkg/errorx、pkg/clock、pkg/idgen、pkg/principal 等）不在此列，biz 可以引用
             - pkg: github.com/linxin2429/Starling/pkg/db
               desc: "[LAY-22] biz 层禁止依赖 pkg/db，请定义 Transactor / 仓储端口"
             - pkg: github.com/linxin2429/Starling/pkg/tdx
@@ -193,6 +194,14 @@ linters:
               desc: "[LAY-22] biz 层禁止依赖 pkg/leader"
             - pkg: github.com/linxin2429/Starling/pkg/iamclient
               desc: "[LAY-22] biz 层禁止依赖 pkg/iamclient，请在 data 层实现外部服务端口"
+            - pkg: github.com/linxin2429/Starling/pkg/productclient
+              desc: "[LAY-22] biz 层禁止依赖 pkg/productclient，请在 data 层实现外部服务端口"
+            - pkg: github.com/linxin2429/Starling/pkg/oss
+              desc: "[LAY-22] biz 层禁止依赖 pkg/oss，请定义对象存储端口"
+            - pkg: github.com/linxin2429/Starling/pkg/lro
+              desc: "[LAY-22] biz 层禁止依赖 pkg/lro，长任务的存储与执行由 data / server 装配"
+            - pkg: github.com/linxin2429/Starling/pkg/aip
+              desc: "[LAY-22] biz 层禁止依赖 service 层辅助 pkg/aip；列表类型与 filter 解析请用 pkg/listing"
         script-engine:
           list-mode: lax
           files:

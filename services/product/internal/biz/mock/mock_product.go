@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	biz "github.com/linxin2429/Starling/services/product/internal/biz"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -43,7 +44,7 @@ func (m *MockProductRepo) EXPECT() *MockProductRepoMockRecorder {
 }
 
 // CountProducts mocks base method.
-func (m *MockProductRepo) CountProducts(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition) (int64, error) {
+func (m *MockProductRepo) CountProducts(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CountProducts", ctx, tenantID, filter)
 	ret0, _ := ret[0].(int64)
@@ -103,7 +104,7 @@ func (mr *MockProductRepoMockRecorder) InsertProduct(ctx, p, secret any) *gomock
 }
 
 // ListProducts mocks base method.
-func (m *MockProductRepo) ListProducts(ctx context.Context, tenantID uuid.UUID, q biz.ListQuery) ([]*biz.Product, error) {
+func (m *MockProductRepo) ListProducts(ctx context.Context, tenantID uuid.UUID, q listing.Query) ([]*biz.Product, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListProducts", ctx, tenantID, q)
 	ret0, _ := ret[0].([]*biz.Product)

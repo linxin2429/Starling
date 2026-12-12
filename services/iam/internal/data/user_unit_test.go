@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db/dbtest"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -31,7 +32,7 @@ func userOps(repo *UserRepo, tenant, id uuid.UUID) map[string]func(ctx context.C
 		},
 		"批量读取用户": func(ctx context.Context) error { _, err := repo.GetUsers(ctx, tenant, []uuid.UUID{id}); return err },
 		"列出用户": func(ctx context.Context) error {
-			_, err := repo.ListUsers(ctx, tenant, biz.ListQuery{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{id}})
+			_, err := repo.ListUsers(ctx, tenant, listing.Query{}, biz.OrgScope{SubtreeRoots: []uuid.UUID{id}})
 			return err
 		},
 		"统计用户": func(ctx context.Context) error { _, err := repo.CountUsers(ctx, tenant, nil, all); return err },
@@ -96,7 +97,7 @@ func TestUserRepoScopeMatchesNothing(t *testing.T) {
 	d, pool, _ := failingData(t)
 	repo := NewUserRepo(d)
 	require.NoError(t, inUserTx(t, pool, func(ctx context.Context) error {
-		list, err := repo.ListUsers(ctx, idgen.New(), biz.ListQuery{}, biz.OrgScope{})
+		list, err := repo.ListUsers(ctx, idgen.New(), listing.Query{}, biz.OrgScope{})
 		require.NoError(t, err)
 		assert.Empty(t, list)
 		n, err := repo.CountUsers(ctx, idgen.New(), nil, biz.OrgScope{})
@@ -111,14 +112,14 @@ func TestUserRepoInvalidQueryIndependentOfScope(t *testing.T) {
 	t.Parallel()
 	d, pool, _ := failingData(t)
 	repo := NewUserRepo(d)
-	badFilter := []biz.FilterCondition{{Field: "no_such", Op: biz.OpEq, Value: "x"}}
+	badFilter := []listing.FilterCondition{{Field: "no_such", Op: listing.OpEq, Value: "x"}}
 	cases := []struct {
 		name string
-		q    biz.ListQuery
+		q    listing.Query
 	}{
-		{"过滤字段", biz.ListQuery{Filter: badFilter}},
-		{"过滤取值", biz.ListQuery{Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "active"}}}},
-		{"排序字段", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "bogus"}}}},
+		{"过滤字段", listing.Query{Filter: badFilter}},
+		{"过滤取值", listing.Query{Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "active"}}}},
+		{"排序字段", listing.Query{OrderBy: []listing.OrderField{{Field: "bogus"}}}},
 	}
 	run := func(fn func(ctx context.Context) error) error {
 		var inner error

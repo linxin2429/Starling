@@ -14,8 +14,10 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -363,9 +365,9 @@ func TestThingModelServiceVersions(t *testing.T) {
 		rows := []*biz.ThingModelVersion{tmVersion(biz.ThingModelDoc{SHA256: doc.SHA256}), tmVersion(biz.ThingModelDoc{})}
 		e.products.EXPECT().GetProduct(gomock.Any(), svcTenant, testProductID, biz.LockNone).Return(tmProduct(2), nil)
 		e.repo.EXPECT().ListVersions(gomock.Any(), svcTenant, testProductID, gomock.Any()).DoAndReturn(
-			func(_ context.Context, _, _ uuid.UUID, q biz.ListQuery) ([]*biz.ThingModelVersion, error) {
-				assert.Equal(t, []biz.FilterCondition{{Field: "version", Op: biz.OpGe, Value: "1"}}, q.Filter)
-				assert.Equal(t, biz.Page{Limit: 2}, q.Page)
+			func(_ context.Context, _, _ uuid.UUID, q listing.Query) ([]*biz.ThingModelVersion, error) {
+				assert.Equal(t, []listing.FilterCondition{{Field: "version", Op: listing.OpGe, Value: "1"}}, q.Filter)
+				assert.Equal(t, listing.Page{Limit: 2}, q.Page)
 				return rows, nil
 			})
 		got, err := e.svc.ListThingModelVersions(e.ctx, &productv1.ListThingModelVersionsRequest{
@@ -391,7 +393,7 @@ func TestThingModelServiceVersions(t *testing.T) {
 
 func TestThingModelAuditCodec(t *testing.T) {
 	t.Parallel()
-	c := NewCodec("审计值")
+	c := aip.NewCodec("审计值")
 	RegisterThingModelAudit(c)
 	m, err := c.Encode(biz.ThingModelAudit{Model: tmModel(), SHA256: "abc", Version: 2})
 	require.NoError(t, err)

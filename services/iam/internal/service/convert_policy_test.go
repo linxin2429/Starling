@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
@@ -58,9 +59,9 @@ func TestPolicyToProto(t *testing.T) {
 	assert.Equal(t, int32(2147483647), policyInt32(1<<40))
 	assert.Equal(t, int32(-2147483648), policyInt32(-1<<40))
 
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterPolicyAudit(c)
-	m, err := c.EncodeAuditValue(&p)
+	m, err := c.Encode(&p)
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(want, m))
 }

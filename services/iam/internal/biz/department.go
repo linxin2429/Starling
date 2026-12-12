@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件实现部门（组织树）的用例（设计文档第 5.3、8.2、9.4 节，T2）：按 ID 读取与列表按调用方数据范围过滤，
@@ -243,7 +245,7 @@ func (uc *DepartmentUsecase) GetDepartment(ctx context.Context, id uuid.UUID) (*
 }
 
 // ListDepartments 按调用方数据范围列出部门，并返回同一快照中的总数。
-func (uc *DepartmentUsecase) ListDepartments(ctx context.Context, q ListQuery) (*DepartmentPage, error) {
+func (uc *DepartmentUsecase) ListDepartments(ctx context.Context, q listing.Query) (*DepartmentPage, error) {
 	c, err := uc.d.Callers.Resolve(ctx)
 	if err != nil {
 		return nil, err

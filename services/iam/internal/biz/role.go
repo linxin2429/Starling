@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件实现角色用例（设计文档第 5.3、8.2、9.4 节，T2）：角色是租户级配置，读取不受数据范围约束；
@@ -79,7 +80,7 @@ func (u *RoleUseCase) GetRole(ctx context.Context, id uuid.UUID) (*Role, error) 
 }
 
 // ListRoles 在同一快照中分页列出角色并统计满足过滤条件的总数（过滤与排序字段见 RoleRepo.ListRoles）。
-func (u *RoleUseCase) ListRoles(ctx context.Context, q ListQuery) ([]*Role, int64, error) {
+func (u *RoleUseCase) ListRoles(ctx context.Context, q listing.Query) ([]*Role, int64, error) {
 	c, err := u.d.Callers.Resolve(ctx)
 	if err != nil {
 		return nil, 0, err

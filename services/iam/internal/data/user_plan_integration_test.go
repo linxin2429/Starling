@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -98,7 +99,7 @@ FROM (SELECT ?::uuid AS t, ?::text AS v) AS s, generate_series(1, ?) AS g`,
 			scope := biz.OrgScope{SubtreeRoots: c.roots}
 			require.NoError(t, u.run(ctx, func(ctx context.Context) error {
 				captured = nil
-				list, err := u.repo.ListUsers(ctx, u.tenant, biz.ListQuery{Page: biz.Page{Limit: 50}}, scope)
+				list, err := u.repo.ListUsers(ctx, u.tenant, listing.Query{Page: listing.Page{Limit: 50}}, scope)
 				require.NoError(t, err)
 				assert.Len(t, list, 50)
 				n, err := u.repo.CountUsers(ctx, u.tenant, nil, scope)

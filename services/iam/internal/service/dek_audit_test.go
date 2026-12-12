@@ -7,13 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
 func TestRegisterDEKAudit(t *testing.T) {
 	t.Parallel()
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterDEKAudit(c)
 	tests := []struct {
 		name string
@@ -34,7 +35,7 @@ func TestRegisterDEKAudit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m, err := c.EncodeAuditValue(tt.in)
+			m, err := c.Encode(tt.in)
 			require.NoError(t, err)
 			// 经 pkg/audit 脱敏后原样保留（Struct 不含敏感字段注解）。
 			red, err := audit.Redact(m)

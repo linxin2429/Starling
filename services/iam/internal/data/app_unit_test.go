@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db/dbtest"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -30,7 +31,7 @@ func appRepoOps(apps *AppRepo, keys *AccessKeyRepo, tenant, id uuid.UUID) map[st
 	return map[string]func(ctx context.Context) error{
 		"读取应用": func(ctx context.Context) error { _, err := apps.GetApp(ctx, tenant, id, biz.LockUpdate); return err },
 		"列出应用": func(ctx context.Context) error {
-			_, err := apps.ListApps(ctx, tenant, biz.ListQuery{}, scope)
+			_, err := apps.ListApps(ctx, tenant, listing.Query{}, scope)
 			return err
 		},
 		"统计应用": func(ctx context.Context) error {
@@ -58,7 +59,7 @@ func appRepoOps(apps *AppRepo, keys *AccessKeyRepo, tenant, id uuid.UUID) map[st
 			return err
 		},
 		"列出访问密钥": func(ctx context.Context) error {
-			_, err := keys.ListAccessKeys(ctx, tenant, id, biz.Page{Limit: 10})
+			_, err := keys.ListAccessKeys(ctx, tenant, id, listing.Page{Limit: 10})
 			return err
 		},
 		"读取应用的 AK": func(ctx context.Context) error { _, err := keys.AccessKeyIDsOfApp(ctx, tenant, id); return err },
@@ -147,20 +148,20 @@ func TestAppRepoScopeMatchesNothing(t *testing.T) {
 	d, pool, _ := failingData(t)
 	repo := NewAppRepo(d)
 	require.NoError(t, inUserTx(t, pool, func(ctx context.Context) error {
-		list, err := repo.ListApps(ctx, idgen.New(), biz.ListQuery{}, biz.OrgScope{})
+		list, err := repo.ListApps(ctx, idgen.New(), listing.Query{}, biz.OrgScope{})
 		require.NoError(t, err)
 		assert.Empty(t, list)
 		n, err := repo.CountApps(ctx, idgen.New(), nil, biz.OrgScope{})
 		require.NoError(t, err)
 		assert.Zero(t, n)
 
-		bad := []biz.FilterCondition{{Field: "owner", Op: biz.OpEq, Value: "x"}}
-		_, err = repo.ListApps(ctx, idgen.New(), biz.ListQuery{Filter: bad}, biz.OrgScope{})
+		bad := []listing.FilterCondition{{Field: "owner", Op: listing.OpEq, Value: "x"}}
+		_, err = repo.ListApps(ctx, idgen.New(), listing.Query{Filter: bad}, biz.OrgScope{})
 		assert.Equal(t, "请求参数校验失败", errorx.From(err).Message())
 		assert.Contains(t, errorx.From(err).Metadata(), "field.filter")
 		_, err = repo.CountApps(ctx, idgen.New(), bad, biz.OrgScope{})
 		assert.Contains(t, errorx.From(err).Metadata(), "field.filter")
-		_, err = repo.ListApps(ctx, idgen.New(), biz.ListQuery{OrderBy: []biz.OrderField{{Field: "state"}}},
+		_, err = repo.ListApps(ctx, idgen.New(), listing.Query{OrderBy: []listing.OrderField{{Field: "state"}}},
 			biz.OrgScope{})
 		assert.Contains(t, errorx.From(err).Metadata(), "field.order_by")
 		return nil

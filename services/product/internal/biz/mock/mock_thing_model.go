@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	uuid "github.com/google/uuid"
+	listing "github.com/linxin2429/Starling/pkg/listing"
 	tsl "github.com/linxin2429/Starling/protocol/tsl"
 	biz "github.com/linxin2429/Starling/services/product/internal/biz"
 	gomock "go.uber.org/mock/gomock"
@@ -120,7 +121,7 @@ func (mr *MockThingModelRepoMockRecorder) InsertVersion(ctx, v any) *gomock.Call
 }
 
 // ListVersions mocks base method.
-func (m *MockThingModelRepo) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q biz.ListQuery) ([]*biz.ThingModelVersion, error) {
+func (m *MockThingModelRepo) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q listing.Query) ([]*biz.ThingModelVersion, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListVersions", ctx, tenantID, productID, q)
 	ret0, _ := ret[0].([]*biz.ThingModelVersion)

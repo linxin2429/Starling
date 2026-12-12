@@ -14,8 +14,10 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -65,9 +67,9 @@ func TestUserToProto(t *testing.T) {
 
 func TestUserAuditCodec(t *testing.T) {
 	t.Parallel()
-	c := NewAuditCodec()
+	c := aip.NewCodec("审计值")
 	RegisterUserAudit(c)
-	m, err := c.EncodeAuditValue(&biz.UserView{User: &biz.User{ID: userTestID, Username: "zhang", Revision: 1}})
+	m, err := c.Encode(&biz.UserView{User: &biz.User{ID: userTestID, Username: "zhang", Revision: 1}})
 	require.NoError(t, err)
 	assert.Equal(t, "zhang", m.(*iamv1.User).GetUsername())
 }
@@ -124,14 +126,14 @@ func TestUserUpdateMask(t *testing.T) {
 	t.Parallel()
 	msg := &iamv1.User{Name: "users/" + userTestID.String(), DisplayName: "x", Department: ""}
 	for _, bad := range [][]string{{"username"}, {"roles"}, {"password"}, {"state"}, {"etag"}, {"name"}} {
-		_, err := ResolveMask(&fieldmaskpb.FieldMask{Paths: bad}, msg, userUpdatableFields...)
+		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: bad}, msg, userUpdatableFields...)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "%v", bad)
 	}
-	mask, err := ResolveMask(nil, msg, userUpdatableFields...)
+	mask, err := aip.ResolveMask(nil, msg, userUpdatableFields...)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"display_name"}, mask, "隐式掩码只取已设置的字段")
 
-	mask, err = ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, msg, userUpdatableFields...)
+	mask, err = aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{"*"}}, msg, userUpdatableFields...)
 	require.NoError(t, err)
 	in, err := userUpdateFromProto(msg, mask)
 	require.NoError(t, err)
@@ -187,11 +189,11 @@ func TestParseUserFilter(t *testing.T) {
 	conds, err := parseUserFilter(`department = "departments/` + userTestDept.String() + `" username = "Zhang*" ` +
 		`state = STATE_ACTIVE display_name = "张*"`)
 	require.NoError(t, err)
-	assert.Equal(t, []biz.FilterCondition{
-		{Field: "department", Op: biz.OpEq, Value: userTestDept.String()},
-		{Field: "username", Op: biz.OpEq, Value: "zhang", Prefix: true},
-		{Field: "state", Op: biz.OpEq, Value: "STATE_ACTIVE"},
-		{Field: "display_name", Op: biz.OpEq, Value: "张", Prefix: true},
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "department", Op: listing.OpEq, Value: userTestDept.String()},
+		{Field: "username", Op: listing.OpEq, Value: "zhang", Prefix: true},
+		{Field: "state", Op: listing.OpEq, Value: "STATE_ACTIVE"},
+		{Field: "display_name", Op: listing.OpEq, Value: "张", Prefix: true},
 	}, conds)
 	for _, bad := range []string{
 		`department = "` + userTestDept.String() + `"`, `department = "departments/x"`, `email = "a"`,
@@ -200,4 +202,15 @@ func TestParseUserFilter(t *testing.T) {
 		_, err := parseUserFilter(bad)
 		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), bad)
 	}
+}
+
+// TestParseUserFilterMultibyte：未加引号的多字节值不被截断（Å 的后续字节 0x85、à 的 0xA0 不是分隔符）。
+func TestParseUserFilterMultibyte(t *testing.T) {
+	t.Parallel()
+	conds, err := parseUserFilter(`display_name = Åà* AND username = Åà`)
+	require.NoError(t, err)
+	assert.Equal(t, []listing.FilterCondition{
+		{Field: "display_name", Op: listing.OpEq, Value: "Åà", Prefix: true},
+		{Field: "username", Op: listing.OpEq, Value: "åà"},
+	}, conds)
 }

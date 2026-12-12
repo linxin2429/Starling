@@ -12,6 +12,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/biz/mock"
@@ -948,7 +949,7 @@ func TestThingModelVersions(t *testing.T) {
 		assert.ErrorIs(t, err, biz.ErrProductNotFound)
 		_, err = e.uc.ExportVersion(e.ctx, testTenant, tmProductID, versionID)
 		assert.ErrorIs(t, err, biz.ErrProductNotFound)
-		_, err = e.uc.ListVersions(e.ctx, testTenant, tmProductID, biz.ListQuery{})
+		_, err = e.uc.ListVersions(e.ctx, testTenant, tmProductID, listing.Query{})
 		assert.ErrorIs(t, err, biz.ErrProductNotFound)
 	})
 
@@ -965,7 +966,7 @@ func TestThingModelVersions(t *testing.T) {
 	t.Run("列表", func(t *testing.T) {
 		t.Parallel()
 		e := newTMEnv(t)
-		q := biz.ListQuery{Page: biz.Page{Limit: 3}}
+		q := listing.Query{Page: listing.Page{Limit: 3}}
 		want := []*biz.ThingModelVersion{versionOf(2, biz.ThingModelDoc{}), versionOf(1, biz.ThingModelDoc{})}
 		e.products.EXPECT().GetProduct(gomock.Any(), testTenant, tmProductID, biz.LockNone).Return(productAt(2), nil)
 		e.repo.EXPECT().ListVersions(gomock.Any(), testTenant, tmProductID, q).Return(want, nil)

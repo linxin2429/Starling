@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
@@ -601,7 +602,7 @@ func (uc *ThingModelUsecase) ExportVersion(ctx context.Context, tenantID, produc
 }
 
 // ListVersions 按版本号降序列出已发布版本（不含物模型内容）。
-func (uc *ThingModelUsecase) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q ListQuery,
+func (uc *ThingModelUsecase) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, q listing.Query,
 ) ([]*ThingModelVersion, error) {
 	var out []*ThingModelVersion
 	err := uc.d.Tx.InSnapshot(ctx, tenantID, func(ctx context.Context) error {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
@@ -174,11 +175,11 @@ func TestSessionVisibility(t *testing.T) {
 			e.users.EXPECT().GetUser(gomock.Any(), tenantA, userTargetID, biz.LockNone).Return(tc.target(), nil)
 			if tc.visible {
 				e.repo.EXPECT().ListSessions(gomock.Any(), tenantA, userTargetID, biz.SessionFilter{}, userNow,
-					gomock.Any(), biz.Page{Limit: 21}).Return([]*biz.Session{sessionFixture(userTargetID)}, nil)
+					gomock.Any(), listing.Page{Limit: 21}).Return([]*biz.Session{sessionFixture(userTargetID)}, nil)
 				e.repo.EXPECT().CountSessions(gomock.Any(), tenantA, userTargetID, biz.SessionFilter{}, userNow,
 					gomock.Any()).Return(int64(1), nil)
 			}
-			got, err := e.su.List(ctx, userTargetID, biz.SessionFilter{}, biz.Page{Limit: 21})
+			got, err := e.su.List(ctx, userTargetID, biz.SessionFilter{}, listing.Page{Limit: 21})
 			if !tc.visible {
 				requireSessionNotFound(t, err, nil)
 				return
@@ -263,7 +264,7 @@ func TestSessionList(t *testing.T) {
 		expired := sessionFixture(userTargetID)
 		expired.AbsoluteExpireAt = userNow
 		f := biz.SessionFilter{State: biz.SessionExpired}
-		page := biz.Page{Offset: 20, Limit: 11}
+		page := listing.Page{Offset: 20, Limit: 11}
 		scope := biz.OrgScope{Departments: []uuid.UUID{userDeptA}}
 		e.repo.EXPECT().ListSessions(gomock.Any(), tenantA, uuid.Nil, f, userNow, scope, page).
 			Return([]*biz.Session{expired}, nil)
@@ -280,10 +281,10 @@ func TestSessionList(t *testing.T) {
 		t.Parallel()
 		e := newSessionUsecaseEnv(t)
 		e.repo.EXPECT().ListSessions(gomock.Any(), tenantA, uuid.Nil, biz.SessionFilter{}, userNow,
-			biz.OrgScope{All: true}, biz.Page{Limit: 21}).Return(nil, nil)
+			biz.OrgScope{All: true}, listing.Page{Limit: 21}).Return(nil, nil)
 		e.repo.EXPECT().CountSessions(gomock.Any(), tenantA, uuid.Nil, biz.SessionFilter{}, userNow,
 			biz.OrgScope{All: true}).Return(int64(0), nil)
-		got, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, biz.Page{Limit: 21})
+		got, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, listing.Page{Limit: 21})
 		require.NoError(t, err)
 		assert.Empty(t, got.Sessions)
 		assert.Zero(t, got.Total)
@@ -293,7 +294,7 @@ func TestSessionList(t *testing.T) {
 		e := newSessionUsecaseEnv(t)
 		e.users.EXPECT().GetUser(gomock.Any(), tenantA, userTargetID, biz.LockNone).
 			Return(nil, biz.ErrUserNotFound.WithMetadata("user_id", userTargetID.String()))
-		_, err := e.su.List(e.admin(), userTargetID, biz.SessionFilter{}, biz.Page{Limit: 21})
+		_, err := e.su.List(e.admin(), userTargetID, biz.SessionFilter{}, listing.Page{Limit: 21})
 		requireSessionNotFound(t, err, nil)
 	})
 	t.Run("列表失败", func(t *testing.T) {
@@ -301,7 +302,7 @@ func TestSessionList(t *testing.T) {
 		e := newSessionUsecaseEnv(t)
 		e.repo.EXPECT().ListSessions(gomock.Any(), tenantA, uuid.Nil, gomock.Any(), userNow, gomock.Any(),
 			gomock.Any()).Return(nil, errUserBoom)
-		_, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, biz.Page{Limit: 21})
+		_, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, listing.Page{Limit: 21})
 		require.ErrorIs(t, err, errUserBoom)
 	})
 	t.Run("计数失败", func(t *testing.T) {
@@ -311,13 +312,13 @@ func TestSessionList(t *testing.T) {
 			gomock.Any()).Return(nil, nil)
 		e.repo.EXPECT().CountSessions(gomock.Any(), tenantA, uuid.Nil, gomock.Any(), userNow, gomock.Any()).
 			Return(int64(0), errUserBoom)
-		_, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, biz.Page{Limit: 21})
+		_, err := e.su.List(e.admin(), uuid.Nil, biz.SessionFilter{}, listing.Page{Limit: 21})
 		require.ErrorIs(t, err, errUserBoom)
 	})
 	t.Run("调用方解析失败", func(t *testing.T) {
 		t.Parallel()
 		e := newSessionUsecaseEnv(t)
-		_, err := e.su.List(t.Context(), uuid.Nil, biz.SessionFilter{}, biz.Page{Limit: 21})
+		_, err := e.su.List(t.Context(), uuid.Nil, biz.SessionFilter{}, listing.Page{Limit: 21})
 		assert.Equal(t, errorx.ReasonUnauthenticated, errorx.ReasonOf(err))
 	})
 }

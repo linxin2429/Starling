@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -34,24 +35,24 @@ var userInsertColumns = []string{
 }
 
 // userListColumns 是 ListUsers / CountUsers 的过滤与排序字段白名单（PG-39）。
-var userListColumns = map[string]Column{
-	"state": {Name: "iam_user.state", Kind: ColText, Values: map[string]string{
+var userListColumns = map[string]db.FilterColumn{
+	"state": {Name: "iam_user.state", Kind: db.ColText, Values: map[string]string{
 		"STATE_ACTIVE": string(biz.UserActive), "STATE_DISABLED": string(biz.UserDisabled),
 	}},
-	"department":   {Name: "iam_user.department_id", Kind: ColUUID},
-	"username":     {Name: "iam_user.username", Kind: ColText},
-	"display_name": {Name: "iam_user.display_name", Kind: ColText},
-	"create_time":  {Name: "iam_user.created_at", Kind: ColTime},
+	"department":   {Name: "iam_user.department_id", Kind: db.ColUUID},
+	"username":     {Name: "iam_user.username", Kind: db.ColText},
+	"display_name": {Name: "iam_user.display_name", Kind: db.ColText},
+	"create_time":  {Name: "iam_user.created_at", Kind: db.ColTime},
 }
 
 // userOrderColumns 是可排序字段（只开放有索引支撑的字段）。
-var userOrderColumns = map[string]Column{
+var userOrderColumns = map[string]db.FilterColumn{
 	"create_time": userListColumns["create_time"],
 	"username":    userListColumns["username"],
 }
 
 // defaultUserOrder 是列表的默认排序：创建时间倒序（tiebreak 为 id）。
-var defaultUserOrder = []biz.OrderField{{Field: "create_time", Desc: true}}
+var defaultUserOrder = []listing.OrderField{{Field: "create_time", Desc: true}}
 
 // userSubtreeCondition 选出所属部门落在 SubtreeRoots 任一子树内的用户。子树为 path 区间
 // [根 path, 根 path 去掉末尾「/」再接「0」)（path 为 C 排序规则，「0」紧随「/」）。区间边界先在 MATERIALIZED CTE 中
@@ -129,7 +130,7 @@ func (r *UserRepo) GetUsers(ctx context.Context, tenantID uuid.UUID, ids []uuid.
 
 // scopedUsers 构造未删除用户的查询：租户、过滤条件与可见性约束。过滤条件先于 scope 校验，使非法输入的结果
 // 不取决于调用方的数据范围；scope 不允许看到任何数据时 ok 为 false，返回的查询不含 scope 条件，调用方不得执行。
-func (r *UserRepo) scopedUsers(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *UserRepo) scopedUsers(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 	scope biz.OrgScope,
 ) (q *gorm.DB, ok bool, err error) {
 	tx, err := r.d.tx(ctx)
@@ -137,7 +138,7 @@ func (r *UserRepo) scopedUsers(ctx context.Context, tenantID uuid.UUID, filter [
 		return nil, false, err
 	}
 	q = tx.Model(&userModel{}).Where("iam_user.tenant_id = ? AND iam_user.deleted_at IS NULL", tenantID)
-	q, err = applyFilter(q, filter, userListColumns)
+	q, err = db.ApplyFilter(q, filter, userListColumns)
 	if err != nil {
 		return nil, false, err
 	}
@@ -165,14 +166,14 @@ func (r *UserRepo) scopedUsers(ctx context.Context, tenantID uuid.UUID, filter [
 }
 
 // ListUsers 实现 biz.UserRepo。
-func (r *UserRepo) ListUsers(ctx context.Context, tenantID uuid.UUID, lq biz.ListQuery, scope biz.OrgScope,
+func (r *UserRepo) ListUsers(ctx context.Context, tenantID uuid.UUID, lq listing.Query, scope biz.OrgScope,
 ) ([]*biz.User, error) {
 	q, ok, err := r.scopedUsers(ctx, tenantID, lq.Filter, scope)
 	if err != nil {
 		return nil, err
 	}
 	// 排序字段同样先校验，再按 scope 短路。
-	q, err = applyOrder(q, lq.OrderBy, userOrderColumns, defaultUserOrder, "iam_user.id")
+	q, err = db.ApplyOrder(q, lq.OrderBy, userOrderColumns, defaultUserOrder, "iam_user.id")
 	if err != nil {
 		return nil, err
 	}
@@ -180,14 +181,14 @@ func (r *UserRepo) ListUsers(ctx context.Context, tenantID uuid.UUID, lq biz.Lis
 		return []*biz.User{}, nil
 	}
 	var rows []userModel
-	if err := applyPage(q.Select(userColumns), lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q.Select(userColumns), lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出用户", err)
 	}
 	return usersFromRows(rows)
 }
 
 // CountUsers 实现 biz.UserRepo。
-func (r *UserRepo) CountUsers(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *UserRepo) CountUsers(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 	scope biz.OrgScope,
 ) (int64, error) {
 	q, ok, err := r.scopedUsers(ctx, tenantID, filter, scope)

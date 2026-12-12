@@ -7,6 +7,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -59,6 +60,6 @@ func tslPublishedToProto(e biz.TslPublished) (proto.Message, error) {
 }
 
 // RegisterThingModelEvents 注册物模型的事件载荷编码（tsl.published 的存储 schema 由本层转换，设计第 16 节）。
-func RegisterThingModelEvents(c *Codec) {
-	Register(c, tslPublishedToProto)
+func RegisterThingModelEvents(c *aip.Codec) {
+	aip.Register(c, tslPublishedToProto)
 }

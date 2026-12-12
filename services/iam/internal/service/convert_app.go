@@ -8,6 +8,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -23,15 +25,15 @@ var appUpdatableFields = []string{
 }
 
 // appFilterFields 是 ListApps 的可过滤字段（proto 方法注释）。
-var appFilterFields = map[string]FilterField{"state": {}, "display_name": {Prefix: true}}
+var appFilterFields = map[string]listing.FilterField{"state": {}, "display_name": {Prefix: true}}
 
 // appOrderFields 是 ListApps 的可排序字段。
 var appOrderFields = []string{"create_time", "display_name"}
 
 // RegisterAppAudit 注册应用与访问密钥审计值的编码（审计前后值为 API 表示；访问密钥的 SK 恒为空）。
-func RegisterAppAudit(c *AuditCodec) {
-	RegisterAuditValue(c, func(v *biz.AppView) proto.Message { return appToProto(v) })
-	RegisterAuditValue(c, func(v *biz.AccessKeyView) proto.Message { return accessKeyToProto(v) })
+func RegisterAppAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.AppView) (proto.Message, error) { return appToProto(v), nil })
+	aip.Register(c, func(v *biz.AccessKeyView) (proto.Message, error) { return accessKeyToProto(v), nil })
 }
 
 // appToProto 把应用转换为 API 表示（rate_limit 为 nil 时省略）。
@@ -49,7 +51,7 @@ func appToProto(v *biz.AppView) *iamv1.App {
 		Name: appNamePrefix + a.ID.String(), DisplayName: a.DisplayName, Description: a.Description,
 		State: appStateToProto(a.State), Roles: roles, Scopes: a.Scopes, IpAllowlist: allow,
 		Owner: userNamePrefix + a.OwnerUserID.String(), CreateTime: timestamppb.New(a.CreatedAt),
-		UpdateTime: timestamppb.New(a.UpdatedAt), Etag: Etag(a.Revision),
+		UpdateTime: timestamppb.New(a.UpdatedAt), Etag: aip.Etag(a.Revision),
 	}
 	if a.RateLimit != nil {
 		out.RateLimit = &iamv1.App_RateLimit{RequestsPerSecond: a.RateLimit.RPS, Burst: a.RateLimit.Burst}
@@ -93,7 +95,7 @@ func appParseName(name string) (uuid.UUID, error) {
 	if !ok {
 		return uuid.Nil, notFound
 	}
-	return ParseID(s, notFound)
+	return parseID(s, notFound)
 }
 
 // appParseAccessKeyName 解析访问密钥资源名 apps/{app}/accessKeys/{id}；格式非法时按「不存在」处理
@@ -107,10 +109,10 @@ func appParseAccessKeyName(name string) (appID, id uuid.UUID, err error) {
 	if !ok {
 		return uuid.Nil, uuid.Nil, biz.ErrAccessKeyNotFound
 	}
-	if appID, err = ParseID(app, biz.ErrAccessKeyNotFound); err != nil {
+	if appID, err = parseID(app, biz.ErrAccessKeyNotFound); err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
-	if id, err = ParseID(key, biz.ErrAccessKeyNotFound); err != nil {
+	if id, err = parseID(key, biz.ErrAccessKeyNotFound); err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
 	return appID, id, nil
@@ -176,31 +178,31 @@ func appUpdateFromProto(a *iamv1.App, mask []string) (biz.AppUpdate, error) {
 			return biz.AppUpdate{}, biz.InvalidField("update_mask", "不支持子路径 "+p+"，rate_limit 只能整体替换")
 		}
 	}
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		in.DisplayName = proto.String(a.GetDisplayName())
 	}
-	if MaskHas(mask, "description") {
+	if aip.MaskHas(mask, "description") {
 		in.Description = proto.String(a.GetDescription())
 	}
-	if MaskHas(mask, "roles") {
+	if aip.MaskHas(mask, "roles") {
 		roles, err := appParseRoles(a.GetRoles())
 		if err != nil {
 			return biz.AppUpdate{}, err
 		}
 		in.RoleIDs = &roles
 	}
-	if MaskHas(mask, "scopes") {
+	if aip.MaskHas(mask, "scopes") {
 		scopes := append([]string{}, a.GetScopes()...)
 		in.Scopes = &scopes
 	}
-	if MaskHas(mask, "ip_allowlist") {
+	if aip.MaskHas(mask, "ip_allowlist") {
 		allow := append([]string{}, a.GetIpAllowlist()...)
 		in.IPAllowlist = &allow
 	}
-	if MaskHas(mask, "rate_limit") {
+	if aip.MaskHas(mask, "rate_limit") {
 		in.SetRateLimit, in.RateLimit = true, appRateLimitFromProto(a.GetRateLimit())
 	}
-	if MaskHas(mask, "owner") {
+	if aip.MaskHas(mask, "owner") {
 		owner, err := deptLeaderFromName(a.GetOwner())
 		if err != nil {
 			return biz.AppUpdate{}, err

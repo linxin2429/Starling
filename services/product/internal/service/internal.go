@@ -7,6 +7,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -25,11 +26,11 @@ func NewInternalService(uc *biz.InternalUsecase) *InternalService {
 
 // productRef 解析请求中的（租户, 产品 ID）；非法或为全零时按产品不存在处理。
 func productRef(ref *productv1.ProductRef) (uuid.UUID, uuid.UUID, error) {
-	tenantID, err := ParseID(ref.GetTenantId(), biz.ErrProductNotFound)
+	tenantID, err := aip.ParseID(ref.GetTenantId(), biz.ErrProductNotFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
-	productID, err := ParseID(ref.GetProductId(), biz.ErrProductNotFound)
+	productID, err := aip.ParseID(ref.GetProductId(), biz.ErrProductNotFound)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}

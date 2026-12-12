@@ -10,6 +10,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -631,7 +632,7 @@ func TestUserWritesRequireCaller(t *testing.T) {
 	e := newUserEnv(t)
 	ctx := t.Context()
 	checks := map[string]error{}
-	_, checks["list"] = e.uc.List(ctx, biz.ListQuery{}, 10)
+	_, checks["list"] = e.uc.List(ctx, listing.Query{}, 10)
 	_, checks["batchGet"] = e.uc.BatchGet(ctx, []uuid.UUID{userTargetID})
 	_, checks["create"] = e.uc.Create(ctx, biz.UserCreate{Username: "li"})
 	_, checks["update"] = e.uc.Update(ctx, biz.UserUpdate{ID: userTargetID})

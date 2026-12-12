@@ -13,6 +13,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -21,12 +22,12 @@ import (
 const constraintVersionNumber = "uk_product_tsl_version_tenant_id_product_id_version"
 
 // versionListColumns 是 ListVersions 的过滤字段白名单（PG-39）。
-var versionListColumns = map[string]Column{
-	"version": {Name: "version", Kind: ColInt},
+var versionListColumns = map[string]db.FilterColumn{
+	"version": {Name: "version", Kind: db.ColInt},
 }
 
 // versionOrderColumns 是版本列表的排序列（固定按版本号降序，不支持自定义排序）。
-var versionOrderColumns = map[string]Column{"version": versionListColumns["version"]}
+var versionOrderColumns = map[string]db.FilterColumn{"version": versionListColumns["version"]}
 
 // versionSummaryColumns 是不含文档内容的版本列（列表与只需要摘要的读取）。
 var versionSummaryColumns = slices.DeleteFunc(slices.Clone(versionColumns), func(c string) bool {
@@ -217,22 +218,22 @@ func versionFromModel(row *versionModel, withContent bool) (*biz.ThingModelVersi
 }
 
 // ListVersions 实现 biz.ThingModelRepo。
-func (r *ThingModelRepo) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, lq biz.ListQuery,
+func (r *ThingModelRepo) ListVersions(ctx context.Context, tenantID, productID uuid.UUID, lq listing.Query,
 ) ([]*biz.ThingModelVersion, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	q := tx.Model(&versionModel{}).Where("tenant_id = ? AND product_id = ?", tenantID, productID)
-	if q, err = applyFilter(q, lq.Filter, versionListColumns); err != nil {
+	if q, err = db.ApplyFilter(q, lq.Filter, versionListColumns); err != nil {
 		return nil, err
 	}
-	order := []biz.OrderField{{Field: "version", Desc: true}}
-	if q, err = applyOrder(q, nil, versionOrderColumns, order, "id"); err != nil {
+	order := []listing.OrderField{{Field: "version", Desc: true}}
+	if q, err = db.ApplyOrder(q, nil, versionOrderColumns, order, "id"); err != nil {
 		return nil, err
 	}
 	var rows []versionModel
-	if err := applyPage(q.Select(versionSummaryColumns), lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q.Select(versionSummaryColumns), lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出物模型版本", err)
 	}
 	out := make([]*biz.ThingModelVersion, 0, len(rows))

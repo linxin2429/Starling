@@ -8,7 +8,9 @@ import (
 	"github.com/google/uuid"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -20,11 +22,11 @@ type TenantService struct {
 	iamv1.UnimplementedTenantServiceServer
 
 	tenants *biz.TenantUsecase
-	pager   *Pager
+	pager   *pagination.Pager
 }
 
 // NewTenantService 创建租户服务。
-func NewTenantService(uc *biz.TenantUsecase, pager *Pager) *TenantService {
+func NewTenantService(uc *biz.TenantUsecase, pager *pagination.Pager) *TenantService {
 	return &TenantService{tenants: uc, pager: pager}
 }
 
@@ -54,7 +56,7 @@ func (s *TenantService) ListTenants(ctx context.Context, req *iamv1.ListTenantsR
 	if err != nil {
 		return nil, err
 	}
-	order, err := ParseOrderBy(req.GetOrderBy(), tenantOrderFields...)
+	order, err := listing.ParseOrderBy(req.GetOrderBy(), tenantOrderFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -64,11 +66,11 @@ func (s *TenantService) ListTenants(ctx context.Context, req *iamv1.ListTenantsR
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.tenants.List(ctx, biz.ListQuery{Filter: filter, OrderBy: order, Page: page.Biz()})
+	res, err := s.tenants.List(ctx, listing.Query{Filter: filter, OrderBy: order, Page: page.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, page, res.Tenants)
+	rows, next, err := pagination.Finish(s.pager, page, res.Tenants)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +110,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, req *iamv1.UpdateTenan
 	if err != nil {
 		return nil, err
 	}
-	mask, err := ResolveMask(req.GetUpdateMask(), t, tenantUpdatableFields...)
+	mask, err := aip.ResolveMask(req.GetUpdateMask(), t, tenantUpdatableFields...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +118,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, req *iamv1.UpdateTenan
 	if err != nil {
 		return nil, err
 	}
-	if in.ExpectedRevision, err = ExpectedRevision(ctx, t.GetEtag()); err != nil {
+	if in.ExpectedRevision, err = aip.ExpectedRevision(ctx, t.GetEtag()); err != nil {
 		return nil, err
 	}
 	in.ID = id
@@ -148,7 +150,7 @@ func (s *TenantService) setState(ctx context.Context, name, etag string,
 	if err != nil {
 		return nil, err
 	}
-	expected, err := ExpectedRevision(ctx, etag)
+	expected, err := aip.ExpectedRevision(ctx, etag)
 	if err != nil {
 		return nil, err
 	}
@@ -189,9 +191,9 @@ func (s *TenantService) ListPlans(ctx context.Context, req *iamv1.ListPlansReque
 	if err != nil {
 		return nil, err
 	}
-	p := page.Biz()
+	p := page.Listing()
 	start := min(int(p.Offset), len(plans))
-	rows, next, err := Finish(s.pager, page, plans[start:min(start+int(p.Limit), len(plans))])
+	rows, next, err := pagination.Finish(s.pager, page, plans[start:min(start+int(p.Limit), len(plans))])
 	if err != nil {
 		return nil, err
 	}

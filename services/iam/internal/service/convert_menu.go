@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -41,20 +42,20 @@ func menuParseName(name string) (string, error) {
 
 // menuFilterFields 是 ListMenus 的可过滤字段（proto 方法注释）：kind 取枚举名（如 KIND_PAGE），parent 取上级资源名，
 // 空串表示顶层节点。两者都只支持 = 与 !=。
-var menuFilterFields = map[string]FilterField{
+var menuFilterFields = map[string]listing.FilterField{
 	"kind":   {},
 	"parent": {},
 }
 
 // menuMatcher 把过滤条件转换为菜单节点的判定函数（条件之间为 AND）；取值非法时返回 field.filter 错误。
-func menuMatcher(conds []biz.FilterCondition) (func(*biz.Menu) bool, error) {
+func menuMatcher(conds []listing.FilterCondition) (func(*biz.Menu) bool, error) {
 	preds := make([]func(*biz.Menu) bool, 0, len(conds))
 	for _, c := range conds {
 		eq, err := menuEquals(c)
 		if err != nil {
 			return nil, err
 		}
-		if c.Op == biz.OpNe {
+		if c.Op == listing.OpNe {
 			preds = append(preds, func(m *biz.Menu) bool { return !eq(m) })
 		} else {
 			preds = append(preds, eq)
@@ -71,7 +72,7 @@ func menuMatcher(conds []biz.FilterCondition) (func(*biz.Menu) bool, error) {
 }
 
 // menuEquals 返回条件「字段 = 值」的判定函数。
-func menuEquals(c biz.FilterCondition) (func(*biz.Menu) bool, error) {
+func menuEquals(c listing.FilterCondition) (func(*biz.Menu) bool, error) {
 	if c.Field == "kind" {
 		for k, v := range menuKinds {
 			if v.String() == c.Value {

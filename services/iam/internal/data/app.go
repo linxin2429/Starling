@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -17,21 +18,21 @@ import (
 const constraintAppName = "uk_app_tenant_id_display_name"
 
 // appListColumns 是 ListApps / CountApps 的过滤字段白名单（PG-39）。
-var appListColumns = map[string]Column{
-	"state": {Name: "app.state", Kind: ColText, Values: map[string]string{
+var appListColumns = map[string]db.FilterColumn{
+	"state": {Name: "app.state", Kind: db.ColText, Values: map[string]string{
 		"STATE_ACTIVE": string(biz.AppStateActive), "STATE_DISABLED": string(biz.AppStateDisabled),
 	}},
-	"display_name": {Name: "app.display_name", Kind: ColText},
+	"display_name": {Name: "app.display_name", Kind: db.ColText},
 }
 
 // appOrderColumns 是可排序字段。
-var appOrderColumns = map[string]Column{
-	"create_time":  {Name: "app.created_at", Kind: ColTime},
+var appOrderColumns = map[string]db.FilterColumn{
+	"create_time":  {Name: "app.created_at", Kind: db.ColTime},
 	"display_name": appListColumns["display_name"],
 }
 
 // defaultAppOrder 是列表的默认排序：创建时间倒序（tiebreak 为 id）。
-var defaultAppOrder = []biz.OrderField{{Field: "create_time", Desc: true}}
+var defaultAppOrder = []listing.OrderField{{Field: "create_time", Desc: true}}
 
 // AppRepo 实现 biz.AppRepo。全部方法只在 Transactor 的事务内工作（行锁只在事务内有效，RLS 依赖事务内的租户设置）。
 type AppRepo struct{ d *Data }
@@ -65,7 +66,7 @@ func (r *AppRepo) GetApp(ctx context.Context, tenantID, id uuid.UUID, lock biz.L
 // scopedApps 构造应用查询：租户、过滤条件与可见性约束。过滤条件先于 scope 校验，使非法输入的结果不取决于调用方的
 // 数据范围；scope 不允许看到任何数据时 ok 为 false，返回的查询不含 scope 条件，调用方不得执行。
 // 部门类约束按负责人（未删除用户）的所属部门判定，与 UserRepo.scopedUsers 的子树条件相同；SELF 按 app.created_by。
-func (r *AppRepo) scopedApps(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *AppRepo) scopedApps(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 	scope biz.OrgScope,
 ) (q *gorm.DB, ok bool, err error) {
 	tx, err := r.d.tx(ctx)
@@ -73,7 +74,7 @@ func (r *AppRepo) scopedApps(ctx context.Context, tenantID uuid.UUID, filter []b
 		return nil, false, err
 	}
 	q = tx.Model(&appModel{}).Where("app.tenant_id = ?", tenantID)
-	q, err = applyFilter(q, filter, appListColumns)
+	q, err = db.ApplyFilter(q, filter, appListColumns)
 	if err != nil {
 		return nil, false, err
 	}
@@ -108,14 +109,14 @@ WHERE iam_user.tenant_id = ? AND iam_user.deleted_at IS NULL AND (`+strings.Join
 }
 
 // ListApps 实现 biz.AppRepo。
-func (r *AppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, lq biz.ListQuery, scope biz.OrgScope,
+func (r *AppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, lq listing.Query, scope biz.OrgScope,
 ) ([]*biz.App, error) {
 	q, ok, err := r.scopedApps(ctx, tenantID, lq.Filter, scope)
 	if err != nil {
 		return nil, err
 	}
 	// 排序字段同样先校验，再按 scope 短路。
-	q, err = applyOrder(q, lq.OrderBy, appOrderColumns, defaultAppOrder, "app.id")
+	q, err = db.ApplyOrder(q, lq.OrderBy, appOrderColumns, defaultAppOrder, "app.id")
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +124,7 @@ func (r *AppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, lq biz.ListQ
 		return []*biz.App{}, nil
 	}
 	var rows []appModel
-	if err := applyPage(q.Select(appColumns), lq.Page).Find(&rows).Error; err != nil {
+	if err := db.ApplyPage(q.Select(appColumns), lq.Page).Find(&rows).Error; err != nil {
 		return nil, wrap("列出应用", err)
 	}
 	out := make([]*biz.App, 0, len(rows))
@@ -138,7 +139,7 @@ func (r *AppRepo) ListApps(ctx context.Context, tenantID uuid.UUID, lq biz.ListQ
 }
 
 // CountApps 实现 biz.AppRepo。
-func (r *AppRepo) CountApps(ctx context.Context, tenantID uuid.UUID, filter []biz.FilterCondition,
+func (r *AppRepo) CountApps(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition,
 	scope biz.OrgScope,
 ) (int64, error) {
 	q, ok, err := r.scopedApps(ctx, tenantID, filter, scope)

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义角色、角色绑定的领域模型与仓储端口（设计文档第 8.2、9.4、9.5 节，T2）。
@@ -123,9 +125,9 @@ type RoleRepo interface {
 	GetRolesByCodes(ctx context.Context, tenantID uuid.UUID, codes []string) ([]*Role, error)
 	// ListRoles 按条件分页列出角色。过滤字段：builtin（true / false）、code（前缀）、display_name（前缀）；
 	// 排序字段：create_time、code，默认 create_time 降序。
-	ListRoles(ctx context.Context, tenantID uuid.UUID, q ListQuery) ([]*Role, error)
+	ListRoles(ctx context.Context, tenantID uuid.UUID, q listing.Query) ([]*Role, error)
 	// CountRoles 返回与 ListRoles 相同过滤条件的总数；filter 为空时即租户角色总数（MaxRolesPerTenant 判定）。
-	CountRoles(ctx context.Context, tenantID uuid.UUID, filter []FilterCondition) (int64, error)
+	CountRoles(ctx context.Context, tenantID uuid.UUID, filter []listing.FilterCondition) (int64, error)
 	// InsertRole 创建自定义角色及其权限与自定义部门：r 的全部字段由调用方填好（ID、Revision = 1、时间与操作者）。
 	// 编码重复返回 ErrRoleCodeDuplicated（metadata code）。
 	InsertRole(ctx context.Context, r *Role) error

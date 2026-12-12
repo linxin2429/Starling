@@ -177,7 +177,7 @@ ON CONFLICT (product_id, name) WHERE deleted_at IS NULL DO NOTHING;
 ## 7. 查询与事务
 
 - **PG-38 禁止**：`SELECT *` 与 `RETURNING *`，一律显式列出列名，表结构演进时查询结果不变。GORM 链式查询由 `QueryFields`（`pkg/db.Open` 固定开启）按模型字段或 `Select(列…)` 生成列名；`RETURNING` 用 `Clauses(clause.Returning{Columns: …})` 显式列出列名，空的 `clause.Returning{}` 会生成 `RETURNING *`；`Raw` 手写的语句同样显式列出列名。
-- **PG-39 必须**：全部使用参数化查询。常规查询用 GORM 链式 API（`Where("tenant_id = ? AND …", …)`），复杂语句用 `Raw` / `Exec`（PG-73）；动态过滤列、排序列和表名只能来自代码内的白名单映射（参考 iam `internal/data/listing.go` 的 `applyFilter` / `applyOrder` / `applyPage`），`Where`、`Order` 的字符串中只允许拼接白名单内的列名。禁止 `fmt.Sprintf` 或字符串拼接 SQL。
+- **PG-39 必须**：全部使用参数化查询。常规查询用 GORM 链式 API（`Where("tenant_id = ? AND …", …)`），复杂语句用 `Raw` / `Exec`（PG-73）；动态过滤列、排序列和表名只能来自代码内的白名单映射（使用 `pkg/db` 的 `FilterColumn` 白名单与 `ApplyFilter` / `ApplyOrder` / `ApplyPage`），`Where`、`Order` 的字符串中只允许拼接白名单内的列名。禁止 `fmt.Sprintf` 或字符串拼接 SQL。
 
 反例（gosec G201 / G202 会报告）：
 

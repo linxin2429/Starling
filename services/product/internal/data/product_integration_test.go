@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 	"github.com/linxin2429/Starling/services/product/internal/data"
 	"github.com/linxin2429/Starling/services/product/internal/testutil"
@@ -168,7 +169,7 @@ func TestProductRepo(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrProductNotFound, "他租户 BOLA")
 
 	// 列表：过滤、排序、分页与计数
-	list := func(q biz.ListQuery) []string {
+	list := func(q listing.Query) []string {
 		var names []string
 		require.NoError(t, e.tx.InSnapshot(ctx, tenant, func(ctx context.Context) error {
 			rows, err := e.products.ListProducts(ctx, tenant, q)
@@ -180,41 +181,41 @@ func TestProductRepo(t *testing.T) {
 		return names
 	}
 	assert.Equal(t, []string{"网关 B", "温控器 C", "温控器 A"},
-		list(biz.ListQuery{OrderBy: []biz.OrderField{{Field: "display_name", Desc: true}}}))
-	assert.Equal(t, []string{"温控器 A", "温控器 C"}, list(biz.ListQuery{
-		Filter:  []biz.FilterCondition{{Field: "display_name", Op: biz.OpEq, Value: "温控器", Prefix: true}},
-		OrderBy: []biz.OrderField{{Field: "create_time"}},
+		list(listing.Query{OrderBy: []listing.OrderField{{Field: "display_name", Desc: true}}}))
+	assert.Equal(t, []string{"温控器 A", "温控器 C"}, list(listing.Query{
+		Filter:  []listing.FilterCondition{{Field: "display_name", Op: listing.OpEq, Value: "温控器", Prefix: true}},
+		OrderBy: []listing.OrderField{{Field: "create_time"}},
 	}))
-	assert.Equal(t, []string{"温控器 C"}, list(biz.ListQuery{
-		Filter: []biz.FilterCondition{{Field: "node_type", Op: biz.OpEq, Value: "NODE_TYPE_GATEWAY"}},
+	assert.Equal(t, []string{"温控器 C"}, list(listing.Query{
+		Filter: []listing.FilterCondition{{Field: "node_type", Op: listing.OpEq, Value: "NODE_TYPE_GATEWAY"}},
 	}))
-	assert.Equal(t, []string{"温控器 A"}, list(biz.ListQuery{Filter: []biz.FilterCondition{
-		{Field: "category", Op: biz.OpEq, Value: category.String()},
-		{Field: "state", Op: biz.OpEq, Value: "STATE_DEVELOPING"},
-		{Field: "data_format", Op: biz.OpEq, Value: "DATA_FORMAT_ALINK_JSON"},
-		{Field: "product_key", Op: biz.OpEq, Value: created.ProductKey},
+	assert.Equal(t, []string{"温控器 A"}, list(listing.Query{Filter: []listing.FilterCondition{
+		{Field: "category", Op: listing.OpEq, Value: category.String()},
+		{Field: "state", Op: listing.OpEq, Value: "STATE_DEVELOPING"},
+		{Field: "data_format", Op: listing.OpEq, Value: "DATA_FORMAT_ALINK_JSON"},
+		{Field: "product_key", Op: listing.OpEq, Value: created.ProductKey},
 	}}))
-	assert.Len(t, list(biz.ListQuery{Page: biz.Page{Offset: 1, Limit: 1}}), 1)
+	assert.Len(t, list(listing.Query{Page: listing.Page{Offset: 1, Limit: 1}}), 1)
 	var n int64
 	require.NoError(t, e.tx.InSnapshot(ctx, tenant, func(ctx context.Context) error {
-		n, err = e.products.CountProducts(ctx, tenant, []biz.FilterCondition{
-			{Field: "display_name", Op: biz.OpEq, Value: "温控器", Prefix: true},
+		n, err = e.products.CountProducts(ctx, tenant, []listing.FilterCondition{
+			{Field: "display_name", Op: listing.OpEq, Value: "温控器", Prefix: true},
 		})
 		return err
 	}))
 	assert.Equal(t, int64(2), n)
 	require.Error(t, e.tx.InSnapshot(ctx, tenant, func(ctx context.Context) error {
-		_, err := e.products.ListProducts(ctx, tenant, biz.ListQuery{
-			Filter: []biz.FilterCondition{{Field: "state", Op: biz.OpEq, Value: "BOGUS"}},
+		_, err := e.products.ListProducts(ctx, tenant, listing.Query{
+			Filter: []listing.FilterCondition{{Field: "state", Op: listing.OpEq, Value: "BOGUS"}},
 		})
 		return err
 	}), "未知的枚举取值")
 	require.Error(t, e.tx.InSnapshot(ctx, tenant, func(ctx context.Context) error {
-		_, err := e.products.CountProducts(ctx, tenant, []biz.FilterCondition{{Field: "x", Op: biz.OpEq}})
+		_, err := e.products.CountProducts(ctx, tenant, []listing.FilterCondition{{Field: "x", Op: listing.OpEq}})
 		return err
 	}))
 	require.Error(t, e.tx.InSnapshot(ctx, tenant, func(ctx context.Context) error {
-		_, err := e.products.ListProducts(ctx, tenant, biz.ListQuery{OrderBy: []biz.OrderField{{Field: "x"}}})
+		_, err := e.products.ListProducts(ctx, tenant, listing.Query{OrderBy: []listing.OrderField{{Field: "x"}}})
 		return err
 	}))
 }

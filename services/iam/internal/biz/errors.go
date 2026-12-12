@@ -62,7 +62,5 @@ var (
 	ErrUnavailable = errorx.Unavailable(errorx.ReasonUnavailable, "服务暂不可用，请稍后重试")
 )
 
-// InvalidField 返回字段校验失败的 INVALID_ARGUMENT 错误（metadata field.<路径>，与 grpcx 的字段违例格式一致）。
-func InvalidField(field, message string) *errorx.Error {
-	return errorx.InvalidArgument(errorx.ReasonInvalidArgument, "请求参数校验失败").WithMetadata("field."+field, message)
-}
+// InvalidField 返回字段校验失败的 INVALID_ARGUMENT 错误（errorx.InvalidField，metadata field.<路径>）。
+func InvalidField(field, message string) *errorx.Error { return errorx.InvalidField(field, message) }

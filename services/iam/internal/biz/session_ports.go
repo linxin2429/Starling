@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义会话（session 表）的领域模型与仓储端口（T4，设计第 7.3、8.2 节），由 internal/data 实现。
@@ -110,7 +112,7 @@ type SessionRepo interface {
 	// ListSessions 按过滤与可见性列出会话（created_at、id 降序）：userID 为 uuid.Nil 表示全部用户；
 	// 会话的用户须为 scope 可见的未删除用户。
 	ListSessions(ctx context.Context, tenantID, userID uuid.UUID, f SessionFilter, now time.Time, scope OrgScope,
-		page Page) ([]*Session, error)
+		page listing.Page) ([]*Session, error)
 	// CountSessions 统计 ListSessions 同样条件下的会话总数。
 	CountSessions(ctx context.Context, tenantID, userID uuid.UUID, f SessionFilter, now time.Time,
 		scope OrgScope) (int64, error)

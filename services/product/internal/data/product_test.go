@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -136,7 +137,7 @@ func TestReposRequireTx(t *testing.T) {
 	routes, usage, init := NewRouteRepo(d, nil), NewUsageRepo(d, nil), NewProductInitRepo(d)
 	calls := map[string]func() error{
 		"GetProduct":    func() error { _, err := products.GetProduct(ctx, id, id, biz.LockNone); return err },
-		"ListProducts":  func() error { _, err := products.ListProducts(ctx, id, biz.ListQuery{}); return err },
+		"ListProducts":  func() error { _, err := products.ListProducts(ctx, id, listing.Query{}); return err },
 		"CountProducts": func() error { _, err := products.CountProducts(ctx, id, nil); return err },
 		"InsertProduct": func() error {
 			_, err := products.InsertProduct(ctx, &biz.Product{}, biz.SealedSecret{})
@@ -150,7 +151,7 @@ func TestReposRequireTx(t *testing.T) {
 		},
 		"SoftDeleteProduct":  func() error { _, err := products.SoftDeleteProduct(ctx, id, id); return err },
 		"GetCategory":        func() error { _, err := categories.GetCategory(ctx, id, biz.LockNone); return err },
-		"ListCategories":     func() error { _, err := categories.ListCategories(ctx, biz.ListQuery{}); return err },
+		"ListCategories":     func() error { _, err := categories.ListCategories(ctx, listing.Query{}); return err },
 		"CountCategories":    func() error { _, err := categories.CountCategories(ctx, nil); return err },
 		"InsertCategory":     func() error { _, err := categories.InsertCategory(ctx, &biz.Category{}); return err },
 		"UpdateCategory":     func() error { _, err := categories.UpdateCategory(ctx, &biz.Category{}); return err },

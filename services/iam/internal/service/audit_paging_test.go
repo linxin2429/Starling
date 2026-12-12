@@ -14,9 +14,9 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-func newLogPager(t *testing.T) *Pager {
+func newLogPager(t *testing.T) *pagination.Pager {
 	t.Helper()
-	p, err := NewPager("0123456789abcdef0123456789abcdef", "")
+	p, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
 	return p
 }
@@ -33,18 +33,18 @@ func TestLogPageToken(t *testing.T) {
 
 	// 首页：规范化页大小，位置为 nil。
 	for size, want := range map[int32]int{0: 20, 7: 7, 501: 500} {
-		got, pos, err := p.resolveLogPage(size, "", hash)
+		got, pos, err := resolveLogPage(p, size, "", hash)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 		assert.Nil(t, pos)
 	}
-	_, _, err := p.resolveLogPage(-1, "", hash)
+	_, _, err := resolveLogPage(p, -1, "", hash)
 	assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
 
 	// 往返：窗口与游标原样还原（UTC，微秒精度）。
-	tok, err := p.nextLogPage(w, last, hash)
+	tok, err := nextLogPage(p, w, last, hash)
 	require.NoError(t, err)
-	size, pos, err := p.resolveLogPage(5, tok, hash)
+	size, pos, err := resolveLogPage(p, 5, tok, hash)
 	require.NoError(t, err)
 	assert.Equal(t, 5, size)
 	assert.Equal(t, &biz.LogPosition{Window: w, After: last}, pos)
@@ -52,7 +52,7 @@ func TestLogPageToken(t *testing.T) {
 	// 条件摘要不同（过滤、租户、集合）、被篡改或格式非法的令牌一律 field.page_token。
 	assertTokenErr := func(token, hash, msg string) {
 		t.Helper()
-		_, _, err := p.resolveLogPage(0, token, hash)
+		_, _, err := resolveLogPage(p, 0, token, hash)
 		assert.ErrorIs(t, err, pagination.ErrInvalidPageToken, msg)
 	}
 	assertTokenErr(tok, logPageHash(auditLogCollection, logSvcTenant, []string{"a", "c"}), "过滤不同")
@@ -64,7 +64,7 @@ func TestLogPageToken(t *testing.T) {
 	assertTokenErr("not-a-token", hash, "格式非法")
 
 	enc := func(tk pagination.Token) string {
-		s, err := p.codec.Encode(tk, hash)
+		s, err := p.Codec().Encode(tk, hash)
 		require.NoError(t, err)
 		return s
 	}

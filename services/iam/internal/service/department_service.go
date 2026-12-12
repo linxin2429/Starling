@@ -7,6 +7,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -17,11 +19,11 @@ type DepartmentService struct {
 	iamv1.UnimplementedDepartmentServiceServer
 
 	uc    *biz.DepartmentUsecase
-	pager *Pager
+	pager *pagination.Pager
 }
 
 // NewDepartmentService 创建部门服务。
-func NewDepartmentService(uc *biz.DepartmentUsecase, pager *Pager) *DepartmentService {
+func NewDepartmentService(uc *biz.DepartmentUsecase, pager *pagination.Pager) *DepartmentService {
 	return &DepartmentService{uc: uc, pager: pager}
 }
 
@@ -57,11 +59,11 @@ func (s *DepartmentService) ListDepartments(ctx context.Context, req *iamv1.List
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.uc.ListDepartments(ctx, biz.ListQuery{Filter: filter, Page: pg.Biz()})
+	res, err := s.uc.ListDepartments(ctx, listing.Query{Filter: filter, Page: pg.Listing()})
 	if err != nil {
 		return nil, err
 	}
-	rows, next, err := Finish(s.pager, pg, res.Departments)
+	rows, next, err := pagination.Finish(s.pager, pg, res.Departments)
 	if err != nil {
 		return nil, err
 	}
@@ -105,11 +107,11 @@ func (s *DepartmentService) UpdateDepartment(ctx context.Context, req *iamv1.Upd
 	if err != nil {
 		return nil, err
 	}
-	mask, err := ResolveMask(req.GetUpdateMask(), in, deptUpdatable...)
+	mask, err := aip.ResolveMask(req.GetUpdateMask(), in, deptUpdatable...)
 	if err != nil {
 		return nil, err
 	}
-	expected, err := ExpectedRevision(ctx, in.GetEtag())
+	expected, err := aip.ExpectedRevision(ctx, in.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -127,15 +129,15 @@ func (s *DepartmentService) UpdateDepartment(ctx context.Context, req *iamv1.Upd
 // deptPatch 按规范化后的掩码生成领域补丁。
 func deptPatch(in *iamv1.Department, mask []string) (biz.DepartmentPatch, error) {
 	var p biz.DepartmentPatch
-	if MaskHas(mask, "display_name") {
+	if aip.MaskHas(mask, "display_name") {
 		v := in.GetDisplayName()
 		p.DisplayName = &v
 	}
-	if MaskHas(mask, "sort_order") {
+	if aip.MaskHas(mask, "sort_order") {
 		v := in.GetSortOrder()
 		p.SortOrder = &v
 	}
-	if MaskHas(mask, "leader") {
+	if aip.MaskHas(mask, "leader") {
 		leader, err := deptLeaderFromName(in.GetLeader())
 		if err != nil {
 			return biz.DepartmentPatch{}, err
@@ -152,7 +154,7 @@ func (s *DepartmentService) DeleteDepartment(ctx context.Context, req *iamv1.Del
 	if err != nil {
 		return nil, err
 	}
-	expected, err := ExpectedRevision(ctx, req.GetEtag())
+	expected, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +175,7 @@ func (s *DepartmentService) MoveDepartment(ctx context.Context, req *iamv1.MoveD
 	if err != nil {
 		return nil, err
 	}
-	expected, err := ExpectedRevision(ctx, req.GetEtag())
+	expected, err := aip.ExpectedRevision(ctx, req.GetEtag())
 	if err != nil {
 		return nil, err
 	}

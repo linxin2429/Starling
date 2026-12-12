@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
@@ -450,7 +451,7 @@ func TestUserRepoListScope(t *testing.T) {
 				want = append(want, users[k].ID)
 			}
 			require.NoError(t, u.run(ctx, func(ctx context.Context) error {
-				list, err := u.repo.ListUsers(ctx, u.tenant, biz.ListQuery{}, c.scope)
+				list, err := u.repo.ListUsers(ctx, u.tenant, listing.Query{}, c.scope)
 				require.NoError(t, err)
 				assert.ElementsMatch(t, want, userIDs(list))
 				n, err := u.repo.CountUsers(ctx, u.tenant, nil, c.scope)
@@ -484,36 +485,36 @@ func TestUserRepoListFilterOrderPage(t *testing.T) {
 		return err
 	}))
 
-	eq := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value}
+	eq := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value}
 	}
-	prefix := func(field, value string) biz.FilterCondition {
-		return biz.FilterCondition{Field: field, Op: biz.OpEq, Value: value, Prefix: true}
+	prefix := func(field, value string) listing.FilterCondition {
+		return listing.FilterCondition{Field: field, Op: listing.OpEq, Value: value, Prefix: true}
 	}
 	cases := []struct {
 		name string
-		q    biz.ListQuery
+		q    listing.Query
 		want []*biz.User
 	}{
-		{"默认创建时间倒序", biz.ListQuery{}, []*biz.User{carol, bob, acx, ax}},
-		{"登录名升序", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "username"}}}, []*biz.User{ax, acx, bob, carol}},
-		{"登录名降序", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "username", Desc: true}}}, []*biz.User{carol, bob, acx, ax}},
-		{"创建时间升序", biz.ListQuery{OrderBy: []biz.OrderField{{Field: "create_time"}}}, []*biz.User{ax, acx, bob, carol}},
-		{"状态", biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_DISABLED")}}, []*biz.User{carol}},
-		{"部门", biz.ListQuery{Filter: []biz.FilterCondition{eq("department", dept.String())}}, []*biz.User{bob}},
-		{"登录名前缀（转义 _）", biz.ListQuery{Filter: []biz.FilterCondition{prefix("username", "a_")}}, []*biz.User{ax}},
-		{"登录名精确", biz.ListQuery{Filter: []biz.FilterCondition{eq("username", "acx")}}, []*biz.User{acx}},
-		{"显示名前缀", biz.ListQuery{Filter: []biz.FilterCondition{prefix("display_name", "Bui")}}, []*biz.User{bob}},
+		{"默认创建时间倒序", listing.Query{}, []*biz.User{carol, bob, acx, ax}},
+		{"登录名升序", listing.Query{OrderBy: []listing.OrderField{{Field: "username"}}}, []*biz.User{ax, acx, bob, carol}},
+		{"登录名降序", listing.Query{OrderBy: []listing.OrderField{{Field: "username", Desc: true}}}, []*biz.User{carol, bob, acx, ax}},
+		{"创建时间升序", listing.Query{OrderBy: []listing.OrderField{{Field: "create_time"}}}, []*biz.User{ax, acx, bob, carol}},
+		{"状态", listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_DISABLED")}}, []*biz.User{carol}},
+		{"部门", listing.Query{Filter: []listing.FilterCondition{eq("department", dept.String())}}, []*biz.User{bob}},
+		{"登录名前缀（转义 _）", listing.Query{Filter: []listing.FilterCondition{prefix("username", "a_")}}, []*biz.User{ax}},
+		{"登录名精确", listing.Query{Filter: []listing.FilterCondition{eq("username", "acx")}}, []*biz.User{acx}},
+		{"显示名前缀", listing.Query{Filter: []listing.FilterCondition{prefix("display_name", "Bui")}}, []*biz.User{bob}},
 		{
 			"创建时间区间",
-			biz.ListQuery{Filter: []biz.FilterCondition{{
-				Field: "create_time", Op: biz.OpGe, Value: testNow.Add(2 * time.Second).Format(time.RFC3339Nano),
+			listing.Query{Filter: []listing.FilterCondition{{
+				Field: "create_time", Op: listing.OpGe, Value: testNow.Add(2 * time.Second).Format(time.RFC3339Nano),
 			}}},
 			[]*biz.User{carol, bob},
 		},
-		{"组合过滤", biz.ListQuery{Filter: []biz.FilterCondition{eq("state", "STATE_ACTIVE"), prefix("username", "a")}}, []*biz.User{acx, ax}},
-		{"分页", biz.ListQuery{Page: biz.Page{Offset: 1, Limit: 2}}, []*biz.User{bob, acx}},
-		{"越过末尾", biz.ListQuery{Page: biz.Page{Offset: 10, Limit: 2}}, nil},
+		{"组合过滤", listing.Query{Filter: []listing.FilterCondition{eq("state", "STATE_ACTIVE"), prefix("username", "a")}}, []*biz.User{acx, ax}},
+		{"分页", listing.Query{Page: listing.Page{Offset: 1, Limit: 2}}, []*biz.User{bob, acx}},
+		{"越过末尾", listing.Query{Page: listing.Page{Offset: 10, Limit: 2}}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -531,11 +532,11 @@ func TestUserRepoListFilterOrderPage(t *testing.T) {
 		})
 	}
 
-	invalid := []biz.ListQuery{
-		{Filter: []biz.FilterCondition{eq("password_hash", "x")}},
-		{Filter: []biz.FilterCondition{eq("state", "active")}},
-		{Filter: []biz.FilterCondition{eq("department", "not-a-uuid")}},
-		{OrderBy: []biz.OrderField{{Field: "display_name"}}},
+	invalid := []listing.Query{
+		{Filter: []listing.FilterCondition{eq("password_hash", "x")}},
+		{Filter: []listing.FilterCondition{eq("state", "active")}},
+		{Filter: []listing.FilterCondition{eq("department", "not-a-uuid")}},
+		{OrderBy: []listing.OrderField{{Field: "display_name"}}},
 	}
 	for _, q := range invalid {
 		err := u.run(ctx, func(ctx context.Context) error {
@@ -604,7 +605,7 @@ func TestUserRepoRLS(t *testing.T) {
 		list, err := u.repo.GetUsers(ctx, u.tenant, []uuid.UUID{x.ID})
 		require.NoError(t, err)
 		assert.Empty(t, list)
-		list, err = u.repo.ListUsers(ctx, u.tenant, biz.ListQuery{}, biz.OrgScope{All: true})
+		list, err = u.repo.ListUsers(ctx, u.tenant, listing.Query{}, biz.OrgScope{All: true})
 		require.NoError(t, err)
 		assert.Empty(t, list)
 		_, err = u.repo.SetUserState(ctx, u.tenant, x.ID, biz.UserDisabled)

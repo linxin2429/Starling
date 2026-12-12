@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/listing"
 )
 
 // 本文件定义租户与安全策略的写仓储端口（设计文档第 5.3、6.6、7.1、9.1 节，T3）。tenant 为平台级表（无 RLS）；
@@ -54,9 +56,9 @@ type TenantRepo interface {
 	// ListTenants 按条件分页列出租户（必须在事务内调用，与 CountTenants 读自同一快照）。过滤字段：state
 	// （STATE_ACTIVE / STATE_DISABLED）、plan（套餐编码）、code（支持前缀）、display_name（前缀）；
 	// 排序字段：create_time（默认降序）、code。
-	ListTenants(ctx context.Context, q ListQuery) ([]*Tenant, error)
+	ListTenants(ctx context.Context, q listing.Query) ([]*Tenant, error)
 	// CountTenants 返回与 ListTenants 相同过滤条件（不含分页）的总数。
-	CountTenants(ctx context.Context, filter []FilterCondition) (int64, error)
+	CountTenants(ctx context.Context, filter []listing.FilterCondition) (int64, error)
 	// ListTenantStates 按 ID 升序返回 ID 大于 after 的至多 limit 个租户的状态、档位与 revision（可在事务外调用）。
 	ListTenantStates(ctx context.Context, after uuid.UUID, limit int) ([]TenantStateRow, error)
 }
