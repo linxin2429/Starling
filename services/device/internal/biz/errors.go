@@ -1,0 +1,82 @@
+// Package biz 是 device 的领域层：设备注册与凭证、状态合成、数据范围判定、检索字段白名单、分组、导入导出的步骤、
+// 配额与内部接口的领域模型与用例。只依赖本包定义的端口（由 internal/data 实现）与纯工具包（errorx、clock、idgen、principal、
+// authz、listing、protocol），不依赖数据库、消息、加密、传输层与生成的 proto 代码（LAY-21、LAY-22，depguard 强制）。
+package biz
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/linxin2429/Starling/pkg/errorx"
+)
+
+// 领域错误（reason 与 api/proto/iot/device/v1/errors.proto 的 DeviceErrorReason 一一对应，去掉 DEVICE_ERROR_REASON_ 前缀；
+// 一致性由 internal/service/errors_test.go 校验）。消息为中文默认文案，英文模板见 service.RegisterMessages。
+// 需要 metadata 的错误由调用方 WithMetadata 补充（键名见 proto 注释与设计第 9.6 节）。
+var (
+	ErrDeviceNotFound            = errorx.NotFound("DEVICE_NOT_FOUND", "设备不存在")
+	ErrDeviceDisabled            = errorx.FailedPrecondition("DEVICE_DISABLED", "设备已禁用")
+	ErrDeviceNameDuplicated      = errorx.AlreadyExists("DEVICE_NAME_DUPLICATED", "产品内已有同名设备")
+	ErrDeviceProductNotFound     = errorx.NotFound("DEVICE_PRODUCT_NOT_FOUND", "产品不存在")
+	ErrDeviceDepartmentInvalid   = errorx.InvalidArgument("DEVICE_DEPARTMENT_INVALID", "部门不存在或不在数据范围内")
+	ErrDeviceNodeTypeUnsupported = errorx.FailedPrecondition("DEVICE_NODE_TYPE_UNSUPPORTED", "产品的节点类型不支持登记设备")
+
+	ErrDeviceGroupNotFound       = errorx.NotFound("DEVICE_GROUP_NOT_FOUND", "设备分组不存在")
+	ErrDeviceGroupNameDuplicated = errorx.AlreadyExists("DEVICE_GROUP_NAME_DUPLICATED", "租户内已有同名分组")
+	ErrDeviceGroupTypeMismatch   = errorx.FailedPrecondition("DEVICE_GROUP_TYPE_MISMATCH", "分组类型不支持该操作")
+
+	ErrDeviceImportTaskNotFound  = errorx.NotFound("DEVICE_IMPORT_TASK_NOT_FOUND", "导入任务不存在")
+	ErrDeviceExportTaskNotFound  = errorx.NotFound("DEVICE_EXPORT_TASK_NOT_FOUND", "导出任务不存在")
+	ErrDeviceTaskFinished        = errorx.FailedPrecondition("DEVICE_TASK_FINISHED", "任务已结束，不能取消")
+	ErrDeviceImportFileInvalid   = errorx.InvalidArgument("DEVICE_IMPORT_FILE_INVALID", "导入文件不合法")
+	ErrDeviceExportLimitExceeded = errorx.FailedPrecondition("DEVICE_EXPORT_LIMIT_EXCEEDED", "导出的设备数超过上限")
+	ErrDeviceTaskFileUnavailable = errorx.FailedPrecondition("DEVICE_TASK_FILE_UNAVAILABLE", "任务的结果文件不可下载")
+)
+
+// 公共原因（errorx 预定义的 reason，不在 DeviceErrorReason 中重复，设计第 9.6 节）。
+var (
+	// ErrConflict 表示 etag 不匹配（ABORTED / CONFLICT）。
+	ErrConflict = errorx.Aborted(errorx.ReasonConflict, "资源已被修改，请刷新后重试")
+	// ErrQuotaExceeded 表示配额耗尽（RESOURCE_EXHAUSTED / QUOTA_EXCEEDED），调用方以 QuotaExceeded 补充 metadata quota。
+	ErrQuotaExceeded = errorx.ResourceExhausted(errorx.ReasonQuotaExceeded, "配额已用尽")
+	// ErrRateLimited 表示按租户的限流或范围查询并发超出（RESOURCE_EXHAUSTED / RATE_LIMITED），以 RateLimited 补充
+	// metadata retry_after_ms；在事务之前判定，没有副作用。
+	ErrRateLimited = errorx.ResourceExhausted(errorx.ReasonRateLimited, "请求过于频繁，请稍后重试")
+	// ErrTimeout 表示查询超过语句超时（DEADLINE_EXCEEDED / TIMEOUT），应缩小条件后重试。
+	ErrTimeout = errorx.DeadlineExceeded(errorx.ReasonTimeout, "查询超时，请缩小查询条件")
+	// ErrPermissionDenied 表示鉴权之外的业务权限判定失败（PERMISSION_DENIED）：代租户主体查看密钥、非全部数据范围的
+	// 调用方修改动态分组条件或删除分组等。
+	ErrPermissionDenied = errorx.PermissionDenied(errorx.ReasonPermissionDenied, "没有执行该操作的权限")
+	// ErrUnavailable 表示依赖暂不可用（KMS、product、iam、对象存储），调用方可重试。
+	ErrUnavailable = errorx.Unavailable(errorx.ReasonUnavailable, "服务暂不可用，请稍后重试")
+)
+
+// 配额名（QUOTA_EXCEEDED 的 metadata quota，与 iot_device_quota_rejections_total 的 quota 标签相同，设计第 9.6、15 节）。
+const (
+	QuotaDevicesPerTenant             = "devices_per_tenant"
+	QuotaDeviceGroupsPerTenant        = "device_groups_per_tenant"
+	QuotaDevicesPerStaticGroup        = "devices_per_static_group"
+	QuotaActiveTasksPerTenant         = "active_tasks_per_tenant"
+	QuotaImportUploadsPerTenantPerDay = "import_uploads_per_tenant_per_day"
+	QuotaExportTasksPerTenantPerDay   = "export_tasks_per_tenant_per_day"
+)
+
+// Quotas 是全部配额名（指标预置与校验用）。
+var Quotas = []string{
+	QuotaDevicesPerTenant, QuotaDeviceGroupsPerTenant, QuotaDevicesPerStaticGroup, QuotaActiveTasksPerTenant,
+	QuotaImportUploadsPerTenantPerDay, QuotaExportTasksPerTenantPerDay,
+}
+
+// QuotaExceeded 返回 quota 配额耗尽的错误（metadata quota）。
+func QuotaExceeded(quota string) *errorx.Error {
+	return ErrQuotaExceeded.WithMetadata("quota", quota)
+}
+
+// RateLimited 返回限流错误，metadata retry_after_ms 为建议的重试等待时长（向上取整到毫秒，至少 1）。
+func RateLimited(retryAfter time.Duration) *errorx.Error {
+	ms := max((retryAfter+time.Millisecond-1)/time.Millisecond, 1)
+	return ErrRateLimited.WithMetadata("retry_after_ms", strconv.FormatInt(int64(ms), 10))
+}
+
+// InvalidField 返回字段校验失败的 INVALID_ARGUMENT 错误（errorx.InvalidField，metadata field.<路径>）。
+func InvalidField(field, message string) *errorx.Error { return errorx.InvalidField(field, message) }

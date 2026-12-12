@@ -1,0 +1,104 @@
+# device 本地全栈配置（docs/ops/local-environment.md；配置项说明见 services/device/conf 与设计文档 device §11）。
+#
+# - deploy/compose 以只读方式挂载为容器内的 /etc/iot/device.yaml（serve、migrate 共用），主机名为 compose 服务名
+#   （compose 服务由 device T8 接入）。在宿主机上直接运行时，用 IOT_DEVICE_ 环境变量覆盖地址，例如
+#   IOT_DEVICE_DB__DSN=postgres://device_app@127.0.0.1:5432/iot_device?sslmode=disable。
+# - 本文件只含非 secret 配置。口令与密钥全部经 *_FILE 环境变量注入（CFG-30），compose 中的映射为：
+#     db.password                                IOT_DEVICE_DB__PASSWORD_FILE（IOT_PG_APP_PASSWORD）
+#     db_platform.password                       IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE（IOT_PG_PLATFORM_PASSWORD）
+#     migrate.password                           IOT_DEVICE_MIGRATE__PASSWORD_FILE（IOT_PG_MIGRATOR_PASSWORD）
+#     nats.password                              IOT_DEVICE_NATS__PASSWORD_FILE（IOT_NATS_DEVICE_PASSWORD）
+#     kms.local.keys                             IOT_DEVICE_KMS__LOCAL__KEYS_FILE（IOT_DEVICE_KEK）
+#     pagination.key                             IOT_DEVICE_PAGINATION__KEY_FILE（IOT_DEVICE_PAGINATION_KEY）
+#     oss.access_key                             IOT_DEVICE_OSS__ACCESS_KEY（IOT_S3_DEVICE_ACCESS_KEY，标识，不是密钥）
+#     oss.secret_key                             IOT_DEVICE_OSS__SECRET_KEY_FILE（IOT_S3_DEVICE_SECRET_KEY）
+#     service_token.keys.devicedev1.private_key  IOT_DEVICE_SERVICE_TOKEN__KEYS__DEVICEDEV1__PRIVATE_KEY_FILE
+#                                                （make env 生成的 keys/devicedev1.key）
+#     principal_token.keys.<kid>.public_key      IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE（keys/<kid>.pub）
+# - pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，本文件中的 kid 与环境变量中的写法一致。
+
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+# device 没有业务 HTTP 端口（管理端口由 app.admin 提供）
+grpc:
+  addr: ":9000"
+
+# 本地没有 PgBouncer，直连 PostgreSQL；账号见 deploy/postgres/initdb/10-iot-databases.sh。
+# 业务池 16（消费者至多 11，其余留给北向点查询与写操作）；查询池、内部池与 DEKStore 池由业务池派生（同一账号）；
+# 平台池只供任务清理的只读列出
+db:
+  dsn: postgres://device_app@postgres:5432/iot_device?sslmode=disable
+  max_conns: 16
+db_platform:
+  dsn: postgres://device_platform@postgres:5432/iot_device?sslmode=disable
+migrate:
+  dsn: postgres://device_migrator@postgres:5432/iot_device?sslmode=disable
+query_db:
+  max_conns: 8
+internal_db:
+  max_conns: 8
+query:
+  statement_timeout: 3s
+  concurrency_per_tenant: 2
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: device
+
+# relay 每批 500 条，吊销类记录优先发布（设计第 10 节「总量」）
+outbox:
+  batch_size: 500
+  priority_subjects: [dom.device.device.access_revoked]
+
+# leader 租约 bucket 与 TTL 取 pkg/leader 默认值（iot_leader、15s），由 iotctl nats init 预建
+leader: {}
+
+kms:
+  provider: local
+  local:
+    primary: 1
+
+# 对象存储（本地 SeaweedFS）：服务端读写走 compose 内部地址，预签名 URL 使用宿主机可达的地址
+oss:
+  endpoint: http://seaweedfs:8333
+  public_endpoint: http://127.0.0.1:8333
+  path_style: true
+  checksum: when_required
+
+# 内部主体令牌（受众 iot-internal）的签发方策略：apigw 可代表用户、应用与服务，
+# 下游服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入。
+# 内部接口按 internal.callers 逐方法放行；command 的 kid 随其接入登记
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    productdev1:
+      service: product
+      principal_types: [service]
+    pkidev1:
+      service: pki
+      principal_types: [service]
+    datadev1:
+      service: data
+      principal_types: [service]
+    connectordev1:
+      service: connector
+      principal_types: [service]
+
+# device 的服务身份签名密钥（调用 iam 与 product 的内部接口）：当前 kid，私钥经 *_FILE 注入
+service_token:
+  active: devicedev1
+
+iam:
+  target: dns:///iam:9000
+product:
+  target: dns:///product:9000
