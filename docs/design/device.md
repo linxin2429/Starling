@@ -1651,11 +1651,21 @@ services/device/
 ```go
 package lro // pkg/lro：服务内长任务（ADR-0036）
 
-// SchemaUp 以 goose Go 迁移创建 <table>（租户表 + RLS；平台策略只授予 SELECT），含清理用的两个部分索引
-// （state, progress_time）WHERE 未结束、（end_time）WHERE 已结束。
-func SchemaUp(ctx context.Context, tx *sql.Tx, table string, roles Roles) error
+// 迁移形态同 pkg/dekstore。SchemaUp 返回任务表 <table> 的 DDL（租户表 + RLS；平台策略只授予 SELECT），含租户内的
+// 两个列表索引 (tenant_id, kind, created_at)、(tenant_id, created_by, created_at) 与清理用的两个部分索引
+// (state, progress_time) WHERE 未结束、(end_time) WHERE 已结束；Migration 把它包装为 goose Go 迁移，由服务登记到
+// 自己的版本段。表名 ≤ 24 字节（派生的索引名不超过 63 字节）。
+type Roles struct{ Platform string } // 平台任务账号，如 device_platform
+func SchemaUp(table string, r Roles) (string, error)
+func SchemaDown(table string) (string, error)
+func Migration(version int64, table string, r Roles) (*goose.Migration, error)
 
 type State string // queued、running、succeeded、failed、canceled
+
+// 大小上限按写入的 JSON 字节数由 Store 校验：params ≤ 8 KiB、checkpoint ≤ 256 KiB、result ≤ 64 KiB。
+const MaxParamsBytes, MaxCheckpointBytes, MaxResultBytes = 8 << 10, 256 << 10, 64 << 10
+
+var ErrNotFound, ErrFinished, ErrInvalidTask error // 任务不存在；任务已结束（不能再取消）；字段或步骤结果非法
 
 type Task struct {
     TenantID, ID    uuid.UUID
@@ -1677,12 +1687,18 @@ type Task struct {
 // OnTerminal 在任务进入任何终态的同一事务内调用（成功、取消、永久失败、最后一次投递失败、清理置失败）。
 type OnTerminal func(ctx context.Context, tx *gorm.DB, t *Task, to State) error
 
-// AfterTerminal 在终态事务提交后调用（事务外，如中止分片上传）；失败只计数、不重试；事务回滚时不调用。
-type AfterTerminal func(ctx context.Context, t *Task, to State)
+// AfterTerminal 在终态事务提交后调用（事务外，如中止分片上传）；返回的错误由框架计入
+// iot_lro_after_terminal_errors_total 并记 WARN 日志，不重试；事务回滚时不调用。
+type AfterTerminal func(ctx context.Context, t *Task, to State) error
 
 type StoreOptions struct {
+    Service       string        // 必填：subject task.<svc>.<kind>、ce-type、指标 svc 标签与 updated_by=system:<svc>
     OnTerminal    OnTerminal    // 必填
     AfterTerminal AfterTerminal // 可空
+    Clock         clock.Clock   // 默认系统时钟
+    IDs           idgen.Generator
+    Metrics       *Metrics      // NewMetrics(reg)，iot_lro_*
+    Logger        *slog.Logger
 }
 
 // NewStore 绑定任务表与 outbox；Store 中的两个钩子由 Runner、Cleaner 与 RequestCancel 共用，只注入一次。
@@ -1692,17 +1708,20 @@ func NewStore(table string, outbox *outbox.Writer, opts StoreOptions) (*Store, e
 // GORM 模型查询任务表（过滤与分页用 P-D2 的 pkg/db.ApplyFilter 与 pkg/pagination）。
 func (s *Store) Create(ctx context.Context, tx *gorm.DB, t *Task) error // 同事务经 outbox 写入 step 0 消息
 func (s *Store) Get(ctx context.Context, tx *gorm.DB, tenantID, id uuid.UUID) (*Task, error)
-// RequestCancel：queued 直接 canceled（同事务调用 OnTerminal，提交后由调用方经 s.Committed 触发 AfterTerminal）；
-// running 且 pending_state 为空时设置 cancel_requested；已请求、已 canceled、已是其他终态，或 pending_state 非空（收尾中，
-// 去向不再改变）时不修改任务，返回当前任务与 changed=false（服务据此不写审计，并按 State / PendingState 映射错误）。
-func (s *Store) RequestCancel(ctx context.Context, tx *gorm.DB, tenantID, id uuid.UUID) (t *Task, changed bool, err error)
+// RequestCancel（by 为请求者，写入 updated_by）：queued 直接 canceled（同事务调用 OnTerminal，提交后由调用方经
+// s.Committed 触发 AfterTerminal）；running 且 pending_state 为空时设置 cancel_requested。其余情况不修改任务，
+// 返回当前任务与 changed=false（服务据此不写审计）：已请求取消、已 canceled 或收尾目标为 canceled 时 err 为空
+// （服务返回当前任务）；已 succeeded / failed 或收尾目标为二者之一（pending_state 写入后不再改变）时 err 为
+// ErrFinished（服务映射为 DEVICE_TASK_FINISHED，metadata state 取 State 或 PendingState）。
+func (s *Store) RequestCancel(ctx context.Context, tx *gorm.DB, tenantID, id uuid.UUID, by string) (t *Task, changed bool, err error)
 func (s *Store) Committed(ctx context.Context, t *Task) // 事务提交后调用；任务刚进入终态时触发 AfterTerminal
 
-// StepContext 是事务内步骤可用的操作：推进检查点（同事务写下一步消息）、进入终态或进入收尾。
+// StepContext 是事务内步骤可用的操作：推进检查点（同事务写下一步消息）、进入终态或进入收尾；每步至多调用一次，
+// 参数非法或重复调用返回 ErrInvalidTask（Apply 原样返回，按永久错误置 failed）。收尾步骤中只能调用 Succeed。
 type StepContext interface {
     Advance(checkpoint, result json.RawMessage, progressPercent int) error // result 为累计的计数
-    Succeed(result json.RawMessage) error
-    Fail(err error) error                    // 直接 failed（不经收尾）
+    Succeed(result json.RawMessage) error    // 普通步骤直接 succeeded；收尾步骤写入最终结果
+    Fail(err error) error                    // 直接 failed（不经收尾）；是步骤的正常结果，提交后 ack，消息不进 DLQ
     Finish(to State, err error) error        // 记下 pending_state（与 error）并排入收尾步骤；Runner 未注册 Finalizer 时等同直接进入终态
 }
 
@@ -1719,19 +1738,39 @@ type RunnerOptions struct {
     Steps     func(t *Task) (Step, error) // 按检查点选择步骤
     // Finalizer 是可选的收尾步骤：运行中看到取消标记或 Apply 调用 Finish 时排入，负责处理剩余未完成的业务行
     // （导入：仍为 pending 的行计为 NOT_PROCESSED 并累计进失败数）并写出结果。框架执行它时只核对状态与步骤号、
-    // 不检查取消标记，Apply 结束后一律把任务置为 pending_state 并调用钩子，因此恰好执行一次。
+    // 不检查取消标记，Apply 结束后（调用 Succeed 或不给出结果）一律把任务置为 pending_state 并调用钩子，因此恰好执行一次。
     // 为空时取消与 Finish 直接进入终态（导出）。
     Finalizer Step
-    Consumer  mq.ConsumerSpec             // durable <svc>-task-<kind>；最后一次投递按 NumDelivered 与 MaxDeliver 判定
+    // durable 默认 <svc>-task-<kind>、流 TASKS；FilterSubjects 与 Handler 由框架确定。MaxDeliver、AckWait、HandlerTimeout
+    // 的默认值在构造时写入，最后一次投递按 NumDelivered ≥ MaxDeliver 判定。
+    Consumer  mq.ConsumerSpec
 }
-func NewRunner(store *Store, tx Transactor, opts RunnerOptions) (*Runner, error)
+// NewRunner 需要 NATS 连接以创建 mq.Consumer；Runner 实现 app.Component。置失败的事务与提交后的 AfterTerminal 各有
+// 独立时限 max((AckWait − HandlerTimeout) / 3, 1s)，不受 handler 剩余时限影响。
+func NewRunner(conn *mq.Conn, store *Store, tx Transactor, opts RunnerOptions) (*Runner, error)
+
+// Transactor 以应用账号在租户事务中执行（RLS 按 tenantID 生效）；PlatformLister 以平台账号在只读事务中执行（db.AsPlatform）。
+type Transactor interface {
+    InTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context, tx *gorm.DB) error) error
+}
+type PlatformLister interface {
+    InReadOnly(ctx context.Context, fn func(ctx context.Context, tx *gorm.DB) error) error
+}
+func NewTransactor(pool *db.DB) Transactor         // 业务池（<svc>_app）
+func NewPlatformLister(pool *db.DB) PlatformLister // 平台池（<svc>_platform）
 
 type CleanerOptions struct {
-    Retention, StuckAfter time.Duration
-    Audit                 func(ctx context.Context, deleted, failed int) error // 平台租户审计
+    Retention, StuckAfter time.Duration // 默认 30 天、1 小时
+    Interval              time.Duration // 默认 1 小时
+    BatchSize             int           // 每批列出的两类任务各自的上限，默认 500，每轮至多 20 批
+    Elector               Elector       // 必填，leader.New(..., "task-cleanup."+svc, …)
+    Audit                 func(ctx context.Context, deleted, failed int) error // 必填：每次运行写一条平台审计（PG-28）
+    Logger                *slog.Logger
 }
-// NewCleaner 构造 leader 组件；置失败经 store 的两个钩子。device 的清理组件由 T5 在 register_task.go 中构造。
-func NewCleaner(store *Store, platform PlatformLister, tx Transactor, opts CleanerOptions) *Cleaner
+// NewCleaner 构造 leader 组件；卡住的任务以 ErrStuck（DEADLINE_EXCEEDED / TIMEOUT）置失败，经 store 的两个钩子。
+// device 的清理组件由 T5 在 register_task.go 中构造。
+func NewCleaner(store *Store, platform PlatformLister, tx Transactor, opts CleanerOptions) (*Cleaner, error)
+func (c *Cleaner) RunOnce(ctx context.Context) (CleanupStats, error)
 ```
 
 ## 17. 测试策略
@@ -1839,6 +1878,8 @@ flowchart LR
 - SeaweedFS 生命周期规则的实测结论不登记到 ADR-0013（已接受的 ADR 不得修改，AGENTS.md §2.2），改写入第 8.5 节与 `docs/ops/local-environment.md` 第 6.5 节；第 8.5 节与上表 P-D4 行删去「在 ADR-0013 的兼容性说明中登记」，P-D4 的文件归属以 `docs/ops/local-environment.md` 代替 `docs/adr/0013-*.md`。实测结论是「支持但本地 `weed server` 不执行」，不是原文假设的「不支持」；原文的「`make down -v` 清空」改为实际命令 `make clean-data CONFIRM=1`。
 - P-D4 另修改了两处上表未列的测试文件，断言不变：`services/product/internal/data/product_test.go`（`TestRandomBase62` 对已删除的 product 副本的两处引用改为 `crypto.RandomBase62`、`crypto.Base62Alphabet`，否则无法编译）；`pkg/crypto/fuzz_test.go`（新增 `FuzzAppendBase62`）。
 - 第 16 节 `pkg/oss` 的 API 摘要按实现补全：`Open` 返回 `Client`，对象操作在 `Client.Bucket` 返回的 bucket 句柄上执行，`Checker` 为 `Bucket.Checker`；对象键为 `Key` 类型，只能经 `TenantKey` / `CheckTenantKey` 得到；`PresignPut` 另签入 `x-amz-meta-*`；指标的 `result` 含 `not_found`，并给出耗时指标名。第 11 节 `oss` 配置补 `request_timeout`（默认 10s）与 `max_attempts`（默认 3），即第 13 节的 S3 超时与重试。
+
+勘误（确认登记见改动记录 0062 §2.2，已经设计负责人确认）：P-D5（0062）交付的 `pkg/lro` 与第 16 节原先的接口形态有以下出入，第 16 节代码块与 ADR-0036 约定 1、4、5、6 已按实际 API 修订，T1、T5 以修订后的形态为契约：迁移改为 `SchemaUp(table, Roles) (string, error)`、`SchemaDown`、`Migration(version, table, Roles)`（形态同 `pkg/dekstore`，表名不超过 24 字节，另建两个租户内列表索引）；`NewRunner` 增加 NATS 连接参数；`RequestCancel` 增加请求者 `by`，目标或终态为成功、失败时同时返回 `ErrFinished`；`AfterTerminal` 返回 `error`（由框架计数）；`NewCleaner` 返回 `(*Cleaner, error)`，`Elector` 与 `Audit` 必填；`StoreOptions` 增加 `Service`（必填）、`Clock`、`IDs`、`Metrics`、`Logger`；`result` 不超过 64 KiB；收尾步骤中只能调用 `Succeed`（不给出结果同样进入 `pending_state`）。P-D5 另修改了上表未列的 `docs/standards/messaging-nats.md`（MQ-40 登记配置项 `outbox.priority_subjects` 与「只接受完整 subject」），以及本设计第 16 节、第 19 节与 ADR-0036 的上述描述。
 
 ## 20. 开放问题
 

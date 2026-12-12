@@ -33,6 +33,9 @@ COMMENT ON COLUMN mq_outbox.published_at IS '收到 PubAck 的时间；为空表
 
 CREATE INDEX IF NOT EXISTS idx_mq_outbox_id ON mq_outbox (id) WHERE published_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_mq_outbox_published_at ON mq_outbox (published_at) WHERE published_at IS NOT NULL;
+-- 优先 subject（outbox.priority_subjects）的探测与年龄统计按 subject 做索引范围扫描，代价与普通积压的大小无关（MQ-40）。
+CREATE INDEX IF NOT EXISTS idx_mq_outbox_subject_id ON mq_outbox (subject, id)
+    WHERE published_at IS NULL AND dead_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS mq_inbox (
     consumer     text        NOT NULL,

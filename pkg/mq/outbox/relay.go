@@ -61,6 +61,11 @@ type RelayConfig struct {
 	// 暂时性错误无限重试（NATS 或 stream 长时间不可用后自动恢复）。永久错误（消息非法、超过大小上限、
 	// 消息头损坏）不论该值都立即隔离。被隔离的记录用 Requeue 放回。
 	MaxAttempts int `koanf:"max_attempts"`
+	// PrioritySubjects 为优先发布的 subject（完整 subject，不含通配符），默认为空。配置后每批先按记录 ID 锁定这些
+	// subject 的待发布记录，再用其他记录补满本批，使有时效要求的事件（如 dom.device.device.access_revoked）不被
+	// 大量普通记录推迟；它们与其他记录之间的发布顺序因此改变，只适用于消费方按版本合并的事件。
+	// 配置后输出 iot_mq_outbox_priority_lag_seconds。
+	PrioritySubjects []string `koanf:"priority_subjects"`
 }
 
 func (c RelayConfig) withDefaults() RelayConfig {
@@ -109,6 +114,11 @@ func (c RelayConfig) Validate() error {
 	}
 	if c.MaxAttempts < 0 {
 		errs = append(errs, errors.New("outbox.max_attempts 不能为负"))
+	}
+	for _, s := range c.PrioritySubjects {
+		if err := mq.ValidateSubject(s); err != nil {
+			errs = append(errs, fmt.Errorf("outbox.priority_subjects: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -162,7 +172,8 @@ func NewRelay(db *gorm.DB, pub Publisher, elector Elector, svc string, cfg Relay
 		return nil, errors.New("outbox: db、pub、elector 与 svc 均不能为空")
 	}
 	r := &Relay{
-		svc: svc, cfg: cfg.withDefaults(), store: pgStore{db: db}, pub: pub, elector: elector,
+		svc: svc, cfg: cfg.withDefaults(), store: pgStore{db: db, priority: cfg.PrioritySubjects},
+		pub: pub, elector: elector,
 		logger: slog.Default(), clock: clock.Real(),
 	}
 	for _, o := range opts {
@@ -193,6 +204,9 @@ func (r *Relay) lead(ctx context.Context) error {
 		r.metrics.OutboxPending(r.svc).Set(0)
 		r.metrics.OutboxLag(r.svc).Set(0)
 		r.metrics.OutboxDead(r.svc).Set(0)
+		if len(r.cfg.PrioritySubjects) > 0 {
+			r.metrics.OutboxPriorityLag(r.svc).Set(0)
+		}
 	}()
 	r.refreshStats(ctx)
 	poll := r.clock.NewTimer(0)
@@ -404,9 +418,16 @@ func (r *Relay) refreshStats(ctx context.Context) {
 	}
 	r.metrics.OutboxPending(r.svc).Set(float64(st.pending))
 	r.metrics.OutboxDead(r.svc).Set(float64(st.dead))
-	lag := 0.0
-	if !st.oldest.IsZero() {
-		lag = max(r.clock.Since(st.oldest).Seconds(), 0)
+	r.metrics.OutboxLag(r.svc).Set(r.age(st.oldest))
+	if len(r.cfg.PrioritySubjects) > 0 {
+		r.metrics.OutboxPriorityLag(r.svc).Set(r.age(st.priorityOldest))
 	}
-	r.metrics.OutboxLag(r.svc).Set(lag)
+}
+
+// age 返回自 t 起经过的秒数；t 为零值（没有待发布记录）时为 0。
+func (r *Relay) age(t time.Time) float64 {
+	if t.IsZero() {
+		return 0
+	}
+	return max(r.clock.Since(t).Seconds(), 0)
 }

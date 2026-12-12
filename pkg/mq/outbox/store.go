@@ -1,10 +1,12 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -43,6 +45,8 @@ type stats struct {
 	oldest time.Time
 	// dead 为被隔离的记录数。
 	dead int64
+	// priorityOldest 为优先 subject 中最老待发布记录的写入时间；没有或未配置优先 subject 时为零值。
+	priorityOldest time.Time
 }
 
 // store 抽象 Relay 的持久化操作，便于单元测试替换。
@@ -65,7 +69,11 @@ const maxErrorLen = 1000
 
 // pgStore 是基于 GORM 的 store 实现。db 为根连接（不处于事务中，通常为 (*db.DB).Gorm()），
 // claim 自行开启短事务：FOR UPDATE SKIP LOCKED 的事务需要在同一连接上完成。
-type pgStore struct{ db *gorm.DB }
+// priority 为优先发布的 subject（RelayConfig.PrioritySubjects），为空时按记录 ID 顺序发布。
+type pgStore struct {
+	db       *gorm.DB
+	priority []string
+}
 
 // failures 汇总一批记录中失败的结果。
 type failures struct {
@@ -88,7 +96,7 @@ func (s pgStore) claim(ctx context.Context, limit int, now func() time.Time,
 			_ = tx.Rollback() // 已有错误，回滚失败不再覆盖
 		}
 	}()
-	recs, err := lockBatch(tx, limit, now())
+	recs, err := lockBatch(tx, limit, now(), s.priority)
 	if err != nil || len(recs) == 0 {
 		if err == nil {
 			err = tx.Commit().Error
@@ -163,12 +171,59 @@ func truncate(msg string) string {
 	return msg[:cut]
 }
 
-// lockBatch 按 id 顺序锁定一批到期的待发布记录（跳过被其他事务锁定、处于退避期或已隔离的记录）。
-// 消息头无法解析的记录不中断整批，标记为损坏后由调用方隔离。
-func lockBatch(tx *gorm.DB, limit int, now time.Time) ([]record, error) {
-	rows, err := tx.Raw(`SELECT id, subject, headers, payload, attempts FROM mq_outbox
-		WHERE published_at IS NULL AND dead_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, now, limit).Rows()
+// lockPending 是锁定到期待发布记录的语句前缀（跳过被其他事务锁定、处于退避期或已隔离的记录）。
+const lockPending = `SELECT id, subject, headers, payload, attempts FROM mq_outbox
+		WHERE published_at IS NULL AND dead_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)`
+
+// lockPriority 锁定一个优先 subject 的待发布记录（参数依次为到期时间、subject、subject、条数），
+// 必须走部分索引 idx_mq_outbox_subject_id。subject 不写成等值条件，而是写成上下界相同的范围并按 (subject, id) 排序：
+// 等值条件下规划器把 subject 视为常量、认为 idx_mq_outbox_id 已满足 ORDER BY id，在通用计划（计划缓存不知道取值）
+// 或优先 subject 被估算为常见值时，会沿 idx_mq_outbox_id 扫过整个普通积压去找少量优先记录；
+// 范围条件下只有 idx_mq_outbox_subject_id 能免排序地给出 (subject, id) 顺序，其他路径都要读完全部积压再排序。
+const lockPriority = lockPending +
+	` AND subject >= ? AND subject <= ? ORDER BY subject, id LIMIT ? FOR UPDATE SKIP LOCKED`
+
+// priorityOldest 返回优先 subject 中最老待发布记录的写入时间：每个 subject 取 ID 最小（UUIDv7，即最早写入）的
+// 一条，只读部分索引 idx_mq_outbox_subject_id 的开头，代价与普通积压的大小无关；条件写法同 lockPriority。
+const priorityOldest = `SELECT min(o.created_at) FROM unnest(?::text[]) AS p(subject)
+		CROSS JOIN LATERAL (SELECT created_at FROM mq_outbox
+			WHERE published_at IS NULL AND dead_at IS NULL AND subject >= p.subject AND subject <= p.subject
+			ORDER BY subject, id LIMIT 1) AS o`
+
+// lockBatch 按 id 顺序锁定一批到期的待发布记录。配置了优先 subject 时先逐个 subject 锁定其记录（lockPriority），
+// 再用其他记录补满本批：优先记录不足一批说明到期的优先记录已全部锁定（被其他事务锁定的除外），
+// 因此后一句排除优先 subject 即可，不会重复锁定。消息头无法解析的记录不中断整批，标记为损坏后由调用方隔离。
+func lockBatch(tx *gorm.DB, limit int, now time.Time, priority []string) ([]record, error) {
+	if len(priority) == 0 {
+		return lockRows(tx, lockPending+` ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, now, limit)
+	}
+	var recs []record
+	for _, s := range priority {
+		got, err := lockRows(tx, lockPriority, now, s, s, limit-len(recs))
+		if err != nil {
+			return nil, err
+		}
+		recs = append(recs, got...)
+		if len(recs) >= limit {
+			break
+		}
+	}
+	// 多个优先 subject 的记录合并后按 ID 发布。
+	slices.SortFunc(recs, func(a, b record) int { return bytes.Compare(a.id[:], b.id[:]) })
+	if len(recs) >= limit {
+		return recs, nil
+	}
+	rest, err := lockRows(tx, lockPending+` AND subject <> ALL(?) ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`,
+		now, db.Array(priority), limit-len(recs))
+	if err != nil {
+		return nil, err
+	}
+	return append(recs, rest...), nil
+}
+
+// lockRows 执行锁定语句并读取记录。
+func lockRows(tx *gorm.DB, query string, args ...any) ([]record, error) {
+	rows, err := tx.Raw(query, args...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("outbox: 读取未发布记录: %w", err)
 	}
@@ -206,6 +261,17 @@ func (s pgStore) stats(ctx context.Context) (stats, error) {
 	}
 	if oldest != nil {
 		st.oldest = *oldest
+	}
+	if len(s.priority) == 0 {
+		return st, nil
+	}
+	var prio *time.Time
+	err = s.db.WithContext(ctx).Raw(priorityOldest, db.Array(s.priority)).Row().Scan(&prio)
+	if err != nil {
+		return stats{}, fmt.Errorf("outbox: 统计优先积压: %w", err)
+	}
+	if prio != nil {
+		st.priorityOldest = *prio
 	}
 	return st, nil
 }

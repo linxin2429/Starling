@@ -35,6 +35,7 @@ type Metrics struct {
 	publishErrors  *prometheus.CounterVec
 	outboxPending  *prometheus.GaugeVec
 	outboxLag      *prometheus.GaugeVec
+	outboxPrioLag  *prometheus.GaugeVec
 	outboxDead     *prometheus.GaugeVec
 	outboxRelayed  *prometheus.CounterVec
 }
@@ -95,6 +96,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "outbox_lag_seconds",
 			Help: "最老未发布 outbox 记录的年龄（秒），不含被隔离的记录。",
 		}, []string{"svc"}),
+		outboxPrioLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "outbox_priority_lag_seconds",
+			Help: "优先 subject（outbox.priority_subjects）中最老未发布记录的年龄（秒），不含被隔离的记录；只在配置了优先 subject 时输出。",
+		}, []string{"svc"}),
 		outboxDead: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: ns, Subsystem: sub, Name: "outbox_dead_records",
 			Help: "因无法发布而被隔离（dead_at）的 outbox 记录数。",
@@ -125,6 +130,7 @@ func (m *Metrics) registerAll(reg prometheus.Registerer) {
 	m.publishErrors = register(reg, m.publishErrors)
 	m.outboxPending = register(reg, m.outboxPending)
 	m.outboxLag = register(reg, m.outboxLag)
+	m.outboxPrioLag = register(reg, m.outboxPrioLag)
 	m.outboxDead = register(reg, m.outboxDead)
 	m.outboxRelayed = register(reg, m.outboxRelayed)
 }
@@ -151,6 +157,11 @@ func (m *Metrics) OutboxPending(svc string) prometheus.Gauge {
 
 // OutboxLag 返回 outbox 最老未发布记录年龄指标（供 mq/outbox 使用）。
 func (m *Metrics) OutboxLag(svc string) prometheus.Gauge { return m.outboxLag.WithLabelValues(svc) }
+
+// OutboxPriorityLag 返回优先 subject 中最老未发布记录年龄指标（供 mq/outbox 使用）。
+func (m *Metrics) OutboxPriorityLag(svc string) prometheus.Gauge {
+	return m.outboxPrioLag.WithLabelValues(svc)
+}
 
 // OutboxDead 返回被隔离的 outbox 记录数指标（供 mq/outbox 使用）。
 func (m *Metrics) OutboxDead(svc string) prometheus.Gauge { return m.outboxDead.WithLabelValues(svc) }

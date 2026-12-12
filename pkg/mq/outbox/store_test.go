@@ -133,6 +133,95 @@ func TestPGStoreClaim(t *testing.T) {
 	}
 }
 
+func TestLockBatchPriority(t *testing.T) {
+	t.Parallel()
+	const (
+		revoked = "dom.device.device.access_revoked"
+		reset   = "dom.device.device.secret_reset"
+		normal  = "dom.a.b.c"
+	)
+	prio := []string{revoked, reset}
+	// ids 按写入顺序递增（UUIDv7）。
+	ids := make([]uuid.UUID, 4)
+	for i := range ids {
+		ids[i] = uuid.Must(uuid.NewV7())
+	}
+	row := func(i int, subject string) []driver.Value {
+		return []driver.Value{ids[i].String(), subject, []byte(`{}`), []byte("p"), int64(0)}
+	}
+	// perSubject 匹配逐个优先 subject 的锁定语句，normalRest 匹配补满本批的语句。
+	const perSubject, normalRest = `subject >= \$2 AND subject <= \$3 ORDER BY subject, id`, `subject <> ALL`
+	errBoom := errors.New("boom")
+	tests := []struct {
+		name     string
+		priority []string
+		setup    func(f *dbtest.Driver)
+		want     []uuid.UUID // 期望锁定的记录（按顺序）
+		args     [][]any     // 每条语句的参数
+		wantErr  bool
+	}{
+		{
+			name: "未配置时只有一条按 ID 排序的语句",
+			setup: func(f *dbtest.Driver) {
+				f.On(`FOR UPDATE SKIP LOCKED`).Return(lockColumns, row(0, normal), row(1, normal))
+			},
+			want: ids[:2], args: [][]any{{now, 3}},
+		},
+		{
+			name: "第一个优先 subject 占满一批时不再读取", priority: prio,
+			setup: func(f *dbtest.Driver) {
+				f.On(perSubject).Return(lockColumns, row(0, revoked), row(1, revoked), row(2, revoked))
+			},
+			want: ids[:3], args: [][]any{{now, revoked, revoked, 3}},
+		},
+		{
+			name: "逐个 subject 读取剩余名额，合并后按 ID 排序，普通记录补满", priority: prio,
+			setup: func(f *dbtest.Driver) {
+				f.On(perSubject).Times(1).Return(lockColumns, row(2, revoked))
+				f.On(perSubject).Times(1).Return(lockColumns, row(0, reset))
+				f.On(normalRest).Return(lockColumns, row(1, normal))
+			},
+			want: []uuid.UUID{ids[0], ids[2], ids[1]},
+			args: [][]any{{now, revoked, revoked, 3}, {now, reset, reset, 2}, {now, db.Array(prio), 1}},
+		},
+		{
+			name: "读取优先记录失败", priority: prio,
+			setup: func(f *dbtest.Driver) { f.On(perSubject).Fail(errBoom) },
+			args:  [][]any{{now, revoked, revoked, 3}}, wantErr: true,
+		},
+		{
+			name: "读取普通记录失败", priority: prio,
+			setup: func(f *dbtest.Driver) { f.On(normalRest).Fail(errBoom) },
+			args: [][]any{
+				{now, revoked, revoked, 3}, {now, reset, reset, 3}, {now, db.Array(prio), 3},
+			}, wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fake := dbtest.New()
+			tt.setup(fake)
+			recs, err := lockBatch(fakeGorm(t, fake), 3, now, tt.priority)
+			calls := fake.Calls()
+			require.Len(t, calls, len(tt.args))
+			for i, c := range calls {
+				assert.Equal(t, tt.args[i], c.Args, "第 %d 条语句", i)
+			}
+			if tt.wantErr {
+				require.ErrorIs(t, err, errBoom)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]uuid.UUID, 0, len(recs))
+			for _, r := range recs {
+				got = append(got, r.id)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestTruncate(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "短", truncate("短"))
@@ -164,23 +253,50 @@ func TestRequeue(t *testing.T) {
 func TestPGStoreStatsAndPurge(t *testing.T) {
 	t.Parallel()
 	statsCols := []string{"pending", "oldest", "dead"}
-	oldest := now.Add(-time.Minute)
-	st, _ := newFakeStore(t, func(f *dbtest.Driver) {
+	prioCols := []string{"priority_oldest"}
+	oldest, prio := now.Add(-time.Minute), now.Add(-time.Second)
+	st, fake := newFakeStore(t, func(f *dbtest.Driver) {
 		f.On(`count\(id\)`).Return(statsCols, []driver.Value{int64(3), oldest, int64(2)})
+		f.On(`LATERAL`).Return(prioCols, []driver.Value{prio})
 	})
+	st.priority = []string{"dom.device.device.access_revoked"}
 	got, err := st.stats(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, stats{pending: 3, oldest: oldest, dead: 2}, got)
-	st, _ = newFakeStore(t, func(f *dbtest.Driver) {
+	assert.Equal(t, stats{pending: 3, oldest: oldest, dead: 2, priorityOldest: prio}, got)
+	require.Len(t, fake.Calls(), 2)
+	assert.Equal(t, []any{db.Array(st.priority)}, fake.Calls()[1].Args, "逐个优先 subject 取最老的一条")
+
+	// 未配置优先 subject 时只有一条统计语句。
+	st, fake = newFakeStore(t, func(f *dbtest.Driver) {
 		f.On(`count\(id\)`).Return(statsCols, []driver.Value{int64(0), nil, int64(0)})
 	})
 	got, err = st.stats(t.Context())
 	require.NoError(t, err)
+	assert.Len(t, fake.Calls(), 1)
 	assert.Zero(t, got.pending)
 	assert.True(t, got.oldest.IsZero())
+	assert.True(t, got.priorityOldest.IsZero())
+
+	// 没有优先记录时为零值。
+	st, _ = newFakeStore(t, func(f *dbtest.Driver) {
+		f.On(`count\(id\)`).Return(statsCols, []driver.Value{int64(1), oldest, int64(0)})
+		f.On(`LATERAL`).Return(prioCols, []driver.Value{nil})
+	})
+	st.priority = []string{"dom.device.device.access_revoked"}
+	got, err = st.stats(t.Context())
+	require.NoError(t, err)
+	assert.True(t, got.priorityOldest.IsZero())
+
 	st, _ = newFakeStore(t, func(f *dbtest.Driver) { f.On(`count`).Fail(errors.New("x")) })
 	_, err = st.stats(t.Context())
 	require.Error(t, err)
+	st, _ = newFakeStore(t, func(f *dbtest.Driver) {
+		f.On(`count\(id\)`).Return(statsCols, []driver.Value{int64(1), oldest, int64(0)})
+		f.On(`LATERAL`).Fail(errors.New("x"))
+	})
+	st.priority = []string{"dom.device.device.access_revoked"}
+	_, err = st.stats(t.Context())
+	require.ErrorContains(t, err, "统计优先积压")
 
 	st, _ = newFakeStore(t, func(f *dbtest.Driver) { f.On(`DELETE FROM mq_outbox`).Affect(7) })
 	deleted, err := st.purgeOutbox(t.Context(), now, 10)
