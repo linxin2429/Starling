@@ -17,7 +17,7 @@ import (
 // 设备的范围查询（设计 D15、第 5.5.5、8.6 节）：条件 = 租户 AND 未删除 AND 数据范围 AND DSL（DSL 不能放宽范围），默认按
 // (created_at, id) 降序键集分页；计数以子查询 LIMIT 截断。语句经 pgx 的 describe-exec 模式执行：每次以实际取值规划（不使用
 // 缓存语句的通用计划），使范围比较（device_name 前缀的 ~>=~ / ~<~）、半连接与分组子查询按实际取值规划，与 EXPLAIN 一致；
-// 片段中的 jsonb 运算符 ? 不经 GORM 占位符改写。tags 条件在 D-N-27 落地前是租户内过滤（FORCE RLS 下用不到 GIN）。
+// 片段中的 jsonb 运算符 ? 不经 GORM 占位符改写。tags 条件不走索引，在租户内过滤（ADR-0038）。
 
 // DeviceQueryRepo 实现 biz.DeviceQueryRepo。
 type DeviceQueryRepo struct{ d *Data }

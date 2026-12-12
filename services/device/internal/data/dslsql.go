@@ -179,7 +179,7 @@ func (c *compiler) compare(e *dsl.Compare) error {
 }
 
 // tags 编译 tags.<key>：= 为包含（@>），!= 为不包含（没有该标签的设备也满足），:* 为键存在（?）；键与值都是绑定参数。
-// @> 与 ? 不是 LEAKPROOF，FORCE RLS 下用不到 idx_device_tags，在 D-N-27 落地前是租户内过滤（设计第 5.5.2、8.6 节）。
+// @> 与 ? 不是 LEAKPROOF，FORCE RLS 下不能作为索引条件，tags 不建索引，条件在租户内过滤（ADR-0038，设计第 5.5.2、8.6 节）。
 func (c *compiler) tags(e *dsl.Compare) error {
 	switch e.Op {
 	case dsl.OpEq:

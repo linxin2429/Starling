@@ -18,9 +18,9 @@ import (
 	"github.com/linxin2429/Starling/services/device/internal/data"
 )
 
-// 本文件在「单租户 100 万设备」数据集上输出第 8.6 节典型查询的 EXPLAIN (ANALYZE, BUFFERS)（PG-37），并比较 Q8 的两种 GIN
-// 形式。数据集较大（另有 500 个租户各 2000 台设备，使单列 GIN 的结果跨租户），默认跳过，IOT_DEVICE_EXPLAIN=1 时运行；
-// 输出记入改动记录 0064。
+// 本文件在「单租户 100 万设备」数据集上输出第 8.6 节典型查询的 EXPLAIN (ANALYZE, BUFFERS)（PG-37），含 tags 条件在
+// FORCE RLS 下的租户内过滤（不建 GIN，ADR-0038）。数据集较大（另有 500 个租户各 2000 台设备），默认跳过，
+// IOT_DEVICE_EXPLAIN=1 时运行；输出记入改动记录（0064、0073）。
 
 const (
 	explainDevices      = 1000000
@@ -152,6 +152,8 @@ func TestDeviceQueryExplain(t *testing.T) {
 		{name: "device_name 前缀", tenant: explainTenant, filter: `device_name="dev-00012*"`},
 		{name: "tags.region=sh", tenant: explainTenant, filter: `tags.region="sh"`},
 		{name: "tags.region:*", tenant: explainTenant, filter: `tags.region:*`},
+		{name: "tags.rare=x（大租户 200 台）", tenant: explainTenant, filter: `tags.rare="x"`},
+		{name: "tags.rare:*（大租户 200 台）", tenant: explainTenant, filter: `tags.rare:*`},
 		{name: "小租户 tags.region=sh", tenant: explainSmall, filter: `tags.region="sh"`},
 		{name: "state=STATE_ONLINE", tenant: explainTenant, filter: `state=STATE_ONLINE`},
 		{name: "state=STATE_OFFLINE", tenant: explainTenant, filter: `state=STATE_OFFLINE`},
@@ -165,6 +167,7 @@ func TestDeviceQueryExplain(t *testing.T) {
 		{name: "计数 total_size 无过滤", tenant: explainTenant, count: true},
 		{name: "计数 total_size state=STATE_ONLINE", tenant: explainTenant, filter: `state=STATE_ONLINE`, count: true},
 		{name: "计数 total_size tags.region=sh", tenant: explainTenant, filter: `tags.region="sh"`, count: true},
+		{name: "计数 total_size tags.rare=x", tenant: explainTenant, filter: `tags.rare="x"`, count: true},
 		{name: "计数 total_size 静态分组（1 万台）", tenant: explainTenant, filter: groupFilter(1), count: true},
 		{name: "计数 total_size 小静态分组（50 台，均匀分布）", tenant: explainTenant, filter: groupFilter(2), count: true},
 	}
@@ -199,45 +202,4 @@ func TestDeviceQueryExplain(t *testing.T) {
 		explainTenant, uuid.MustParse("40000000-0000-7000-8000-000000000003"))
 	require.NoError(t, err)
 	t.Logf("==== CountProductDevices ====\n%s", plan)
-
-	// Q8：jsonb 的 @> 与 ? 不是 LEAKPROOF，应用账号在 FORCE RLS 下不能把它们用作索引条件（上面 tags 的计划为租户内过滤）。
-	// 以下先在本测试库把两个函数标为 LEAKPROOF（只用于比较，需要超级用户），比较单列 GIN 与多列 GIN (tenant_id, tags)
-	// （btree_gin 为 trusted 扩展，迁移账号即可创建）。
-	tagCases := []explainCase{
-		{name: "tags.rare=x（大租户 200 台）", tenant: explainTenant, filter: `tags.rare="x"`},
-		{name: "tags.rare:*（大租户 200 台）", tenant: explainTenant, filter: `tags.rare:*`},
-		{name: "tags.region=sh（大租户约 5 万台）", tenant: explainTenant, filter: `tags.region="sh"`},
-		{name: "小租户 tags.region=sh", tenant: explainSmall, filter: `tags.region="sh"`},
-		{name: "计数 tags.rare=x", tenant: explainTenant, filter: `tags.rare="x"`, count: true},
-	}
-	logCases := func(prefix string) {
-		for _, c := range tagCases {
-			c.name = prefix + c.name
-			t.Logf("==== %s ====\n%s", c.name, run(c))
-		}
-	}
-	logCases("RLS（非 LEAKPROOF）：")
-	for _, s := range []string{
-		`ALTER FUNCTION jsonb_contains(jsonb, jsonb) LEAKPROOF`, `ALTER FUNCTION jsonb_exists(jsonb, text) LEAKPROOF`,
-	} {
-		_, err := e.admin.Exec(t.Context(), s)
-		require.NoError(t, err, s)
-	}
-	logCases("LEAKPROOF + 单列 GIN：")
-	mcfg, err := pgx.ParseConfig(e.db.Database.MigratorDSN)
-	require.NoError(t, err)
-	mcfg.Password = e.db.Database.Password
-	migrator, err := pgx.ConnectConfig(t.Context(), mcfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = migrator.Close(context.Background()) })
-	for _, s := range []string{
-		`CREATE EXTENSION IF NOT EXISTS btree_gin`,
-		`CREATE INDEX idx_device_tenant_id_tags ON device USING gin (tenant_id, tags) WHERE deleted_at IS NULL`,
-		`DROP INDEX idx_device_tags`,
-		`ANALYZE device`,
-	} {
-		_, err := migrator.Exec(t.Context(), s)
-		require.NoError(t, err, s)
-	}
-	logCases("LEAKPROOF + 多列 GIN：")
 }

@@ -3,7 +3,7 @@
 本规范约束平台对 PostgreSQL 的全部使用方式，适用于各服务的 `internal/data` 层、`pkg/db`、迁移脚本以及数据库相关的运维脚本。
 
 - 上位约定：[AGENTS.md](../../AGENTS.md) §6；与本规范冲突时以 AGENTS.md 为准。
-- 相关决策：[ADR-0006 PostgreSQL 按服务分库并启用 RLS](../adr/0006-postgresql-per-service-with-rls.md)、[ADR-0029 数据访问改用 GORM](../adr/0029-gorm-data-access.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)。
+- 相关决策：[ADR-0006 PostgreSQL 按服务分库并启用 RLS](../adr/0006-postgresql-per-service-with-rls.md)、[ADR-0029 数据访问改用 GORM](../adr/0029-gorm-data-access.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0038 RLS 表上不为内置函数加 LEAKPROOF](../adr/0038-no-leakproof-on-builtin-functions-under-rls.md)。
 - 设计依据：[总体设计](../architecture/platform-design.md) §3、§5.5、§5.10、§5.11、§7.5、§9。
 - 相关规范：[分层规范](layering.md)、[错误码规范](error-codes.md)、[安全规范](security.md)、[配置规范](configuration.md)、[NATS 消息规范](messaging-nats.md)（outbox / inbox）、[测试规范](testing.md)。
 
@@ -85,7 +85,7 @@
   - 状态与枚举用 `text` 加 `CHECK` 约束，取值为小写 snake_case 短名（如 `online`）；禁止 PostgreSQL `ENUM` 类型（取值无法删除，变更需要改类型）；
   - IP 用 `inet`，网段用 `cidr`，二进制用 `bytea`；
   - 列默认 `NOT NULL`；允许为空的列必须在 COMMENT 中写明空值的含义。
-- **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 GIN 索引（优先 `GIN (col jsonb_path_ops)`；需要 `?` 键存在判断时用默认的 `jsonb_ops`，`jsonb_path_ops` 不支持该运算符，如设备标签 `docs/design/device.md` §8.2）；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
+- **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 GIN 索引（优先 `GIN (col jsonb_path_ops)`；需要 `?` 键存在判断时用默认的 `jsonb_ops`，`jsonb_path_ops` 不支持该运算符）。例外：带 RLS 的表上 jsonb 的 `@>`、`?` 不是 LEAKPROOF，GIN 索引用不上，按 PG-77 不建，条件在租户内过滤（如设备标签，`docs/design/device.md` §8.2、ADR-0038）；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
 - **PG-18 禁止**：物理外键（`REFERENCES`）与级联（`ON DELETE CASCADE` 等）。引用关系用逻辑外键列 `<实体>_id uuid NOT NULL` 加索引表达；一致性由应用在同一事务内保证，并由 scheduler 驱动的巡检任务发现孤儿记录、输出指标并告警。
 - **PG-19 必须**：每张表、每个列都写中文 `COMMENT`，说明含义、单位、取值范围、可空原因；新增表或列与其 `COMMENT` 写在同一个迁移文件中。
 - **PG-20 禁止**：用触发器、存储过程、`RULE` 承载业务逻辑。
@@ -171,8 +171,9 @@ ON CONFLICT (product_id, name) WHERE deleted_at IS NULL DO NOTHING;
 
 - **PG-34 必须**：每个逻辑外键列都有索引（关联查询与巡检都需要）。
 - **PG-35 推荐**：单表索引不超过 6 个，超过时在改动记录中说明；复合索引按「等值列在前、范围与排序列在后」排列，可用 `INCLUDE` 做覆盖索引；不在低区分度列（布尔、状态）上单独建索引，改用部分索引。
-- **PG-36 禁止**：在大表上执行前置通配的 `LIKE '%xxx%'`；确需模糊检索时使用 `pg_trgm` 的 GIN 索引并经评审。
-- **PG-37 必须**：在大表上新增的查询，在改动记录中附 `EXPLAIN (ANALYZE, BUFFERS)` 结果（使用接近生产规模的数据）。
+- **PG-36 禁止**：在大表上执行前置通配的 `LIKE '%xxx%'`；确需模糊检索时使用 `pg_trgm` 的 GIN 索引并经评审（`pg_trgm` 的运算符不是 LEAKPROOF，带 RLS 的表上该索引用不上，见 PG-77）。
+- **PG-37 必须**：在大表上新增的查询，在改动记录中附 `EXPLAIN (ANALYZE, BUFFERS)` 结果（使用接近生产规模的数据）；租户表的查询以应用账号在 RLS 下执行，超级用户或关闭 RLS 后的计划不能作为依据。
+- **PG-77 必须**：带 RLS 的表上，只为 LEAKPROOF 运算符可用的查询形式建索引（ADR-0038）。应用账号查询时 RLS 策略是安全屏障，用户条件中只有 LEAKPROOF 的运算符能作为索引条件，其余条件在策略之后逐行过滤；是否 LEAKPROOF 以 `pg_proc.proleakproof` 为准：先由运算符查 `pg_operator.oprcode` 得到实现函数，再查该函数的 `proleakproof`。PostgreSQL 17 中，`text`、`uuid`、整数、`bool`、`date`、`timestamptz`、`bytea`、`inet` 的 `=` 与大小比较以及 `text_pattern_ops` 的 `~>=~` / `~<~` 是；`LIKE`、jsonb 的 `@>`、`?` 与 `=`、`numeric` 与数组的比较、`pg_trgm` 的运算符不是（如 `numeric(19,4)` 金额列上的等值或范围条件在 RLS 表上用不上 B-tree）。能等价改写的条件改写为 LEAKPROOF 运算符（如 ASCII 字符集的前缀匹配改写为 `text_pattern_ops` 的范围比较，`docs/design/device.md` §5.5.2）；不能改写的不建对应索引，条件在 `tenant_id` 打头的索引范围内过滤。禁止对内置函数或扩展函数执行 `ALTER FUNCTION … LEAKPROOF`。
 
 ## 7. 查询与事务
 
@@ -618,6 +619,7 @@ func (r *groupRepo) AddMembers(ctx context.Context, tenantID, groupID uuid.UUID,
 | 租户表 `ENABLE` + `FORCE` RLS，策略 fail closed，有隔离测试 | PG-22 至 PG-29 |
 | 没有物理外键、触发器和存储过程 | PG-18、PG-20 |
 | 软删表用部分唯一索引，`ON CONFLICT` 带谓词 | PG-33 |
+| RLS 表上的索引只服务 LEAKPROOF 运算符的条件，大表查询的 EXPLAIN 以应用账号在 RLS 下执行，没有 `ALTER FUNCTION … LEAKPROOF` | PG-37、PG-77 |
 | 没有 `SELECT *`、字符串拼接 SQL、N+1 查询、深 `OFFSET` | PG-38 至 PG-41 |
 | GORM 模型显式列名、关闭自动时间、不用 `gorm.DeletedAt`；插入 `Select` 列、更新用 map、`RETURNING` 列出列名；`Raw` / `Exec` 只用 `?`，数组参数用 `db.Array` | PG-71 至 PG-74 |
 | data 层 SQL 有集成测试，单元测试只用 `dbtest` 假驱动 | PG-75 |
