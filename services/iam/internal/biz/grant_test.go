@@ -99,7 +99,8 @@ func (e *grantEnv) padm() *biz.Caller {
 	return c
 }
 
-// deptAdminPerms 是部门管理员的有效权限（覆盖 tenant_viewer，不覆盖安全策略）。
+// deptAdminPerms 是部门管理员的有效权限（覆盖 tenant_viewer，不覆盖安全策略）：device:*:* 覆盖 tenant_viewer 的四个
+// device 读权限（目录版本 3），也覆盖自定义角色用例中的 device:*:read。
 var deptAdminPerms = []string{
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read", "device:*:*",
 	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:category:read",
@@ -107,6 +108,21 @@ var deptAdminPerms = []string{
 
 // iamOnlyAdminPerms 是只含 iam 权限的自定义管理角色：内置模板追加业务模块权限后不再覆盖 tenant_viewer。
 var iamOnlyAdminPerms = []string{"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read"}
+
+// noDeviceAdminPerms 是目录版本 2 时补齐了 product 权限、但没有 device 权限的自定义管理角色：版本 3 的 tenant_viewer
+// 追加 device 读权限后不再被它覆盖。
+var noDeviceAdminPerms = []string{
+	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read",
+	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:category:read",
+}
+
+// noDeviceTenantAdminPerms 是目录版本 2 的 tenant_admin 全部权限（不含 device）：版本 3 的 tenant_admin 只因追加的
+// device 权限不再被它覆盖。
+var noDeviceTenantAdminPerms = []string{
+	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
+	"iam:menu:read", "iam:securityPolicy:read",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+}
 
 // notGrantableKeys 是 errors.proto 中 PERMISSION_NOT_GRANTABLE 注释列出的 metadata 键（ERR-12）。
 var notGrantableKeys = []string{"check", "permission", "department", "user_id", "app_id"}
@@ -402,6 +418,10 @@ func TestCheckAssignRoles(t *testing.T) {
 	below, _ := e.caller(principal.ScopeOrgAndBelow, []uuid.UUID{tr.A.ID}, deptAdminPerms...)
 	// iamOnly 模拟目录版本 2 之前创建、没有补 product 权限的自定义管理角色。
 	iamOnly, _ := e.caller(principal.ScopeAll, nil, iamOnlyAdminPerms...)
+	// noDevice 模拟目录版本 3 之前创建、补了 product 但没有补 device 权限的自定义管理角色。
+	noDevice, _ := e.caller(principal.ScopeAll, nil, noDeviceAdminPerms...)
+	// noDeviceAdmin 持有目录版本 2 的 tenant_admin 全部权限、没有 device 权限：分配版本 3 的 tenant_admin 只缺 device。
+	noDeviceAdmin, _ := e.caller(principal.ScopeAll, nil, noDeviceTenantAdminPerms...)
 	viewer := e.template("tenant_viewer")
 	custom := &biz.Role{
 		ID: uuid.New(), Code: "dev_ops", DataScope: biz.DataScopeDepartment,
@@ -461,6 +481,18 @@ func TestCheckAssignRoles(t *testing.T) {
 			[]string{"check", biz.GrantCheckPermission, "permission", "product:product:read"},
 		},
 		{
+			"未补 device 权限的自定义管理角色不能分配只读用户", noDevice,
+			[]*biz.Role{viewer},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "device:device:read"},
+		},
+		{
+			"持有版本 2 系统管理员权限、未补 device 权限的自定义角色不能分配系统管理员", noDeviceAdmin,
+			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "device:device:*"},
+		},
+		{
 			"内置角色的权限更宽", below,
 			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
 			tr.A1.ID,
@@ -500,6 +532,7 @@ func TestCheckManageUser(t *testing.T) {
 	security := e.templateCaller(biz.TemplateTenantSecurityAdmin, principal.ScopeAll)
 	below, _ := e.caller(principal.ScopeOrgAndBelow, []uuid.UUID{tr.A.ID}, deptAdminPerms...)
 	iamOnly, _ := e.caller(principal.ScopeAll, nil, iamOnlyAdminPerms...)
+	noDevice, _ := e.caller(principal.ScopeAll, nil, noDeviceAdminPerms...)
 	user := func(dept uuid.UUID) *biz.User {
 		return &biz.User{ID: uuid.New(), DepartmentID: dept, State: biz.UserActive}
 	}
@@ -539,6 +572,11 @@ func TestCheckManageUser(t *testing.T) {
 			biz.ErrPermissionNotGrantable,
 		},
 		{"未补业务模块权限的自定义管理角色仍可解锁只读用户", iamOnly, user(tr.B.ID), roles("tenant_viewer"), biz.ManageScopeOnly, nil},
+		{
+			"未补 device 权限的自定义管理角色不能重置只读用户", noDevice, user(tr.B.ID), roles("tenant_viewer"), biz.ManageFull,
+			biz.ErrPermissionNotGrantable,
+		},
+		{"未补 device 权限的自定义管理角色仍可解锁只读用户", noDevice, user(tr.B.ID), roles("tenant_viewer"), biz.ManageScopeOnly, nil},
 		{
 			"部门管理员不能重置数据范围更宽的用户", below, user(tr.A1.ID),
 			[]*biz.Role{{Code: "wide", DataScope: biz.DataScopeAll, Permissions: []string{"iam:user:read"}}},

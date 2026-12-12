@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"  // 注册 device proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"     // 注册 iam proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1" // 注册 product proto 描述符
 	"github.com/linxin2429/Starling/pkg/authz"
@@ -23,6 +24,7 @@ import (
 var templateDigests = map[int]string{
 	1: "7f6e890eb4dd26afd6a489f3b5bc07ed8b3d69a60e5f6eca2f3b925f46d50a99",
 	2: "a009a9910c2f170670fed1abba68bddc7e38a469aa8cca141b0bf4033dbbad93",
+	3: "a8d4b2bed3ef9d8ca3b97fb16bc7554cbaff1f8cb545a7b8a9236fa32ed581e8",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -50,7 +52,7 @@ func TestTemplatesVersionDigest(t *testing.T) {
 }
 
 // catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
-var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1"}
+var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1", "iot.device.v1"}
 
 // protoPermissions 返回 catalogPackages 的 proto 中声明的权限码：外部方法与内部方法分开。
 func protoPermissions(t *testing.T) (external, internal []string) {
@@ -99,6 +101,27 @@ func TestProtoPermissionsScanProduct(t *testing.T) {
 		"product:productConfig:resolve", "product:thingModel:resolve", "product:storageSchema:resolve",
 		"product:productSecret:verify",
 	} {
+		assert.Contains(t, internal, p)
+	}
+}
+
+// deviceInternalPermissions 是 device InternalService 的四个内部权限码（device 设计第 9.4 节）。
+var deviceInternalPermissions = []string{
+	"device:productDevice:count", "device:deviceAuthContext:resolve", "device:deviceTarget:resolve",
+	"device:deviceIdentity:resolve",
+}
+
+// TestProtoPermissionsScanDevice 确认对账覆盖 device：外部权限码含设备、分组与两类任务，内部权限码含四个内部方法。
+func TestProtoPermissionsScanDevice(t *testing.T) {
+	t.Parallel()
+	external, internal := protoPermissions(t)
+	for _, p := range []string{
+		"device:device:revealSecret", "device:deviceGroup:removeDevices", "device:deviceImportTask:cancel",
+		"device:deviceExportTask:create",
+	} {
+		assert.Contains(t, external, p)
+	}
+	for _, p := range deviceInternalPermissions {
 		assert.Contains(t, internal, p)
 	}
 }
@@ -277,6 +300,57 @@ func TestProductCatalog(t *testing.T) {
 	assert.False(t, operator.AllowsCode("product:product:read"))
 	for _, s := range []*authz.Set{set("tenant_security_admin"), set("tenant_auditor"), set("platform_auditor")} {
 		assert.False(t, s.AllowsCode("product:product:read"), "三员与平台审计员不含 product 权限")
+	}
+}
+
+// TestDeviceCatalog 校验 device 的菜单与模板登记（device 设计第 9.4、9.5 节）：四个页面都在 device 目录下且不是平台专用；
+// tenant_admin 拥有全部对外权限码但不匹配内部权限码，tenant_viewer 只有四个读权限，三员与平台模板不含 device 权限。
+func TestDeviceCatalog(t *testing.T) {
+	t.Parallel()
+	c := load(t)
+	external, _ := protoPermissions(t)
+	for code, parent := range map[string]string{
+		"device-device": "device", "device-group": "device", "device-import-task": "device", "device-export-task": "device",
+		"device-device-reveal-secret": "device-device", "device-group-add-devices": "device-group",
+		"device-import-task-cancel": "device-import-task", "device-export-task-create": "device-export-task",
+	} {
+		m := mustMenu(t, c, code)
+		assert.Equal(t, parent, m.Parent, code)
+		assert.False(t, m.PlatformOnly, code)
+	}
+	for code, perm := range map[string]string{
+		"device-device": "device:device:read", "device-group": "device:deviceGroup:read",
+		"device-import-task": "device:deviceImportTask:read", "device-export-task": "device:deviceExportTask:read",
+	} {
+		m := mustMenu(t, c, code)
+		assert.Equal(t, biz.MenuPage, m.Kind, code)
+		assert.Equal(t, perm, m.Permission, code)
+	}
+	assert.False(t, c.MatchesPlatformOnly("device:*:*"), "device 没有平台专用权限码")
+
+	set := func(code string) *authz.Set {
+		tpl, ok := c.Template(code)
+		require.True(t, ok, code)
+		return authz.MustNewSet(tpl.Permissions...)
+	}
+	admin, viewer := set("tenant_admin"), set("tenant_viewer")
+	deviceCodes := 0
+	for _, p := range external {
+		if !strings.HasPrefix(p, "device:") {
+			continue
+		}
+		deviceCodes++
+		assert.True(t, admin.AllowsCode(p), "tenant_admin 应拥有 %s", p)
+		assert.Equal(t, strings.HasSuffix(p, ":read"), viewer.AllowsCode(p), "tenant_viewer 只有读权限：%s", p)
+	}
+	assert.Equal(t, 20, deviceCodes, "device 对外权限码：设备 8、分组 6、导入任务 3、导出任务 3")
+	for _, p := range deviceInternalPermissions {
+		assert.False(t, admin.AllowsCode(p), "模板逐资源列举，不匹配内部权限码 %s", p)
+	}
+	for _, s := range []*authz.Set{
+		set("tenant_security_admin"), set("tenant_auditor"), set("platform_auditor"), set("platform_operator"),
+	} {
+		assert.False(t, s.AllowsCode("device:device:read"), "三员与平台运营、平台审计员不含 device 权限")
 	}
 }
 

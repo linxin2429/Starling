@@ -1,6 +1,7 @@
 package server
 
 import (
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -36,6 +37,22 @@ func backends() []service.BackendSpec {
 			{FullName: "iot.product.v1.ProductService", Register: productv1.RegisterProductServiceHandler},
 			{FullName: "iot.product.v1.ThingModelService", Register: productv1.RegisterThingModelServiceHandler},
 			{FullName: "iot.product.v1.TopicClassService", Register: productv1.RegisterTopicClassServiceHandler},
+		},
+	}, {
+		// device 设计第 9.1 节：四个对外服务（受众 iot-internal）
+		Name:     "device",
+		Audience: audienceInternal,
+		Services: []service.ServiceSpec{
+			{FullName: "iot.device.v1.DeviceService", Register: devicev1.RegisterDeviceServiceHandler},
+			{FullName: "iot.device.v1.DeviceGroupService", Register: devicev1.RegisterDeviceGroupServiceHandler},
+			{
+				FullName: "iot.device.v1.DeviceImportTaskService",
+				Register: devicev1.RegisterDeviceImportTaskServiceHandler,
+			},
+			{
+				FullName: "iot.device.v1.DeviceExportTaskService",
+				Register: devicev1.RegisterDeviceExportTaskServiceHandler,
+			},
 		},
 	}}
 }

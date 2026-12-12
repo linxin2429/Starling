@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -28,6 +29,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/app"
@@ -96,6 +98,31 @@ func (f *fakeProduct) GetProduct(ctx context.Context, req *productv1.GetProductR
 	return &productv1.Product{Name: req.GetName(), DisplayName: "灯"}, nil
 }
 
+// fakeDevice 是 bufconn 上的假 device（api 模块生成的 DeviceService 服务桩）：GetDevice 与响应含明文密钥的 CreateDevice，
+// 记录收到的 metadata 与截止时间。
+type fakeDevice struct {
+	devicev1.UnimplementedDeviceServiceServer
+	recorder
+}
+
+// deviceSecretValue 是假 device 在 CreateDevice 响应中返回的明文密钥（核对它不写入幂等记录）。
+const deviceSecretValue = "devSecretIdemItValue0123456789ab"
+
+func (f *fakeDevice) GetDevice(ctx context.Context, req *devicev1.GetDeviceRequest) (*devicev1.Device, error) {
+	f.record(ctx, "GetDevice")
+	return &devicev1.Device{Name: req.GetName(), DisplayName: "温湿度计"}, nil
+}
+
+func (f *fakeDevice) CreateDevice(ctx context.Context, req *devicev1.CreateDeviceRequest,
+) (*devicev1.CreateDeviceResponse, error) {
+	f.record(ctx, "CreateDevice")
+	d := req.GetDevice()
+	return &devicev1.CreateDeviceResponse{
+		Device:       &devicev1.Device{Name: "devices/" + sampleID, Product: d.GetProduct(), DeviceName: d.GetDeviceName()},
+		DeviceSecret: deviceSecretValue,
+	}, nil
+}
+
 func (f *recorder) record(ctx context.Context, method string) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	c := call{method: method, md: md.Copy()}
@@ -119,6 +146,19 @@ func (f *recorder) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+// countOf 返回收到的 method 调用次数。
+func (f *recorder) countOf(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c.method == method {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeIAM) Login(ctx context.Context, _ *iamv1.LoginRequest) (*iamv1.LoginResponse, error) {
@@ -174,6 +214,7 @@ type env struct {
 	handle  *Handle
 	iam     *fakeIAM
 	product *fakeProduct
+	device  *fakeDevice
 	jwks    *jwksServer
 	users   *authn.UserTokenIssuer
 	gwKeys  *authn.KeySet
@@ -234,6 +275,7 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 	cfg.HTTP.Addr = "127.0.0.1:0"
 	cfg.Backends = map[string]grpcx.ClientConfig{
 		"iam": {Target: "passthrough:///bufnet"}, "product": {Target: "passthrough:///bufnet"},
+		"device": {Target: "passthrough:///bufnet"},
 	}
 	cfg.IAMInternal.Target = "passthrough:///bufnet"
 	cfg.JWKS.URL = jwksURL
@@ -248,16 +290,17 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 func startEnv(t *testing.T, o envOptions) *env {
 	t.Helper()
 	e := &env{
-		iam: &fakeIAM{}, product: &fakeProduct{}, jwks: newJWKS(t), logs: &syncBuffer{},
+		iam: &fakeIAM{}, product: &fakeProduct{}, device: &fakeDevice{}, jwks: newJWKS(t), logs: &syncBuffer{},
 		conns: map[string]*grpc.ClientConn{},
 	}
 	e.jwks.down.Store(o.jwksDown)
-	// iam 与 product 的假服务注册在同一个 bufconn 上，两个后端连接都拨到这里（按方法全名区分）
+	// iam、product 与 device 的假服务注册在同一个 bufconn 上，各后端连接都拨到这里（按方法全名区分）
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	iamv1.RegisterAuthServiceServer(gs, e.iam)
 	iamv1.RegisterUserServiceServer(gs, e.iam)
 	productv1.RegisterProductServiceServer(gs, e.product)
+	devicev1.RegisterDeviceServiceServer(gs, e.device)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 
@@ -489,6 +532,63 @@ func TestProductBackend(t *testing.T) {
 			assert.Contains(t, l, `route="*"`, "耗时 histogram 不按路由区分：%s", l)
 		}
 	}
+}
+
+// TestDeviceBackend 经完整的北向处理链调用 device 的路由（device 设计第 19 节 T7）：请求到达 device 后端、不到达 iam，
+// 内部令牌的受众是 iot-internal；返回明文密钥的 CreateDevice 不可回放（D19）：同键重试返回 409 completed_not_replayable，
+// 后端只执行一次，明文密钥不出现在 409 响应与 Valkey 的幂等记录中。
+func TestDeviceBackend(t *testing.T) {
+	t.Parallel()
+	e := startEnv(t, envOptions{})
+	auth := map[string]string{"Authorization": "Bearer " + e.token(t)}
+	r := e.do(t, http.MethodGet, "/api/v1/devices/"+sampleID, "", merge(auth, map[string]string{
+		"X-Request-Id": "req-device-1",
+	}))
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+	assert.Contains(t, r.raw, `"displayName":"温湿度计"`)
+	assert.Zero(t, e.iam.count(), "device 路由不到达 iam")
+	assert.Zero(t, e.product.count(), "device 路由不到达 product")
+	c := e.device.last(t)
+	assert.Equal(t, "GetDevice", c.method)
+	assertWhitelisted(t, c.md)
+	assert.Equal(t, []string{"req-device-1"}, c.md.Get("x-request-id"))
+	p, err := e.verifyPrincipalFor(t, c.md, "iot-internal")
+	require.NoError(t, err)
+	assert.Equal(t, principal.TypeUser, p.Type)
+	assert.Equal(t, "u1", p.ID)
+	assert.Equal(t, "t1", p.TenantID)
+	_, err = e.verifyPrincipalFor(t, c.md, authn.AudienceInternalIAM)
+	require.Error(t, err, "发往 device 的令牌不能被 iam 接受")
+
+	body := `{"product":"products/` + sampleID + `","deviceName":"sensor-01"}`
+	h := merge(auth, map[string]string{"Idempotency-Key": idgen.NewString()})
+	r = e.do(t, http.MethodPost, "/api/v1/devices", body, h)
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+	assert.Contains(t, r.raw, deviceSecretValue, "首次响应照常返回明文密钥")
+	r = e.do(t, http.MethodPost, "/api/v1/devices", body, h)
+	assert.Equal(t, http.StatusConflict, r.status, r.raw)
+	assert.Equal(t, "completed_not_replayable", detail(r, "idempotency_state"))
+	assert.NotContains(t, r.raw, deviceSecretValue)
+	assert.Equal(t, 1, e.device.countOf("CreateDevice"), "不可回放的路由同样至多执行一次")
+	rdb := redis.NewClient(&redis.Options{Addr: valkey.Addr, Password: valkey.Password})
+	t.Cleanup(func() { _ = rdb.Close() })
+	ctx := context.Background()
+	keys, err := rdb.Keys(ctx, "iot:apigw:idem:*").Result()
+	require.NoError(t, err)
+	require.NotEmpty(t, keys, "CreateDevice 应写入幂等记录")
+	for _, k := range keys {
+		fields, err := rdb.HGetAll(ctx, k).Result()
+		require.NoError(t, err)
+		for f, v := range fields {
+			assert.NotContains(t, v, deviceSecretValue, "%s 的字段 %s", k, f)
+		}
+	}
+
+	m := e.metrics(t)
+	assert.Contains(t, m, `iot_apigw_idempotency_requests_total{result="not_replayable"} 1`)
+	assert.Contains(t, m, `iot_http_requests_total{code="200",method="GET",route="/api/v1/{name=devices/*}",server="api"} 1`)
+	assert.Contains(t, m, `iot_http_requests_total{code="200",method="POST",route="/api/v1/devices",server="api"} 1`)
+	assert.Contains(t, m, `iot_http_requests_total{code="409",method="POST",route="/api/v1/devices",server="api"} 1`)
 }
 
 // logLine 返回包含 marker 的访问日志行。
@@ -735,7 +835,7 @@ func TestStartupFailures(t *testing.T) {
 		want   string
 	}{
 		"后端配置与登记表不一致": {
-			func(c *conf.Config) { c.Backends["device"] = grpcx.ClientConfig{Target: "passthrough:///x"} }, "不一致",
+			func(c *conf.Config) { c.Backends["pki"] = grpcx.ClientConfig{Target: "passthrough:///x"} }, "不一致",
 		},
 		"HTTP 端口冲突": {func(c *conf.Config) { c.HTTP.Addr = busy.Addr().String() }, "监听 HTTP"},
 		"可信代理非法":    {func(c *conf.Config) { c.Gateway.TrustedProxies = []string{"x"} }, "CIDR"},

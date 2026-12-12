@@ -73,6 +73,7 @@ func TestRegisterDocs(t *testing.T) {
 		"AuthService", "AccountService", "TenantService", "SecurityPolicyService", "UserService", "SessionService",
 		"DepartmentService", "RoleService", "MenuService", "AppService", "AuditService",
 		"CategoryService", "ProductService", "ThingModelService", "TopicClassService",
+		"DeviceService", "DeviceGroupService", "DeviceImportTaskService", "DeviceExportTaskService",
 	}, tags, "只含已登记服务，按登记顺序")
 
 	// 操作与路由表一一对应：operationId 为 <服务>_<方法>，与路由的 RPC 全名对应
@@ -130,6 +131,14 @@ func TestRegisterDocs(t *testing.T) {
 		"CategoryService_CreateCategory":           {bearer},
 		"ThingModelService_PublishThingModelDraft": {bearer, accessKey},
 		"TopicClassService_CreateTopicClass":       {bearer, accessKey},
+		// device：应用主体可以建设备、重置密钥与使用任务，查看密钥只允许用户（device 设计第 9.2、9.4 节）
+		"DeviceService_CreateDevice":                                  {bearer, accessKey},
+		"DeviceService_ResetDeviceSecret":                             {bearer, accessKey},
+		"DeviceService_RevealDeviceSecret":                            {bearer},
+		"DeviceService_BatchRevealDeviceSecrets":                      {bearer},
+		"DeviceGroupService_AddDeviceGroupDevices":                    {bearer, accessKey},
+		"DeviceImportTaskService_GenerateDeviceImportUploadUrl":       {bearer, accessKey},
+		"DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl": {bearer, accessKey},
 	} {
 		assert.Equal(t, sec, security[op], op)
 		assert.NotNil(t, security[op], "%s 显式写入 security", op)
@@ -154,6 +163,8 @@ func TestOperationID(t *testing.T) {
 	assert.Equal(t, "UserService_GetUser", operationID(t, "/iot.iam.v1.UserService/GetUser"))
 	assert.Equal(t, "ThingModelService_PublishThingModelDraft",
 		operationID(t, "/iot.product.v1.ThingModelService/PublishThingModelDraft"))
+	assert.Equal(t, "DeviceImportTaskService_GenerateDeviceImportUploadUrl",
+		operationID(t, "/iot.device.v1.DeviceImportTaskService/GenerateDeviceImportUploadUrl"))
 }
 
 // refs 返回文档中全部 "$ref" 的值（去重）。
