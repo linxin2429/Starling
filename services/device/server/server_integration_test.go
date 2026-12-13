@@ -447,6 +447,10 @@ func implemented(method string) bool {
 		devicev1.DeviceExportTaskService_ListDeviceExportTasks_FullMethodName,
 		devicev1.DeviceExportTaskService_CancelDeviceExportTask_FullMethodName,
 		devicev1.DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl_FullMethodName,
+		// T6：InternalService 的认证上下文、设备集合与设备身份
+		devicev1.InternalService_ResolveDeviceAuthContext_FullMethodName,
+		devicev1.InternalService_ResolveDeviceTargets_FullMethodName,
+		devicev1.InternalService_ResolveDeviceIdentity_FullMethodName,
 	}, method)
 }
 

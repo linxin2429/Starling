@@ -748,7 +748,7 @@ sequenceDiagram
   CN->>CN: 校验 et 窗口与 HMAC；通过后再检查 disabled 与节点类型（协议 §2.10）
 ```
 
-- 设备不存在、已删除、产品不存在或有墓碑都返回 `DEVICE_NOT_FOUND`，connector 映射为与签名错误相同的原因码（协议 §2.10，避免枚举设备）。禁用的设备照常返回上下文（`disabled=true`），由 connector 在签名通过后拒绝（0x87）。
+- 设备不存在、已删除、产品不存在或有墓碑都返回 `DEVICE_NOT_FOUND`，connector 映射为与签名错误相同的原因码（协议 §2.10，避免枚举设备）。禁用的设备照常返回上下文（`disabled=true`），由 connector 在签名通过后拒绝（0x87）。product 不可用时原样返回 `UNAVAILABLE`（不当作设备不存在，connector 不做负缓存）；设备身份（第 6.12 节）同样如此。
 - 只读主库（调用方按 `revision` 判断新旧，副本延迟会返回比已广播的值更旧的结果）；一次产品缓存查询、一次唯一索引查询与一次 DEK 缓存内的解密。
 - 缓存与失效协议由 ADR-0035 约定（`pkg/deviceclient` 在 P2 实现，D-N-1）：按 `(pk, dn)` 缓存，TTL 5 分钟 ± 10% 抖动；按 `(device_id, revision)` 记录已观测值，`device_id` 相同时广播只提升 revision，`device_id` 不同（删除后同名重建）时直接替换、不计回退告警；重连与 slow consumer 时标记待复核并限速回源；负缓存 ≤ 30 秒，`CHANGE_CREATED` 无论 revision 大小都清除；用缓存的密钥校验签名失败时按键限速回源复核一次。
 - 吊销不依赖广播送达（ADR-0035 约定 4）：`connector-dom-device` 先把事件的 `revision` 作为该设备的吊销水位写入 connector 的 Valkey（按 `device_id` 单独存键，TTL 不短于令牌最长有效期 7 天加认证缓存 TTL），再踢线；任何副本建立新会话时，按所用认证上下文的 `device_id` 读取水位，`revision` 低于水位即拒绝并绕过缓存回源。因此某个副本漏收广播、或条目处于待复核状态时，被禁用、重置或删除的设备也不能用旧上下文重新上线；同名设备删除后重建时，新旧设备的水位互不覆盖。
@@ -837,17 +837,18 @@ sequenceDiagram
   participant I as iam 部门展开
   participant D as PostgreSQL（只读）
   J->>S: ResolveDeviceTargets（租户、目标：filter / group / device_ids / device_names、范围快照、page_token）
-  S->>S: 按租户的设备集合解析并发（本租户超出返回 RATE_LIMITED）；解析 DSL（同第 5.5 节）；校验 page_token 的 FilterHash
+  S->>S: 解析 DSL（同第 5.5 节）；校验 page_token 的 FilterHash
   opt 范围快照为 DEPARTMENT_AND_BELOW
     S->>I: 展开部门（缓存）
   end
+  S->>S: 按租户的设备集合解析并发（本租户超出返回 RATE_LIMITED）
   S->>D: 查询池（满时按到达顺序等待）InTx(tenant，只读，语句超时 3s)：目标条件 AND 范围条件 AND 未删除，按键集取 ≤ page_size
   S-->>J: [(device_id, product_id)]、next_page_token、excluded_count
 ```
 
-- 目标四选一：`filter`（DSL）、`group`（分组资源名）、`device_ids`（≤ 1000 个 ID）、`device_names`（某个产品下 ≤ 1000 个设备名，Jobs 的列表 / CSV 目标通常只有设备名）。后两者逐个按范围过滤，不存在、已删除或不可见的静默剔除并在响应中计数 `excluded_count`；产品不存在或属于他租户时全部剔除。
+- 目标四选一：`filter`（DSL）、`group`（分组资源名）、`device_ids`（≤ 1000 个 ID）、`device_names`（某个产品下 ≤ 1000 个设备名，Jobs 的列表 / CSV 目标通常只有设备名）。后两者逐个按范围过滤，不存在、已删除或不可见的静默剔除并在响应中计数 `excluded_count`；产品不存在或属于他租户时全部剔除（`product_key` 与 DSL 一样按本租户的产品状态行解析，没有产品状态行即全部剔除）。墓碑产品仍有产品状态行，其下未删除的设备（第 6.5 节保留的设备）照常返回：设备集合只排除已删除的设备，与 DSL 目标和列表一致，与认证上下文、设备身份把墓碑产品当作不存在不同（保留设备无法认证，按第 6.5 节由 `IotDeviceRetainedUnderDeletedProduct` 告警处置）。动态分组按读取时保存的条件求值，条件无法解析（数据损坏）返回 `INTERNAL`，不归因于请求。
 - 范围快照由调用方在用户创建 Job / OTA 任务时取自用户主体（`DataScope`、部门、发起者标识 `creator`，即该用户写入资源时的 `created_by`）。device 信任白名单调用方提供的快照（无法核实它来自真实用户），只保证结果不超出快照；调用方须保存并审计快照的来源用户（第 14 节已知缺口）。快照为空（`DATA_SCOPE_UNSPECIFIED`）时 fail closed 返回空集。
-- 键集：DSL 目标与动态分组按 `(created_at, id)`，复用 `idx_device_tenant_id_created_at_id`（设备表没有 `(tenant_id, id)` 索引，按 `id` 排序会退化为跨租户的主键扫描或每页全量排序）；静态分组按成员表 `(group_id, device_id)` 的顺序，复用成员表的唯一索引；ID 与名称列表在 ≤ 1000 个条目内按列表顺序分页。顺序稳定、可续跑，但调用方不得依赖具体排序；单页 ≤ 1000，一次 Job 的全量遍历由调用方逐页拉取。页大小按本接口的默认值与上限规范化（`page_size=0` 取 1000、1000 不被截断），本接口用同一签名密钥另建一个带 P-D2 构造选项 `pagination.WithPageSizeLimits(1000, 1000)` 的 Codec，不套用管理列表的 20 / 500（T6 验收）。
+- 键集：DSL 目标与动态分组按 `(created_at, id)`，复用 `idx_device_tenant_id_created_at_id`（设备表没有 `(tenant_id, id)` 索引，按 `id` 排序会退化为跨租户的主键扫描或每页全量排序）；静态分组按成员的 `device_id` 键集（通常复用成员表的唯一索引，计划见第 8.6 节）；ID 与名称列表在 ≤ 1000 个条目内按列表顺序分页。顺序稳定、可续跑，但调用方不得依赖具体排序；单页 ≤ 1000，一次 Job 的全量遍历由调用方逐页拉取。页大小按本接口的默认值与上限规范化（`page_size=0` 取 1000、1000 不被截断），本接口用同一签名密钥另建一个带 P-D2 构造选项 `pagination.WithPageSizeLimits(1000, 1000)` 的 Codec，不套用管理列表的 20 / 500（T6 验收）。令牌摘要包含租户、目标种类与目标的规范形式（DSL 的规范形式、分组 ID、ID 或名称列表）以及范围快照（范围、排序后的部门 ID、`creator`），令牌中的位置按目标种类为 `(created_at, id)`、成员的 `device_id` 或列表下标。
 
 ### 6.12 设备身份（pki 签发证书前的核对，契约与实现 P1）
 
@@ -857,12 +858,16 @@ sequenceDiagram
   participant K as pki（服务身份）
   participant S as device InternalService
   participant PC as productclient（缓存）
+  participant I as iam 部门展开
   participant D as PostgreSQL（主库，只读）
   K->>S: ResolveDeviceIdentity（租户、productKey、deviceName（取自 CN）、签发者的范围快照）
   S->>PC: Config(ByProductKey(pk))
   alt 产品不存在或属于其他租户
     S-->>K: DEVICE_NOT_FOUND
   else 产品属于该租户
+    opt 范围快照为 DEPARTMENT_AND_BELOW 且有部门
+      S->>I: 展开部门（缓存；iam 不可用时返回 UNAVAILABLE）
+    end
     S->>D: InTx(tenant，只读)：按 (product_id, name) 读未删除的设备，检查无墓碑、在范围快照内
     alt 不存在或不可见
       S-->>K: DEVICE_NOT_FOUND
@@ -1102,7 +1107,7 @@ bucket `iot-exports`（ADR-0013；生命周期 7 天与「未完成分片上传 
 
 ### 8.6 典型查询与索引
 
-T2 在改动记录中附下列查询在「单租户 100 万设备」数据集上的 `EXPLAIN (ANALYZE, BUFFERS)`（PG-37，以应用账号在 RLS 下执行；结果见改动记录 0064 第 2.3 节）：
+T2 在改动记录中附下列查询在「单租户 100 万设备」数据集上的 `EXPLAIN (ANALYZE, BUFFERS)`（PG-37，以应用账号在 RLS 下执行；结果见改动记录 0064 第 2.3 节，`ResolveDeviceTargets` 各行由 T6 在同一数据集上记录，见改动记录 0068 第 2.3 节）：
 
 | 查询 | 预期计划 |
 |---|---|
@@ -1118,7 +1123,8 @@ T2 在改动记录中附下列查询在「单租户 100 万设备」数据集上
 | `CountProductDevices` | `uk_device_tenant_id_product_id_name` 仅索引扫描 |
 | 计数 `total_size`（最多数到 100000） | 子查询 `LIMIT 100001` 后计数：不带过滤时为时间索引的仅索引扫描；带 `state=STATE_ONLINE` 时为上一行的半连接，最坏约 10 万次主键探测（约 0.5～1 秒）；带没有索引的条件（`display_name` 前缀、`SELF`、`STATE_INACTIVE` / `STATE_DISABLED`、`tags`）时可能扫描整个租户，受 3s 语句超时约束，超时返回 `TIMEOUT`（Q15） |
 | `ResolveDeviceTargets` 首页与第 N 页（DSL、动态分组、数据范围） | `idx_device_tenant_id_created_at_id` 键集范围扫描 + LIMIT，每页代价与页号无关 |
-| `ResolveDeviceTargets` 静态分组目标 | `uk_device_group_member_…` 键集范围扫描 + 设备主键 |
+| `ResolveDeviceTargets` 静态分组目标 | 成员按 `device_id` 的键集范围扫描 + 设备主键，每页代价与页号无关：通常为 `uk_device_group_member_…`；分组成员占租户成员行的绝大多数时，规划器可能改用 `idx_device_group_member_tenant_id_device_id` 的同序范围扫描并按 `group_id` 过滤（顺序与代价相同） |
+| `ResolveDeviceTargets` 的 `device_ids` / `device_names` | 设备主键 / `uk_device_tenant_id_product_id_name` 的 `= ANY` 查找（每页 ≤ 1000 个）；部门类范围下规划器可能与 `idx_device_tenant_id_org_id` 做位图合并 |
 | 导出的分页读取 | 同 `ResolveDeviceTargets` 的 DSL 目标 |
 
 ## 9. API
@@ -1468,7 +1474,7 @@ NATS 的 `*` 只匹配完整 token，`EVENTS_{p}` 按分区逐个列出（P=8，
 | NATS 不可用 | outbox 积压：下游缓存失效、踢线与任务推进延迟 | `IotDeviceOutboxLagHigh` | 业务写入不受影响；恢复后补发；任务步骤随 outbox 恢复继续；connector 缓存 TTL 兜底 |
 | product 不可用 | 新设备的产品校验（缓存未命中时）失败；`device-dom-product` 核实失败 | `iot_productclient_*` | 建设备返回 `UNAVAILABLE`；删除事件按退避重投，约 10～18 分钟内恢复则无影响，超过后进入 DLQ，由 data-api 重放；认证上下文对已缓存的产品不受影响 |
 | 慢查询（一个或多个租户持续发出带无索引条件的 DSL 列表、计数或设备集合解析） | 查询池排队，其他租户的列表与设备集合解析变慢 | `iot_db_pool_*{pool="query"}` 的等待时长、`iot_device_query_rejections_total`、`iot_device_query_timeouts_total` | 范围查询只用查询池（D16），业务池（消费者、北向点查询与写操作）与内部池不受影响；每租户每副本至多 2 个（北向与设备集合解析分别计数），本租户超出返回 `RATE_LIMITED`；查询池满时按到达顺序等待、不拒绝，3s 语句超时使每个连接至多被占 3 秒；导出的读取走导出 durable 的连接预算，不受影响。集成用例：两个租户持续发出慢查询时，第三个租户的列表与计数（T2）、`ResolveDeviceTargets`（T6）与导出（T5）都成功，建设备与启停（T2）、状态事件处理（T3）不超时 |
-| iam 不可用 | 鉴权加载角色、部门展开失败 | `iot_authz_*` | authz 与展开缓存（5 分钟）吸收短时故障；超时 fail closed（`UNAVAILABLE`）；内部接口不依赖 iam（ORG_AND_BELOW 范围快照的设备集合解析除外） |
+| iam 不可用 | 鉴权加载角色、部门展开失败 | `iot_authz_*` | authz 与展开缓存（5 分钟）吸收短时故障；超时 fail closed（`UNAVAILABLE`）；内部接口不依赖 iam（设备集合解析与设备身份在 `DEPARTMENT_AND_BELOW` 范围快照下除外：缓存未命中时经 iam 展开部门，iam 不可用返回 `UNAVAILABLE`，不当作设备不存在） |
 | KMS 不可用 | 建设备、重置、查看与认证上下文（DEK 未缓存时）失败 | Envelope 错误率 | DEK 缓存 5 分钟；超时 `UNAVAILABLE` |
 | S3 不可用 | 生成上传 URL 不受影响；任务创建（HEAD）与执行失败 | `iot_oss_requests_total{result="error"}` | 创建返回 `UNAVAILABLE`；执行步骤按第 10 节重投（MaxDeliver 8，约 2～4 分钟内恢复则无影响），耗尽后任务 FAILED（`error` 为 S3 的 `UNAVAILABLE`）并告警，可重新提交 |
 | 伪造的 `product.deleted` | 若无核实将永久封住在用产品 | `iot_device_product_deletions_total{result="unverified"}` | 核实后进 DLQ 并告警（第 6.5 节） |
@@ -1796,7 +1802,7 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupStats, error)
 | 并发用例 | 并发创建同名设备只有一个成功；并发「建设备 / 处理产品删除」后没有挂在墓碑产品下的新设备，早于窗口的设备保留；产品已有墓碑时删除其下设备成功且保留设备计数不再增长；配额边界并发不超额；同一设备的状态事件乱序并发写入得到确定结果；状态事件与删除设备并发后没有连接状态行、激活时间不写到已删除的设备上；删除设备后所在分组的 `member_count` 正确；并发「添加成员 / 删除设备」与「添加成员 / 删除分组」不产生孤儿成员、不死锁；导入执行者在每一步之间被杀后结果不变（无重复、无遗漏）；取消与导入步骤并发时取消提交后没有新设备；分组成员上限并发不超额；两个租户在每个副本上持续发出慢查询（各占满按租户的名额）时，第三个租户的列表与计数（T2）、`ResolveDeviceTargets`（T6）与导出（T5）都成功，建设备与启停（T2）、状态事件处理（T3）不超时 | 同上 |
 | 安全用例 | 越权矩阵（G9）；他租户设备 / 分组 / 任务的 BOLA（含写操作与批量查看，断言属主数据、revision、outbox 不变）；数据范围五种情形下的列表、详情、写操作、导出与设备集合；DSL 不能扩大范围；低范围用户读取、取消、下载他人的导入导出任务返回 `*_TASK_NOT_FOUND`；`ListDeviceGroups(device=…)` 对不可见设备返回空；`SELF` 范围用户导入后可见自己导入的设备；用他人签发的 `upload_id` 创建导入任务返回 `DEVICE_IMPORT_FILE_INVALID`；平台管理员代租户查看与批量查看密钥被拒；只有任务权限码、没有设备权限码时创建导入导出任务与签发导出下载地址被拒；低范围用户改写被管理员引用的动态分组条件或删除分组被拒；`Device` 的任何响应都不含密钥；预签名 URL 只能指向本租户前缀；未登记服务调用内部接口被拒；认证上下文与设备身份对不存在、已删除与墓碑产品返回相同的 `DEVICE_NOT_FOUND` | T2（设备、批量查看密钥）、T4（分组）、T5（任务、导出）、T6（内部接口）各自的验收（第 19 节） |
 | 事件样例 | 0057 已提交 device 产出的 5 种 ce-type 与消费的 `iot.device.status.changed.v1` 的样例，`api/events_sample_test.go` 逐个解码（TEST-37） | `make test` |
-| 延迟测量 | T6：`TestInternalLatency`（`IOT_DEVICE_LATENCY=1` 开启），输出认证上下文、计数与设备集合的 P50 / P99 / 最大值，记入改动记录（不对墙钟断言，TEST-02） | 手工 |
+| 延迟测量 | T6：`TestInternalLatency`（`IOT_DEVICE_LATENCY=1` 开启），输出认证上下文、设备身份、计数与设备集合的 P50 / P99 / 最大值，记入改动记录（不对墙钟断言，TEST-02） | 手工 |
 | 服务级集成场景 | `test/integration/device`（T8）：进程内启动 device + PG / NATS / SeaweedFS，product 与 iam 用替身：建设备 → 合成状态事件 → 查询状态 → 产品删除事件 → 导入导出 | 场景验收 |
 | e2e | `test/e2e/device_test.go`（T8，经 apigw REST）：建产品与设备（主线）、批量创建、查看与重置密钥、启停、标签与 DSL 检索、静态与动态分组、**导入任务**（1000 行含重复与非法行）与导出、删除后同名重建、删除仍有设备的产品返回 `PRODUCT_HAS_DEVICES`、数据范围与 BOLA；内部接口由测试以 `connectordev1`（认证上下文）与 `datadev1`（设备集合）的本地密钥签发服务令牌经 gRPC 调用（两者由 T1 登记到 `configs/device.yaml`，`connectordev1` 由 T8 加入 `COMPOSE_KEY_IDS`）；清理沿用「停用租户 + `e2e-` 编码前缀」 | `make e2e` |
 
@@ -1904,6 +1910,8 @@ flowchart LR
 勘误（确认登记见改动记录 0066 §2.2，已经设计负责人确认）：T4（0066）实现时补全了以下原文未定义的文字，上文已改为实现后的有效行为：第 9.3 节 `ListDeviceGroupsRequest` 写明默认排序 `create_time desc`、`type` 的取值为枚举名、`device` 只支持 `= "devices/{id}"`（其他写法为 `INVALID_ARGUMENT`）且多个 `device` 条件取交集；第 9.6 节 `DEVICE_GROUP_TYPE_MISMATCH` 写明创建时没有 `device_group`、`type` 取枚举名；第 5.6 节写明删除分组时 `member_count` 归零并扣减分组数，修改动态条件以规范形式是否变化判定（同义写法幂等返回，不要求全部范围）；本节 T4 行的 `internal/data/metrics_group.go` 标为「如需」：第 15 节没有分组专属的指标，动态分组被拒的条件计入 T2 的 `iot_device_filter_rejections_total`，成员上限与分组数的拒绝计入 T1 的 `iot_device_quota_rejections_total`，T4 不新建该文件；第 12 节「PG 连接」行写明分组的读取与列表（含 `device` 过滤时读取设备归属）使用业务池（原文业务池只列点查询与写操作，没有说明分组列表用哪个池；分组每租户 ≤ 1000 行，属于租户内的小查询，不占查询池与按租户的查询名额）。
 
 勘误（确认登记见改动记录 0067 §2.2，已经设计负责人确认）：T5（0067）实现时修正了以下与实现不一致或原文未定义的文字，上文已改为实现后的有效行为：`pkg/lro` 的步骤没有提交后钩子，导入源文件不在首步事务提交后的同一次处理中删除，而是由下一步（step 1 或收尾步骤）在事务外的 `Prepare` 中幂等删除（失败只记日志，`iot_oss_requests_total` 计数，由生命周期兜底）——第 6.8 节时序图与第 8.5 节上传对象一行已改；首步判定文件整体不合法时任务直接失败、没有后续步骤，源文件与删除失败的源文件一样由生命周期删除，第 8.5 节「依赖生命周期删除的对象」已补上；第 15 节写明导入的 `iot_device_devices_created_total{source="import"}` 与任务的三个指标在 `AfterTerminal` 中按任务一次记录。
+
+勘误（确认登记见改动记录 0068 §2.2，已经设计负责人确认）：T6（0068）实现时修正了以下与实现不一致或原文未定义的文字，并有超出本节 T6 行文件归属的修改，上文已改为实现后的有效行为：第 6.11 节时序图把按租户的并发名额移到解析 DSL、校验令牌与展开部门之后、进入查询池之前（与 T2 的 `ListDevices` 相同，iam 展开的耗时不占名额；原图把名额画在最前）；第 6.11 节写明令牌摘要的组成（租户、目标种类与规范形式、范围快照）与各目标的位置编码、`device_names` 的 `product_key` 按本租户的产品状态行解析、墓碑产品下未删除的设备照常返回（原文只写了产品不存在或属于他租户时全部剔除，没有说明墓碑产品）、动态分组保存的条件无法解析时返回 `INTERNAL`；第 6.11 节「键集」一条把静态分组改为按成员的 `device_id` 键集、计划见第 8.6 节（原文写死复用成员表的唯一索引，与第 8.6 节的 EXPLAIN 结论不一致）；第 6.12 节时序图补上 `DEPARTMENT_AND_BELOW` 快照经 iam 展开部门一步，第 13 节「iam 不可用」一行的例外由只有设备集合解析改为设备集合解析与设备身份（设备身份同样要展开快照才能判定可见性）；第 6.7 节写明 product 不可用时认证上下文与设备身份原样返回 `UNAVAILABLE`；第 8.6 节按 EXPLAIN 修改静态分组目标一行（成员几乎都属于同一分组时规划器改用 `idx_device_group_member_tenant_id_device_id` 的同序范围扫描），新增 `device_ids` / `device_names` 一行，表头写明 `ResolveDeviceTargets` 的结果在 0068；第 17 节延迟测量一行补上设备身份。文件归属之外：T1 的数据范围 SQL `internal/data/scope.go` 中 `scopeCondition` 的判定顺序改为与 `authz.ScopeFilter.Allows` 一致，先判部门集合为空（`FALSE`）再判未展开——没有部门的「本部门及下级」（`department_ids` 可空，`iamclient.OrgExpander` 对空部门集合原样返回、`IncludeSubOrgs` 仍为 true）原先被当作未展开的编程错误返回 `INTERNAL`，设备集合解析、`ListDevices` 与导出都受影响，现为空集；其单测 `internal/data/scope_test.go` 的展开替身随之与真实展开器一致并追加该情形。T2 的单测 `internal/service/internal_test.go` 中 `NewInternalService` 的调用随构造函数追加的依赖改为传入 `nil`，并删除「其余方法返回 UNIMPLEMENTED」的断言（三个方法已实现），计数用例的断言不变；`internal/data/metrics_internal_test.go` 是 T6 指标文件的单测（T6 行只列出 `metrics_internal.go`）。
 
 ## 20. 开放问题
 

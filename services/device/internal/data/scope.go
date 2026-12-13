@@ -50,19 +50,20 @@ var errScopeNotResolved = errors.New("device: 数据范围未展开下级部门"
 // deviceAlias 是设备表在范围查询中的别名（与 DSL 编译的约定相同：FROM device d，设计第 5.5.2 节）。
 const deviceAlias = "d"
 
-// scopeCondition 把已展开的数据范围 f 编译为设备表（别名 d）上的条件，与 biz.Visible 的判定一致：全部为 TRUE；本人为
-// created_by 相等；部门类为 org_id 属于部门集合（未指定部门的设备不满足）；什么都看不到的范围为 FALSE。
+// scopeCondition 把已展开的数据范围 f 编译为设备表（别名 d）上的条件，与 authz.ScopeFilter.Allows、biz.Visible 的判定
+// 一致：全部为 TRUE；本人为 created_by 相等；部门类为 org_id 属于部门集合（未指定部门的设备不满足）；没有部门的部门类
+// 范围（含没有部门的「本部门及下级」，展开器对空部门集合原样返回）与什么都看不到的范围为 FALSE。
 // 租户条件与软删除条件由查询方附加。
 func scopeCondition(f authz.ScopeFilter) (sqlExpr, error) {
 	switch {
-	case f.IncludeSubOrgs:
-		return sqlExpr{}, errScopeNotResolved
 	case f.Unrestricted:
 		return sqlExpr{SQL: "TRUE"}, nil
 	case f.CreatorID != "":
 		return sqlExpr{SQL: deviceAlias + ".created_by = ?", Args: []any{f.CreatorID}}, nil
 	case len(f.OrgIDs) == 0:
 		return sqlExpr{SQL: "FALSE"}, nil
+	case f.IncludeSubOrgs:
+		return sqlExpr{}, errScopeNotResolved
 	}
 	orgs := make([]uuid.UUID, 0, len(f.OrgIDs))
 	for _, s := range f.OrgIDs {

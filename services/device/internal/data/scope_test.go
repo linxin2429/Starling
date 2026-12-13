@@ -22,7 +22,8 @@ var (
 	scopeDeptChild = uuid.MustParse("0193a1b2-0000-7000-8000-0000000000a1")
 )
 
-// fakeExpander 把「本部门及下级」的部门 A 展开为 A 与其下级，记录调用次数。
+// fakeExpander 把「本部门及下级」的部门 A 展开为 A 与其下级，记录调用次数；与 iamclient.OrgExpander 相同，部门集合为空时
+// 原样返回。
 type fakeExpander struct {
 	calls int
 	err   error
@@ -33,7 +34,7 @@ func (f *fakeExpander) ExpandFilter(_ context.Context, sf authz.ScopeFilter) (au
 	if f.err != nil {
 		return authz.ScopeFilter{}, f.err
 	}
-	if sf.IncludeSubOrgs {
+	if sf.IncludeSubOrgs && len(sf.OrgIDs) > 0 {
 		sf.OrgIDs, sf.IncludeSubOrgs = append(sf.OrgIDs, scopeDeptChild.String()), false
 	}
 	return sf, nil
@@ -67,6 +68,7 @@ func TestScopeConditionFiveScopes(t *testing.T) {
 		{name: "self", scope: principal.ScopeSelf, wantSQL: "d.created_by = ?", wantArg: creator},
 		{name: "unspecified", scope: principal.ScopeUnspecified, orgs: []uuid.UUID{scopeDeptA}, wantSQL: "FALSE"},
 		{name: "department_scope_without_departments", scope: principal.ScopeOrg, wantSQL: "FALSE"},
+		{name: "org_and_below_without_departments", scope: principal.ScopeOrgAndBelow, wantSQL: "FALSE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
