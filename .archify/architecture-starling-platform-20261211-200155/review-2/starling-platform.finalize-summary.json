@@ -1,0 +1,319 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+    "sha256": "c6bcb90f398d8b4cd24ba7ca1c1285b19f25f4352ba8a9a7a60dc444325f7ecf",
+    "bytes": 15210
+  },
+  "artifact": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+    "sha256": "2edac1bf01d6b345cf49af37f7f7e744a8c3d3d4547277760be6b088e2f5a2b7",
+    "bytes": 979861
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/review-2/starling-platform.finalize.json",
+    "summaryReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/review-2/starling-platform.finalize-summary.json",
+    "browserCheckReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/review-2/starling-platform.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "a36e38f907a42eac615d95911e8ac7941396862d",
+    "count": 24
+  },
+  "codeAnalysisOffer": {
+    "action": "offer-code-analysis",
+    "reason": "Archify’s built-in Architecture Diagnosis adds component findings, a radial star map, and a rotatable 3D view of repository dependencies.",
+    "instruction": "Use the referenced pitch once per repository and wait for consent before starting.",
+    "dependencies": "installed",
+    "diagramButton": true,
+    "quality": "showcase",
+    "start": {
+      "argv": [
+        "/home/dengxinlin/.nvm/versions/node/v24.19.0/bin/node",
+        "/home/dengxinlin/.gemini/config/skills/archify/bin/archify.mjs",
+        "start",
+        "/home/dengxinlin/workspace/iot-platform",
+        "--ir",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+        "--quality",
+        "showcase"
+      ]
+    },
+    "reference": "references/delivery-contract.md#architecture-diagnosis-offer"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-11T12:03:41.230Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3412,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 11,
+      "routesOverSuggestedBends": 3
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "apigw-to-product",
+            "from": "apigw",
+            "to": "product",
+            "label": "gRPC :9000 (主体令牌)",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "id": "iam-to-otel",
+            "from": "iam",
+            "to": "otel",
+            "label": "OTLP 追踪 / 日志",
+            "collectionIndex": 15,
+            "artifactIndex": 16
+          },
+          "point": [
+            425.5,
+            276
+          ]
+        },
+        {
+          "left": {
+            "id": "apigw-to-valkey",
+            "from": "apigw",
+            "to": "valkey",
+            "label": "状态表 / 限流 / 幂等 / Nonce",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "nats-to-apigw",
+            "from": "nats",
+            "to": "apigw",
+            "label": "吊销 / 租户 / 应用变更事件",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "point": [
+            788.8,
+            111.11454651067278
+          ],
+          "sharedNode": "apigw"
+        },
+        {
+          "left": {
+            "id": "apigw-to-valkey",
+            "from": "apigw",
+            "to": "valkey",
+            "label": "状态表 / 限流 / 幂等 / Nonce",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "apigw-to-nats",
+            "from": "apigw",
+            "to": "nats",
+            "label": "代租户审计 audit.apigw",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            780.8,
+            158
+          ],
+          "sharedNode": "apigw"
+        },
+        {
+          "left": {
+            "id": "iam-to-valkey",
+            "from": "iam",
+            "to": "valkey",
+            "label": "登录态 / 验证码 / 限流",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "nats-to-apigw",
+            "from": "nats",
+            "to": "apigw",
+            "label": "吊销 / 租户 / 应用变更事件",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "point": [
+            795.0280334544691,
+            255.91910462575404
+          ]
+        },
+        {
+          "left": {
+            "id": "iam-to-valkey",
+            "from": "iam",
+            "to": "valkey",
+            "label": "登录态 / 验证码 / 限流",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "apigw-to-nats",
+            "from": "apigw",
+            "to": "nats",
+            "label": "代租户审计 audit.apigw",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            801.4666295470957,
+            249
+          ]
+        },
+        {
+          "left": {
+            "id": "iam-to-postgres",
+            "from": "iam",
+            "to": "postgres",
+            "label": "iot_iam (RLS + 分区)",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "right": {
+            "id": "iam-to-nats",
+            "from": "iam",
+            "to": "nats",
+            "label": "Outbox→DOMAIN/AUDIT · KV",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "point": [
+            801.5,
+            335.42820323027547
+          ],
+          "sharedNode": "iam"
+        },
+        {
+          "left": {
+            "id": "iam-to-postgres",
+            "from": "iam",
+            "to": "postgres",
+            "label": "iot_iam (RLS + 分区)",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "right": {
+            "id": "nats-to-iam",
+            "from": "nats",
+            "to": "iam",
+            "label": "消费 AUDIT 落库 · 权限广播",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "point": [
+            801.5,
+            348
+          ],
+          "sharedNode": "iam"
+        },
+        {
+          "left": {
+            "id": "iam-to-postgres",
+            "from": "iam",
+            "to": "postgres",
+            "label": "iot_iam (RLS + 分区)",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "right": {
+            "id": "product-to-nats",
+            "from": "product",
+            "to": "nats",
+            "label": "Outbox→DOMAIN/AUDIT · 订阅广播",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "point": [
+            801.471966545531,
+            305.0808953742459
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "apigw-to-valkey",
+            "from": "apigw",
+            "to": "valkey",
+            "label": "状态表 / 限流 / 幂等 / Nonce",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "bends": 3,
+          "stretch": 1.113
+        },
+        {
+          "relationship": {
+            "id": "iam-to-nats",
+            "from": "iam",
+            "to": "nats",
+            "label": "Outbox→DOMAIN/AUDIT · KV",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "bends": 3,
+          "stretch": 1.155
+        },
+        {
+          "relationship": {
+            "id": "product-to-nats",
+            "from": "product",
+            "to": "nats",
+            "label": "Outbox→DOMAIN/AUDIT · 订阅广播",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 4,
+          "stretch": 1
+        }
+      ],
+      "truncated": true
+    },
+    "hints": [
+      "apigw → product crosses iam → otel: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "apigw → valkey and nats → apigw cross next to apigw: move node valkey or nats so the two reach apigw from different sides (for example one level with it, one directly above or below it).",
+      "apigw → valkey and apigw → nats cross next to apigw: move node valkey or nats so the two reach apigw from different sides (for example one level with it, one directly above or below it).",
+      "iam → valkey crosses nats → apigw: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "iam → valkey crosses apigw → nats: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "iam → postgres and iam → nats cross next to iam: move node postgres or nats so the two reach iam from different sides (for example one level with it, one directly above or below it).",
+      "iam → postgres and nats → iam cross next to iam: move node postgres or nats so the two reach iam from different sides (for example one level with it, one directly above or below it).",
+      "iam → postgres crosses product → nats: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

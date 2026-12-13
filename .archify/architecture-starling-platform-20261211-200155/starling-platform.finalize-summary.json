@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+    "sha256": "7f36c4a04637adff202d43e060c837e56e2ef3d2ed59d4499aa95b78d3a5798f",
+    "bytes": 15057
+  },
+  "artifact": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+    "sha256": "7d5761754832479e2756beb494a9624c558db44de2b8915cc82eb3cdf9a3fc2c",
+    "bytes": 979335
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "skipped"
+  },
+  "failedStage": "browser-check",
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.finalize.json",
+    "summaryReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.finalize-summary.json",
+    "browserCheckReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-11T12:03:41.230Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 1550,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  }
+}

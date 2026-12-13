@@ -1,0 +1,555 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "architecture",
+  "quality": "showcase",
+  "startedAt": "2026-12-11T12:19:41.880Z",
+  "specification": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+    "sha256": "7f36c4a04637adff202d43e060c837e56e2ef3d2ed59d4499aa95b78d3a5798f",
+    "bytes": 15057
+  },
+  "artifact": {
+    "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+    "sha256": "7d5761754832479e2756beb494a9624c558db44de2b8915cc82eb3cdf9a3fc2c",
+    "bytes": 979335
+  },
+  "stages": {
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "/home/dengxinlin/.nvm/versions/node/v24.19.0/bin/node",
+        "/home/dengxinlin/.gemini/config/skills/archify/bin/archify.mjs",
+        "deliver",
+        "architecture",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/home/dengxinlin/workspace/iot-platform",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "7f36c4a04637adff202d43e060c837e56e2ef3d2ed59d4499aa95b78d3a5798f",
+          "bytes": 15057
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 645,
+      "command": [
+        "/home/dengxinlin/.nvm/versions/node/v24.19.0/bin/node",
+        "/home/dengxinlin/.gemini/config/skills/archify/bin/archify.mjs",
+        "deliver",
+        "architecture",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/home/dengxinlin/workspace/iot-platform",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "08e60acb-e8b2-4ca8-889d-52142c577a4b",
+        "ok": true,
+        "command": "deliver",
+        "type": "architecture",
+        "input": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+        "output": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "specification": {
+          "sha256": "7f36c4a04637adff202d43e060c837e56e2ef3d2ed59d4499aa95b78d3a5798f",
+          "bytes": 15057
+        },
+        "artifact": {
+          "sha256": "7d5761754832479e2756beb494a9624c558db44de2b8915cc82eb3cdf9a3fc2c",
+          "bytes": 979335
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        },
+        "evidence": {
+          "verified": true,
+          "repository": "https://github.com/linxin2429/Starling",
+          "revision": "a36e38f907a42eac615d95911e8ac7941396862d",
+          "references": 24
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 151,
+      "command": [
+        "/home/dengxinlin/.nvm/versions/node/v24.19.0/bin/node",
+        "/home/dengxinlin/.gemini/config/skills/archify/bin/archify.mjs",
+        "check",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "artifact": {
+          "sha256": "7d5761754832479e2756beb494a9624c558db44de2b8915cc82eb3cdf9a3fc2c",
+          "bytes": 979335
+        },
+        "checks": [
+          {
+            "name": "single_svg",
+            "ok": true,
+            "details": [
+              "found 1 <svg> block(s)"
+            ]
+          },
+          {
+            "name": "finite_svg",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "orthogonal_arrows",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "label_route_clearance",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_crossings",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_corridors",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "container_border_runs",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "route_rhythm",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "legend_clearance",
+            "ok": true,
+            "details": []
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "showcase",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "metrics": {
+            "properCrossings": 0,
+            "resolvedCrossovers": 6,
+            "ambiguousCorridors": 0,
+            "arrowheadCollisions": 0,
+            "containerBorderRuns": 0,
+            "labelRouteClearanceIssues": 0,
+            "labelCanvasOverflowIssues": 0,
+            "minLabelRouteClearance": 6.2,
+            "desktopReadabilityIssues": 0,
+            "viewportHeightIssues": 0,
+            "minProjectedNodeTextPx": 6.944331210191082,
+            "maxBends": 4,
+            "routesOverSuggestedBends": 2,
+            "maxStretch": 1.164,
+            "routesOverSuggestedStretch": 0,
+            "minSegmentPx": 24,
+            "minInteriorSegmentPx": 145.4,
+            "shortSegmentCount": 0,
+            "shortEndpointSegmentCount": 0,
+            "shortInteriorSegmentCount": 0,
+            "microSegmentCount": 0
+          },
+          "suggestedLimits": {
+            "bendsPerRelationship": 2,
+            "stretch": 1.35,
+            "segmentPx": 16,
+            "microSegmentPx": 8
+          },
+          "routeReview": {
+            "crossings": [
+              {
+                "left": {
+                  "id": "apigw-to-iam",
+                  "from": "apigw",
+                  "to": "iam",
+                  "label": "gRPC :9000 / JWKS :8080",
+                  "collectionIndex": 1,
+                  "artifactIndex": 2
+                },
+                "right": {
+                  "id": "nats-to-apigw",
+                  "from": "nats",
+                  "to": "apigw",
+                  "label": "吊销 / 租户 / 应用变更事件",
+                  "collectionIndex": 11,
+                  "artifactIndex": 12
+                },
+                "point": [
+                  541,
+                  158
+                ],
+                "sharedNode": "apigw"
+              },
+              {
+                "left": {
+                  "id": "apigw-to-product",
+                  "from": "apigw",
+                  "to": "product",
+                  "label": "gRPC :9000 (主体令牌)",
+                  "collectionIndex": 2,
+                  "artifactIndex": 3
+                },
+                "right": {
+                  "id": "iam-to-otel",
+                  "from": "iam",
+                  "to": "otel",
+                  "label": "OTLP 追踪 / 日志",
+                  "collectionIndex": 15,
+                  "artifactIndex": 16
+                },
+                "point": [
+                  500.95,
+                  277
+                ]
+              },
+              {
+                "left": {
+                  "id": "apigw-to-valkey",
+                  "from": "apigw",
+                  "to": "valkey",
+                  "label": "状态表 / 限流 / 幂等 / Nonce",
+                  "collectionIndex": 4,
+                  "artifactIndex": 5
+                },
+                "right": {
+                  "id": "apigw-to-nats",
+                  "from": "apigw",
+                  "to": "nats",
+                  "label": "代租户审计 audit.apigw",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "point": [
+                  890.0999999999999,
+                  90
+                ],
+                "sharedNode": "apigw"
+              },
+              {
+                "left": {
+                  "id": "iam-to-valkey",
+                  "from": "iam",
+                  "to": "valkey",
+                  "label": "登录态 / 验证码 / 限流",
+                  "collectionIndex": 5,
+                  "artifactIndex": 6
+                },
+                "right": {
+                  "id": "nats-to-apigw",
+                  "from": "nats",
+                  "to": "apigw",
+                  "label": "吊销 / 租户 / 应用变更事件",
+                  "collectionIndex": 11,
+                  "artifactIndex": 12
+                },
+                "point": [
+                  699,
+                  158
+                ]
+              },
+              {
+                "left": {
+                  "id": "iam-to-valkey",
+                  "from": "iam",
+                  "to": "valkey",
+                  "label": "登录态 / 验证码 / 限流",
+                  "collectionIndex": 5,
+                  "artifactIndex": 6
+                },
+                "right": {
+                  "id": "apigw-to-nats",
+                  "from": "apigw",
+                  "to": "nats",
+                  "label": "代租户审计 audit.apigw",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "point": [
+                  890.0999999999999,
+                  112
+                ]
+              },
+              {
+                "left": {
+                  "id": "nats-to-apigw",
+                  "from": "nats",
+                  "to": "apigw",
+                  "label": "吊销 / 租户 / 应用变更事件",
+                  "collectionIndex": 11,
+                  "artifactIndex": 12
+                },
+                "right": {
+                  "id": "apigw-to-nats",
+                  "from": "apigw",
+                  "to": "nats",
+                  "label": "代租户审计 audit.apigw",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "point": [
+                  890.0999999999999,
+                  158
+                ],
+                "sharedNode": "nats"
+              }
+            ],
+            "crowdedSides": [
+              {
+                "node": "nats",
+                "label": "NATS JetStream",
+                "side": "left",
+                "relationships": 5,
+                "sidePx": 64,
+                "neededPx": 88
+              }
+            ],
+            "detours": [
+              {
+                "relationship": {
+                  "id": "product-to-nats",
+                  "from": "product",
+                  "to": "nats",
+                  "label": "Outbox→DOMAIN/AUDIT · 订阅广播",
+                  "collectionIndex": 10,
+                  "artifactIndex": 11
+                },
+                "bends": 3,
+                "stretch": 1.164
+              },
+              {
+                "relationship": {
+                  "id": "apigw-to-nats",
+                  "from": "apigw",
+                  "to": "nats",
+                  "label": "代租户审计 audit.apigw",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "bends": 4,
+                "stretch": 1.088
+              }
+            ]
+          },
+          "leadingSpace": {
+            "measured": true,
+            "emptyTopPx": 8,
+            "emptyTopRatio": 0.014,
+            "occupiedTop": 8,
+            "viewBoxTop": 0,
+            "canvasHeight": 582,
+            "typicalNodeHeight": 64,
+            "reviewSuggested": false
+          },
+          "desktopReadability": {
+            "budgetBasis": "recognized-declared-wide",
+            "readerContract": "declared-wide-v1",
+            "availableDiagramWidth": 1346,
+            "actualBudgetPx": 1346,
+            "actualReaderWidth": 1376,
+            "desiredReaderWidth": 1483.7037037037037,
+            "viewportCap": 1376,
+            "limit": "viewport-cap",
+            "requestedTargetPx": 7.5,
+            "requestedTargetMet": false,
+            "hardFloorPx": 6,
+            "hardFloorMet": true,
+            "minimumOwner": {
+              "kind": "edge",
+              "id": "iam-to-nats",
+              "from": "iam",
+              "to": "nats"
+            },
+            "minimumSourceTextPx": 8.1,
+            "minimumProjectedTextPx": 6.944331210191082,
+            "semanticTextCount": 41
+          },
+          "issues": []
+        },
+        "provenance": "current",
+        "deliveryReceiptId": "08e60acb-e8b2-4ca8-889d-52142c577a4b"
+      }
+    },
+    "browser-check": {
+      "status": "skipped",
+      "exitCode": 2,
+      "durationMs": 633,
+      "command": [
+        "/home/dengxinlin/.nvm/versions/node/v24.19.0/bin/node",
+        "/home/dengxinlin/.gemini/config/skills/archify/bin/archify.mjs",
+        "browser-check",
+        "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+        "--json",
+        "--require-provenance"
+      ],
+      "execution": "in-process",
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "browser-check",
+        "evidenceKind": "automated-browser",
+        "status": "skipped",
+        "visualReview": "not-requested",
+        "provenance": "current",
+        "deliveryReceiptId": "08e60acb-e8b2-4ca8-889d-52142c577a4b",
+        "artifact": {
+          "path": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+          "sha256": "7d5761754832479e2756beb494a9624c558db44de2b8915cc82eb3cdf9a3fc2c",
+          "bytes": 979335
+        },
+        "state": {
+          "detail": "read",
+          "motion": "still"
+        },
+        "chrome": {
+          "status": "unavailable",
+          "executable": null
+        },
+        "diagnostics": [
+          {
+            "code": "viewer/chrome-unavailable",
+            "severity": "warning",
+            "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+            "subject": {
+              "artifact": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html"
+            },
+            "evidence": {
+              "executable": null
+            },
+            "supportedFixes": [
+              "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+            ]
+          }
+        ],
+        "containment": {
+          "status": "skipped",
+          "policy": "fit-or-reader-declared-readable-vertical-scroll",
+          "viewports": []
+        },
+        "themeStates": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "readability": {
+          "status": "skipped",
+          "minimumProjectedNodeTextPx": 6,
+          "viewports": []
+        },
+        "viewerChrome": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "captures": {
+          "status": "not-requested",
+          "screenshots": [],
+          "contactSheet": null
+        },
+        "sidecars": {
+          "receipt": "starling-platform.browser-check.json",
+          "files": []
+        },
+        "error": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path."
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.finalize.json",
+    "summaryReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.finalize-summary.json",
+    "browserCheckReceipt": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.browser-check.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "browser-check",
+  "finishedAt": "2026-12-11T12:19:43.431Z",
+  "durationMs": 1550,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-11T12:03:41.230Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

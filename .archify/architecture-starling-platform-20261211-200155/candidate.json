@@ -1,0 +1,347 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Starling IoT 平台后端架构（已实现核心服务与运行栈）",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/linxin2429/Starling.git",
+      "revision": "a36e38f907a42eac615d95911e8ac7941396862d"
+    },
+    "views": [
+      {
+        "id": "northbound-flow",
+        "label": "北向请求与零信任鉴权",
+        "focus": ["clients", "apigw", "iam", "product", "valkey"],
+        "note": "外部 REST 经 apigw 校验 JWT/AK-SK、限流与幂等后转码 gRPC，签发内部主体令牌调用 iam 与 product。"
+      },
+      {
+        "id": "event-audit",
+        "label": "事件驱动与审计闭环",
+        "focus": ["apigw", "iam", "product", "nats", "postgres"],
+        "note": "iam/product 经 Outbox 发布 DOMAIN 与 AUDIT 事件，apigw 消费吊销/租户事件并发布代租户审计，iam-audit 统一落库。"
+      },
+      {
+        "id": "ops-obs",
+        "label": "运维初始化与可观测性",
+        "focus": ["iotctl", "nats", "apigw", "iam", "product", "otel", "lgtm"],
+        "note": "iotctl 幂等预建 JetStream 流与选主 KV；服务推送 OTLP 追踪与容器日志，LGTM 栈实现指标/追踪/日志三向关联。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "clients",
+      "type": "external",
+      "label": "控制台 / 开放 API",
+      "sublabel": "HTTP REST · JWT / AK-SK",
+      "pos": [36, 225],
+      "size": [165, 64],
+      "explanation": "外部控制台与开放 API 调用方通过北向 HTTP 访问 apigw（/api/、/.well-known/jwks.json、开发态 /docs/），携带用户 JWT 或应用 AK/SK 签名凭据。",
+      "sources": [
+        { "path": "services/apigw/server/http.go", "line": 22, "end_line": 37, "label": "北向 HTTP 路由" },
+        { "path": "configs/apigw.yaml", "line": 22, "end_line": 25, "label": "北向 HTTP 监听配置" }
+      ]
+    },
+    {
+      "id": "apigw",
+      "type": "cloud",
+      "label": "API 网关 (apigw)",
+      "sublabel": "REST↔gRPC · 鉴权 · 限流 :8080",
+      "tag": "JWT + AK/SK",
+      "pos": [325, 220],
+      "size": [185, 74],
+      "explanation": "唯一北向 REST 入口：执行 RequestID、OTel 追踪、CORS、分层限流、幂等、用户 JWT（JWKS）与 AK/SK 认证及吊销/租户封禁校验，签发短期内部主体令牌经 grpc-gateway 转码调用 iam 与 product；后台消费 DOMAIN 吊销与租户事件及 app.changed 广播，并同步发布代租户审计到 AUDIT。",
+      "sources": [
+        { "path": "services/apigw/server/wire.go", "line": 78, "end_line": 164, "label": "网关装配与 grpc-gateway" },
+        { "path": "services/apigw/server/backends.go", "line": 13, "end_line": 41, "label": "后端登记表（iam/product）" },
+        { "path": "services/apigw/server/register_revocation.go", "line": 45, "end_line": 147, "label": "吊销状态与代租户审计" }
+      ]
+    },
+    {
+      "id": "iam",
+      "type": "security",
+      "label": "身份权限服务 (iam)",
+      "sublabel": "gRPC :9000 · JWKS :8080",
+      "tag": "RBAC + 审计落库",
+      "pos": [665, 285],
+      "size": [190, 74],
+      "explanation": "提供 11 个管理面 gRPC 服务（认证、账户、租户、安全策略、用户、会话、部门、角色、菜单、应用、审计）与 InternalService（AK 解析、租户状态、角色权限、部门展开），并在 :8080 暴露 JWKS 公钥集。通过事务 Outbox 中继发布域/审计事件，消费全平台 AUDIT 流落库，并经 NATS KV 选主执行分区维护与目录同步。",
+      "sources": [
+        { "path": "services/iam/server/wire.go", "line": 78, "end_line": 112, "label": "子领域与内部服务装配" },
+        { "path": "services/iam/server/components.go", "line": 23, "end_line": 66, "label": "Outbox/广播/分区/目录同步" },
+        { "path": "services/iam/server/register_audit_consumer.go", "line": 19, "end_line": 34, "label": "AUDIT 审计落库消费者" }
+      ]
+    },
+    {
+      "id": "product",
+      "type": "backend",
+      "label": "产品物模型 (product)",
+      "sublabel": "gRPC :9000 · TSL / Topic",
+      "tag": "信封加密 + RLS",
+      "pos": [1015, 220],
+      "size": [185, 74],
+      "explanation": "提供品类、产品、物模型（TSL）与 Topic 类 4 个对外 gRPC 服务及 InternalService（供下游服务读取已发布产品配置与物模型）。内嵌 protocol/tsl 与 protocol/topic 做校验与存储规划，使用信封加密保护 productSecret；鉴权时以服务令牌调用 iam 解析角色权限并订阅权限变更广播，经 Outbox 发布域与审计事件。",
+      "sources": [
+        { "path": "services/product/server/wire.go", "line": 77, "end_line": 172, "label": "产品服务与 gRPC 鉴权" },
+        { "path": "services/product/server/infra.go", "line": 45, "end_line": 102, "label": "PG/NATS/KMS/iamclient 依赖" },
+        { "path": "services/product/server/components.go", "line": 14, "end_line": 33, "label": "Outbox 中继与权限广播" }
+      ]
+    },
+    {
+      "id": "valkey",
+      "type": "database",
+      "label": "Valkey 8",
+      "sublabel": "状态表 · 限流 · 幂等 · 登录态 :6379",
+      "pos": [305, 520],
+      "size": [225, 62],
+      "explanation": "按服务划分独立 ACL key 前缀：apigw 读写吊销/租户状态表（消费 ack 前 WAITAOF 落盘）、分层 GCRA 限流、幂等记录与 AK 防重放 nonce；iam 读写登录失败计数、验证码与登录限流。业务账号禁用 KEYS/SCAN/RANDOMKEY。",
+      "sources": [
+        { "path": "deploy/valkey/start.sh", "line": 40, "end_line": 51, "label": "按服务前缀划分 ACL" },
+        { "path": "deploy/compose/docker-compose.yaml", "line": 180, "end_line": 205, "label": "Valkey 8 容器编排" }
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL 17",
+      "sublabel": "iot_iam · iot_product · RLS :5432",
+      "pos": [995, 520],
+      "size": [225, 62],
+      "explanation": "按服务独立分库（当前运行时使用 iot_iam 与 iot_product，初始化脚本已为全部 14 个规划有库服务建库），每库配备 migrator / app / platform / ro 四类最小权限角色，业务账号受行级安全策略（RLS）兜底隔离多租户数据，并承载各服务 Outbox 与 DEK 表。",
+      "sources": [
+        { "path": "deploy/postgres/initdb/10-iot-databases.sh", "line": 24, "end_line": 99, "label": "分库与四类最小权限账号" },
+        { "path": "deploy/compose/docker-compose.yaml", "line": 138, "end_line": 179, "label": "PostgreSQL 17 容器编排" }
+      ]
+    },
+    {
+      "id": "nats",
+      "type": "messagebus",
+      "label": "NATS JetStream",
+      "sublabel": "DOMAIN · AUDIT · DLQ · 选主 KV",
+      "pos": [630, 520],
+      "size": [260, 64],
+      "explanation": "IOT 账号内为每个服务配置最小 subject 授权（APIGW / IAM / PRODUCT_PERMISSIONS）。承载 DOMAIN、AUDIT、DLQ 持久化流、core 缓存失效广播（dom.iam.permission.changed、dom.iam.app.changed）及 iot_leader KV 选主租约。",
+      "sources": [
+        { "path": "deploy/nats/nats-server.conf", "line": 45, "end_line": 157, "label": "服务最小权限授权策略" },
+        { "path": "deploy/compose/docker-compose.yaml", "line": 206, "end_line": 230, "label": "NATS 2.15 容器编排" }
+      ]
+    },
+    {
+      "id": "iotctl",
+      "type": "frontend",
+      "icon": "briefcase",
+      "label": "运维工具 (iotctl)",
+      "sublabel": "NATS / TDengine 初始化 · 密钥 CA",
+      "pos": [655, 668],
+      "size": [210, 62],
+      "explanation": "平台运维命令行（apps/iotctl）：compose 启动链路通过 nats-init 运行 iotctl nats init 幂等预建 DOMAIN/AUDIT/DLQ 流与 iot_leader KV；同时提供 KEK/JWT 密钥、平台 CA、TDengine 版本化建库、健康检查与迁移子命令。",
+      "sources": [
+        { "path": "apps/iotctl/internal/cli/root.go", "line": 132, "end_line": 149, "label": "iotctl 命令树装配" },
+        { "path": "deploy/compose/docker-compose.yaml", "line": 585, "end_line": 605, "label": "nats-init 编排任务" }
+      ]
+    },
+    {
+      "id": "otel",
+      "type": "cloud",
+      "label": "OTel Collector",
+      "sublabel": "OTLP :4317 · 尾部采样 · 容器日志",
+      "pos": [655, 56],
+      "size": [210, 62],
+      "explanation": "统一遥测采集网关：接收服务推送的 OTLP 追踪（错误/慢请求尾部采样后送往 Tempo）与 OTLP 指标（送往 Prometheus），并通过 filelog/docker 采集并解析本项目容器的 slog JSON 日志发往 Loki。",
+      "sources": [
+        { "path": "deploy/observability/otel-collector/config.yaml", "line": 22, "end_line": 205, "label": "OTLP 与容器日志采集管线" },
+        { "path": "deploy/compose/docker-compose.yaml", "line": 339, "end_line": 367, "label": "OTel Collector 容器编排" }
+      ]
+    },
+    {
+      "id": "lgtm",
+      "type": "cloud",
+      "label": "LGTM + Alertmanager",
+      "sublabel": "Prom :9090 · Loki · Tempo · Grafana",
+      "pos": [1000, 56],
+      "size": [225, 62],
+      "explanation": "本地完整可观测性后端：Prometheus 直接抓取服务 :9090/metrics 与 PG/Valkey/NATS exporter 并向 Alertmanager 发告警；Tempo 生成 span-metrics 回写 Prometheus；Loki 存储结构化日志；Grafana 预配数据源打通指标 exemplar ↔ 追踪 ↔ 日志三向关联。",
+      "sources": [
+        { "path": "deploy/observability/prometheus/prometheus.yaml", "line": 28, "end_line": 125, "label": "Prometheus 抓取与告警" },
+        { "path": "deploy/observability/tempo/tempo.yaml", "line": 29, "end_line": 54, "label": "Tempo 追踪与 span-metrics" },
+        { "path": "deploy/observability/grafana/provisioning/datasources/datasources.yaml", "line": 8, "end_line": 89, "label": "Grafana 三向关联数据源" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "控制面微服务（内部主体令牌 + 零信任鉴权）",
+      "wraps": ["apigw", "iam", "product"],
+      "pad": 22
+    },
+    {
+      "kind": "region",
+      "label": "数据与消息层（按服务隔离 + 最小授权）",
+      "wraps": ["valkey", "postgres", "nats"],
+      "pad": 22
+    },
+    {
+      "kind": "region",
+      "label": "可观测性栈（observability profile）",
+      "wraps": ["otel", "lgtm"],
+      "pad": 22
+    }
+  ],
+  "connections": [
+    {
+      "id": "clients-to-apigw",
+      "from": "clients",
+      "to": "apigw",
+      "label": "HTTP REST :8080",
+      "variant": "emphasis"
+    },
+    {
+      "id": "apigw-to-iam",
+      "from": "apigw",
+      "to": "iam",
+      "label": "gRPC :9000 / JWKS :8080",
+      "variant": "security"
+    },
+    {
+      "id": "apigw-to-product",
+      "from": "apigw",
+      "to": "product",
+      "label": "gRPC :9000 (主体令牌)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "product-to-iam",
+      "from": "product",
+      "to": "iam",
+      "label": "gRPC 角色权限解析",
+      "variant": "security"
+    },
+    {
+      "id": "apigw-to-valkey",
+      "from": "apigw",
+      "to": "valkey",
+      "label": "状态表 / 限流 / 幂等 / Nonce"
+    },
+    {
+      "id": "iam-to-valkey",
+      "from": "iam",
+      "to": "valkey",
+      "label": "登录态 / 验证码 / 限流"
+    },
+    {
+      "id": "iam-to-postgres",
+      "from": "iam",
+      "to": "postgres",
+      "label": "iot_iam (RLS + 分区)"
+    },
+    {
+      "id": "product-to-postgres",
+      "from": "product",
+      "to": "postgres",
+      "label": "iot_product (RLS + DEK)"
+    },
+    {
+      "id": "iam-to-nats",
+      "from": "iam",
+      "to": "nats",
+      "label": "Outbox→DOMAIN/AUDIT · KV",
+      "variant": "dashed"
+    },
+    {
+      "id": "nats-to-iam",
+      "from": "nats",
+      "to": "iam",
+      "label": "消费 AUDIT 落库 · 权限广播",
+      "variant": "dashed"
+    },
+    {
+      "id": "product-to-nats",
+      "from": "product",
+      "to": "nats",
+      "label": "Outbox→DOMAIN/AUDIT · 订阅广播",
+      "variant": "dashed"
+    },
+    {
+      "id": "nats-to-apigw",
+      "from": "nats",
+      "to": "apigw",
+      "label": "吊销 / 租户 / 应用变更事件",
+      "variant": "dashed"
+    },
+    {
+      "id": "apigw-to-nats",
+      "from": "apigw",
+      "to": "nats",
+      "label": "代租户审计 audit.apigw",
+      "variant": "dashed"
+    },
+    {
+      "id": "iotctl-to-nats",
+      "from": "iotctl",
+      "to": "nats",
+      "label": "nats init 预建 Stream/KV",
+      "variant": "dashed"
+    },
+    {
+      "id": "apigw-to-otel",
+      "from": "apigw",
+      "to": "otel",
+      "label": "OTLP 追踪 / 日志",
+      "variant": "dashed"
+    },
+    {
+      "id": "iam-to-otel",
+      "from": "iam",
+      "to": "otel",
+      "label": "OTLP 追踪 / 日志",
+      "variant": "dashed"
+    },
+    {
+      "id": "product-to-otel",
+      "from": "product",
+      "to": "otel",
+      "label": "OTLP 追踪 / 日志",
+      "variant": "dashed"
+    },
+    {
+      "id": "otel-to-lgtm",
+      "from": "otel",
+      "to": "lgtm",
+      "label": "Tempo / Loki / Prom",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "代码组织与共享模块（go.work）",
+      "items": [
+        "多模块工作区（Go 1.27.3）：api（Protobuf/OpenAPI 契约）、pkg（认证鉴权/DB/MQ/信封加密/限流/OTel）、protocol（TSL/Topic 引擎）",
+        "服务内严格分层 service → biz ← data，严禁跨服务代码依赖或跨库访问，仅通过 gRPC 与 NATS 事件协作",
+        "本地全栈由 deploy/compose 按 infra、observability、demo、tools 四个 profile 协同编排"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "零信任与多租户隔离",
+      "items": [
+        "apigw 校验外部 JWT（JWKS）/ AK-SK 与吊销状态后，签发短期内部主体令牌（按 kid 与受众绑定策略）",
+        "iam 与 product 独立鉴权；PostgreSQL 按服务分库并启用 RLS，敏感字段经 KMS + 每租户 DEK 信封加密",
+        "Valkey 按 key 前缀 ACL 隔离，NATS 按服务 subject 白名单最小授权，全平台审计经 AUDIT 流由 iam-audit 统一落库"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "演进现状与预置基础设施",
+      "items": [
+        "当前 HEAD 已交付 apigw、iam、product 与 iotctl；sdk/device-go 为占位包，pkg/productclient 已就绪供下游接入",
+        "deploy/compose 已预置 TDengine 3.4（支持 iotctl tdengine init）、SeaweedFS (S3) 与 ZLMediaKit；PG 初始化脚本已建 14 个服务库",
+        "总体蓝图规划 19 个微服务，后续阶段将陆续接入 device、connector、processor、data、rule、ota、video 等服务"
+      ]
+    }
+  ]
+}

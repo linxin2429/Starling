@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "27b5a06c-a40f-402d-92a7-be6c5125bb7b",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/candidate.json",
+  "output": "/home/dengxinlin/workspace/iot-platform/.archify/architecture-starling-platform-20261211-200155/starling-platform.html",
+  "specification": {
+    "sha256": "d7134497b68f74c1721fabae50c7e34c9c831dd0f11a4848cd4d2c36cab30839",
+    "bytes": 15061
+  },
+  "artifact": {
+    "sha256": "50a377e000b2f4ecbd1d492e01c2d847a8e445f0d865be429d6c79fe9d80e2f9",
+    "bytes": 979341
+  }
+}
