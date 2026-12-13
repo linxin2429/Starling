@@ -427,6 +427,14 @@ func implemented(method string) bool {
 		devicev1.DeviceService_RevealDeviceSecret_FullMethodName,
 		devicev1.DeviceService_BatchRevealDeviceSecrets_FullMethodName,
 		devicev1.InternalService_CountProductDevices_FullMethodName,
+		// T4：DeviceGroupService 全部方法
+		devicev1.DeviceGroupService_GetDeviceGroup_FullMethodName,
+		devicev1.DeviceGroupService_ListDeviceGroups_FullMethodName,
+		devicev1.DeviceGroupService_CreateDeviceGroup_FullMethodName,
+		devicev1.DeviceGroupService_UpdateDeviceGroup_FullMethodName,
+		devicev1.DeviceGroupService_DeleteDeviceGroup_FullMethodName,
+		devicev1.DeviceGroupService_AddDeviceGroupDevices_FullMethodName,
+		devicev1.DeviceGroupService_RemoveDeviceGroupDevices_FullMethodName,
 	}, method)
 }
 
