@@ -1,0 +1,83 @@
+package data
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/services/device/internal/biz"
+)
+
+// 连接状态仓储（设计第 5.3、6.6、8.2 节）：设备行 FOR KEY SHARE（只写锁标记，不产生新的元组版本，与删除设备的 FOR UPDATE
+// 串行化）→ 连接状态的条件 UPSERT → 激活时间的条件 UPDATE。全部语句带显式的 tenant_id 条件。
+
+// connRankSQL 返回连接状态的秩表达式（与 biz.ConnState.Rank 相同：online 1 < sleeping 2 < offline 3）。
+func connRankSQL(col string) string {
+	return "(CASE " + col + " WHEN 'online' THEN 1 WHEN 'sleeping' THEN 2 WHEN 'offline' THEN 3 ELSE 0 END)"
+}
+
+// mergeConnectivitySQL 是连接状态的条件 UPSERT（第 5.3 节合并规则写在 WHERE 中）：并发投递与重投得到相同结果；
+// 有返回行表示本次写入生效（插入或覆盖）。
+var mergeConnectivitySQL = `INSERT INTO device_connectivity (id, tenant_id, device_id, state, epoch, reason, protocol,
+change_time, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (tenant_id, device_id) DO UPDATE SET state = EXCLUDED.state, epoch = EXCLUDED.epoch,
+reason = EXCLUDED.reason, protocol = EXCLUDED.protocol, change_time = EXCLUDED.change_time,
+updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by
+WHERE device_connectivity.epoch < EXCLUDED.epoch OR (device_connectivity.epoch = EXCLUDED.epoch AND ` +
+	connRankSQL("device_connectivity.state") + " < " + connRankSQL("EXCLUDED.state") + `)
+RETURNING id`
+
+// ConnectivityRepo 实现 biz.ConnectivityRepo（业务池）。
+type ConnectivityRepo struct{ d *Data }
+
+var _ biz.ConnectivityRepo = (*ConnectivityRepo)(nil)
+
+// NewConnectivityRepo 创建连接状态仓储；d 为业务池的数据层。
+func NewConnectivityRepo(d *Data) *ConnectivityRepo { return &ConnectivityRepo{d: d} }
+
+// LockDevice 实现 biz.ConnectivityRepo：等锁结束后数据库重新检查 deleted_at，设备在等锁期间被删除时得到 0 行。
+func (r *ConnectivityRepo) LockDevice(ctx context.Context, tenantID, deviceID uuid.UUID) (*time.Time, bool, error) {
+	tx, err := r.d.tx(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var rows []struct{ ActivateTime *time.Time }
+	err = tx.Raw(`SELECT activate_time FROM device WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL FOR KEY SHARE`,
+		tenantID, deviceID).Scan(&rows).Error
+	if err != nil {
+		return nil, false, wrap("锁定设备行", err)
+	}
+	if len(rows) == 0 {
+		return nil, false, nil
+	}
+	return utcPtr(rows[0].ActivateTime), true, nil
+}
+
+// MergeConnectivity 实现 biz.ConnectivityRepo。
+func (r *ConnectivityRepo) MergeConnectivity(ctx context.Context, ev biz.StatusEvent) (bool, error) {
+	tx, err := r.d.tx(ctx)
+	if err != nil {
+		return false, err
+	}
+	now, by := r.d.now(), biz.CreatedBy(ctx)
+	var ids []uuid.UUID
+	err = tx.Raw(mergeConnectivitySQL, r.d.ids.New(), ev.TenantID, ev.DeviceID, string(ev.State), ev.Epoch, ev.Reason,
+		ev.Protocol, ev.EventTime.UTC(), now, now, by, by).Scan(&ids).Error
+	if err != nil {
+		return false, wrap("写入连接状态", err)
+	}
+	return len(ids) > 0, nil
+}
+
+// SetActivateTime 实现 biz.ConnectivityRepo：激活时间是事件记录的事实，不是用户修改，不改变 revision、updated_at 与
+// updated_by（稳态下不写设备行，PG-62）。
+func (r *ConnectivityRepo) SetActivateTime(ctx context.Context, tenantID, deviceID uuid.UUID, t time.Time) error {
+	tx, err := r.d.tx(ctx)
+	if err != nil {
+		return err
+	}
+	err = tx.Exec(`UPDATE device SET activate_time = ? WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL
+AND (activate_time IS NULL OR activate_time > ?)`, t.UTC(), tenantID, deviceID, t.UTC()).Error
+	return wrap("写入激活时间", err)
+}

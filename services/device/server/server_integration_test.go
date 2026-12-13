@@ -432,7 +432,13 @@ func implemented(method string) bool {
 
 // expectedDurables 是 device 创建的 durable（stream → durable 名）。T3 追加 device-dom-product 与 device-status，
 // T5 追加 device-task-import 与 device-task-export。
-var expectedDurables = map[string][]string{}
+var expectedDurables = map[string][]string{
+	// T3：device-dom-product（DOMAIN）与 device-status（每个 EVENTS_{p}）
+	mq.StreamDomain: {"device-dom-product"},
+	"EVENTS_0":      {"device-status"}, "EVENTS_1": {"device-status"}, "EVENTS_2": {"device-status"},
+	"EVENTS_3": {"device-status"}, "EVENTS_4": {"device-status"}, "EVENTS_5": {"device-status"},
+	"EVENTS_6": {"device-status"}, "EVENTS_7": {"device-status"},
+}
 
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；
 // 认证鉴权失败、UNIMPLEMENTED、INTERNAL、UNAVAILABLE 等都说明装配或实现有缺陷。

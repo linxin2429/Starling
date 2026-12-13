@@ -487,7 +487,7 @@ func (uc *DeviceUsecase) Delete(ctx context.Context, tenantID, id uuid.UUID, exp
 		if err != nil {
 			return err
 		}
-		if _, err := uc.deleteLocked(ctx, cur, CauseUser, nil); err != nil {
+		if err := uc.deleteLocked(ctx, cur, CauseUser, nil); err != nil {
 			return err
 		}
 		return uc.d.Usage.RemoveDevices(ctx, tenantID, 1)
@@ -501,11 +501,10 @@ func (uc *DeviceUsecase) Delete(ctx context.Context, tenantID, id uuid.UUID, exp
 
 // deleteLocked 在已锁定设备行的事务内删除设备：清理与软删除（DeviceRepo.SoftDeleteDevice）、三种领域事件与审计 deleted；
 // actor 为 nil 时取 context 主体（产品墓碑清理传 SystemActor）。不更新用量（由调用方在事务最后更新）。
-func (uc *DeviceUsecase) deleteLocked(ctx context.Context, cur *Device, cause DeleteCause, actor *Actor,
-) (*Device, error) {
+func (uc *DeviceUsecase) deleteLocked(ctx context.Context, cur *Device, cause DeleteCause, actor *Actor) error {
 	deleted, err := uc.d.Devices.SoftDeleteDevice(ctx, cur.TenantID, cur.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	removed := Event{
 		TenantID: cur.TenantID, AggregateID: cur.ID, AggregateVersion: deleted.Revision, Actor: actor,
@@ -517,14 +516,11 @@ func (uc *DeviceUsecase) deleteLocked(ctx context.Context, cur *Device, cause De
 	changed, revoked := changedEvent(deleted, ChangeDeleted), revokedEvent(deleted, RevokeDeleted)
 	changed.Actor, revoked.Actor = actor, actor
 	if err := uc.d.Events.Publish(ctx, removed, changed, revoked); err != nil {
-		return nil, err
+		return err
 	}
 	entry := deviceAudit(cur, "deleted")
 	entry.Old, entry.Actor = cur, actor
-	if err := uc.d.Auditor.Record(ctx, entry); err != nil {
-		return nil, err
-	}
-	return deleted, nil
+	return uc.d.Auditor.Record(ctx, entry)
 }
 
 // changedEvent 返回 device.changed（AggregateVersion = revision）。

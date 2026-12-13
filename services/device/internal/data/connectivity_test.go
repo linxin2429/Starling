@@ -1,0 +1,58 @@
+package data
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/services/device/internal/biz"
+)
+
+func TestConnectivityMetrics(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	m, err := NewConnectivityMetrics(reg)
+	require.NoError(t, err)
+	_, err = NewConnectivityMetrics(reg)
+	require.Error(t, err, "重复注册")
+	assert.Equal(t, len(biz.StatusResults), testutil.CollectAndCount(m.events), "预置全部结果")
+	m.StatusEvent(biz.StatusStale)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusStale)), 0)
+	assert.InDelta(t, 0, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusInvalid)), 0)
+
+	var none *ConnectivityMetrics
+	none.StatusEvent(biz.StatusApplied) // nil 接收者安全
+	unregistered, err := NewConnectivityMetrics(nil)
+	require.NoError(t, err)
+	unregistered.StatusEvent(biz.StatusApplied)
+}
+
+// TestConnRankSQLMatchesBiz 校验 SQL 中的秩表达式与 biz.ConnState.Rank 一致（真实库上的合并结果由集成测试覆盖）。
+func TestConnRankSQLMatchesBiz(t *testing.T) {
+	t.Parallel()
+	got := connRankSQL("s")
+	for _, s := range []biz.ConnState{biz.ConnOnline, biz.ConnSleeping, biz.ConnOffline} {
+		assert.Contains(t, got, "WHEN '"+string(s)+"' THEN "+string(rune('0'+s.Rank())))
+	}
+	assert.Contains(t, mergeConnectivitySQL, "ON CONFLICT (tenant_id, device_id) DO UPDATE")
+	assert.Contains(t, mergeConnectivitySQL, "device_connectivity.epoch < EXCLUDED.epoch")
+}
+
+// TestConnectivityRepoOutsideTx 校验仓储方法只能在事务内调用。
+func TestConnectivityRepoOutsideTx(t *testing.T) {
+	t.Parallel()
+	r := NewConnectivityRepo(New(nil, clock.Real(), idgen.V7{}))
+	ctx, id := context.Background(), idgen.New()
+	_, _, err := r.LockDevice(ctx, id, id)
+	require.ErrorIs(t, err, errNotInTx)
+	_, err = r.MergeConnectivity(ctx, biz.StatusEvent{})
+	require.ErrorIs(t, err, errNotInTx)
+	require.ErrorIs(t, r.SetActivateTime(ctx, id, id, time.Now()), errNotInTx)
+}

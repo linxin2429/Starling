@@ -547,7 +547,7 @@ sequenceDiagram
   | 事务 | 加锁步骤 |
   |---|---|
   | 建设备、批量创建、导入的一步 | 产品状态行 `FOR SHARE` → 插入设备 → 用量行 |
-  | 删除设备（用户删除；`device-dom-product` 每批按设备 id 排序） | （产品清理时先取产品状态行 `FOR UPDATE`）→ 设备行 `FOR UPDATE` → 查出该设备所在的静态分组，按 id 排序后对分组行 `FOR UPDATE`（跳过已删除的分组）→ 删除成员行、各分组 `member_count` 减去对应行数 → 删除连接状态行 → 用量行 |
+  | 删除设备（用户删除；`device-dom-product` 每批按设备 id 排序） | （产品清理时先取产品状态行 `FOR UPDATE`）→ 设备行 `FOR UPDATE` → 查出该设备所在的静态分组，按 id 排序后对分组行 `FOR UPDATE`（跳过已删除的分组；`device-dom-product` 对整批设备所在的全部分组一次排序加锁，再逐台删除，批次之间不因分组顺序互等）→ 删除成员行、各分组 `member_count` 减去对应行数 → 删除连接状态行 → 用量行 |
   | 分组成员增删 | 设备行按 id 排序 `FOR KEY SHARE`（加锁后复核未删除）→ 分组行 `FOR UPDATE` → 成员行 → 分组的 `member_count` |
   | 删除分组 | 分组行 `FOR UPDATE` → 分批删除成员行 → 用量行（分组数 − 1） |
   | 状态事件（第 6.6 节） | 设备行 `FOR KEY SHARE`（加锁后复核未删除）→ 连接状态行 UPSERT → 需要时更新设备行的激活时间 |
@@ -655,15 +655,15 @@ sequenceDiagram
   participant D as PostgreSQL
   N->>H: dom.product.product.deleted（ce-tenant、ce-time、aggregate_id = 产品 ID）
   H->>H: 校验 ce-tenant 与 DomainEvent.tenant_id 一致（否则 Permanent → DLQ）
-  H->>P: ResolveProductConfig(ByID(租户, 产品))（绕过缓存，1s）
-  alt 返回产品（产品仍存在）
+  H->>P: ResolveProductConfig(ByID(租户, 产品))，PRODUCT_NOT_FOUND 时再 ResolveProductConfig(ByProductKey(载荷 product_key))（均绕过缓存，1s）
+  alt 任一返回产品（产品仍存在，或载荷的 product_key 仍属于存活的产品）
     H->>H: 不写墓碑、不删除；Permanent → DLQ，计数 unverified 并告警
   else product 不可用
     H->>H: Retry（NAK 退避重投）
-  else PRODUCT_NOT_FOUND
+  else 两次都 PRODUCT_NOT_FOUND
     H->>D: InTx(tenant)：INSERT device_product_state … ON CONFLICT DO NOTHING；SELECT … FOR UPDATE
     H->>D: 墓碑为空时写 tombstone_time = now、product_delete_time = ce-time 限定到 [now − 24h, now]（已有墓碑保持不变）
-    H->>D: 取 created_at > product_delete_time − 5min 且未删除的设备，按 id 排序最多 500 台：软删除（同第 6.4 节，含分组成员与连接状态）、用量 − n、事件与审计（system:device）
+    H->>D: 取 created_at > product_delete_time − 5min 且未删除的设备，按 id 排序最多 500 台；整批设备所在的分组按 id 排序 FOR UPDATE；逐台软删除（同第 6.4 节，含分组成员与连接状态）、用量 − n、事件与审计（system:device）
     D-->>H: 提交
     loop 仍有窗口内的设备
       H->>D: 下一个事务（同上，每批 500 台）
@@ -676,8 +676,9 @@ sequenceDiagram
   end
 ```
 
+- **输入校验**：ce-type 不是 `iot.product.product.deleted.v1` 时 ack 并计为 `skipped`；`ce-tenant` 缺失或与 `DomainEvent.tenant_id` 不一致、`aggregate_type` 不是 `product`、`aggregate_id` 不是产品 ID、载荷 `product_key` 不满足 `^[A-Za-z0-9]{8,32}$`、缺少 `ce-time`，都按永久错误进 DLQ（不经核实，不计入 `iot_device_product_deletions_total`）。产品状态行不存在时以载荷的 `product_key` 建行（新行直接带墓碑）；该键在建行前已经过核实（见下一条），不属于任何存活的产品；本库中该键已被另一产品 ID 的状态行占用（只可能是已删除的产品，事件伪造或数据不一致）时不建行、按内部错误重投直至 DLQ，不影响那个产品。
 - **幂等**：以状态实现，不用 inbox：墓碑只写一次（`product_delete_time` 取第一次处理时的 `ce-time`），删除只作用于未删除的窗口内设备，重投只会删除上一次未删完的部分；保留设备的计数在重投时会重复上报，告警按「出现过」判定（`increase > 0`），重复不影响处置。
-- **核实**：data-api 持有 `dom.>` 的重放权（MQ-65 补充），墓碑与删除不可逆，因此先向 product 核实（第 14 节 STRIDE「T」）。核实结果「产品仍存在」属于永久错误（重投不会改变），直接进 DLQ。
+- **核实**：data-api 持有 `dom.>` 的重放权（MQ-65 补充），墓碑与删除不可逆，因此先向 product 核实（第 14 节 STRIDE「T」）：先按 `ByID(租户, aggregate_id)`，返回 `PRODUCT_NOT_FOUND` 后再按 `ByProductKey(载荷 product_key)`，两次都绕过缓存，都为 `PRODUCT_NOT_FOUND` 才写墓碑。只核实产品 ID 时，伪造的事件可以用随机产品 ID 配上同租户在用产品的 `product_key`，在该产品尚无状态行（还没建过设备）时抢先建一行带墓碑的状态行，占住唯一键 `(tenant_id, product_key)`，使该产品此后无法建设备、DSL 的 `product_key` 解析到伪造的 ID；`product_key` 由 product 分配、全局唯一且不复用，按键核实为 `PRODUCT_NOT_FOUND` 时它只可能属于已删除的产品或从未分配。核实结果「产品仍存在」或「`product_key` 仍属于存活的产品」属于永久错误（重投不会改变），直接进 DLQ，计为 `unverified`。
 - **删除时间的下界**：`ce-time` 来自消息头，核实只能证明产品已删除，不能证明删除时间。产品删除时间取 `ce-time`，但不晚于处理时间、不早于处理时间减 24 小时：伪造很早的 `ce-time` 至多把窗口扩大到最近 24 小时创建的设备（这些设备挂在确已删除的产品下，本来也无法认证）；合法事件在 24 小时之后才被处理（如 DLQ 重放）时窗口变小，窗口外的设备按「保留设备」告警，方向安全。
 - **保留设备**：保留下来的设备挂在已删除、路由已加墓碑的产品下，无法认证（认证上下文对墓碑产品返回 `DEVICE_NOT_FOUND`），在列表中照常可见；告警 `IotDeviceRetainedUnderDeletedProduct` 的 runbook：核对后经 `DeleteDevice` 删除，需要继续使用的设备在新产品下重新创建。
 - **建设备**：墓碑写入之后，建设备、批量创建与导入的事务在 `FOR SHARE` 时看到墓碑即返回 `DEVICE_PRODUCT_NOT_FOUND`（导入时该步全部行以此失败）。
@@ -697,7 +698,7 @@ sequenceDiagram
   S-->>P: 防抖到期（期间未以更大 epoch 上线）
   P->>N: iot.evt.{p}.status.{tenant}.{pid}（DeviceEvent STATUS，epoch、state、reason）
   N->>H: 拉取（BatchSize 100）
-  H->>H: 校验 ce-type、type=STATUS、subject 的租户段 = ce-tenant = tenant_id（否则 Permanent）
+  H->>H: ce-type 不是状态事件时 ack，计为 skipped（MQ-51）；type≠STATUS、subject 的租户段 ≠ ce-tenant ≠ tenant_id 或字段非法时 Permanent，计为 invalid
   H->>D: InTx(tenant)：SELECT activate_time FROM device WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL FOR KEY SHARE
   alt 无行（设备不存在或已删除，含等锁期间被删除）
     H-->>N: ack，计为 ignored
@@ -713,7 +714,8 @@ sequenceDiagram
 
 - 合并条件写在 SQL 中（`WHERE device_connectivity.epoch < EXCLUDED.epoch OR (… = … AND rank(…) < rank(EXCLUDED.state))`），并发投递与重投都得到相同结果，不需要 inbox；乱序到达的旧事件计为 `stale`。
 - 先对设备行加 `FOR KEY SHARE`，与删除设备的 `FOR UPDATE` 串行化（第 6.1 节）：锁等待结束后数据库重新检查 `deleted_at`，设备已删除时得到 0 行，不会给已删除的设备留下连接状态行，激活时间也不会写到已删除的设备上。
-- 写入不递增设备 `revision`；激活时间与合并结果解耦（第 5.3 节），P4 动态注册据此返回 6601。
+- 写入不递增设备 `revision`，激活时间的写入也不改 `updated_at` 与 `updated_by`（激活是事件记录的事实，不是用户修改）；激活时间与合并结果解耦（第 5.3 节），P4 动态注册据此返回 6601。
+- 字段校验：ce-type 不是 `iot.device.status.changed.v1` 时 ack 并计为 `skipped`（MQ-51，与第 6.5 节相同）；`state` 为 ONLINE / OFFLINE / SLEEP 之一、`epoch` ≥ 0、`reason` ≤ 32 字节且不含 NUL（PostgreSQL `text` 不接受，写入失败会被当作暂时错误重投）、`protocol` 为已知枚举（存小写协议名，未指定为空串）、`event_time` 存在，否则与租户不一致同样计为 `invalid` 并进 DLQ。与已存值相同的 `(epoch, state)`（重投、重复）不写入，计为 `stale`。连接状态行与激活时间写入时的主体为 `system:device`。
 - 高频路径不逐条打 INFO 日志（LOG-60）；逐条处理，span 由 `pkg/mq` 按消息建立（OBS-43 只约束批量消费），批次级 span 随 D-N-16 的批量 Handler 交付。
 - 消费者参数：每个 `EVENTS_{p}` 一个 durable，每分区并发 1（每副本合计 8 个，占用业务连接池的预算见第 12 节），MaxDeliver 20（条件 UPSERT 天然幂等，容忍约 30 分钟的 PG 不可用，第 10 节），AckWait 30s，HandlerTimeout 10s，MaxAckPending 400；P1 没有生产者，消费者以合成事件验证（集成测试经 `mq.EventSubject` 发布）。
 
@@ -1506,7 +1508,7 @@ NATS 的 `*` 只匹配完整 token，`EVENTS_{p}` 按分区逐个列出（P=8，
 | 类别 | 威胁场景 | 对策 |
 |---|---|---|
 | S 伪装 | 被攻破的服务冒充 connector 读取任意设备的明文密钥；删除后重建同名设备时旧设备的凭据冒充新设备；被禁用或重置的设备在漏收广播的 connector 副本上用旧上下文重新上线 | 认证上下文只给 connector（配置校验强制）、kid 与服务名绑定、按调用方计数并告警；新设备重新生成密钥，令牌、缓存与吊销水位按 `deviceId` 区分新旧设备，证书指纹由 pki 绑定 `deviceId`（D2、第 6.12 节）；吊销水位使新会话不能基于旧上下文建立（ADR-0035 约定 4） |
-| T 篡改 | 被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`（含很早的 `ce-time`）或 `device.deleted`；伪造 `dom.device.*` 让 connector 缓存反复失效或误踢；共用口令的服务伪造状态事件（`iot.evt.*.status.*`：永久写入激活时间、以超大 epoch 使真实事件被判为过期）、任务步骤或 device 的审计；设备改写用户标签把自己加入 Job | 写墓碑前向 product 核实，产品删除时间限定在处理时间前 24 小时内（第 6.5 节）；`device.deleted` 的参与方执行不可逆清理前向 device 核实（D-N-5）；`dom.device.>` 只授予 device 发布，data-api 重放拒绝 `device.changed`，`access_revoked` 由 connector 按 revision 判断、水位可由权威结果纠偏；`SERVICE_PERMISSIONS` 拒绝 `audit.device.>`、`task.device.>`、device durable 的拉取与 ack、device 的 leader 租约键，`iot.evt.*.status.>` 只授予 processor 与重放的 data-api（D-N-21）；device-status 校验 subject、`ce-tenant` 与消息体的租户一致，`IotDeviceStatusStaleSpike` 告警；设备上报标签与用户标签分开（D10） |
+| T 篡改 | 被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`（含很早的 `ce-time`）或 `device.deleted`；伪造 `dom.device.*` 让 connector 缓存反复失效或误踢；共用口令的服务伪造状态事件（`iot.evt.*.status.*`：永久写入激活时间、以超大 epoch 使真实事件被判为过期）、任务步骤或 device 的审计；设备改写用户标签把自己加入 Job | 写墓碑前向 product 核实产品 ID 与载荷的 `product_key` 都不再属于存活的产品（伪造事件不能给在用产品加墓碑，也不能抢占在用产品的 `product_key`），产品删除时间限定在处理时间前 24 小时内（第 6.5 节）；`device.deleted` 的参与方执行不可逆清理前向 device 核实（D-N-5）；`dom.device.>` 只授予 device 发布，data-api 重放拒绝 `device.changed`，`access_revoked` 由 connector 按 revision 判断、水位可由权威结果纠偏；`SERVICE_PERMISSIONS` 拒绝 `audit.device.>`、`task.device.>`、device durable 的拉取与 ack、device 的 leader 租约键，`iot.evt.*.status.>` 只授予 processor 与重放的 data-api（D-N-21）；device-status 校验 subject、`ce-tenant` 与消息体的租户一致，`IotDeviceStatusStaleSpike` 告警；设备上报标签与用户标签分开（D10） |
 | R 抵赖 | 否认查看或重置过密钥、否认删除设备、否认修改标签、否认下载导出文件 | 全部变更、查看与签发下载地址逐次审计（含操作者与请求来源），标签修改只记录变化的键使审计不被截断，保留 ≥ 180 天 |
 | I 信息泄露 | `deviceSecret` 经日志、事件、API、导入结果泄露；经设备名枚举他租户设备；预签名 URL 泄露；低范围用户经任务、分组探测范围外的设备 | 明文只在专用响应与认证上下文中出现，apigw 不保存其响应体；认证失败不区分「设备不存在」与「签名错误」（协议 §2.10）；对外 API 只在本租户内查找；URL 15 分钟有效、不写日志、不在任务资源中；任务按创建者隔离，`device` 过滤对不可见设备返回空；分组的 `member_count` 是全组数量（接受，见已知缺口） |
 | D 拒绝服务 | 复杂 DSL 拖垮 PG 或占满连接池；超大导入文件；反复申请上传地址或反复导出占满共享的 `iot-exports`；高频批量操作；状态事件洪泛；批量写入推迟吊销事件 | DSL 上限、语句超时、按租户的查询并发，范围查询与内部点查询各用独立连接池（查询池满时按到达顺序排队，不因其他租户被拒）；导入大小与行数上限、每租户活动任务 ≤ 5；上传地址与导出任务按租户限流与每日配额，源文件解析后删除（第 8.5 节）；relay 优先发布吊销事件；批量操作按租户限流；状态写入是按设备的单行 UPSERT，事件量由 connector 准入限速约束 |
@@ -1531,8 +1533,8 @@ NATS 的 `*` 只匹配完整 token，`EVENTS_{p}` 按分区逐个列出（P=8，
 | `iot_device_devices_created_total` | Counter | `source`（`api`、`batch`、`import`） | 创建的设备数 |
 | `iot_device_devices_deleted_total` | Counter | `cause`（`user`、`product_deleted`） | 删除的设备数（软删除行的增长，第 12 节） |
 | `iot_device_secret_operations_total` | Counter | `op`（`reveal`、`reset`） | 按设备计 |
-| `iot_device_status_events_total` | Counter | `result`（`applied`、`stale`、`ignored`、`invalid`） | 状态事件处理结果（`invalid` 含租户不一致） |
-| `iot_device_product_deletions_total` | Counter | `result`（`cleaned`、`unverified`、`retry`） | `device-dom-product` 处理结果 |
+| `iot_device_status_events_total` | Counter | `result`（`applied`、`stale`、`ignored`、`invalid`） | 状态事件处理结果（`invalid` 含租户不一致与字段非法；重复事件计为 `stale`） |
+| `iot_device_product_deletions_total` | Counter | `result`（`cleaned`、`unverified`、`retry`） | `device-dom-product` 处理结果（`retry` 为核实或清理暂时失败、等待重投，含 product 与 PostgreSQL 不可用；格式非法的事件直接进 DLQ，不计入） |
 | `iot_device_product_tombstone_retained_devices_total` | Counter | — | 墓碑产品下保留的存量设备数 |
 | `iot_device_quota_rejections_total` | Counter | `quota` | 配额拒绝 |
 | `iot_device_internal_calls_total` | Counter | `caller`（登记的服务名或 `unknown`）、`method`、`result`（`allowed`、`denied`） | 内部接口按调用方计数（与 iam、product 同构） |
@@ -1895,6 +1897,8 @@ flowchart LR
 勘误（确认登记见改动记录 0069 §2.2，已经设计负责人确认）：T7（0069）实现时修正了第 9.5 节第 4 条、D19 与上表 T7 行中和仓库现状不符的文字，上文已改为实现后的有效行为：iam biz 的两组夹具 `userAdminPerms`、`deptAdminPerms` 在 T7 之前已含 `device:*:*`（自定义角色用例需要覆盖 `device:*:read`），已经覆盖版本 3 模板新增的 device 权限，因此不追加权限、只更新注释，原文「同步追加」不需要执行；apigw 设计 §17 原先没有写出不可回放集合，T7 在其「新增后端时」一条中补上当前全集与人工确认要求，D10、§8.2 第 7 条按原计划改为当前全集，上表 T7 行的内容列同步修正。T7 另修改了上表 T7 行未列的文件：apigw 设计中按「只有 iam 一个后端」写的段落（§1 与其他服务的关系、§2 G1、§3 非目标表、§8.1 北向端点的路由数、§11 指标序列估算、附录 A G-N-1 的落地列）改为 iam、product、device 三个后端共 123 条路由；apigw 延迟预算 runbook `docs/ops/runbooks/apigw/iot-apigw-latency-budget-burn.md` 的常见原因、排查流程图与后端 gRPC 延迟查询加入 device。
 
 勘误（确认登记见改动记录 0064 §2.2，已经设计负责人确认）：T2（0064）实现时修正了以下与实现不一致或原文未定义的文字，上文已改为实现后的有效行为：设备表 `FORCE ROW LEVEL SECURITY`，应用账号查询中只有 LEAKPROOF 的运算符能作为索引条件，`LIKE` 与 jsonb 的 `@>`、`?` 都不是——第 5.5.2 节 `device_name` 的前缀由 `LIKE … ESCAPE` 改为 `text_pattern_ops` 的 `~>=~` / `~<~` 范围比较（`display_name` 没有索引，保留 `LIKE`），表后增加「RLS 与索引条件」与 describe-exec 执行方式的说明；`department` 的 `=` 与 `activate_time` 的比较写明补 `IS NOT NULL`（第 5.5.3 节的二值语义原已要求）；第 8.2 节、第 8.6 节 `tags` 行与第 20 节 Q8 按 EXPLAIN 写明 GIN 在 D-N-27 落地前用不到、保留单列 GIN，附录 A 新增 D-N-27；第 8.6 节 `product_key + device_name` 由规划器在两个唯一或名称索引中选择，静态分组行由「成员索引驱动」改为成员索引驱动或按时间索引逐行探测、由规划器按选择度决定（EXPLAIN 中 50 台的小分组走前者，1 万台的分组走后者，计数均为成员索引驱动，小分组不扫描整个租户）；第 5.5.5 节「代价」写明请求自身的截止或取消不计入 `iot_device_query_timeouts_total`；第 5.4 节写明标签错误的 metadata 形式（`field.<消息>.tags[.<键>]` = rule）；第 15 节写明 `iot_device_devices_created_total`、`iot_device_devices_deleted_total`、`iot_device_secret_operations_total`、`iot_device_filter_rejections_total` 在 T2 的 `metrics_device.go`，`data.NewDeviceMetrics` 可重复调用供 T3、T5 计数同一指标；状态事件处理属于 T3（T2 时还没有 `device-status`），第 13 节、第 17 节与本节 T2、T3 行的慢查询隔离验收把「状态事件处理不超时」移到 T3，T2 验收建设备与启停不超时。
+
+勘误（确认登记见改动记录 0065 §2.2，已经设计负责人确认）：T3（0065）实现时补全了以下原文未定义的文字，并有一处超出本节 T3 行的文件归属，上文已改为实现后的有效行为：第 6.5 节新增「输入校验」一条（ce-type、租户一致、`aggregate_type`、`aggregate_id`、载荷 `product_key` 与 `ce-time` 的校验与去向；产品状态行不存在时以载荷的 `product_key` 建带墓碑的新行，原文没有说明新行的 `product_key` 从何而来）；第 6.5 节的核实在按产品 ID 返回 `PRODUCT_NOT_FOUND` 后再按载荷的 `product_key` 绕过缓存核实一次，仍属于存活的产品时计为 `unverified` 进 DLQ（防止伪造事件以随机产品 ID 抢占在用产品的 `product_key`），时序图与第 14 节 STRIDE「T」的缓解同步修改；第 6.1 节加锁顺序表与第 6.5 节时序图写明 `device-dom-product` 对整批设备所在的分组一次排序加锁（原文按单台设备排序，两个批次之间可能因分组顺序死锁）；第 6.6 节时序图的校验步骤改为 ce-type 不符时 ack 并计为 `skipped`（MQ-51），type、租户与字段非法时计为 `invalid`（原文写 ce-type 不符也按 Permanent 处理）；第 6.6 节写明字段校验计为 `invalid`（含 `reason` 中的 NUL）、重复事件计为 `stale`、激活时间的写入不改 `updated_at` / `updated_by`、写入主体为 `system:device`；第 15 节写明 `iot_device_product_deletions_total{result="retry"}` 覆盖 product 与 PostgreSQL 的暂时失败、格式非法的事件不计入，`iot_device_status_events_total` 的 `invalid` 含字段非法。文件归属之外：T2 的 `internal/biz/device_usecase.go` 中 `deleteLocked` 改为只返回 `error`（原先另返回删除后的设备，`DeleteDevice` 与产品墓碑清理两处调用都不使用，golangci-lint 的 unparam 报告未使用的返回值），只改签名与两处调用，行为不变。
 
 ## 20. 开放问题
 
