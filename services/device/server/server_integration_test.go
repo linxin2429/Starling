@@ -435,6 +435,18 @@ func implemented(method string) bool {
 		devicev1.DeviceGroupService_DeleteDeviceGroup_FullMethodName,
 		devicev1.DeviceGroupService_AddDeviceGroupDevices_FullMethodName,
 		devicev1.DeviceGroupService_RemoveDeviceGroupDevices_FullMethodName,
+		// T5：DeviceImportTaskService 与 DeviceExportTaskService 全部方法
+		devicev1.DeviceImportTaskService_GenerateDeviceImportUploadUrl_FullMethodName,
+		devicev1.DeviceImportTaskService_CreateDeviceImportTask_FullMethodName,
+		devicev1.DeviceImportTaskService_GetDeviceImportTask_FullMethodName,
+		devicev1.DeviceImportTaskService_ListDeviceImportTasks_FullMethodName,
+		devicev1.DeviceImportTaskService_CancelDeviceImportTask_FullMethodName,
+		devicev1.DeviceImportTaskService_GenerateDeviceImportTaskDownloadUrl_FullMethodName,
+		devicev1.DeviceExportTaskService_CreateDeviceExportTask_FullMethodName,
+		devicev1.DeviceExportTaskService_GetDeviceExportTask_FullMethodName,
+		devicev1.DeviceExportTaskService_ListDeviceExportTasks_FullMethodName,
+		devicev1.DeviceExportTaskService_CancelDeviceExportTask_FullMethodName,
+		devicev1.DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl_FullMethodName,
 	}, method)
 }
 
@@ -446,6 +458,8 @@ var expectedDurables = map[string][]string{
 	"EVENTS_0":      {"device-status"}, "EVENTS_1": {"device-status"}, "EVENTS_2": {"device-status"},
 	"EVENTS_3": {"device-status"}, "EVENTS_4": {"device-status"}, "EVENTS_5": {"device-status"},
 	"EVENTS_6": {"device-status"}, "EVENTS_7": {"device-status"},
+	// T5：device-task-import 与 device-task-export（TASKS）
+	mq.StreamTasks: {"device-task-import", "device-task-export"},
 }
 
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；

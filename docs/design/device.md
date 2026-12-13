@@ -779,9 +779,9 @@ sequenceDiagram
   S->>O: GET 源文件（≤ 5 MiB）
   S->>S: 解析 CSV，逐行校验格式与文件内重名
   S->>D: InTx：锁任务行（QUEUED → RUNNING；已请求取消则 CANCELED）；批量写入 device_import_row（pending / invalid）、total_rows、检查点 step 1、outbox：step 1
-  S->>O: DELETE 源文件（失败只计数，由生命周期兜底）
   loop 每步 ≤ 500 个 pending 行
     T->>S: step n
+    S->>O: 只在 step 1：DELETE 源文件（事务外、幂等，失败只记日志与计数，由生命周期兜底）
     S->>S: 读取本批 pending 行，预生成设备 ID，生成并加密本批密钥（事务外）
     S->>D: InTx：任务行 FOR UPDATE；状态不是 RUNNING 或步骤号不一致则 ack 跳过；已请求取消则框架不调用本步 Apply（不写设备与暂存行），记下目标 CANCELED 并排入收尾
     S->>D: 产品状态行 FOR SHARE（墓碑：本批与其余 pending 行 failed（DEVICE_PRODUCT_NOT_FOUND），Finish（目标 FAILED））；SAVEPOINT；多行 INSERT device ON CONFLICT DO NOTHING RETURNING id, name；用量行条件更新
@@ -792,6 +792,7 @@ sequenceDiagram
     end
   end
   T->>S: 收尾步骤（框架只核对状态与步骤号，不检查取消标记）
+  S->>O: DELETE 源文件（幂等：首步之后被取消、或首步已没有 pending 行时由这里删除）
   S->>D: 读取失败行、成功行与仍为 pending 的行（短事务）
   S->>O: PUT failures.csv（pending 行写为 NOT_PROCESSED）、result.csv
   S->>D: InTx：pending 行置 failed（NOT_PROCESSED）并累计进 failed_count、结果文件；框架置 pending_state 为终态、end_time；终态钩子：删除本任务的暂存行、用量行活动任务 − 1
@@ -1085,11 +1086,11 @@ P1 不涉及（D22）。P4 动态注册引入时登记：`iot:rl:device:*`（注
 
 ### 8.5 S3 对象
 
-bucket `iot-exports`（ADR-0013；生命周期 7 天与「未完成分片上传 1 天后中止」）。两条规则是生产部署的前置条件：生产对象存储是同一部署环境内自托管的 SeaweedFS 集群（ADR-0037，禁止外部云存储服务），部署（P5 的基础设施代码或安装流程，D-N-26）须包含执行生命周期的 `weed admin` 与 `weed worker`、配置两条规则，并实测规则确实执行；本地开发的单进程 SeaweedFS 由 0061 在 `deploy/seaweedfs/init-buckets.sh` 写入同样的两条规则并以实际行为实测（0061 第 2.3 节）：SeaweedFS 4.52 支持这两条规则，执行者是 `weed admin` 调度的 `weed worker -jobType=s3_lifecycle`；本地 compose 的 `weed server` 不包含这两个进程，只保存规则、不执行，开发环境的残留对象与未完成分片上传保留到删除数据卷（`make clean-data CONFIRM=1`，即 `docker compose down -v`）为止（`docs/ops/local-environment.md` 第 6.5 节）。生产存储上两条规则的配置与实测是附录 A D-N-26 的交付物（P5）。device 不另建对象清理任务，正常运行时就依赖生命周期删除的对象有：全部导入、导出结果文件（7 天后过期）；签发后未被任务引用的上传对象与排队中就被取消的导入任务的源文件；step 0 在 `Prepare` 中已 `CreateMultipartUpload`、但事务内发现任务已取消或消息重投而没有记入检查点的分片上传，以及进程崩溃留下的未完成分片（1 天后中止）。`AfterTerminal` 只中止已记入检查点的分片上传。因此第 12 节的存储上界以这两条规则生效为前提：
+bucket `iot-exports`（ADR-0013；生命周期 7 天与「未完成分片上传 1 天后中止」）。两条规则是生产部署的前置条件：生产对象存储是同一部署环境内自托管的 SeaweedFS 集群（ADR-0037，禁止外部云存储服务），部署（P5 的基础设施代码或安装流程，D-N-26）须包含执行生命周期的 `weed admin` 与 `weed worker`、配置两条规则，并实测规则确实执行；本地开发的单进程 SeaweedFS 由 0061 在 `deploy/seaweedfs/init-buckets.sh` 写入同样的两条规则并以实际行为实测（0061 第 2.3 节）：SeaweedFS 4.52 支持这两条规则，执行者是 `weed admin` 调度的 `weed worker -jobType=s3_lifecycle`；本地 compose 的 `weed server` 不包含这两个进程，只保存规则、不执行，开发环境的残留对象与未完成分片上传保留到删除数据卷（`make clean-data CONFIRM=1`，即 `docker compose down -v`）为止（`docs/ops/local-environment.md` 第 6.5 节）。生产存储上两条规则的配置与实测是附录 A D-N-26 的交付物（P5）。device 不另建对象清理任务，正常运行时就依赖生命周期删除的对象有：全部导入、导出结果文件（7 天后过期）；签发后未被任务引用的上传对象、排队中就被取消的导入任务的源文件，以及首步判定文件整体不合法（任务直接失败、没有后续步骤）或首步之后源文件删除失败的源文件；step 0 在 `Prepare` 中已 `CreateMultipartUpload`、但事务内发现任务已取消或消息重投而没有记入检查点的分片上传，以及进程崩溃留下的未完成分片（1 天后中止）。`AfterTerminal` 只中止已记入检查点的分片上传。因此第 12 节的存储上界以这两条规则生效为前提：
 
 | 对象键 | 写入方 | 内容 | 访问 |
 |---|---|---|---|
-| `{tenantId}/device/uploads/{uploadId}.csv` | 客户端（预签名 PUT，15 分钟，`Content-Length`、`Content-Type: text/csv` 与 `x-amz-meta-creator`（签发者）签入） | 导入源文件 | device 执行者 GET；首步解析后删除，未被任务引用的由生命周期删除 |
+| `{tenantId}/device/uploads/{uploadId}.csv` | 客户端（预签名 PUT，15 分钟，`Content-Length`、`Content-Type: text/csv` 与 `x-amz-meta-creator`（签发者）签入） | 导入源文件 | device 执行者 GET；首步提交后由下一步（step 1 或收尾步骤）的 `Prepare` 删除，未被任务引用的由生命周期删除 |
 | `{tenantId}/device/imports/{taskId}/failures.csv` | device 执行者 | 失败明细（第 5.7 节） | 预签名 GET（经 `GenerateDeviceImportTaskDownloadUrl` 签发，15 分钟，写审计） |
 | `{tenantId}/device/imports/{taskId}/result.csv` | device 执行者 | 成功行（不含密钥） | 同上 |
 | `{tenantId}/device/exports/{taskId}/devices.csv` | device 执行者（分片上传，每步一个分片） | 导出结果 | 预签名 GET（经 `GenerateDeviceExportTaskDownloadUrl` 签发，同上） |
@@ -1547,7 +1548,7 @@ NATS 的 `*` 只匹配完整 token，`EVENTS_{p}` 按分区逐个列出（P=8，
 | `iot_device_filter_rejections_total` | Counter | `rule` | DSL 被拒（按第 5.5.4 节的 rule） |
 | pkg 提供 | — | — | `grpc_server_*`（`grpc_service` 为 `iot.device.v1.<Service>`）、`iot_db_*`、`iot_mq_*`（含 outbox、三个 durable）、`iot_authz_*`、`iot_iamclient_*`、`iot_productclient_*`（device 是第一个接入方，产品看板的「下游产品缓存」分组与 `IotProductClientRevisionRegression` 由此生效）、`iot_leader_*`、`iot_ratelimit_requests_total{limiter=~"device_batch|device_secret"}`、`iot_lro_*`、`iot_oss_*`、`iot_mq_outbox_priority_lag_seconds`（P-D5，优先 subject 中最老的待发布记录的年龄） |
 
-告警按「增长」判断的固定标签组合在启动时预置为 0（product 的 `preinit` 做法）；以上业务指标在 `docs/standards/observability.md` 第 2.3 节登记（T8）。由多个任务共用的业务指标（`iot_device_quota_rejections_total`、`iot_device_query_timeouts_total`、`iot_device_query_rejections_total`）由 T1 在 `internal/data/metrics.go` 中定义，并按上表预置全部标签组合，后续任务只调用、不修改；`iot_device_internal_calls_total` 由 T1 的调用方白名单鉴权器计数，同样定义在 `metrics.go`（拒绝序列按 `Series()` 预置）；`metrics.go` 另提供各任务定义指标所用的创建、注册与预置辅助（预置辅助按每个标签的取值预置笛卡尔积，`iot_device_tasks_total{kind,result}` 这类多标签计数器同样适用）；其余业务指标按子领域定义在各任务自己的 `internal/data/metrics_<domain>.go` 中（第 19 节；`iot_device_auth_context_lookups_total` 在 T6 的 `metrics_internal.go`）。`iot_device_devices_created_total`（含 `source=import`）、`iot_device_devices_deleted_total`（含 `cause=product_deleted`）、`iot_device_secret_operations_total` 与 `iot_device_filter_rejections_total` 在 T2 的 `metrics_device.go` 中定义并预置全部标签；`data.NewDeviceMetrics` 可重复调用（同一注册表中已注册的同名指标直接复用），T3、T5 由此按 `product_deleted`、`import` 计数同一个指标。
+告警按「增长」判断的固定标签组合在启动时预置为 0（product 的 `preinit` 做法）；以上业务指标在 `docs/standards/observability.md` 第 2.3 节登记（T8）。由多个任务共用的业务指标（`iot_device_quota_rejections_total`、`iot_device_query_timeouts_total`、`iot_device_query_rejections_total`）由 T1 在 `internal/data/metrics.go` 中定义，并按上表预置全部标签组合，后续任务只调用、不修改；`iot_device_internal_calls_total` 由 T1 的调用方白名单鉴权器计数，同样定义在 `metrics.go`（拒绝序列按 `Series()` 预置）；`metrics.go` 另提供各任务定义指标所用的创建、注册与预置辅助（预置辅助按每个标签的取值预置笛卡尔积，`iot_device_tasks_total{kind,result}` 这类多标签计数器同样适用）；其余业务指标按子领域定义在各任务自己的 `internal/data/metrics_<domain>.go` 中（第 19 节；`iot_device_auth_context_lookups_total` 在 T6 的 `metrics_internal.go`）。`iot_device_devices_created_total`（含 `source=import`）、`iot_device_devices_deleted_total`（含 `cause=product_deleted`）、`iot_device_secret_operations_total` 与 `iot_device_filter_rejections_total` 在 T2 的 `metrics_device.go` 中定义并预置全部标签；`data.NewDeviceMetrics` 可重复调用（同一注册表中已注册的同名指标直接复用），T3、T5 由此按 `product_deleted`、`import` 计数同一个指标；导入的计数在任务进入终态后由 `AfterTerminal` 按结果的 `created_count` 一次计入（`pkg/lro` 的普通步骤没有提交后钩子，按步计数会在事务回滚或重投时重复），任务的三个指标同样在 `AfterTerminal` 中记录。
 
 **日志与追踪**：gRPC unary 拦截器为 `/iot.device.` 前缀的调用建 span，名为 `device.<RPC>`，属性 `iot.tenant_id`、`iot.device_id`；预期内的失败不标 Error；消费者逐条处理，span 由 `pkg/mq` 按消息建立（`process <durable>`，OBS-43 只约束批量消费；批量 Handler 随 D-N-16）；任务每步一个 span（`device.task.<kind>.step`）。日志不记录 `deviceSecret`（`log.Secret`）、预签名 URL、导入文件内容与精确位置（LOG-50～53）；`device-status` 不逐条打 INFO（LOG-60）。
 
@@ -1901,6 +1902,8 @@ flowchart LR
 勘误（确认登记见改动记录 0065 §2.2，已经设计负责人确认）：T3（0065）实现时补全了以下原文未定义的文字，并有一处超出本节 T3 行的文件归属，上文已改为实现后的有效行为：第 6.5 节新增「输入校验」一条（ce-type、租户一致、`aggregate_type`、`aggregate_id`、载荷 `product_key` 与 `ce-time` 的校验与去向；产品状态行不存在时以载荷的 `product_key` 建带墓碑的新行，原文没有说明新行的 `product_key` 从何而来）；第 6.5 节的核实在按产品 ID 返回 `PRODUCT_NOT_FOUND` 后再按载荷的 `product_key` 绕过缓存核实一次，仍属于存活的产品时计为 `unverified` 进 DLQ（防止伪造事件以随机产品 ID 抢占在用产品的 `product_key`），时序图与第 14 节 STRIDE「T」的缓解同步修改；第 6.1 节加锁顺序表与第 6.5 节时序图写明 `device-dom-product` 对整批设备所在的分组一次排序加锁（原文按单台设备排序，两个批次之间可能因分组顺序死锁）；第 6.6 节时序图的校验步骤改为 ce-type 不符时 ack 并计为 `skipped`（MQ-51），type、租户与字段非法时计为 `invalid`（原文写 ce-type 不符也按 Permanent 处理）；第 6.6 节写明字段校验计为 `invalid`（含 `reason` 中的 NUL）、重复事件计为 `stale`、激活时间的写入不改 `updated_at` / `updated_by`、写入主体为 `system:device`；第 15 节写明 `iot_device_product_deletions_total{result="retry"}` 覆盖 product 与 PostgreSQL 的暂时失败、格式非法的事件不计入，`iot_device_status_events_total` 的 `invalid` 含字段非法。文件归属之外：T2 的 `internal/biz/device_usecase.go` 中 `deleteLocked` 改为只返回 `error`（原先另返回删除后的设备，`DeleteDevice` 与产品墓碑清理两处调用都不使用，golangci-lint 的 unparam 报告未使用的返回值），只改签名与两处调用，行为不变。
 
 勘误（确认登记见改动记录 0066 §2.2，已经设计负责人确认）：T4（0066）实现时补全了以下原文未定义的文字，上文已改为实现后的有效行为：第 9.3 节 `ListDeviceGroupsRequest` 写明默认排序 `create_time desc`、`type` 的取值为枚举名、`device` 只支持 `= "devices/{id}"`（其他写法为 `INVALID_ARGUMENT`）且多个 `device` 条件取交集；第 9.6 节 `DEVICE_GROUP_TYPE_MISMATCH` 写明创建时没有 `device_group`、`type` 取枚举名；第 5.6 节写明删除分组时 `member_count` 归零并扣减分组数，修改动态条件以规范形式是否变化判定（同义写法幂等返回，不要求全部范围）；本节 T4 行的 `internal/data/metrics_group.go` 标为「如需」：第 15 节没有分组专属的指标，动态分组被拒的条件计入 T2 的 `iot_device_filter_rejections_total`，成员上限与分组数的拒绝计入 T1 的 `iot_device_quota_rejections_total`，T4 不新建该文件；第 12 节「PG 连接」行写明分组的读取与列表（含 `device` 过滤时读取设备归属）使用业务池（原文业务池只列点查询与写操作，没有说明分组列表用哪个池；分组每租户 ≤ 1000 行，属于租户内的小查询，不占查询池与按租户的查询名额）。
+
+勘误（确认登记见改动记录 0067 §2.2，已经设计负责人确认）：T5（0067）实现时修正了以下与实现不一致或原文未定义的文字，上文已改为实现后的有效行为：`pkg/lro` 的步骤没有提交后钩子，导入源文件不在首步事务提交后的同一次处理中删除，而是由下一步（step 1 或收尾步骤）在事务外的 `Prepare` 中幂等删除（失败只记日志，`iot_oss_requests_total` 计数，由生命周期兜底）——第 6.8 节时序图与第 8.5 节上传对象一行已改；首步判定文件整体不合法时任务直接失败、没有后续步骤，源文件与删除失败的源文件一样由生命周期删除，第 8.5 节「依赖生命周期删除的对象」已补上；第 15 节写明导入的 `iot_device_devices_created_total{source="import"}` 与任务的三个指标在 `AfterTerminal` 中按任务一次记录。
 
 ## 20. 开放问题
 
