@@ -1,0 +1,534 @@
+{
+  "uid": "iot-device",
+  "title": "IoT 平台 / 设备与分组 device",
+  "description": "经网关的设备、分组和导入导出，内部接口、事件、密钥操作、吊销、依赖及运行时。按租户定位使用审计和日志。告警处置见 docs/ops/runbooks/device/",
+  "tags": ["iot", "device"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "links": [],
+  "panels": [
+    {"type": "row", "title": "概览（RED 与 SLO）", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {
+      "type": "stat",
+      "title": "实例在线",
+      "description": "device 各实例的抓取状态（1 在线 / 0 离线）",
+      "id": 2,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 1},
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}, "color": {"mode": "thresholds"}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "value_and_name", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "up{service=\"device\"}", "legendFormat": "{{instance}}", "instant": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "请求速率（按服务）",
+      "description": "grpc_server_handled_total，北向调用经 apigw 转码到四个对外服务，InternalService 只由下游服务调用",
+      "id": 3,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 6, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_service) (rate(grpc_server_handled_total{grpc_service=~\"iot[.]device[.]v1[.].+\"}[5m]))", "legendFormat": "{{grpc_service}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "服务端错误比例（SLI）",
+      "description": "Unknown / Internal / Unavailable / DataLoss / DeadlineExceeded 的比例（记录规则 service:device_*_errors:ratio_rate5m）；业务错误（InvalidArgument、NotFound、FailedPrecondition 等）不计入",
+      "id": 4,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 15, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:device_internal_errors:ratio_rate5m", "legendFormat": "内部接口"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "service:device_api_errors:ratio_rate5m", "legendFormat": "对外接口"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "返回码",
+      "description": "按 gRPC 返回码的速率（不含健康检查）",
+      "id": 5,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_code) (rate(grpc_server_handled_total{grpc_service=~\"iot[.]device[.]v1[.].+\"}[5m])) > 0", "legendFormat": "{{grpc_code}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "P99 耗时（按服务）",
+      "description": "gRPC 服务 P99。内部延迟 SLO 仅统计计数、认证上下文和设备身份三个点查询。",
+      "id": 6,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, grpc_service) (rate(grpc_server_handling_seconds_bucket{grpc_service=~\"iot[.]device[.]v1[.].+\"}[5m])))", "legendFormat": "{{grpc_service}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "SLO 燃烧率（1 小时）",
+      "description": "最近 1 小时错误比例 ÷ 错误预算；1 表示恰好按 30 天预算消耗。告警按长短两个窗口同时判断（slo/device.yaml）：1h/5m 超过 14.4 或 6h/30m 超过 6 为 critical，1d/2h 超过 3 或 3d/6h 超过 1 为 warning",
+      "id": 7,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:device_internal_errors:ratio_rate1h / 0.0005", "legendFormat": "内部接口可用性（99.95%）"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "service:device_internal_slow:ratio_rate1h / 0.01", "legendFormat": "内部点查询延迟（≤ 100ms 占比 99%）"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "service:device_api_errors:ratio_rate1h / 0.001", "legendFormat": "对外接口可用性（99.9%）"}
+      ]
+    },
+    {"type": "row", "title": "内部接口与密钥访问", "id": 8, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 17}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "内部调用（按调用方与方法）",
+      "description": "iot_device_internal_calls_total{result=\"allowed\"}：服务主体按 internal.callers 逐方法放行",
+      "id": 9,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 10, "x": 0, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller, method) (rate(iot_device_internal_calls_total{result=\"allowed\"}[5m])) > 0", "legendFormat": "{{caller}} {{method}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "内部调用被拒（10 分钟）",
+      "description": "调用方白名单拒绝（IotDeviceInternalCallsDenied）：新服务漏配 internal.callers，或服务被攻破后的横向移动；caller=unknown 为未登记的服务",
+      "id": 10,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 7, "x": 10, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller, method) (increase(iot_device_internal_calls_total{result=\"denied\"}[10m])) > 0", "legendFormat": "{{caller}} {{method}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "内部接口 P99 耗时（按方法）",
+      "description": "四个内部接口分别统计。ResolveDeviceTargets 受范围和排队影响，仅计入可用性 SLO。",
+      "id": 11,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 7, "x": 17, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=\"iot.device.v1.InternalService\"}[5m])))", "legendFormat": "{{grpc_method}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "认证上下文查询",
+      "description": "包括设备不存在和已删除，按结果区分。",
+      "id": 12,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_device_auth_context_lookups_total[10m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "密钥操作（10 分钟）",
+      "description": "按设备计数。批量查看每台计一次，异常时结合审计核对授权。",
+      "id": 13,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (op) (increase(iot_device_secret_operations_total[10m]))", "legendFormat": "{{op}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "批量与密钥操作限流",
+      "description": "按限流器与判定区分。",
+      "id": 14,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~\"device_batch|device_secret\"}[5m]))", "legendFormat": "{{limiter}} {{result}}"}
+      ]
+    },
+    {"type": "row", "title": "设备、状态与产品删除", "id": 15, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 34}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "创建设备",
+      "description": "含 API、批量及已结束导入的成功行。",
+      "id": 16,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (source) (rate(iot_device_devices_created_total[5m]))", "legendFormat": "{{source}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "删除设备",
+      "description": "区分手动删除和处理产品删除时的清理。",
+      "id": 17,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (cause) (rate(iot_device_devices_deleted_total[5m]))", "legendFormat": "{{cause}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "产品删除核实与保留设备（1 小时）",
+      "description": "retry 等待重投，unverified 时未核实删除。保留的设备需要人工复核。",
+      "id": 18,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_device_product_deletions_total[1h]))", "legendFormat": "通知 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum(increase(iot_device_product_tombstone_retained_devices_total[1h]))", "legendFormat": "保留设备"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "状态事件",
+      "description": "过期包含重复，invalid 包含跨租户与格式错误。",
+      "id": 19,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_device_status_events_total[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "状态消费积压",
+      "description": "按分区取最大值，避免多个消费者副本重复统计。",
+      "id": 20,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (stream) (iot_mq_consumer_pending_messages{consumer=\"device-status\"})", "legendFormat": "{{stream}} 待拉取"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (stream) (iot_mq_consumer_ack_pending_messages{consumer=\"device-status\"})", "legendFormat": "{{stream}} 待确认"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "消费者与死信（10 分钟）",
+      "description": "持续创建失败时检查流和 ACL，核实来源后再处理死信。",
+      "id": 21,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer=~\"device-.*\"}[10m]))", "legendFormat": "{{consumer}} 建立失败"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{svc=\"device\"}[10m]))", "legendFormat": "{{consumer}} 死信 {{reason}}"}
+      ]
+    },
+    {"type": "row", "title": "导入导出、查询与配额", "id": 22, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 51}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "任务结果（1 小时）",
+      "description": "有失败行的任务仍可正常结束。按任务终态计。",
+      "id": 23,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 52},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind, result) (increase(iot_device_tasks_total[1h]))", "legendFormat": "{{kind}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "任务耗时",
+      "description": "任务从开始至结束。",
+      "id": 24,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 52},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(iot_device_task_duration_seconds_bucket[10m])))", "legendFormat": "P50 {{kind}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, kind) (rate(iot_device_task_duration_seconds_bucket[10m])))", "legendFormat": "P99 {{kind}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "结果文件写入量（1 小时）",
+      "description": "区分导入结果、失败明细与导出文件。",
+      "id": 25,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 52},
+      "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind, file) (increase(iot_device_task_file_bytes_total[1h]))", "legendFormat": "{{kind}} {{file}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "配额拒绝（10 分钟）",
+      "description": "含日配额及静态成员、分组和并发任务上限。",
+      "id": 26,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 60},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (quota) (increase(iot_device_quota_rejections_total[10m]))", "legendFormat": "{{quota}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "过滤条件被拒（10 分钟）",
+      "description": "按 DSL 规则分组，避免将原始条件放入指标。",
+      "id": 27,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 60},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (rule) (increase(iot_device_filter_rejections_total[10m]))", "legendFormat": "{{rule}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "查询超时与并发拒绝（10 分钟）",
+      "description": "按操作区分列表、设备集合和导出。",
+      "id": 28,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 60},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (op) (increase(iot_device_query_timeouts_total[10m]))", "legendFormat": "{{op}} 超时"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (op) (increase(iot_device_query_rejections_total[10m]))", "legendFormat": "{{op}} 并发拒绝"}
+      ]
+    },
+    {"type": "row", "title": "事件发布与吊销", "id": 29, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 68}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "outbox 发布延迟",
+      "description": "全部和优先记录分别取 leader 上最老的等待时长。吊销超过 10 秒持续 2 分钟触发紧急告警。",
+      "id": 30,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 69},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_mq_outbox_lag_seconds{svc=\"device\"})", "legendFormat": "全部"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max(iot_mq_outbox_priority_lag_seconds{svc=\"device\"})", "legendFormat": "优先发布"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "outbox 待发布与隔离",
+      "description": "iot_mq_outbox_pending_records 与 iot_mq_outbox_dead_records（被隔离的记录须排查后 outbox.Requeue）",
+      "id": 31,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 69},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_mq_outbox_pending_records{svc=\"device\"})", "legendFormat": "待发布"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max(iot_mq_outbox_dead_records{svc=\"device\"})", "legendFormat": "已隔离"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "outbox 发布速率与 JetStream 发布耗时",
+      "description": "按结果查看 relay 吞吐，按流查看 JetStream 发布耗时。",
+      "id": 32,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 69},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "s"}, {"id": "custom.axisPlacement", "value": "right"}]}]},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_mq_outbox_relayed_total{svc=\"device\"}[5m]))", "legendFormat": "relay {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, stream) (rate(iot_mq_publish_duration_seconds_bucket{service=\"device\"}[5m])))", "legendFormat": "P99 {{stream}}"}
+      ]
+    },
+    {"type": "row", "title": "依赖（PostgreSQL、NATS、iam、KMS、product、S3）", "id": 33, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 77}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "PostgreSQL 连接池",
+      "description": "独立观察业务池、范围查询、内部查询、平台清理与 DEKStore 的连接余量。",
+      "id": 34,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance, pool) (iot_db_pool_acquired_conns{service=\"device\"})", "legendFormat": "{{instance}} {{pool}} 使用中"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (pool) (iot_db_pool_max_conns{service=\"device\"})", "legendFormat": "{{pool}} 上限"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "PostgreSQL 事务",
+      "description": "iot_db_tx_total 按池与结果（error 含业务回滚，如乐观锁冲突与配额拒绝）；P99 事务耗时",
+      "id": 35,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "s"}, {"id": "custom.axisPlacement", "value": "right"}]}]},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (pool, result) (rate(iot_db_tx_total{service=\"device\"}[5m]))", "legendFormat": "{{pool}} {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, pool) (rate(iot_db_tx_duration_seconds_bucket{service=\"device\"}[5m])))", "legendFormat": "P99 {{pool}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "iam 鉴权与 NATS 连接",
+      "description": "iot_authz_decisions_total（角色权限经 iam 解析并缓存 5 分钟，iam 不可用超时后 fail closed）与 iot_authz_cache_requests_total；iot_mq_connected 为 0 表示与 NATS 断开（outbox 积压、权限广播中断）",
+      "id": 36,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 78},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_authz_decisions_total{service=\"device\"}[5m]))", "legendFormat": "鉴权 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (result) (rate(iot_authz_cache_requests_total{service=\"device\"}[5m]))", "legendFormat": "角色缓存 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "min by (instance) (iot_mq_connected{service=\"device\"})", "legendFormat": "{{instance}} NATS 已连接"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "依赖 KMS 的接口",
+      "description": "KMS 没有独立的计数器。排查设备密钥加解密依赖时对比这些 RPC 返回码和 DEKStore 事务结果，结合追踪确认故障。",
+      "id": 37,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 86},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_method, grpc_code) (rate(grpc_server_handled_total{grpc_service=~\"iot[.]device[.]v1[.](Device|Internal)Service\", grpc_method=~\"CreateDevice|BatchCreateDevices|ResetDeviceSecret|RevealDeviceSecret|BatchRevealDeviceSecrets|ResolveDeviceAuthContext\"}[5m])) > 0", "legendFormat": "{{grpc_method}} {{grpc_code}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (result) (rate(iot_db_tx_total{service=\"device\", pool=\"postgres-dek\"}[5m]))", "legendFormat": "DEKStore 事务 {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "产品缓存刷新",
+      "description": "网络重连或慢消费者恢复后重新读取，失败时 TTL 内使用旧值。",
+      "id": 38,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 94},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_productclient_refreshes_total{service=\"device\"}[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "产品广播",
+      "description": "产品变更由 productclient 处理，ignored 包含旧版本。",
+      "id": 39,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 94},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_productclient_broadcast_messages_total{service=\"device\"}[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "S3 请求",
+      "description": "只统计服务端对象操作。客户端通过签名地址直接访问桶。",
+      "id": 40,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 94},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (op, result) (rate(iot_oss_requests_total{service=\"device\"}[5m]))", "legendFormat": "{{op}} {{result}}"}
+      ]
+    },
+    {"type": "row", "title": "运行时与选主", "id": 41, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 102}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "选主状态",
+      "description": "outbox 发布与过期任务清理各需一个 leader。",
+      "id": 42,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (election) (iot_leader_is_leader{election=~\"(outbox|task-cleanup)[.]device\"})", "legendFormat": "{{election}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "内存",
+      "id": 43,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_resident_memory_bytes{service=\"device\"})", "legendFormat": "{{instance}} RSS"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (go_memstats_heap_inuse_bytes{service=\"device\"})", "legendFormat": "{{instance}} heap"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "goroutine",
+      "id": 44,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (go_goroutines{service=\"device\"})", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "文件句柄",
+      "id": 45,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_open_fds{service=\"device\"})", "legendFormat": "{{instance}} 已打开"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (process_max_fds{service=\"device\"})", "legendFormat": "{{instance}} 上限"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,267 @@
+# promtool test rules。只比较触发状态和路由标签，注解中的实时数值由 Prometheus 渲染。
+rule_files:
+  - ../device.rules.yaml
+evaluation_interval: 1m
+
+tests:
+
+  - name: 内外部错误和慢点查询同时触发快慢燃烧
+    interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",grpc_code="Internal"}'
+        values: '0+1x30'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",grpc_code="OK"}'
+        values: '0+99x30'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceImportTaskService",grpc_code="Unavailable"}'
+        values: '0+2x30'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceExportTaskService",grpc_code="OK"}'
+        values: '0+98x30'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceAuthContext"}'
+        values: '0+100x30'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceAuthContext",le="0.1"}'
+        values: '0+83x30'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceTargets"}'
+        values: '0+5000x30'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceTargets",le="0.1"}'
+        values: '0+5000x30'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team, severity) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 30m
+        exp_samples:
+          - labels: '{alertname="IotDeviceApiAvailabilityBudgetBurn", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceApiAvailabilityBudgetBurn", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalAvailabilityBudgetBurn", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalAvailabilityBudgetBurn", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalLatencyBudgetBurn", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalLatencyBudgetBurn", service="device", severity="warning"}'
+            value: 1
+
+  - name: 内部千分之零点八只报慢燃烧，同样比例对外达标，业务拒绝不消耗预算，慢范围查询不影响点查询
+    interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",grpc_code="Unknown"}'
+        values: '0+8x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",grpc_code="OK"}'
+        values: '0+9992x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceGroupService",grpc_code="DataLoss"}'
+        values: '0+8x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceService",grpc_code="InvalidArgument"}'
+        values: '0+9992x40'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceTargets"}'
+        values: '0+5000x40'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceTargets",le="0.1"}'
+        values: '0+0x40'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="CountProductDevices"}'
+        values: '0+100x40'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="CountProductDevices",le="0.1"}'
+        values: '0+100x40'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceIdentity"}'
+        values: '0+100x40'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceIdentity",le="0.1"}'
+        values: '0+100x40'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 40m
+        exp_samples:
+          - labels: '{alertname="IotDeviceInternalAvailabilityBudgetBurn", service="device", severity="warning"}'
+            value: 1
+
+  - name: 慢查询超过点查询目标，内部服务的正常调用不稀释对外燃烧
+    interval: 1m
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",grpc_code="OK"}'
+        values: '0+10000x10'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceService",grpc_code="DeadlineExceeded"}'
+        values: '0+3x10'
+      - series: 'grpc_server_handled_total{grpc_service="iot.device.v1.DeviceGroupService",grpc_code="OK"}'
+        values: '0+97x10'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="CountProductDevices"}'
+        values: '0+50x10'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="CountProductDevices",le="0.1"}'
+        values: '0+49x10'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceIdentity"}'
+        values: '0+50x10'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService",grpc_method="ResolveDeviceIdentity",le="0.1"}'
+        values: '0+49x10'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team, severity) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDeviceApiAvailabilityBudgetBurn", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceApiAvailabilityBudgetBurn", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalLatencyBudgetBurn", service="device", severity="warning"}'
+            value: 1
+
+  - name: 安全路由、拒绝的调用身份与历史基线
+    interval: 1m
+    input_series:
+      - series: 'iot_device_internal_calls_total{caller="data",method="/iot.device.v1.InternalService/ResolveDeviceTargets",result="allowed"}'
+        values: '0+10x60 1200+600x9'
+      - series: 'iot_device_internal_calls_total{caller="ota",method="/iot.device.v1.InternalService/ResolveDeviceIdentity",result="allowed"}'
+        values: '0+600x70'
+      - series: 'iot_device_internal_calls_total{caller="pki",method="/iot.device.v1.InternalService/ResolveDeviceIdentity",result="allowed"}'
+        values: '_x60 0+600x10'
+      - series: 'iot_device_internal_calls_total{caller="data",method="/iot.device.v1.InternalService/ResolveDeviceAuthContext",result="denied"}'
+        values: '0+0x65 1+0x5'
+      - series: 'iot_device_auth_context_lookups_total{result="found"}'
+        values: '0+20x60 2400+1200x9'
+      - series: 'iot_device_secret_operations_total{op="reveal"}'
+        values: '0+10x60 850+250x9'
+      - series: 'iot_device_secret_operations_total{op="reset"}'
+        values: '0+10x60 680+80x9'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 60m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team, caller, method) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 70m
+        exp_samples:
+          - labels: '{alertname="IotDeviceSecretRevealBurst", service="device", severity="warning", team="security"}'
+            value: 1
+          - labels: '{alertname="IotDeviceSecretResetBurst", service="device", severity="warning", team="security"}'
+            value: 1
+          - labels: '{alertname="IotDeviceAuthContextBurst", service="device", severity="info", team="security"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalCallsBurst", caller="data", method="/iot.device.v1.InternalService/ResolveDeviceTargets", service="device", severity="info", team="security"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalCallsBurst", caller="pki", method="/iot.device.v1.InternalService/ResolveDeviceIdentity", service="device", severity="info", team="security"}'
+            value: 1
+          - labels: '{alertname="IotDeviceInternalCallsDenied", caller="data", method="/iot.device.v1.InternalService/ResolveDeviceAuthContext", service="device", severity="warning"}'
+            value: 1
+
+  - name: 状态事件、产品删除核实与死信的首次增长，时间窗过后恢复
+    interval: 1m
+    input_series:
+      - series: 'iot_device_status_events_total{result="invalid"}'
+        values: '0+0x4 1+0x65'
+      - series: 'iot_device_status_events_total{result="applied"}'
+        values: '0+30x10 400+300x60'
+      - series: 'iot_device_status_events_total{result="stale"}'
+        values: '0+150x70'
+      - series: 'iot_device_product_deletions_total{result="unverified"}'
+        values: '0+0x4 1+0x65'
+      - series: 'iot_device_product_tombstone_retained_devices_total'
+        values: '0+0x4 3+0x65'
+      - series: 'iot_mq_dlq_messages_total{svc="device",consumer="device-status",reason="max_deliver"}'
+        values: '0+0x4 1+0x65'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team, consumer, reason) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDeviceStatusInvalid", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceProductDeleteUnverified", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceRetainedUnderDeletedProduct", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceStatusStaleSpike", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceDlqMessages", consumer="device-status", reason="max_deliver", service="device", severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertname="IotDeviceRetainedUnderDeletedProduct", service="device", severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 70m
+        exp_samples: []
+
+  - name: 跨分区累加积压，副本去重，选主后取最大值，验证持续时间
+    interval: 1m
+    input_series:
+      - series: 'iot_mq_consumer_pending_messages{stream="EVENTS_0",consumer="device-status",instance="a"}'
+        values: '6000+0x15'
+      - series: 'iot_mq_consumer_pending_messages{stream="EVENTS_0",consumer="device-status",instance="b"}'
+        values: '6000+0x15'
+      - series: 'iot_mq_consumer_pending_messages{stream="EVENTS_1",consumer="device-status",instance="a"}'
+        values: '4000+0x4 4001+0x10'
+      - series: 'iot_mq_consumer_ensure_errors_total{consumer="device-task-import"}'
+        values: '0+1x15'
+      - series: 'iot_mq_outbox_lag_seconds{svc="device",instance="a"}'
+        values: '0+0x4 62+0x10'
+      - series: 'iot_mq_outbox_lag_seconds{svc="device",instance="b"}'
+        values: '0+0x15'
+      - series: 'iot_mq_outbox_priority_lag_seconds{svc="device"}'
+        values: '10+0x4 11+0x10'
+      - series: 'iot_mq_outbox_dead_records{svc="device"}'
+        values: '0+0x9 1+0x5'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team, consumer) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotDeviceConsumerEnsureFailing", consumer="device-task-import", service="device", severity="critical"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team, consumer) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="IotDeviceConsumerEnsureFailing", consumer="device-task-import", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceRevocationPublishLag", service="device", severity="critical"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team, consumer) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDeviceConsumerEnsureFailing", consumer="device-task-import", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceRevocationPublishLag", service="device", severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDeviceOutboxQuarantined", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceStatusConsumerLagHigh", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceOutboxLagHigh", service="device", severity="warning"}'
+            value: 1
+
+  - name: 任务失败按全服务统计，取消和导入文件不算导出，拒绝其他服务的同名依赖指标
+    interval: 1m
+    input_series:
+      - series: 'iot_device_tasks_total{kind="export",result="canceled"}'
+        values: '0+50x60'
+      - series: 'iot_device_tasks_total{kind="export",result="failed"}'
+        values: '0+0x10 3+0x49'
+      - series: 'iot_device_tasks_total{kind="import",result="failed"}'
+        values: '0+0x30 4+0x29'
+      - series: 'iot_device_task_file_bytes_total{kind="import",file="result"}'
+        values: '0+300000000x60'
+      - series: 'iot_device_task_file_bytes_total{kind="export",file="devices"}'
+        values: '0+100000000x60'
+      - series: 'iot_device_query_timeouts_total{op="list"}'
+        values: '0+1x50 55+5x9'
+      - series: 'iot_mq_dlq_messages_total{svc="iam",consumer="other",reason="max_deliver"}'
+        values: '0+100x60'
+      - series: 'iot_mq_consumer_ensure_errors_total{consumer="example"}'
+        values: '0+100x60'
+      - series: 'iot_mq_outbox_dead_records{svc="product"}'
+        values: '10+0x60'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 20m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 45m
+        exp_samples:
+          - labels: '{alertname="IotDeviceTaskFailures", service="device", severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDevice.*"})
+        eval_time: 60m
+        exp_samples:
+          - labels: '{alertname="IotDeviceTaskFailures", service="device", severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDeviceExportVolumeHigh", service="device", severity="info"}'
+            value: 1
+          - labels: '{alertname="IotDeviceQueryTimeouts", service="device", severity="info"}'
+            value: 1

@@ -199,6 +199,8 @@ created_by, updated_by) VALUES ($1, $2, $3, 'telemetry/up', 'pub', 's', 's')`, i
 	_, err = f.products.GetProduct(f.user(t, idgen.New()), &productv1.GetProductRequest{Name: product.GetName()})
 	assert.Equal(t, errorx.CodeNotFound, codeOf(err))
 
+	f.checkDeletionGuard(owner, t, tenant, copied, copiedID)
+
 	// 删除：路由写墓碑，产品数 − 1，tsl_bytes 保留到 P4 清理
 	_, err = f.products.DeleteProduct(owner, &productv1.DeleteProductRequest{Name: copied.GetName(), Etag: copied.GetEtag()})
 	require.NoError(t, err)
@@ -242,4 +244,32 @@ created_by, updated_by) VALUES ($1, $2, $3, 'telemetry/up', 'pub', 's', 's')`, i
 	var auditTenant string
 	f.scalar(t, &auditTenant, "SELECT tenant_id::text FROM mq_outbox WHERE subject = 'audit.product.category.created'")
 	assert.Equal(t, biz.PlatformTenantID.String(), auditTenant, "品类审计记在平台租户名下")
+}
+
+// checkDeletionGuard 在同一产品上验证两种拒绝都未写入，并核对到达 device 的请求。
+func (f *flowEnv) checkDeletionGuard(ctx context.Context, t *testing.T, tenant uuid.UUID,
+	p *productv1.Product, id string,
+) {
+	t.Helper()
+	for _, tc := range []struct {
+		count  int64
+		reason string
+	}{
+		{1, "PRODUCT_HAS_DEVICES"},
+		{-1, errorx.ReasonUnavailable},
+	} {
+		f.counts.count.Store(tc.count)
+		before := f.counts.calls.Load()
+		_, err := f.products.DeleteProduct(ctx, &productv1.DeleteProductRequest{Name: p.GetName(), Etag: p.GetEtag()})
+		require.Error(t, err)
+		require.Equal(t, tc.reason, errorx.ReasonOf(err))
+		require.Equal(t, before+1, f.counts.calls.Load(), "每次只请求一次，不重试")
+		req := f.counts.request.Load()
+		require.Equal(t, tenant.String(), req.GetTenantId())
+		require.Equal(t, id, req.GetProductId())
+		got, err := f.products.GetProduct(ctx, &productv1.GetProductRequest{Name: p.GetName()})
+		require.NoError(t, err)
+		assert.Equal(t, p.GetEtag(), got.GetEtag())
+	}
+	f.counts.count.Store(0)
 }

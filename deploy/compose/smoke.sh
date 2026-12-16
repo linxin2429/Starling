@@ -339,21 +339,45 @@ msgs=$(nats stream info "$stream" --json | grep -oE '"messages": *[0-9]+' | grep
 [ "$msgs" = "1" ] || { echo "FAIL 期望去重后 1 条消息，实际 ${msgs}"; exit 1; }
 echo "ok   iotctl: 建流、发布、Nats-Msg-Id 去重正常"
 
-nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" pub "$subject" "from-device" >/dev/null 2>&1
-nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" stream get "$stream" 2 >/dev/null
-echo "ok   device: 可发布并读取 JetStream 消息"
+# 选用尚未单独部署的 push 代表共用口令账号。
+shared() { nats --user push --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+device() { nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" "$@"; }
+replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
+shared pub "$subject" "from-push" >/dev/null 2>&1
+shared stream get "$stream" 2 >/dev/null
+device req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+replay req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+echo "ok   push、device、data-api 连接成功"
 
-if nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" stream rm -f "$stream" >/dev/null 2>&1; then
-  echo "FAIL device 用户竟然可以删除 stream"; exit 1
-fi
-echo "ok   device: 删除 stream 被拒绝"
-
-# 共用口令的服务用户不能发布 dom.product.>（发布方只有 product，MQ-65）；用 smoke 专用 subject，即使授权失效也不会
-# 发出真实的产品变更广播
-if nats --user device --password "$IOT_NATS_SERVICE_PASSWORD" pub "dom.product.smoke.${S}" "from-device" >/dev/null 2>&1; then
-  echo "FAIL device 用户竟然可以发布 dom.product.>"; exit 1
-fi
-echo "ok   device: 发布 dom.product.> 被拒绝"
+# 只发送烟测消息。即使错误放行，租约键上的发布也会因期望的序号不匹配被 JetStream 拒绝。
+deny_publish() {
+  out=$("$1" pub "$2" "smoke" --header 'Nats-Expected-Last-Subject-Sequence:9223372036854775807' 2>&1 || true)
+  case "$out" in
+    *"Permissions Violation for Publish"*) ;;
+    *) echo "FAIL $1 发布 $2 未收到权限拒绝：$out"; exit 1 ;;
+  esac
+}
+for subj in "dom.product.smoke.${S}" "dom.device.smoke.${S}" "audit.device.smoke.${S}" "task.device.smoke.${S}" \
+  "iot.evt.0.status.smoke" "dlq.device.smoke.${S}" \
+  '$JS.API.CONSUMER.MSG.NEXT.DOMAIN.device-dom-product' '$JS.API.CONSUMER.MSG.NEXT.TASKS.device-task-import' \
+  '$JS.API.CONSUMER.MSG.NEXT.TASKS.device-task-export' '$JS.API.CONSUMER.MSG.NEXT.EVENTS_7.device-status' \
+  '$KV.iot_leader.outbox.device' '$KV.iot_leader.task-cleanup.device'; do
+  deny_publish shared "$subj"
+done
+for subj in "dom.product.smoke.${S}" "audit.iam.smoke.${S}" '$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit' \
+  '$JS.API.CONSUMER.MSG.NEXT.DOMAIN.apigw-dom-token' '$JS.API.STREAM.DELETE.'"$stream"; do
+  deny_publish device "$subj"
+done
+for subj in dom.iam.permission.changed dom.iam.app.changed dom.product.product.changed dom.device.device.changed "task.device.smoke.${S}"; do
+  deny_publish replay "$subj"
+done
+deny_publish shared '$JS.API.STREAM.DELETE.'"$stream"
+out=$(timeout 5 nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" sub 'dom.iam.>' 2>&1 || true)
+case "$out" in
+  *"Permissions Violation for Subscription"*) ;;
+  *) echo "FAIL device 订阅其他服务领域事件未被拒绝：$out"; exit 1 ;;
+esac
+echo "ok   device、共用账号与重放账号的越权操作被拒绝"
 
 # iam 使用独立口令与最小授权（deploy/nats/nats-server.conf 的 IAM_PERMISSIONS）：只读 JetStream 账号信息作为正向对照，
 # 不向 dom.iam / audit.iam 发布（会进入 DOMAIN / AUDIT 并被消费）
@@ -457,7 +481,7 @@ check_tdengine() {
 # 6. S3：7 个 bucket 齐全；业务身份可读写对象、不能建桶
 # ---------------------------------------------------------------------------
 check_s3() {
-  "${compose[@]}" run --rm -T --entrypoint sh aws-cli -s <<'SH'
+  "${compose[@]}" run --rm -T --volume "$work:/work" --workdir /work --entrypoint sh aws-cli -s <<'SH'
 set -eu
 names=$(aws s3api list-buckets --query 'Buckets[].Name' --output text)
 for b in iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-observability; do
@@ -468,16 +492,40 @@ for b in iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-o
 done
 export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
 key="smoke/$(date +%s)-$$.txt"
-echo "smoke" >/tmp/smoke.txt
-aws s3api put-object --bucket iot-files --key "$key" --body /tmp/smoke.txt >/dev/null
-aws s3api get-object --bucket iot-files --key "$key" /tmp/smoke.out >/dev/null
-grep -q smoke /tmp/smoke.out
-aws s3api delete-object --bucket iot-files --key "$key" >/dev/null
-echo "ok   iot-app: 对象写入、读取、删除"
+echo "smoke" >./smoke.txt
+aws s3api put-object --bucket iot-files --key "$key" --body ./smoke.txt >/dev/null
+aws s3api get-object --bucket iot-files --key "$key" ./smoke.out >/dev/null
+grep -q smoke ./smoke.out
+# 使用实际存在的对象核实读取被拒，避免把对象不存在当作权限拒绝。
+cleanup_s3() {
+  export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
+  for bucket in iot-exports iot-files; do
+    aws s3api delete-object --bucket "$bucket" --key "$key" >/dev/null
+  done
+}
+trap cleanup_s3 EXIT
+echo "ok   iot-app: 对象写入、读取"
 if aws s3api create-bucket --bucket "iot-smoke-$$" >/dev/null 2>&1; then
   echo "FAIL iot-app 竟然可以建桶"; exit 1
 fi
 echo "ok   iot-app: 建桶被拒绝"
+export AWS_ACCESS_KEY_ID="$IOT_S3_DEVICE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_DEVICE_SECRET_KEY"
+aws s3api put-object --bucket iot-exports --key "$key" --body ./smoke.txt >/dev/null
+aws s3api list-objects-v2 --bucket iot-exports --prefix "$key" | grep -q "$key"
+aws s3api get-object --bucket iot-exports --key "$key" ./smoke.device >/dev/null
+grep -q smoke ./smoke.device
+aws s3api delete-object --bucket iot-exports --key "$key" >/dev/null
+deny_s3() {
+  out=$(aws s3api "$@" 2>&1 || true)
+  case "$out" in
+    *AccessDenied*|*Forbidden*) ;;
+    *) echo "FAIL iot-device 对其他桶操作未收到权限拒绝：$out"; exit 1 ;;
+  esac
+}
+deny_s3 get-object --bucket iot-files --key "$key" ./smoke.denied
+deny_s3 put-object --bucket iot-files --key "$key" --body ./smoke.txt
+deny_s3 list-objects-v2 --bucket iot-files --prefix "$key"
+echo "ok   iot-device 可读写列举 iot-exports，不能访问 iot-files"
 SH
 }
 
@@ -507,7 +555,9 @@ check_prom_targets() {
 }
 
 check_prom_rules() {
-  curl -sf --max-time 10 "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/rules" | grep -q '"name":"IotInfraTargetDown"'
+  local rules
+  rules=$(curl -sf --max-time 10 "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/rules") || return 1
+  [[ $rules == *'"name":"IotInfraTargetDown"'* && $rules == *'"name":"IotDeviceRevocationPublishLag"'* ]]
 }
 
 alert_name="IotSmokeTest$(rand_hex 4)"
@@ -550,8 +600,11 @@ check_grafana_datasources() {
 }
 
 check_grafana_dashboard() {
-  curl -sf --max-time 10 -u "${IOT_GRAFANA_ADMIN_USER}:${IOT_GRAFANA_ADMIN_PASSWORD}" \
-    "http://${host}:${IOT_GRAFANA_PORT}/api/dashboards/uid/iot-infra" | grep -q '"uid":"iot-infra"'
+  local uid
+  for uid in iot-infra iot-device; do
+    curl -sf --max-time 10 -u "${IOT_GRAFANA_ADMIN_USER}:${IOT_GRAFANA_ADMIN_PASSWORD}" \
+      "http://${host}:${IOT_GRAFANA_PORT}/api/dashboards/uid/$uid" | grep -F "\"uid\":\"$uid\"" >/dev/null || return 1
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -614,9 +667,9 @@ echo ">> ZLMediaKit"
 check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"
 check "Prometheus 全部抓取目标 up" check_prom_targets
-check "Prometheus 已加载基础告警规则" check_prom_rules
+check "Prometheus 已加载基础与 device 告警规则" check_prom_rules
 check "Grafana 数据源 health 正常" eventually check_grafana_datasources
-check "Grafana 基础设施看板已加载" check_grafana_dashboard
+check "Grafana 基础设施与 device 看板已加载" check_grafana_dashboard
 check "telemetrygen 发送追踪与日志" send_telemetry
 check "Tempo 可查到 telemetrygen 的追踪" eventually tempo_has_trace
 check "Loki 可按 trace_id 查到 telemetrygen 的日志" eventually loki_has "{service_name=\"${svc}\"} | trace_id=\"${trace_id}\"" "smoke log ${svc}"

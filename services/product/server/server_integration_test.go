@@ -24,10 +24,13 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
@@ -137,8 +140,53 @@ func (f *fakeIAM) seenCallers() []string {
 	return append([]string(nil), f.callers...)
 }
 
-// startFakeIAM 启动替身 iam，只信任 product 的服务身份公钥（受众 iot-internal-iam）。
-func startFakeIAM(t *testing.T, productPub string) (*fakeIAM, string) {
+// fakeDevice 校验计数请求的真实调用方，记录租户与产品以核对转发。
+type fakeDevice struct {
+	devicev1.UnimplementedInternalServiceServer
+	verifier *authn.PrincipalTokenVerifier
+	count    atomic.Int64
+	calls    atomic.Int64
+	request  atomic.Pointer[devicev1.CountProductDevicesRequest]
+}
+
+// CountProductDevices 只信任签给 iot-internal 的 product 服务令牌。负数模拟依赖不可用。
+func (f *fakeDevice) CountProductDevices(ctx context.Context, req *devicev1.CountProductDevicesRequest,
+) (*devicev1.CountProductDevicesResponse, error) {
+	f.calls.Add(1)
+	tokens := metadata.ValueFromIncomingContext(ctx, grpcx.HeaderPrincipal)
+	if len(tokens) != 1 {
+		return nil, status.Error(codes.Unauthenticated, "缺少唯一令牌")
+	}
+	p, err := f.verifier.VerifyPrincipalToken(ctx, tokens[0])
+	if err != nil || p.Type != principal.TypeService || p.ID != "product" || p.TenantID != "" {
+		return nil, status.Error(codes.PermissionDenied, "调用方不是 product 服务")
+	}
+	f.request.Store(req)
+	count := f.count.Load()
+	if count < 0 {
+		return nil, status.Error(codes.Unavailable, "device unavailable")
+	}
+	return &devicev1.CountProductDevicesResponse{DeviceCount: count}, nil
+}
+
+// testEnv 是运行中的 product 实例。
+type testEnv struct {
+	cfg    *conf.Config
+	db     *testutil.DB
+	handle *Handle
+	iam    *fakeIAM
+	counts *fakeDevice
+	apigw  *testutil.Signer
+	device *testutil.Signer
+	data   *testutil.Signer
+	rogue  *testutil.Signer // kid 已登记、但不在 internal.callers 中
+	conn   *grpc.ClientConn
+	cancel context.CancelFunc
+	done   chan error
+}
+
+// startBackends 启动两个替身，各自只接受对应受众的 product 服务令牌。
+func (e *testEnv) startBackends(t *testing.T, productPub string) string {
 	t.Helper()
 	keys, policies, err := authn.NewVerifierKeys(map[string]authn.VerifierKeyConfig{
 		"productit1": {PublicKey: productPub, Service: "product", PrincipalTypes: []string{"service"}},
@@ -148,30 +196,20 @@ func startFakeIAM(t *testing.T, productPub string) (*fakeIAM, string) {
 	cfg.Audience = authn.AudienceInternalIAM
 	v, err := authn.NewPrincipalTokenVerifier(cfg, keys, clock.Real(), authn.WithKeyPolicies(policies))
 	require.NoError(t, err)
-	f := &fakeIAM{verifier: v}
+	e.iam = &fakeIAM{verifier: v}
+	dv, err := authn.NewPrincipalTokenVerifier(authn.DefaultPrincipalTokenConfig(), keys, clock.Real(),
+		authn.WithKeyPolicies(policies))
+	require.NoError(t, err)
+	e.counts = &fakeDevice{verifier: dv}
 	var lc net.ListenConfig
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	s := grpc.NewServer()
-	iamv1.RegisterInternalServiceServer(s, f)
+	iamv1.RegisterInternalServiceServer(s, e.iam)
+	devicev1.RegisterInternalServiceServer(s, e.counts)
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(s.Stop)
-	return f, ln.Addr().String()
-}
-
-// testEnv 是运行中的 product 实例。
-type testEnv struct {
-	cfg    *conf.Config
-	db     *testutil.DB
-	handle *Handle
-	iam    *fakeIAM
-	apigw  *testutil.Signer
-	device *testutil.Signer
-	data   *testutil.Signer
-	rogue  *testutil.Signer // kid 已登记、但不在 internal.callers 中
-	conn   *grpc.ClientConn
-	cancel context.CancelFunc
-	done   chan error
+	return ln.Addr().String()
 }
 
 // testConfig 构造可通过校验的完整配置（开发值，不用于生产）；signers 为 principal_token.keys 中登记的签发方。
@@ -223,9 +261,8 @@ func startServer(t *testing.T) *testEnv {
 	}
 	// 先占一个地址给替身 iam：配置需要 iam 地址，而替身需要 product 的服务公钥
 	cfg, pub := testConfig(t, d.Database, "127.0.0.1:1", e.apigw, e.device, e.data, e.rogue)
-	var addr string
-	e.iam, addr = startFakeIAM(t, pub)
-	cfg.IAM.Target = addr
+	addr := e.startBackends(t, pub)
+	cfg.IAM.Target, cfg.Device.Target = addr, addr
 	e.cfg = cfg
 	h, err := New(context.Background(), e.cfg)
 	require.NoError(t, err)
@@ -238,10 +275,12 @@ func startServer(t *testing.T) *testEnv {
 		if h.AdminAddr() == "" {
 			return false
 		}
-		status, _ := e.adminGet(t, "/readyz")
-		return status == http.StatusOK
+		httpStatus, _ := e.adminGet(t, "/readyz")
+		return httpStatus == http.StatusOK
 	}, 30*time.Second, 50*time.Millisecond, "product 未就绪")
-	e.conn, err = grpcx.Dial(grpcx.DefaultClientConfig(h.GRPCAddr()), nil)
+	client := grpcx.DefaultClientConfig(h.GRPCAddr())
+	client.MaxAttempts = 1 // 与 apigw 一致，避免重试写操作
+	e.conn, err = grpcx.Dial(client, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = e.conn.Close() })
 	return e

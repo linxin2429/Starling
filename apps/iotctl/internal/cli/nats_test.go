@@ -24,7 +24,10 @@ func TestNATS(t *testing.T) {
 	assert.Contains(t, h.mustFail("nats", "status"), mq.ErrStreamMismatch.Error(), "尚未初始化")
 	out := h.mustRun("nats", "init")
 	assert.Contains(t, out, "副本数 1")
-	for _, name := range []string{mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, leader.DefaultBucket} {
+	for _, name := range []string{
+		mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, mq.StreamTasks, "EVENTS_0", "EVENTS_7",
+		leader.DefaultBucket,
+	} {
 		assert.Contains(t, out, name)
 	}
 	assert.NotContains(t, out, "失败")
@@ -44,6 +47,9 @@ func TestNATSConfigAndConnect(t *testing.T) {
 	t.Parallel()
 	// 缺少 servers：在连接前报配置错误。
 	assert.Contains(t, newHarness(t).mustFail("nats", "status"), "nats.servers")
+
+	assert.Contains(t, newHarness(t, "IOT_IOTCTL_NATS__SERVERS=nats://nats:4222",
+		"IOT_IOTCTL_EVENTS_MAX_BYTES=0").mustFail("nats", "init"), "events_max_bytes")
 
 	// 未指定 --replicas 时按 env 选择副本数；经注入点取得配置。
 	cfgFile := filepath.Join(t.TempDir(), "iotctl.yaml")

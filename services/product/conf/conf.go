@@ -75,6 +75,8 @@ type Config struct {
 	ServiceToken ServiceTokenConfig `koanf:"service_token"`
 	// IAM 为 iam 内部接口的客户端配置（角色权限解析），默认 dns:///iam:9000。
 	IAM grpcx.ClientConfig `koanf:"iam"`
+	// Device 为删除产品前核实设备数的客户端配置，单次调用最多 1s，不重试。
+	Device grpcx.ClientConfig `koanf:"device"`
 	// Internal 为内部接口的调用方白名单。
 	Internal InternalConfig `koanf:"internal"`
 	// Pagination 为 page_token 签名密钥。
@@ -184,7 +186,8 @@ func DefaultConfig() Config {
 			PrincipalTokenConfig:     authn.DefaultPrincipalTokenConfig(),
 			TrustedClientInfoIssuers: []string{"apigw"},
 		},
-		IAM: iamClientConfig(),
+		IAM:    iamClientConfig(),
+		Device: deviceClientConfig(),
 		Internal: InternalConfig{Callers: map[string][]string{
 			"connector": {PermResolveProductConfig},
 			"processor": {PermResolveProductConfig, PermResolveThingModel},
@@ -213,6 +216,12 @@ func iamClientConfig() grpcx.ClientConfig {
 	return c
 }
 
+func deviceClientConfig() grpcx.ClientConfig {
+	c := grpcx.DefaultClientConfig("dns:///device:9000")
+	c.Timeout, c.MaxAttempts = time.Second, 1
+	return c
+}
+
 // IsProd 实现 conf.Environment：生产环境下 conf.Load 检查密钥强度（SEC-05）。
 func (c Config) IsProd() bool { return c.App.IsProd() }
 
@@ -231,6 +240,9 @@ func (c Config) Validate() error {
 	}
 	if c.IAM.Target == "" {
 		errs = append(errs, errors.New("iam.target 不能为空"))
+	}
+	if c.Device.Target == "" || c.Device.Timeout <= 0 || c.Device.Timeout > time.Second || c.Device.MaxAttempts != 1 {
+		errs = append(errs, errors.New("device.target 不能为空，timeout 须在 (0, 1s] 内，max_attempts 须为 1"))
 	}
 	if err := db.ValidateIdentifier(c.Migrate.AppRole); err != nil {
 		errs = append(errs, fmt.Errorf("migrate.app_role: %w", err))

@@ -62,9 +62,15 @@ principal_token:
       service: data
       principal_types: [service]
 
-# product 的服务身份签名密钥（调用 iam 的 ResolveRolePermissions）：当前 kid，私钥经 *_FILE 注入
+# product 的服务身份签名密钥（调用 iam 的 ResolveRolePermissions 和 device 的 CountProductDevices）：当前 kid，私钥经 *_FILE 注入
 service_token:
   active: productdev1
 
 iam:
   target: dns:///iam:9000
+
+# 删除前以 product 的服务身份确认没有设备，计数失败时拒绝删除。
+device:
+  target: dns:///device:9000
+  timeout: 1s
+  max_attempts: 1

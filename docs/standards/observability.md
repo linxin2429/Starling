@@ -89,6 +89,7 @@ flowchart LR
 | 鉴权与限流 | `iot_authz_decisions_total{result}`、`iot_authz_cache_requests_total{result}`、`iot_ratelimit_requests_total{limiter,result}` |
 | 身份与访问（iam） | `iot_iam_login_attempts_total{result,platform}`、`iot_iam_password_hash_inflight`、`iot_iam_token_refresh_total{result}`、`iot_iam_audit_records_total{result}`（完整清单见下文「iam 业务指标」） |
 | 产品与物模型（product） | `iot_product_tsl_publishes_total{result}`、`iot_product_tsl_row_budget_ratio`、`iot_product_internal_calls_total{caller,method,result}`、`iot_productclient_revision_regressions_total`（完整清单见下文「product 业务指标」） |
+| 设备与分组（device） | `iot_device_status_events_total{result}`、`iot_device_internal_calls_total{caller,method,result}`、`iot_device_tasks_total{kind,result}` 等，完整清单见下文 |
 
 - **OBS-14 必须**：延迟类 histogram 默认使用 `metrics.DurationBuckets`（gRPC、HTTP 标准指标同样使用）；数据面的处理延迟根据 SLO（P99 < 1s）在 1s 附近加密桶；自定义桶在指标的帮助文本中说明。
 - **OBS-15 必须**：消费积压指标是扩缩容的依据（KEDA 按 NATS 积压扩缩 processor、data-writer 等），必须准确、及时。
@@ -193,6 +194,32 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 | `iot_productclient_revision_regressions_total` | counter | — | 重新回源的结果仍小于回源开始时的已观测 `revision`、以权威结果为准的次数（主库切换、PITR 或伪造的广播，product 设计第 6.3 节）；告警 `IotProductClientRevisionRegression` 按抓取任务 `job` 汇总 |
 | `iot_productclient_refreshes_total` | counter | `result`（`success`（含产品已不存在）/ `error`（条目在 TTL 内沿用旧值）） | 重连或 slow consumer 后待复核条目的后台限速刷新；两个结果在注册时预置 0 |
 | `iot_productclient_broadcast_messages_total`、`iot_productclient_broadcast_resets_total` | counter | 见上文 `iot_<子系统>_broadcast_*` | 产品缓存失效广播（组件 `product-broadcast`，订阅 `dom.product.product.changed`）；`revision` 未变大的消息计为 `ignored` |
+
+#### device 业务指标
+
+由 `services/device/internal/data/metrics*.go` 注册到 `app.Metrics()`。标签没有租户、设备、产品、分组、任务或文件标识，审计和追踪负责关联单次操作。按增量告警的固定标签组合在启动时预置为零，内部拒绝按登记调用方和 `unknown` 与完整方法名的组合预置。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_device_devices_created_total` | counter | `source`（`api`、`batch`、`import`） | 创建的设备数 |
+| `iot_device_devices_deleted_total` | counter | `cause`（`user`、`product_deleted`） | 删除的设备数（软删除行的增长，device 设计第 12 节） |
+| `iot_device_secret_operations_total` | counter | `op`（`reveal`、`reset`） | 按设备计 |
+| `iot_device_status_events_total` | counter | `result`（`applied`、`stale`、`ignored`、`invalid`） | 状态事件处理结果（`invalid` 含租户不一致与字段非法；重复事件计为 `stale`） |
+| `iot_device_product_deletions_total` | counter | `result`（`cleaned`、`unverified`、`retry`） | `device-dom-product` 处理结果（`retry` 为核实或清理暂时失败、等待重投，含 product 与 PostgreSQL 不可用；格式非法的事件直接进 DLQ，不计入） |
+| `iot_device_product_tombstone_retained_devices_total` | counter | — | 墓碑产品下保留的存量设备数 |
+| `iot_device_quota_rejections_total` | counter | `quota` | 配额拒绝 |
+| `iot_device_internal_calls_total` | counter | `caller`（登记的服务名或 `unknown`）、`method`、`result`（`allowed`、`denied`） | 内部接口按调用方计数 |
+| `iot_device_auth_context_lookups_total` | counter | `result`（`found`、`not_found`） | 认证上下文查询 |
+| `iot_device_tasks_total` | counter | `kind`（`import`、`export`）、`result`（`succeeded`、`failed`、`canceled`） | 任务结果 |
+| `iot_device_task_duration_seconds` | histogram | `kind` | 任务从开始到结束的耗时 |
+| `iot_device_task_file_bytes_total` | counter | `kind`、`file`（`failures`、`result`、`devices`） | 写入 `iot-exports` 的结果文件字节数（导出量与存储增长） |
+| `iot_device_query_timeouts_total` | counter | `op`（`list`、`export`、`targets`） | 查询超时 |
+| `iot_device_query_rejections_total` | counter | `op`（`list`、`targets`） | 按租户的范围查询并发超出（`RATE_LIMITED`） |
+| `iot_device_filter_rejections_total` | counter | `rule` | DSL 被拒（按 device 设计第 5.5.4 节的 rule） |
+
+- `device-status` 在每个 EVENTS 分区各有一个 durable。多个实例上报同一积压量，按 stream 取最大值后再求和。`device-dom-product`、`device-task-import` 与 `device-task-export` 同样按消费者去重。
+- `iot_mq_outbox_priority_lag_seconds{svc="device"}` 跟踪吊销优先队列，`outbox.device` 与 `task-cleanup.device` 分别选主。`iot_ratelimit_requests_total` 的 limiter 为 `device_secret` 或 `device_batch`。
+- 看板 `iot-device` 使用上表、数据库连接池、iam、`pkg/productclient`、`pkg/oss` 与 gRPC 指标。延迟预算只统计计数、认证上下文和设备身份，详见 [device 设计](../design/device.md) §15。
 
 ### 2.4 exemplar
 

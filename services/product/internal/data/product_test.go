@@ -242,10 +242,3 @@ func TestProductSecrets(t *testing.T) {
 	_, err = s.Open(context.Background(), tenant, product, sealed)
 	require.ErrorIs(t, err, fc.err)
 }
-
-func TestNoDeviceService(t *testing.T) {
-	t.Parallel()
-	n, err := NewDeviceCounter().CountProductDevices(context.Background(), uuid.New(), uuid.New())
-	require.NoError(t, err)
-	assert.Zero(t, n, "仓库中尚无 device 服务时平台中不存在设备（D13）")
-}

@@ -4,12 +4,15 @@
 # S3 身份：
 #   admin   全部权限：建桶、生命周期等运维操作（s3-init、iotctl、smoke 使用）
 #   iot-app 业务服务使用：仅对平台的 7 个 bucket 读、写、列举、打标签，不能建删桶
+#   iot-device 仅允许导入导出的 iot-exports 桶
 set -eu
 
 : "${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}"
 : "${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}"
 : "${IOT_S3_APP_ACCESS_KEY:?缺少 IOT_S3_APP_ACCESS_KEY}"
 : "${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}"
+: "${IOT_S3_DEVICE_ACCESS_KEY:?缺少 IOT_S3_DEVICE_ACCESS_KEY}"
+: "${IOT_S3_DEVICE_SECRET_KEY:?缺少 IOT_S3_DEVICE_SECRET_KEY}"
 
 # 平台 bucket（设计文档 §5.5），与 init-buckets.sh 保持一致
 BUCKETS="iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-observability"
@@ -36,6 +39,11 @@ cat >"$conf_dir/s3.json" <<JSON
       "name": "iot-app",
       "credentials": [{"accessKey": "${IOT_S3_APP_ACCESS_KEY}", "secretKey": "${IOT_S3_APP_SECRET_KEY}"}],
       "actions": [${app_actions}]
+    },
+    {
+      "name": "iot-device",
+      "credentials": [{"accessKey": "${IOT_S3_DEVICE_ACCESS_KEY}", "secretKey": "${IOT_S3_DEVICE_SECRET_KEY}"}],
+      "actions": ["Read:iot-exports", "Write:iot-exports", "List:iot-exports"]
     }
   ]
 }

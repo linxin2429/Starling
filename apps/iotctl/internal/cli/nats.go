@@ -24,7 +24,7 @@ func (a *app) natsCommand() *cobra.Command {
 	n := &natsCmd{a: a}
 	cmd := &cobra.Command{
 		Use:   "nats",
-		Short: "NATS JetStream 部署初始化：DOMAIN / AUDIT / DLQ stream（定义见 pkg/mq）与选主租约 bucket（见 pkg/leader）",
+		Short: "NATS JetStream 部署初始化：DOMAIN / AUDIT / DLQ / TASKS / EVENTS 与选主租约 bucket",
 	}
 	cmd.AddCommand(n.initCommand(), n.statusCommand())
 	return cmd
@@ -39,7 +39,14 @@ func (n *natsCmd) loadConfig(cmd *cobra.Command) (config.Config, error) {
 	if err := cfg.NATS.Validate(); err != nil {
 		return config.Config{}, fmt.Errorf("nats 配置非法: %w", err)
 	}
+	if err := eventStreams(cfg).Validate(); err != nil {
+		return config.Config{}, err
+	}
 	return cfg, nil
+}
+
+func eventStreams(cfg config.Config) natsinit.Events {
+	return natsinit.Events{Partitions: cfg.NATS.Partitions, MaxBytes: cfg.EventsMaxBytes}
 }
 
 // exec 建立管理连接执行 fn 并输出每个资源的结果；连接关闭失败一并返回。
@@ -93,7 +100,7 @@ func (n *natsCmd) initCommand() *cobra.Command {
 				return err
 			}
 			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
-				return natsinit.Init(cmd.Context(), js, r)
+				return natsinit.Init(cmd.Context(), js, r, eventStreams(cfg))
 			})
 		},
 	}
@@ -116,7 +123,7 @@ func (n *natsCmd) statusCommand() *cobra.Command {
 				return err
 			}
 			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
-				return natsinit.Status(cmd.Context(), js)
+				return natsinit.Status(cmd.Context(), js, eventStreams(cfg))
 			})
 		},
 	}

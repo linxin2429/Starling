@@ -1,0 +1,450 @@
+# device 设计 §15、slo/device.yaml。可用性使用全部请求，内部延迟的分子和分母均排除范围查询。
+# 计数器先计算各实例增量再求和。多个副本上报同一 durable 的积压，逐分区取最大值后再求和。
+# outbox 指标仅 leader 有值。告警只携带有界标签，安全值班通过 team 路由。
+groups:
+  - name: iot-device
+    rules:
+      # ---- SLI 错误比例（OBS-90 记录规则；供燃烧率告警与看板使用） ----
+      # 内部接口可用性：InternalService 返回服务端错误码的比例。
+      - record: service:device_internal_errors:ratio_rate5m
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[5m]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate30m
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[30m]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate1h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[1h]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate2h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[2h]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate6h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[6h]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate1d
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[1d]))
+        labels:
+          service: device
+      - record: service:device_internal_errors:ratio_rate3d
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d]))
+            / sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[3d]))
+        labels:
+          service: device
+
+      # 内部接口延迟：InternalService 三个点查询耗时超过 100ms 的比例（告警口径，宽于 G8 的设计目标 P99 < 20ms，设计第 15 节）。
+      - record: service:device_internal_slow:ratio_rate5m
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[5m]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[5m]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate30m
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[30m]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[30m]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate1h
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[1h]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[1h]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate2h
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[2h]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[2h]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate6h
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[6h]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[6h]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate1d
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[1d]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[1d]))
+        labels:
+          service: device
+      - record: service:device_internal_slow:ratio_rate3d
+        expr: |
+          1 - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[3d]))
+            / sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[3d]))
+        labels:
+          service: device
+
+      # 对外接口可用性：DeviceService、DeviceGroupService、DeviceImportTaskService、DeviceExportTaskService 返回服务端错误码的比例。
+      - record: service:device_api_errors:ratio_rate5m
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[5m]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate30m
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[30m]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate1h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[1h]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate2h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[2h]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate6h
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[6h]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate1d
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[1d]))
+        labels:
+          service: device
+      - record: service:device_api_errors:ratio_rate3d
+        expr: |
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[3d]))
+        labels:
+          service: device
+
+      # ---- SLO 燃烧率告警（预算 = 1 - 目标；Sloth 默认 google-30d 窗口，长窗口与短窗口同时超过阈值才触发） ----
+      - alert: IotDeviceInternalAvailabilityBudgetBurn
+        expr: |
+          (
+            service:device_internal_errors:ratio_rate1h > (14.4 * 0.0005)
+              and service:device_internal_errors:ratio_rate5m > (14.4 * 0.0005)
+          )
+          or
+          (
+            service:device_internal_errors:ratio_rate6h > (6 * 0.0005)
+              and service:device_internal_errors:ratio_rate30m > (6 * 0.0005)
+          )
+        labels:
+          severity: critical
+          service: device
+        annotations:
+          summary: "device 内部接口可用性错误预算快速消耗"
+          description: "InternalService 服务端错误比例为 {{ $value | humanizePercentage }}，1h/5m 超过 99.95% 目标的 14.4 倍或 6h/30m 超过 6 倍预算消耗速率（2～5 天耗尽 30 天预算）"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-availability-budget-burn.md"
+      - alert: IotDeviceInternalAvailabilityBudgetBurn
+        expr: |
+          (
+            service:device_internal_errors:ratio_rate1d > (3 * 0.0005)
+              and service:device_internal_errors:ratio_rate2h > (3 * 0.0005)
+          )
+          or
+          (
+            service:device_internal_errors:ratio_rate3d > (1 * 0.0005)
+              and service:device_internal_errors:ratio_rate6h > (1 * 0.0005)
+          )
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 内部接口可用性错误预算持续消耗"
+          description: "InternalService 服务端错误比例为 {{ $value | humanizePercentage }}，1d/2h 超过 99.95% 目标的 3 倍或 3d/6h 超过 1 倍预算消耗速率（10～30 天耗尽 30 天预算）"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-availability-budget-burn.md"
+
+      - alert: IotDeviceInternalLatencyBudgetBurn
+        expr: |
+          (
+            service:device_internal_slow:ratio_rate1h > (14.4 * 0.01)
+              and service:device_internal_slow:ratio_rate5m > (14.4 * 0.01)
+          )
+          or
+          (
+            service:device_internal_slow:ratio_rate6h > (6 * 0.01)
+              and service:device_internal_slow:ratio_rate30m > (6 * 0.01)
+          )
+        labels:
+          severity: critical
+          service: device
+        annotations:
+          summary: "device 内部接口延迟错误预算快速消耗"
+          description: "InternalService 三个点查询耗时超过 100ms 的比例为 {{ $value | humanizePercentage }}，1h/5m 超过 99% 目标的 14.4 倍或 6h/30m 超过 6 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-latency-budget-burn.md"
+      - alert: IotDeviceInternalLatencyBudgetBurn
+        expr: |
+          (
+            service:device_internal_slow:ratio_rate1d > (3 * 0.01)
+              and service:device_internal_slow:ratio_rate2h > (3 * 0.01)
+          )
+          or
+          (
+            service:device_internal_slow:ratio_rate3d > (1 * 0.01)
+              and service:device_internal_slow:ratio_rate6h > (1 * 0.01)
+          )
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 内部接口延迟错误预算持续消耗"
+          description: "InternalService 三个点查询耗时超过 100ms 的比例为 {{ $value | humanizePercentage }}，1d/2h 超过 99% 目标的 3 倍或 3d/6h 超过 1 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-latency-budget-burn.md"
+
+      - alert: IotDeviceApiAvailabilityBudgetBurn
+        expr: |
+          (
+            service:device_api_errors:ratio_rate1h > (14.4 * 0.001)
+              and service:device_api_errors:ratio_rate5m > (14.4 * 0.001)
+          )
+          or
+          (
+            service:device_api_errors:ratio_rate6h > (6 * 0.001)
+              and service:device_api_errors:ratio_rate30m > (6 * 0.001)
+          )
+        labels:
+          severity: critical
+          service: device
+        annotations:
+          summary: "device 对外接口可用性错误预算快速消耗"
+          description: "设备、分组、导入与导出接口的服务端错误比例为 {{ $value | humanizePercentage }}，1h/5m 超过 99.9% 目标的 14.4 倍或 6h/30m 超过 6 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/device/iot-device-api-availability-budget-burn.md"
+      - alert: IotDeviceApiAvailabilityBudgetBurn
+        expr: |
+          (
+            service:device_api_errors:ratio_rate1d > (3 * 0.001)
+              and service:device_api_errors:ratio_rate2h > (3 * 0.001)
+          )
+          or
+          (
+            service:device_api_errors:ratio_rate3d > (1 * 0.001)
+              and service:device_api_errors:ratio_rate6h > (1 * 0.001)
+          )
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 对外接口可用性错误预算持续消耗"
+          description: "设备、分组、导入与导出接口的服务端错误比例为 {{ $value | humanizePercentage }}，1d/2h 超过 99.9% 目标的 3 倍或 3d/6h 超过 1 倍预算消耗速率"
+          runbook_url: "docs/ops/runbooks/device/iot-device-api-availability-budget-burn.md"
+
+      # 按调用方区分授权错误与合法身份的异常读取。基线为此前一小时的十分钟均值。
+      # 新调用方没有历史样本时按零计算，仍受绝对门槛约束，避免首次大量读取漏报。
+      - alert: IotDeviceInternalCallsDenied
+        expr: sum by (caller, method) (increase(iot_device_internal_calls_total{result="denied"}[10m])) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 内部接口拒绝服务主体"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 在 10 分钟内被拒 {{ $value | humanize }} 次，请核对服务白名单与部署记录"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-calls-denied.md"
+
+      - alert: IotDeviceAuthContextBurst
+        expr: |
+          sum (increase(iot_device_auth_context_lookups_total[10m])) > 10000
+            and sum (increase(iot_device_auth_context_lookups_total[10m]))
+              > 10 * (sum (increase(iot_device_auth_context_lookups_total[1h] offset 10m)) / 6 or sum (increase(iot_device_auth_context_lookups_total[10m])) * 0)
+        labels:
+          severity: info
+          service: device
+          team: security
+        annotations:
+          summary: "device 认证上下文读取突增"
+          description: "近 10 分钟查询 {{ $value | humanize }} 次，超过基线 10 倍，请核对 connector 冷启动和重连规模"
+          runbook_url: "docs/ops/runbooks/device/iot-device-auth-context-burst.md"
+
+      - alert: IotDeviceInternalCallsBurst
+        expr: |
+          sum by (caller, method) (increase(iot_device_internal_calls_total{method=~".*/(ResolveDeviceTargets|ResolveDeviceIdentity)", result="allowed"}[10m])) > 5000
+            and sum by (caller, method) (increase(iot_device_internal_calls_total{method=~".*/(ResolveDeviceTargets|ResolveDeviceIdentity)", result="allowed"}[10m]))
+              > 10 * (sum by (caller, method) (increase(iot_device_internal_calls_total{method=~".*/(ResolveDeviceTargets|ResolveDeviceIdentity)", result="allowed"}[1h] offset 10m)) / 6 or sum by (caller, method) (increase(iot_device_internal_calls_total{method=~".*/(ResolveDeviceTargets|ResolveDeviceIdentity)", result="allowed"}[10m])) * 0)
+        labels:
+          severity: info
+          service: device
+          team: security
+        annotations:
+          summary: "device 设备集合或身份读取突增"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 近 10 分钟获准 {{ $value | humanize }} 次，超过基线 10 倍，请核对任务来源"
+          runbook_url: "docs/ops/runbooks/device/iot-device-internal-calls-burst.md"
+
+      - alert: IotDeviceSecretRevealBurst
+        expr: sum(increase(iot_device_secret_operations_total{op="reveal"}[10m])) > 2000
+        labels:
+          severity: warning
+          service: device
+          team: security
+        annotations:
+          summary: "device 密钥查看异常频繁"
+          description: "10 分钟内查看设备密钥 {{ $value | humanize }} 次，请核对审计中的操作主体及授权"
+          runbook_url: "docs/ops/runbooks/device/iot-device-secret-reveal-burst.md"
+
+      - alert: IotDeviceSecretResetBurst
+        expr: sum(increase(iot_device_secret_operations_total{op="reset"}[10m])) > 500
+        labels:
+          severity: warning
+          service: device
+          team: security
+        annotations:
+          summary: "device 密钥重置异常频繁"
+          description: "10 分钟内重置设备密钥 {{ $value | humanize }} 次，请核对审计中的操作主体及授权"
+          runbook_url: "docs/ops/runbooks/device/iot-device-secret-reset-burst.md"
+
+      # 状态事件、产品删除与 JetStream 消费者。
+      - alert: IotDeviceStatusInvalid
+        expr: sum(increase(iot_device_status_events_total{result="invalid"}[10m])) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 收到非法状态事件"
+          description: "10 分钟内收到 {{ $value | humanize }} 条租户不符或字段非法的状态事件，请核对来源及 NATS 授权"
+          runbook_url: "docs/ops/runbooks/device/iot-device-status-invalid.md"
+
+      - alert: IotDeviceProductDeleteUnverified
+        expr: sum(increase(iot_device_product_deletions_total{result="unverified"}[10m])) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 无法证实产品删除"
+          description: "近 10 分钟有 {{ $value | humanize }} 次删除通知与产品权威状态不符，请核对生产者和重放记录"
+          runbook_url: "docs/ops/runbooks/device/iot-device-product-delete-unverified.md"
+
+      - alert: IotDeviceRetainedUnderDeletedProduct
+        expr: sum(increase(iot_device_product_tombstone_retained_devices_total[1h])) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 已删除产品下有保留设备"
+          description: "近 1 小时有 {{ $value | humanize }} 台设备早于竞态窗口，请核对产品墓碑和设备归属"
+          runbook_url: "docs/ops/runbooks/device/iot-device-retained-under-deleted-product.md"
+
+      - alert: IotDeviceStatusConsumerLagHigh
+        expr: sum(max by (stream) (iot_mq_consumer_pending_messages{consumer="device-status"})) > 10000
+        for: 5m
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 状态消费积压"
+          description: "各 EVENTS 分区合计积压 {{ $value | humanize }} 条，已超过 5 分钟，请检查数据库写入与消费者吞吐"
+          runbook_url: "docs/ops/runbooks/device/iot-device-status-consumer-lag-high.md"
+
+      - alert: IotDeviceStatusStaleSpike
+        expr: |
+          sum(increase(iot_device_status_events_total{result="stale"}[10m])) > 1000
+            and sum(increase(iot_device_status_events_total{result="stale"}[10m])) > 0.5 * sum(increase(iot_device_status_events_total[10m]))
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 过期状态事件占比过高"
+          description: "10 分钟内有 {{ $value | humanize }} 条过期或重复事件，占比超过一半，请核查重投和 epoch 回退"
+          runbook_url: "docs/ops/runbooks/device/iot-device-status-stale-spike.md"
+
+      - alert: IotDeviceConsumerEnsureFailing
+        expr: sum by (consumer) (increase(iot_mq_consumer_ensure_errors_total{consumer=~"device-.*"}[2m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: device
+        annotations:
+          summary: "device 消费者持续无法就绪"
+          description: "{{ $labels.consumer }} 连续 5 分钟无法稳定建立，最近 2 分钟失败 {{ $value | humanize }} 次"
+          runbook_url: "docs/ops/runbooks/device/iot-device-consumer-ensure-failing.md"
+
+      - alert: IotDeviceDlqMessages
+        expr: sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{svc="device"}[10m])) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 新增死信"
+          description: "{{ $labels.consumer }} 近 10 分钟新增 {{ $value | humanize }} 条死信，原因 {{ $labels.reason }}"
+          runbook_url: "docs/ops/runbooks/device/iot-device-dlq-messages.md"
+
+      # 导入导出、范围查询与 outbox。
+      - alert: IotDeviceTaskFailures
+        expr: sum(increase(iot_device_tasks_total{result="failed"}[1h])) > 5
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 导入导出任务失败"
+          description: "1 小时内失败 {{ $value | humanize }} 个任务，请区分非法输入、对象存储故障与配额拒绝"
+          runbook_url: "docs/ops/runbooks/device/iot-device-task-failures.md"
+
+      - alert: IotDeviceQueryTimeouts
+        expr: sum(increase(iot_device_query_timeouts_total[10m])) > 20
+        labels:
+          severity: info
+          service: device
+        annotations:
+          summary: "device 范围查询频繁超时"
+          description: "近 10 分钟有 {{ $value | humanize }} 次查询超时，请按操作和连接池排查"
+          runbook_url: "docs/ops/runbooks/device/iot-device-query-timeouts.md"
+
+      - alert: IotDeviceExportVolumeHigh
+        expr: sum(increase(iot_device_task_file_bytes_total{kind="export"}[1h])) > 5 * 1024^3
+        labels:
+          severity: info
+          service: device
+        annotations:
+          summary: "device 导出量过高"
+          description: "1 小时内导出 {{ $value | humanize1024 }}B，请核对导出来源、配额与桶容量"
+          runbook_url: "docs/ops/runbooks/device/iot-device-export-volume-high.md"
+
+      - alert: IotDeviceOutboxLagHigh
+        expr: max(iot_mq_outbox_lag_seconds{svc="device"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 事件发布积压"
+          description: "最老待发布记录已等待 {{ $value | humanize }} 秒，超过 60 秒持续 5 分钟，请检查 relay 和 NATS"
+          runbook_url: "docs/ops/runbooks/device/iot-device-outbox-lag-high.md"
+
+      - alert: IotDeviceRevocationPublishLag
+        expr: max(iot_mq_outbox_priority_lag_seconds{svc="device"}) > 10
+        for: 2m
+        labels:
+          severity: critical
+          service: device
+        annotations:
+          summary: "device 吊销事件发布延迟"
+          description: "优先记录已等待 {{ $value | humanize }} 秒，超过 10 秒持续 2 分钟，已禁用或重置密钥的设备可能仍在线"
+          runbook_url: "docs/ops/runbooks/device/iot-device-revocation-publish-lag.md"
+
+      - alert: IotDeviceOutboxQuarantined
+        expr: max(iot_mq_outbox_dead_records{svc="device"}) > 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "device 事件发布被隔离"
+          description: "当前有 {{ $value | humanize }} 条记录被隔离，请检查错误类型并通过 outbox.Requeue 恢复"
+          runbook_url: "docs/ops/runbooks/device/iot-device-outbox-quarantined.md"

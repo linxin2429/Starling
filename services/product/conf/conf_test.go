@@ -50,6 +50,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, "dns:///iam:9000", d.IAM.Target)
 	assert.Equal(t, "product", d.NATS.User)
 	assert.Equal(t, time.Second, d.IAM.Timeout)
+	assert.Equal(t, "dns:///device:9000", d.Device.Target)
+	assert.Equal(t, time.Second, d.Device.Timeout)
+	assert.Equal(t, 1, d.Device.MaxAttempts)
 	assert.Equal(t, "product_app", d.Migrate.AppRole)
 	assert.Equal(t, "product_platform", d.Migrate.PlatformRole)
 	assert.Equal(t, 1024, d.TSL.TextExtThreshold)
@@ -80,6 +83,10 @@ func TestValidateErrors(t *testing.T) {
 	}{
 		{"missing_grpc_addr", func(c *Config) { c.GRPC.Addr = "" }},
 		{"missing_iam_target", func(c *Config) { c.IAM.Target = "" }},
+		{"missing_device_target", func(c *Config) { c.Device.Target = "" }},
+		{"device_no_deadline", func(c *Config) { c.Device.Timeout = 0 }},
+		{"device_long_timeout", func(c *Config) { c.Device.Timeout = 2 * time.Second }},
+		{"device_retry", func(c *Config) { c.Device.MaxAttempts = 2 }},
 		{"business_pool_allow_platform", func(c *Config) { c.DB.AllowPlatform = true }},
 		{"invalid_app_role", func(c *Config) { c.Migrate.AppRole = "bad-role" }},
 		{"empty_platform_role", func(c *Config) { c.Migrate.PlatformRole = "" }},
@@ -252,6 +259,7 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
 	assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys["devicedev1"].PrincipalTypes)
 	assert.Equal(t, "product", cfg.NATS.User)
+	assert.Equal(t, DefaultConfig().Device, cfg.Device)
 
 	// 生产环境由 conf.Load 执行同样的检查：.env.example 的开发值全部被拒绝。KEK 没有开发前缀，只能由指纹拦截
 	err = pkgconf.CheckSecrets(cfg, SecretPolicy())

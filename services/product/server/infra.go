@@ -8,10 +8,12 @@ import (
 	"os"
 	"sort"
 
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/iamclient"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/leader"
@@ -37,6 +39,8 @@ type infra struct {
 	serviceKeys *authn.KeySet
 	// iam 为 iam 内部接口客户端（以 product 服务身份调用）。
 	iam *iamclient.Client
+	// device 与 iam 共用签名密钥，令牌受众不同。
+	device devicev1.InternalServiceClient
 	// identity 为本实例标识（leader 选举）。
 	identity string
 }
@@ -97,6 +101,21 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 		return nil, fmt.Errorf("product: 连接 iam: %w", err)
 	}
 	a.OnStop("iam", in.iam.Close)
+	issuer, err := authn.NewPrincipalTokenIssuer(cfg.PrincipalToken.PrincipalTokenConfig, in.serviceKeys,
+		a.Clock(), idgen.V7{})
+	if err != nil {
+		return nil, fmt.Errorf("product: 创建内部令牌签发器: %w", err)
+	}
+	deviceTokens, err := authn.NewServiceTokenSource(issuer, conf.Name, authn.DefaultServiceTokenRefreshBefore)
+	if err != nil {
+		return nil, fmt.Errorf("product: 创建 device 服务令牌源: %w", err)
+	}
+	conn, err := grpcx.Dial(cfg.Device, deviceTokens)
+	if err != nil {
+		return nil, fmt.Errorf("product: 连接 device: %w", err)
+	}
+	a.OnStop("device", func(context.Context) error { return conn.Close() })
+	in.device = devicev1.NewInternalServiceClient(conn)
 	in.identity = instanceID()
 	return in, nil
 }

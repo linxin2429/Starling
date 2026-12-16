@@ -15,6 +15,7 @@ require (
 	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/device v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
@@ -51,6 +52,17 @@ require (
 	github.com/Microsoft/go-winio v0.6.3 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+	github.com/aws/aws-sdk-go-v2 v1.49.1 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.30 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.16 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.16 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.16 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.17 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16 // indirect
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1 // indirect
+	github.com/aws/smithy-go v1.29.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
@@ -168,6 +180,7 @@ replace (
 	github.com/linxin2429/Starling/pkg => ../pkg
 	github.com/linxin2429/Starling/protocol => ../protocol
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
+	github.com/linxin2429/Starling/services/device => ../services/device
 	github.com/linxin2429/Starling/services/iam => ../services/iam
 	github.com/linxin2429/Starling/services/product => ../services/product
 )

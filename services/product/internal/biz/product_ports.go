@@ -87,8 +87,7 @@ type ProductSecrets interface {
 	Open(ctx context.Context, tenantID, productID uuid.UUID, sealed SealedSecret) (string, error)
 }
 
-// DeviceCounter 返回产品下的设备数（删除产品前检查，D13）。仓库中尚无 device 服务时实现为「平台中不存在设备」；
-// device 首个实现任务替换为 device 内部接口的客户端（不可达时返回 UNAVAILABLE，不放行）。
+// DeviceCounter 返回产品下未删除的设备数（D13）。无法确认计数时返回 UNAVAILABLE，拒绝删除。
 type DeviceCounter interface {
 	CountProductDevices(ctx context.Context, tenantID, productID uuid.UUID) (int64, error)
 }

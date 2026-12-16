@@ -15,6 +15,10 @@ import (
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
+func testEvents() natsinit.Events {
+	return natsinit.Events{Partitions: 2, MaxBytes: 8 << 20}
+}
+
 // newJetStream 启动进程内 NATS 并返回 JetStream 客户端。
 func newJetStream(t *testing.T) jetstream.JetStream {
 	t.Helper()
@@ -39,12 +43,16 @@ func failed(results []natsinit.Result) []string {
 
 func TestStreamsAndBucket(t *testing.T) {
 	t.Parallel()
-	streams := natsinit.Streams(3)
-	require.Len(t, streams, 3)
+	streams := natsinit.Streams(3, testEvents())
+	require.Len(t, streams, 6)
 	assert.Equal(t, []string{mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ},
 		[]string{streams[0].Name, streams[1].Name, streams[2].Name})
 	want := mq.AuditStream(mq.StreamOptions{Replicas: 3})
 	assert.Equal(t, want, streams[1], "定义取自 pkg/mq，只调整副本数")
+	assert.Equal(t, mq.TasksStream(mq.StreamOptions{Replicas: 3}), streams[3])
+	for p := range testEvents().Partitions {
+		assert.Equal(t, mq.EventsStream(p, mq.StreamOptions{Replicas: 3, MaxBytes: 8 << 20}), streams[4+p])
+	}
 	b := natsinit.Bucket(3)
 	assert.Equal(t, leader.Config{Bucket: leader.DefaultBucket, TTL: leader.DefaultTTL, Replicas: 3}, b)
 }
@@ -58,7 +66,7 @@ func TestValidateReplicas(t *testing.T) {
 		err := natsinit.ValidateReplicas(tt.replicas)
 		assert.Equal(t, tt.ok, err == nil, "replicas=%d", tt.replicas)
 	}
-	_, err := natsinit.Init(t.Context(), nil, 0)
+	_, err := natsinit.Init(t.Context(), nil, 0, testEvents())
 	require.Error(t, err, "副本数非法时不访问 NATS")
 }
 
@@ -67,18 +75,21 @@ func TestInitAndStatus(t *testing.T) {
 	js := newJetStream(t)
 	ctx := t.Context()
 
-	results, err := natsinit.Status(ctx, js)
+	results, err := natsinit.Status(ctx, js, testEvents())
 	require.Error(t, err, "尚未初始化")
-	assert.Equal(t, []string{mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, leader.DefaultBucket}, failed(results))
+	assert.Equal(t, []string{
+		mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, mq.StreamTasks,
+		"EVENTS_0", "EVENTS_1", leader.DefaultBucket,
+	}, failed(results))
 
 	for range 2 { // 幂等
-		results, err = natsinit.Init(ctx, js, 1)
+		results, err = natsinit.Init(ctx, js, 1, testEvents())
 		require.NoError(t, err)
-		require.Len(t, results, 4)
+		require.Len(t, results, 7)
 		assert.Empty(t, failed(results))
-		assert.Equal(t, natsinit.KindKV, results[3].Kind)
+		assert.Equal(t, natsinit.KindKV, results[6].Kind)
 	}
-	results, err = natsinit.Status(ctx, js)
+	results, err = natsinit.Status(ctx, js, testEvents())
 	require.NoError(t, err)
 	assert.Empty(t, failed(results))
 
@@ -136,11 +147,39 @@ func TestInitRepairsAndRejects(t *testing.T) {
 			t.Parallel()
 			js := newJetStream(t)
 			tt.prepare(t, js)
-			results, err := natsinit.Init(t.Context(), js, 1)
+			results, err := natsinit.Init(t.Context(), js, 1, testEvents())
 			assert.Equal(t, tt.initFailed, failed(results))
 			assert.Equal(t, len(tt.initFailed) == 0, err == nil, "汇总错误与结果一致：%v", err)
-			_, err = natsinit.Status(t.Context(), js)
+			_, err = natsinit.Status(t.Context(), js, testEvents())
 			assert.Equal(t, tt.statusOK, err == nil, "status：%v", err)
 		})
 	}
+}
+
+func TestEventsCapacityAndPartitions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, bad := range []natsinit.Events{
+		{Partitions: 0, MaxBytes: 1}, {Partitions: 1025, MaxBytes: 1}, {Partitions: 1, MaxBytes: 0},
+	} {
+		_, err := natsinit.Init(ctx, nil, 1, bad)
+		require.Error(t, err)
+		_, err = natsinit.Status(ctx, nil, bad)
+		require.Error(t, err)
+	}
+	js := newJetStream(t)
+	_, err := natsinit.Init(ctx, js, 1, testEvents())
+	require.NoError(t, err)
+	want := testEvents()
+	want.MaxBytes *= 2
+	want.Partitions++
+	results, err := natsinit.Status(ctx, js, want)
+	require.ErrorIs(t, err, mq.ErrStreamMismatch)
+	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1", "EVENTS_2"}, failed(results))
+	_, err = natsinit.Status(ctx, js, testEvents())
+	require.NoError(t, err, "status 不改变现有容量")
+	_, err = natsinit.Init(ctx, js, 1, want)
+	require.NoError(t, err)
+	_, err = natsinit.Status(ctx, js, want)
+	require.NoError(t, err)
 }

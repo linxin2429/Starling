@@ -1,0 +1,75 @@
+# device 设计 §15。30 天预算按 google-30d 多窗口在 prometheus/rules/device.rules.yaml 中实现。
+# 内部可用性覆盖四个方法，延迟仅计三个点查询。范围查询 ResolveDeviceTargets 受队列与条件影响。
+version: "prometheus/v1"
+service: "device"
+labels:
+  team: platform
+slos:
+  - name: "internal-availability"
+    objective: 99.95
+    description: "InternalService 未返回服务端错误码（Unknown / Internal / Unavailable / DataLoss / DeadlineExceeded）的比例，30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService",
+          grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.device.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotDeviceInternalAvailabilityBudgetBurn
+      labels:
+        service: device
+      annotations:
+        runbook_url: "docs/ops/runbooks/device/iot-device-internal-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+
+  - name: "internal-latency"
+    objective: 99
+    description: "InternalService 三个点查询耗时在 100ms 以内的比例，30 天窗口（告警口径，宽于 G8 的设计目标 P99 < 20ms）"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[{{.window}}]))
+          - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity", le="0.1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.device.v1.InternalService", grpc_method=~"CountProductDevices|ResolveDeviceAuthContext|ResolveDeviceIdentity"}[{{.window}}]))
+    alerting:
+      name: IotDeviceInternalLatencyBudgetBurn
+      labels:
+        service: device
+      annotations:
+        runbook_url: "docs/ops/runbooks/device/iot-device-internal-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+
+  - name: "api-availability"
+    objective: 99.9
+    description: "对外服务（DeviceService、DeviceGroupService、DeviceImportTaskService、DeviceExportTaskService）未返回服务端错误码的比例，30 天窗口"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service",
+          grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]device[.]v1[.](Device|DeviceGroup|DeviceImportTask|DeviceExportTask)Service"}[{{.window}}]))
+    alerting:
+      name: IotDeviceApiAvailabilityBudgetBurn
+      labels:
+        service: device
+      annotations:
+        runbook_url: "docs/ops/runbooks/device/iot-device-api-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

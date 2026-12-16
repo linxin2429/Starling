@@ -51,20 +51,20 @@ const (
 	productLargeDescription = 100
 )
 
-// productAPI 是以某个租户管理员身份经 apigw 调用 product 的客户端。
-type productAPI struct {
+// tenantAPI 是带租户身份的网关客户端，跨服务用例复用登录会话。
+type tenantAPI struct {
 	g    *gateway
 	auth map[string]string
 }
 
 // call 发送请求，失败即终止测试。
-func (p productAPI) call(t *testing.T, method, path string, body proto.Message) gwReply {
+func (p tenantAPI) call(t *testing.T, method, path string, body proto.Message) gwReply {
 	t.Helper()
 	return p.g.call(t, method, path, body, p.auth)
 }
 
 // compute 发送物模型计算类请求（草稿更新、导入、回溯、试算与发布）：只在 429 RATE_LIMITED 时轮询重试，返回第一个其他结果。
-func (p productAPI) compute(t *testing.T, method, path string, body proto.Message) gwReply {
+func (p tenantAPI) compute(t *testing.T, method, path string, body proto.Message) gwReply {
 	t.Helper()
 	var (
 		last    gwReply
@@ -82,7 +82,7 @@ func (p productAPI) compute(t *testing.T, method, path string, body proto.Messag
 }
 
 // createProduct 创建产品。
-func (p productAPI) createProduct(t *testing.T, product *productv1.Product) *productv1.Product {
+func (p tenantAPI) createProduct(t *testing.T, product *productv1.Product) *productv1.Product {
 	t.Helper()
 	var out productv1.Product
 	r := p.call(t, http.MethodPost, "/api/v1/products", product)
@@ -92,7 +92,7 @@ func (p productAPI) createProduct(t *testing.T, product *productv1.Product) *pro
 }
 
 // draft 读取产品的物模型草稿。
-func (p productAPI) draft(t *testing.T, product string) *productv1.ThingModelDraft {
+func (p tenantAPI) draft(t *testing.T, product string) *productv1.ThingModelDraft {
 	t.Helper()
 	var out productv1.ThingModelDraft
 	p.call(t, http.MethodGet, "/api/v1/"+product+"/thingModelDraft", nil).decode(t, &out)
@@ -100,14 +100,14 @@ func (p productAPI) draft(t *testing.T, product string) *productv1.ThingModelDra
 }
 
 // updateDraft 整体替换草稿中的物模型。
-func (p productAPI) updateDraft(t *testing.T, product string, model *productv1.ThingModel) gwReply {
+func (p tenantAPI) updateDraft(t *testing.T, product string, model *productv1.ThingModel) gwReply {
 	t.Helper()
 	return p.compute(t, http.MethodPatch, "/api/v1/"+product+"/thingModelDraft?updateMask=thing_model",
 		&productv1.ThingModelDraft{ThingModel: model})
 }
 
 // publish 发布草稿。
-func (p productAPI) publish(t *testing.T, product string, req *productv1.PublishThingModelDraftRequest) gwReply {
+func (p tenantAPI) publish(t *testing.T, product string, req *productv1.PublishThingModelDraftRequest) gwReply {
 	t.Helper()
 	return p.compute(t, http.MethodPost, "/api/v1/"+product+"/thingModelDraft:publish", req)
 }
@@ -125,17 +125,17 @@ func property(t *testing.T, m *productv1.ThingModel, id string) int {
 }
 
 // tenantAdmin 创建测试租户、等待它进入 apigw 的租户状态表，并完成租户管理员的首次登录。
-func (g *gateway) tenantAdmin(t *testing.T) (e2eTenant, productAPI) {
+func (g *gateway) tenantAdmin(t *testing.T) (e2eTenant, tenantAPI) {
 	t.Helper()
 	tn := g.newTenant(t)
 	g.eventually(t, iamTenantWait, "/api/v1/users", gwWith(g.padm(t), map[string]string{"X-Tenant-Id": tn.id}),
 		http.StatusOK, "")
 	admin := g.firstLogin(t, tn.code, "admin")
-	return tn, productAPI{g: g, auth: admin.auth()}
+	return tn, tenantAPI{g: g, auth: admin.auth()}
 }
 
-// internalClient 以本地全栈中 kid 的内部令牌私钥、按 service 的服务身份连接 product 的内部接口。
-func internalClient(t *testing.T, e map[string]string, kid, service string) *productclient.Client {
+// backendTokens 以本地密钥签发指定服务的内部令牌，只用于本地全栈测试。
+func backendTokens(t *testing.T, e map[string]string, kid, service string) grpcx.TokenSource {
 	t.Helper()
 	keyPEM, err := os.ReadFile(filepath.Join(e["KEYS_DIR"], kid+".key"))
 	require.NoError(t, err, "读取 %s 的内部令牌私钥（make env 生成）", kid)
@@ -147,6 +147,13 @@ func internalClient(t *testing.T, e map[string]string, kid, service string) *pro
 	require.NoError(t, err)
 	tokens, err := authn.NewServiceTokenSource(iss, service, authn.DefaultServiceTokenRefreshBefore)
 	require.NoError(t, err)
+	return tokens
+}
+
+// internalClient 以本地全栈中 kid 的内部令牌私钥、按 service 的服务身份连接 product 的内部接口。
+func internalClient(t *testing.T, e map[string]string, kid, service string) *productclient.Client {
+	t.Helper()
+	tokens := backendTokens(t, e, kid, service)
 	c, err := productclient.Dial(grpcx.DefaultClientConfig("passthrough:///"+e["PRODUCT_GRPC_ADDR"]), tokens)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close(context.Background()) })

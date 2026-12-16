@@ -2,23 +2,39 @@ package data
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
+	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
-// noDeviceService 实现 biz.DeviceCounter 的过渡实现（设计 D13、第 6.5 节）：仓库中尚无 device 服务，平台中不存在设备，
-// 恒返回 0。device 首个实现任务在同一提交中把它替换为 device 内部接口的客户端（以 SERVICE(product) 身份调用，
-// 不可达时返回 UNAVAILABLE、不放行），并交付 device-dom-product 消费者（附录 A P-N-1、P-N-2）。
-type noDeviceService struct{}
+type deviceCounter struct {
+	client  devicev1.InternalServiceClient
+	timeout time.Duration
+}
 
-var _ biz.DeviceCounter = noDeviceService{}
+// NewDeviceCounter 创建产品删除前使用的设备计数端口（D13）。
+func NewDeviceCounter(client devicev1.InternalServiceClient, timeout time.Duration) biz.DeviceCounter {
+	return &deviceCounter{client: client, timeout: timeout}
+}
 
-// NewDeviceCounter 返回删除产品前使用的设备计数端口（当前为 noDeviceService）。
-func NewDeviceCounter() biz.DeviceCounter { return noDeviceService{} }
-
-// CountProductDevices 实现 biz.DeviceCounter。
-func (noDeviceService) CountProductDevices(context.Context, uuid.UUID, uuid.UUID) (int64, error) {
-	return 0, nil
+// CountProductDevices 清除上游令牌，让 grpcx 使用 product 的服务身份（ADR-0027）。
+// 即使入站请求已有更长的截止时间，计数也不能超过配置的单次超时。
+func (c *deviceCounter) CountProductDevices(ctx context.Context, tenantID, productID uuid.UUID) (int64, error) {
+	ctx, cancel := context.WithTimeout(principal.WithToken(ctx, ""), c.timeout)
+	defer cancel()
+	resp, err := c.client.CountProductDevices(ctx, &devicev1.CountProductDevicesRequest{
+		TenantId: tenantID.String(), ProductId: productID.String(),
+	})
+	if err != nil {
+		return 0, biz.ErrUnavailable.WithCause(err)
+	}
+	if resp == nil || resp.GetDeviceCount() < 0 {
+		return 0, biz.ErrUnavailable.WithCause(errors.New("device 返回无效设备计数"))
+	}
+	return resp.GetDeviceCount(), nil
 }

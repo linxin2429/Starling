@@ -23,6 +23,10 @@ nats:
   # 管理连接使用 iotctl 账号（可创建 stream 与 KV bucket），口令经 IOT_IOTCTL_NATS__PASSWORD 注入
   servers: ["nats://127.0.0.1:4222"]
   user: iotctl
+  partitions: 8
+
+# 每个 EVENTS 分区 512 MiB，合计 4 GiB，余量留给其他业务流和 KV。
+events_max_bytes: 536870912
 
 health:
   timeout: 5s
@@ -30,6 +34,8 @@ health:
   services:
     - name: iam
       url: http://127.0.0.1:19091/readyz
+    - name: device
+      url: http://127.0.0.1:19094/readyz
     - name: product
       url: http://127.0.0.1:19093/readyz
     - name: apigw
@@ -54,4 +60,4 @@ migrate:
   # make build 的输出目录；服务配置目录为空时使用服务自身的默认值
   bin_dir: bin
   # migrate all 的执行顺序
-  services: [iam]
+  services: [iam, device, product]

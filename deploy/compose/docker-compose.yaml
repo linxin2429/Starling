@@ -7,7 +7,7 @@
 #                  iam-seed、iam-dek-rewrap 依赖 infra 的服务，不能单独启用 --profile tools；直接 run 工具服务时无需带
 #                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
 #   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
-#                  iam-bootstrap）、product 及其一次性前置服务 product-migrate、API 网关 apigw；后续的业务服务与
+#                  iam-bootstrap）、device 与 device-migrate、product 及其一次性前置服务 product-migrate、API 网关 apigw；后续的业务服务与
 #                  模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
@@ -96,6 +96,8 @@ x-iam: &iam
   volumes:
     - ../../configs/iam.yaml:/etc/iot/iam.yaml:ro
 
+# Compose 使用容器地址与 grpcx 的本地策略，没有 DNS TXT 服务配置。关闭 gRPC 的额外 TXT 查询，
+# 避免 Docker 将内网名转给宿主 DNS 后超时，阻塞首次调用。保留 dns:/// 的 A/AAAA 解析与负载均衡。
 # product 镜像的公共部分（serve、migrate 共用同一份配置）：非 secret 配置只来自挂载的 configs/product.yaml，
 # 环境变量只用于以 *_FILE 注入 secret（CFG-30，映射见 configs/product.yaml 头注释）。product 没有平台任务，不注入平台连接；
 # DEKStore 使用 db 配置派生的小连接池，口令同 db.password。
@@ -108,11 +110,12 @@ x-product: &product
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   environment: &product-env
+    GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_PRODUCT_NATS__PASSWORD_FILE: /run/secrets/nats_product_password
     IOT_PRODUCT_KMS__LOCAL__KEYS_FILE: /run/secrets/product_kek
     IOT_PRODUCT_PAGINATION__KEY_FILE: /run/secrets/product_pagination_key
-    # product 的服务身份签名私钥（调用 iam；公钥登记在 configs/iam.yaml 的 principal_token.keys.productdev1）
+    # product 的服务身份签名私钥（调用 iam 与 device，两者均登记了 productdev1 公钥）
     IOT_PRODUCT_SERVICE_TOKEN__KEYS__PRODUCTDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_productdev1_key
     # 各签发方的内部令牌公钥（服务名与主体类型策略在 configs/product.yaml 的 principal_token.keys）
     IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
@@ -129,6 +132,46 @@ x-product: &product
     - principal_datadev1_pub
   volumes:
     - ../../configs/product.yaml:/etc/iot/product.yaml:ro
+
+# device 运行时使用独立的 NATS、S3 身份，平台池只用于任务清理。迁移账号仅挂给一次性进程。
+x-device: &device
+  image: starling/device:${COMPOSE_PROJECT_NAME:-starling}
+  pull_policy: never
+  logging: *logging
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment: &device-env
+    GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+    IOT_DEVICE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+    IOT_DEVICE_NATS__PASSWORD_FILE: /run/secrets/nats_device_password
+    IOT_DEVICE_KMS__LOCAL__KEYS_FILE: /run/secrets/device_kek
+    IOT_DEVICE_PAGINATION__KEY_FILE: /run/secrets/device_pagination_key
+    IOT_DEVICE_OSS__ACCESS_KEY: ${IOT_S3_DEVICE_ACCESS_KEY:?缺少 IOT_S3_DEVICE_ACCESS_KEY}
+    IOT_DEVICE_OSS__SECRET_KEY_FILE: /run/secrets/s3_device_secret_key
+    IOT_DEVICE_OSS__PUBLIC_ENDPOINT: http://127.0.0.1:${IOT_S3_PORT:-8333}
+    IOT_DEVICE_SERVICE_TOKEN__KEYS__DEVICEDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_devicedev1_key
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__PRODUCTDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_productdev1_pub
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__PKIDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pkidev1_pub
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_connectordev1_pub
+  secrets:
+    - pg_app_password
+    - pg_platform_password
+    - nats_device_password
+    - device_kek
+    - device_pagination_key
+    - s3_device_secret_key
+    - principal_devicedev1_key
+    - principal_apigwdev1_pub
+    - principal_productdev1_pub
+    - principal_pkidev1_pub
+    - principal_datadev1_pub
+    - principal_connectordev1_pub
+  volumes:
+    - ../../configs/device.yaml:/etc/iot/device.yaml:ro
 
 services:
   # ======================================================================
@@ -210,6 +253,7 @@ services:
     restart: unless-stopped
     logging: *logging
     command: ["nats-server", "--config", "/etc/nats/nats-server.conf"]
+    env_file: [./data/secrets/nats-data-api.env]
     environment:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -217,6 +261,7 @@ services:
       IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
       IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
       IOT_NATS_PRODUCT_PASSWORD: ${IOT_NATS_PRODUCT_PASSWORD:?缺少 IOT_NATS_PRODUCT_PASSWORD}
+      IOT_NATS_DEVICE_PASSWORD: ${IOT_NATS_DEVICE_PASSWORD:?缺少 IOT_NATS_DEVICE_PASSWORD}
     volumes:
       - nats-data:/data
       - ../nats:/etc/nats:ro
@@ -280,7 +325,9 @@ services:
       IOT_S3_ADMIN_ACCESS_KEY: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
       IOT_S3_ADMIN_SECRET_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
       IOT_S3_APP_ACCESS_KEY: ${IOT_S3_APP_ACCESS_KEY:?缺少 IOT_S3_APP_ACCESS_KEY}
+      IOT_S3_DEVICE_ACCESS_KEY: ${IOT_S3_DEVICE_ACCESS_KEY:?缺少 IOT_S3_DEVICE_ACCESS_KEY}
       IOT_S3_APP_SECRET_KEY: ${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}
+      IOT_S3_DEVICE_SECRET_KEY: ${IOT_S3_DEVICE_SECRET_KEY:?缺少 IOT_S3_DEVICE_SECRET_KEY}
     volumes:
       - seaweedfs-data:/data
       - ../seaweedfs:/etc/iot/seaweedfs:ro
@@ -583,13 +630,15 @@ services:
   # 成功退出后再启动 iam；任一失败时 up 以非零状态结束，iam 不会启动。每次 make up 都会重新执行（均幂等）。
 
   nats-init:
-    # 按 pkg/mq 与 pkg/leader 的定义幂等创建 DOMAIN、AUDIT、DLQ 与 leader 租约 bucket（以 iotctl 用户连接）
+    # 按 pkg/mq 与 pkg/leader 的定义幂等创建 DOMAIN、AUDIT、DLQ、TASKS、EVENTS 各分区与 leader 租约 bucket（以 iotctl 用户连接）
     image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
     pull_policy: never
     profiles: [demo]
     restart: "no"
     logging: *logging
     command: ["nats", "init"]
+    volumes:
+      - ../../configs/iotctl/dev.yaml:/etc/iot/iotctl.yaml:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -675,6 +724,61 @@ services:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # device 先启动内部计数接口。device 到 product 的连接按需建立，不互相等待就绪。
+  device-migrate:
+    <<: *device
+    profiles: [demo]
+    restart: "no"
+    command: ["migrate", "up"]
+    environment:
+      <<: *device-env
+      IOT_DEVICE_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+    secrets:
+      - pg_app_password
+      - pg_platform_password
+      - nats_device_password
+      - device_kek
+      - device_pagination_key
+      - s3_device_secret_key
+      - principal_devicedev1_key
+      - principal_apigwdev1_pub
+      - principal_productdev1_pub
+      - principal_pkidev1_pub
+      - principal_datadev1_pub
+      - principal_connectordev1_pub
+      - pg_migrator_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  device:
+    <<: *device
+    profiles: [demo]
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      - 127.0.0.1:${IOT_DEVICE_GRPC_PORT:-19004}:9000
+      - 127.0.0.1:${IOT_DEVICE_ADMIN_PORT:-19094}:9090
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      device-migrate:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   # ---- product：发布顺序 nats-init / product-migrate → product → apigw（设计文档 product §18） ----
   # product 只经 outbox 发布到 DOMAIN 与 AUDIT（nats-init 预建），用户与应用主体的鉴权经 iam 解析角色权限，因此依赖 iam healthy；
   # 内部接口（InternalService）只经 gRPC 端口供下游服务调用，北向 REST 全部经 apigw。
@@ -722,6 +826,8 @@ services:
         condition: service_completed_successfully
       iam:
         condition: service_healthy
+      device:
+        condition: service_healthy
       otel-collector:
         condition: service_healthy
         required: false
@@ -743,6 +849,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     command: ["serve"]
     environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_APIGW_CACHE__PASSWORD_FILE: /run/secrets/valkey_apigw_password
       IOT_APIGW_NATS__PASSWORD_FILE: /run/secrets/nats_apigw_password
       # 内部主体令牌签名私钥（公钥登记在 configs/iam.yaml 的 principal_token.keys.apigwdev1）
@@ -766,8 +873,10 @@ services:
         condition: service_completed_successfully
       iam:
         condition: service_healthy
-      # apigw 就绪不依赖后端连接；依赖 product 只保证 make up 完成时 product 的北向路由可用
+      # apigw 就绪不依赖后端连接；依赖 product 与 device 只保证 make up 完成时北向路由可用
       product:
+        condition: service_healthy
+      device:
         condition: service_healthy
       otel-collector:
         condition: service_healthy
@@ -784,6 +893,7 @@ services:
     image: natsio/nats-box:0.20.2
     profiles: [tools]
     logging: *logging
+    env_file: [./data/secrets/nats-data-api.env]
     environment:
       NATS_URL: nats://nats:4222
       NATS_USER: iotctl
@@ -792,6 +902,7 @@ services:
       IOT_NATS_IAM_PASSWORD: ${IOT_NATS_IAM_PASSWORD:?缺少 IOT_NATS_IAM_PASSWORD}
       IOT_NATS_APIGW_PASSWORD: ${IOT_NATS_APIGW_PASSWORD:?缺少 IOT_NATS_APIGW_PASSWORD}
       IOT_NATS_PRODUCT_PASSWORD: ${IOT_NATS_PRODUCT_PASSWORD:?缺少 IOT_NATS_PRODUCT_PASSWORD}
+      IOT_NATS_DEVICE_PASSWORD: ${IOT_NATS_DEVICE_PASSWORD:?缺少 IOT_NATS_DEVICE_PASSWORD}
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
 
   aws-cli:
@@ -806,7 +917,9 @@ services:
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       IOT_S3_APP_ACCESS_KEY: ${IOT_S3_APP_ACCESS_KEY:?缺少 IOT_S3_APP_ACCESS_KEY}
+      IOT_S3_DEVICE_ACCESS_KEY: ${IOT_S3_DEVICE_ACCESS_KEY:?缺少 IOT_S3_DEVICE_ACCESS_KEY}
       IOT_S3_APP_SECRET_KEY: ${IOT_S3_APP_SECRET_KEY:?缺少 IOT_S3_APP_SECRET_KEY}
+      IOT_S3_DEVICE_SECRET_KEY: ${IOT_S3_DEVICE_SECRET_KEY:?缺少 IOT_S3_DEVICE_SECRET_KEY}
 
   telemetrygen:
     image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0
@@ -865,6 +978,19 @@ secrets:
     file: ./data/secrets/product_pagination_key
   principal_productdev1_key:
     file: ./data/secrets/keys/productdev1.key
+  # device 身份、KEK 与分页密钥
+  nats_device_password:
+    file: ./data/secrets/nats_device_password
+  device_kek:
+    file: ./data/secrets/device_kek
+  device_pagination_key:
+    file: ./data/secrets/device_pagination_key
+  s3_device_secret_key:
+    file: ./data/secrets/s3_device_secret_key
+  principal_devicedev1_key:
+    file: ./data/secrets/keys/devicedev1.key
+  principal_connectordev1_pub:
+    file: ./data/secrets/keys/connectordev1.pub
   # 各签发方的内部令牌公钥（私钥留给对应服务与测试签发方；iam、product 只挂载公钥）
   principal_apigwdev1_pub:
     file: ./data/secrets/keys/apigwdev1.pub

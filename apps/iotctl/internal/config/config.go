@@ -42,6 +42,8 @@ type Config struct {
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；
 	// 口令经 IOT_IOTCTL_NATS__PASSWORD（或 _FILE）注入。
 	NATS mq.Config `koanf:"nats"`
+	// EventsMaxBytes 为每个 EVENTS 分区的容量上限（MQ-10），本地默认每分区 512 MiB。
+	EventsMaxBytes int64 `koanf:"events_max_bytes"`
 	// Health 为 health 子命令的探测目标。
 	Health healthcheck.Config `koanf:"health"`
 	// Migrate 为 migrate 子命令的透传配置。
@@ -53,11 +55,12 @@ func Default() Config {
 	natsCfg := mq.DefaultConfig()
 	natsCfg.Name = "iotctl"
 	return Config{
-		Env:      EnvDev,
-		KMS:      crypto.DefaultKMSConfig(),
-		TDengine: tdx.DefaultConfig(),
-		NATS:     natsCfg,
-		Health:   healthcheck.DefaultConfig(),
+		Env:            EnvDev,
+		KMS:            crypto.DefaultKMSConfig(),
+		TDengine:       tdx.DefaultConfig(),
+		NATS:           natsCfg,
+		EventsMaxBytes: 512 << 20,
+		Health:         healthcheck.DefaultConfig(),
 	}
 }
 

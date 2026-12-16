@@ -39,7 +39,7 @@ flowchart LR
 | `jwt keypair --kid` | 按指定的小写 kid 生成一对 Ed25519 密钥文件 | 无（只操作 `--dir`） |
 | `ca …` | 平台根 CA / 中间 CA | `kms`（`status`、`retire` 不需要） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
-| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ stream 和选主租约 bucket | `nats`（iotctl 账号） |
+| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS 与分区 EVENTS stream 和选主租约 bucket | `nats`（iotctl 账号） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
 | `health` | 探测服务与依赖 | `health` |
 | `migrate` | 透传服务的 `migrate` 子命令 | `migrate` |
@@ -64,6 +64,8 @@ tdengine:                 # 管理连接，root 账号（TD-52）；口令经 IO
 nats:                     # 管理连接（pkg/mq.Config），iotctl 账号；口令经 IOT_IOTCTL_NATS__PASSWORD_FILE 注入
   servers: ["nats://nats.iot.svc:4222"]
   user: iotctl
+  partitions: 8
+events_max_bytes: 536870912 # 示例为本地单分区容量，生产按 MQ-10 另行测算
 health:
   timeout: 5s
   services:
@@ -84,7 +86,7 @@ health:
 migrate:                  # 仅本地 / 裸机部署使用（见 §10）；容器与 K8s 中直接运行服务镜像的 migrate 子命令
   bin_dir: /opt/iot/bin   # 裸机部署时各服务二进制所在目录
   config_dir: /etc/iot
-  services: [iam, product, device, pki]
+  services: [iam, device, product, pki]
 ```
 
 列表项中的口令（`health.*[].password`）无法用环境变量单独覆盖，生产环境把整份配置放入 Secret 挂载；本地开发复制为 `configs/iotctl/dev.local.yaml`（已被 `.gitignore` 忽略）后补充。
@@ -154,7 +156,7 @@ iotctl jwt keypair --dir ./secrets/keys --kid iamdev1 --force  # 替换已有的
 | iam 用户令牌签名密钥（如 `iamdev1`） | — | `jwt.active: iamdev1`；私钥经 `IOT_IAM_JWT__KEYS__IAMDEV1__PRIVATE_KEY_FILE` 注入 `jwt.keys.iamdev1.private_key`。只验签的旧密钥只配置 `public_key` |
 | 内部主体令牌密钥（如 `apigwdev1`、`productdev1`） | 签发方服务持有私钥 | 只登记公钥与签发策略：`principal_token.keys.<kid>.{public_key, service, principal_types}`；apigw 为 `user/app/service`，其余服务只允许 `service`。配置中出现私钥会被拒绝 |
 
-本地环境由 `make env` 调用 `jwt keypair` 在 `deploy/compose/data/secrets/keys/` 下按需生成（已存在则跳过）：`iamdev1`，以及 `apigwdev1`、`productdev1`、`devicedev1`、`pkidev1`、`datadev1`。
+本地环境由 `make env` 调用 `jwt keypair` 在 `deploy/compose/data/secrets/keys/` 下按需生成（已存在则跳过）：`iamdev1`，以及 `apigwdev1`、`productdev1`、`devicedev1`、`pkidev1`、`datadev1`、`connectordev1`。
 
 轮换独立密钥对时生成新 kid（例如 `iamdev2`），按 iam 的[密钥轮换 runbook](runbooks/iam/key-rotation.md)先发布公钥、再切换签发方、旧令牌过期后移除旧 kid；不要对使用中的 kid 执行 `--force`。
 
@@ -257,9 +259,11 @@ iotctl tdengine status
 | stream `DOMAIN` | `pkg/mq.DomainStream` | `dom.>`，Limits，7d，满时丢弃最旧，去重窗口 10m |
 | stream `AUDIT` | `pkg/mq.AuditStream` | `audit.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
 | stream `DLQ` | `pkg/mq.DLQStream` | `dlq.>`，Limits，14d，满时丢弃最旧，去重窗口 2m |
+| stream `TASKS` | `pkg/mq.TasksStream` | `task.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
+| stream `EVENTS_{p}` | `pkg/mq.EventsStream` | `iot.evt.{p}.>`，Interest，24h，满时拒绝新消息，去重窗口 2m |
 | KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
 
-stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时只允许调整副本数；subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
+stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和 `events_max_bytes`（每个分区的字节数，默认 512 MiB）。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
 
 ```bash
 iotctl nats init                  # 副本数默认：env=prod 为 3，其余为 1
@@ -268,8 +272,14 @@ iotctl nats status                # 只校验；不一致时逐项报告，退�
 ```
 
 - **init**：stream 按标准定义创建或更新（幂等），已存在 stream 中可更新的参数被纠正为标准值；保留策略、存储类型等不可更新的参数不一致时报错。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
-- **status**：校验三个 stream 存在且关键参数与服务启动校验一致（不比较副本数与容量上限），bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
+- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，另校验每个 EVENTS 分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
 - **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
+
+本地 `nats-init` 挂载 `configs/iotctl/dev.yaml`，服务地址替换为 Compose 内部地址。在仓库根目录可运行下列只读校验。任何分区调整都要同步服务配置与逐分区授权。已有环境不得直接缩减分区数或下调存量流容量。
+
+```bash
+docker compose --project-directory deploy/compose --env-file deploy/compose/.env --profile infra --profile demo run --rm --no-deps -T nats-init nats status
+```
 
 ## 8. 种子数据
 
@@ -293,7 +303,7 @@ flowchart LR
 
 约定：步骤从 `env.Config` 取服务地址等连接参数，只通过服务的 gRPC 生成客户端写入数据，不直接写其他服务的数据库；每次执行结果相同（先查后建或使用幂等键）。步骤在 `apps/iotctl/internal/cli` 的 `defaultSeedSteps` 中注册，当前注册表为空。
 
-iam 的数据不经 iotctl 写入：平台租户与超级管理员由 `iam bootstrap` 创建，演示租户与用户由 `iam seed demo --password-file` 写入（`env=prod` 时拒绝执行）。调用 iam 内部接口需要内部主体令牌，iotctl 不持有任何内部令牌私钥，因此不提供 iam 的种子步骤。
+iam 的数据不经 iotctl 写入：平台租户与超级管理员由 `iam bootstrap` 创建，演示租户与用户由 `iam seed demo --password-file` 写入（`env=prod` 时拒绝执行）。调用 iam 内部接口需要内部主体令牌，iotctl 不持有任何内部令牌私钥，因此不提供 iam 的种子步骤。产品与设备种子由 `make seed` 调用独立脚本，经 apigw 以演示用户执行，详见[本地环境](local-environment.md)。
 
 ```bash
 iotctl seed list
@@ -331,10 +341,10 @@ docker run --rm -v /etc/iot:/etc/iot:ro starling/device:<tag> migrate up -c /etc
 
 ```bash
 make env         # 生成 deploy/compose/.env 与 secret 文件；调用 bin/iotctl jwt keypair 按需生成本地密钥对
-make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam → product 迁移 → product → apigw
-make seed        # 构建 bin/iotctl，读取 deploy/compose/.env，执行 tdengine init、seed run、iam seed demo 与演示产品种子
-make e2e         # e2e：依赖健康冒烟、obsdemo REST，经 apigw 的 iam、product REST 与安全用例，以及 product 内部接口
-bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、product、apigw 的 /readyz（宿主管理端口 19091、19093、19092）
+make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam → device → product → apigw（各自先迁移）
+make seed        # 构建 bin/iotctl，读取 deploy/compose/.env，执行 tdengine init、seed run、iam seed demo 与演示产品、设备种子
+make e2e         # e2e：依赖健康冒烟、obsdemo REST，经 apigw 的 iam、product、device REST 与安全用例，以及 product 和 device 内部接口
+bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、device、product、apigw 的 /readyz（宿主管理端口 19091、19094、19093、19092）
 ```
 
 ## 12. 故障排查
