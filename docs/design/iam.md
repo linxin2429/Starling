@@ -1091,6 +1091,8 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 ## 12. 容量评估
 
+DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream 容量评估](jetstream.md#1-单副本容量评估)。
+
 | 维度 | 估算值 | 依据 / 假设 | 压测实测 |
 |---|---|---|---|
 | 租户 / 用户 | 1000 租户、10 万用户（上限 100 万） | 设计基线 | — |

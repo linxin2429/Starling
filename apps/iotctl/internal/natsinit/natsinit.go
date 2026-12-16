@@ -3,7 +3,7 @@
 //   - stream：DOMAIN、AUDIT、DLQ、TASKS 与 EVENTS 各分区，定义唯一来源为 pkg/mq；
 //   - KV bucket：选主租约 bucket，名称与参数唯一来源为 pkg/leader 默认配置（leader.EnsureBucket）。
 //
-// 部署时按环境指定副本数、分区数与 EVENTS 每分区容量；subject、保留策略、Discard、存储、MaxAge、去重窗口保持 pkg/mq 的标准值，
+// 部署时按环境指定副本数、分区数与业务流容量；subject、保留策略、Discard、存储、MaxAge、去重窗口保持 pkg/mq 的标准值，
 // 与服务启动时 mq.VerifyStreams 的比对范围一致。服务收紧 NATS 授权后不再具备建流权限，因此这些资源须由部署预建。
 package natsinit
 
@@ -47,31 +47,60 @@ func ValidateReplicas(replicas int) error {
 	return nil
 }
 
-// Events 为 EVENTS 流的部署参数。分区数与服务使用同一份 nats.partitions 约定。
-type Events struct {
-	Partitions int
-	MaxBytes   int64
+// Plan 是业务流的分区和容量计划。预算按单份副本计算，EVENTS 按每个分区配置。
+type Plan struct {
+	Partitions     int
+	BudgetBytes    int64
+	DomainMaxBytes int64
+	AuditMaxBytes  int64
+	DLQMaxBytes    int64
+	TasksMaxBytes  int64
+	EventsMaxBytes int64
 }
 
-// Validate 校验分区与容量，防止漏建状态流或误把容量改为无限。
-func (e Events) Validate() error {
-	if e.Partitions < 1 || e.Partitions > 1024 {
-		return fmt.Errorf("natsinit: nats.partitions 须在 1～1024 之间，实际 %d", e.Partitions)
+// Validate 校验分区和容量，防止漏建状态流、误设无限容量或超额分配。
+func (p Plan) Validate() error {
+	if p.Partitions < 1 || p.Partitions > 1024 {
+		return fmt.Errorf("natsinit: nats.partitions 须在 1～1024 之间，实际 %d", p.Partitions)
 	}
-	if e.MaxBytes <= 0 {
-		return errors.New("natsinit: events_max_bytes 必须为正")
+	if p.BudgetBytes <= 0 {
+		return errors.New("natsinit: stream_budget_bytes 必须为正")
+	}
+	remaining := p.BudgetBytes
+	for _, limit := range []struct {
+		key          string
+		bytes, count int64
+	}{
+		{"domain_max_bytes", p.DomainMaxBytes, 1},
+		{"audit_max_bytes", p.AuditMaxBytes, 1},
+		{"dlq_max_bytes", p.DLQMaxBytes, 1},
+		{"tasks_max_bytes", p.TasksMaxBytes, 1},
+		{"events_max_bytes", p.EventsMaxBytes, int64(p.Partitions)},
+	} {
+		if limit.bytes <= 0 {
+			return fmt.Errorf("natsinit: %s 必须为正", limit.key)
+		}
+		// 先除后乘，避免错误配置的分区容量引起整数溢出。
+		if limit.bytes > remaining/limit.count {
+			return fmt.Errorf("natsinit: 业务流容量合计超过单副本预算 stream_budget_bytes=%d", p.BudgetBytes)
+		}
+		remaining -= limit.bytes * limit.count
 	}
 	return nil
 }
 
-// Streams 返回需要预建的标准 stream。容量参数仅作用于 EVENTS。
-func Streams(replicas int, events Events) []jetstream.StreamConfig {
-	o := mq.StreamOptions{Replicas: replicas}
-	streams := make([]jetstream.StreamConfig, 0, 4+events.Partitions)
-	streams = append(streams, mq.DomainStream(o), mq.AuditStream(o), mq.DLQStream(o), mq.TasksStream(o))
-	o.MaxBytes = events.MaxBytes
-	for p := range events.Partitions {
-		streams = append(streams, mq.EventsStream(p, o))
+// Streams 返回需预建的标准 stream，容量和副本数以外的参数沿用 pkg/mq。
+func Streams(replicas int, plan Plan) []jetstream.StreamConfig {
+	options := func(limit int64) mq.StreamOptions {
+		return mq.StreamOptions{Replicas: replicas, MaxBytes: limit}
+	}
+	streams := make([]jetstream.StreamConfig, 0, 4+plan.Partitions)
+	streams = append(streams,
+		mq.DomainStream(options(plan.DomainMaxBytes)), mq.AuditStream(options(plan.AuditMaxBytes)),
+		mq.DLQStream(options(plan.DLQMaxBytes)), mq.TasksStream(options(plan.TasksMaxBytes)),
+	)
+	for p := range plan.Partitions {
+		streams = append(streams, mq.EventsStream(p, options(plan.EventsMaxBytes)))
 	}
 	return streams
 }
@@ -82,16 +111,25 @@ func Bucket(replicas int) leader.Config {
 }
 
 // Init 幂等地创建或更新标准 stream，并确保租约 bucket 存在。已存在的 bucket 不做修改，
-// 参数（TTL、删除标记）不一致时报错。返回每个资源的结果与汇总错误。
-func Init(ctx context.Context, js jetstream.JetStream, replicas int, events Events) ([]Result, error) {
+// 参数（TTL、删除标记）不一致时报错。全量预检失败时只返回有风险的流，未执行的资源不报告就绪。
+func Init(ctx context.Context, js jetstream.JetStream, replicas int, plan Plan) ([]Result, error) {
 	if err := ValidateReplicas(replicas); err != nil {
 		return nil, err
 	}
-	if err := events.Validate(); err != nil {
+	if err := plan.Validate(); err != nil {
 		return nil, err
 	}
-	streams := Streams(replicas, events)
+	streams := Streams(replicas, plan)
 	results := make([]Result, 0, len(streams)+1)
+	// 先完整预检，避免后面的流超限时前面的流或 bucket 已被修改。
+	for i := range streams {
+		if err := mq.CheckStreamUpdate(ctx, js, streams[i]); err != nil {
+			results = append(results, Result{Kind: KindStream, Name: streams[i].Name, Err: err})
+		}
+	}
+	if len(results) > 0 {
+		return results, fmt.Errorf("natsinit: 预检失败，未修改任何资源: %w", joinErrors(results))
+	}
 	for i := range streams {
 		results = append(results, Result{
 			Kind: KindStream, Name: streams[i].Name, Err: mq.EnsureStreams(ctx, js, streams[i]),
@@ -105,11 +143,11 @@ func Init(ctx context.Context, js jetstream.JetStream, replicas int, events Even
 
 // Status 只校验标准 stream 的关键参数与租约 bucket 的 TTL、删除标记设置，不创建也不修改。
 // 副本数不参与比对（与服务启动校验一致）。
-func Status(ctx context.Context, js jetstream.JetStream, events Events) ([]Result, error) {
-	if err := events.Validate(); err != nil {
+func Status(ctx context.Context, js jetstream.JetStream, plan Plan) ([]Result, error) {
+	if err := plan.Validate(); err != nil {
 		return nil, err
 	}
-	streams := Streams(1, events)
+	streams := Streams(1, plan)
 	results := make([]Result, 0, len(streams)+1)
 	for i := range streams {
 		results = append(results, Result{
@@ -124,7 +162,7 @@ func Status(ctx context.Context, js jetstream.JetStream, events Events) ([]Resul
 
 // verifyStream 补充部署侧的容量检查。服务启动校验的 mq.VerifyStreams 不比较 MaxBytes。
 func verifyStream(ctx context.Context, js jetstream.JetStream, want *jetstream.StreamConfig) error {
-	if err := mq.VerifyStreams(ctx, js, *want); err != nil || want.MaxBytes <= 0 {
+	if err := mq.VerifyStreams(ctx, js, *want); err != nil {
 		return err
 	}
 	s, err := js.Stream(ctx, want.Name)

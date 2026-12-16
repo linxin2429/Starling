@@ -25,7 +25,13 @@ nats:
   user: iotctl
   partitions: 8
 
-# 每个 EVENTS 分区 512 MiB，合计 4 GiB，余量留给其他业务流和 KV。
+# 每副本业务流预算 8 GiB（MQ-10），在本地 10 GiB 文件存储中为选主 KV 和存储开销预留 2 GiB。
+stream_budget_bytes: 8589934592
+domain_max_bytes: 2147483648
+audit_max_bytes: 1073741824
+dlq_max_bytes: 536870912
+tasks_max_bytes: 536870912
+# 每个 EVENTS 分区 512 MiB，8 个分区合计 4 GiB。
 events_max_bytes: 536870912
 
 health:

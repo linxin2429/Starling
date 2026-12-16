@@ -47,7 +47,17 @@ type Config struct {
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；
 	// 口令经 IOT_IOTCTL_NATS__PASSWORD（或 _FILE）注入。
 	NATS mq.Config `koanf:"nats"`
-	// EventsMaxBytes 为每个 EVENTS 分区的容量上限（MQ-10），本地默认每分区 512 MiB。
+	// StreamBudgetBytes 是每份副本中全部业务流的预算，不包含选主 KV 与存储开销。
+	StreamBudgetBytes int64 `koanf:"stream_budget_bytes"`
+	// DomainMaxBytes 为领域事件的容量上限。
+	DomainMaxBytes int64 `koanf:"domain_max_bytes"`
+	// AuditMaxBytes 为业务审计的容量上限。
+	AuditMaxBytes int64 `koanf:"audit_max_bytes"`
+	// DLQMaxBytes 为死信的容量上限。
+	DLQMaxBytes int64 `koanf:"dlq_max_bytes"`
+	// TasksMaxBytes 为内部任务的容量上限。
+	TasksMaxBytes int64 `koanf:"tasks_max_bytes"`
+	// EventsMaxBytes 为每个 EVENTS 分区的容量上限（MQ-10）。
 	EventsMaxBytes int64 `koanf:"events_max_bytes"`
 	// Health 为 health 子命令的探测目标。
 	Health healthcheck.Config `koanf:"health"`
@@ -60,12 +70,17 @@ func Default() Config {
 	natsCfg := mq.DefaultConfig()
 	natsCfg.Name = "iotctl"
 	return Config{
-		Env:            EnvDev,
-		KMS:            crypto.DefaultKMSConfig(),
-		TDengine:       tdx.DefaultConfig(),
-		NATS:           natsCfg,
-		EventsMaxBytes: 512 << 20,
-		Health:         healthcheck.DefaultConfig(),
+		Env:               EnvDev,
+		KMS:               crypto.DefaultKMSConfig(),
+		TDengine:          tdx.DefaultConfig(),
+		NATS:              natsCfg,
+		StreamBudgetBytes: 8 << 30,
+		DomainMaxBytes:    2 << 30,
+		AuditMaxBytes:     1 << 30,
+		DLQMaxBytes:       512 << 20,
+		TasksMaxBytes:     512 << 20,
+		EventsMaxBytes:    512 << 20,
+		Health:            healthcheck.DefaultConfig(),
 	}
 }
 

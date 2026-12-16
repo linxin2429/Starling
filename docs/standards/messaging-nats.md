@@ -35,7 +35,7 @@
 - **MQ-07 必须**：生产环境的 stream 一律使用文件存储、3 副本（R3）；开发环境单副本。
 - **MQ-08 必须**：承载「尚未处理的数据」的 stream（UPLINK、EVENTS、TASKS、NOTIFY、AUDIT、SINK）在容量满时拒绝新消息（`Discard: new`），由发布失败把背压传回上游，禁止静默丢弃最旧的未处理消息。TRACE 是辅助数据，满时丢弃最旧消息，发布失败只计指标、不阻塞主链路。
 - **MQ-09 必须**：SINK 流设置 `MaxMsgsPerSubject` 与 `DiscardNewPerSubject`：某个「租户 × 目标」积压到上限时只拒绝该 subject 的新消息；rule-eval 把它记为转发失败（执行记录 + 指标 + 告警）并继续处理其他事件，不阻塞 EVENTS 的消费。
-- **MQ-10 必须**：MaxBytes 按容量评估设置并写入服务设计文档；「有效缓冲时长 = 剩余容量 ÷ 当前入流字节速率」作为指标持续监控，低于 TDengine 维护窗口等运维窗口时告警。
+- **MQ-10 必须**：MaxBytes 按容量评估设置并写入服务设计文档；「有效缓冲时长 = 剩余容量 ÷ 当前入流字节速率」作为指标持续监控，低于 TDengine 维护窗口等运维窗口时告警。P1 的流量假设、单副本预算与估算边界见 [JetStream 容量设计](../design/jetstream.md)。
 - **MQ-11 必须**：stream 定义的唯一来源是 `pkg/mq`（`DomainStream`、`AuditStream`、`DLQStream` 等构造函数），`pkg/leader` 的租约 KV bucket（默认 `iot_leader`）同理；部署流程用 `iotctl nats init` 按这些定义幂等创建（本地为 compose 的一次性服务 `nats-init`），只允许按环境调整副本数，不得改动服务启动校验的参数（subject、保留策略、Discard、存储、MaxAge、去重窗口）；`iotctl nats status` 只校验。服务启动时只校验 stream 存在且关键参数正确，不得自行创建或修改 stream，NATS 账号也不授予服务建流权限。durable consumer 由所属服务在启动时幂等地创建或更新。
 - **MQ-12 必须**：分区数 P 在每个环境内固定（生产为 8）。变更 P 需要 ADR 与迁移方案（新建分区流、双消费、排空旧流）。
 
@@ -498,7 +498,7 @@ processor: {
 
 ## 15. 监控与告警
 
-- **MQ-72 必须**：`pkg/mq` 统一输出下表中的指标。标签只用 stream、consumer、结果等取值有限的维度，禁止使用租户、设备或完整 subject（见 [可观测性规范](observability.md)）。
+- **MQ-72 必须**：`pkg/mq` 统一输出下表中的应用指标。流级缓冲时长使用 nats-exporter 的服务端数据，由 Prometheus 记录规则生成。标签只用 stream、consumer、结果等取值有限的维度，禁止使用租户、设备或完整 subject（见 [可观测性规范](observability.md)）。
 - **MQ-73 必须**：至少配置以下告警：积压持续增长超过 10 分钟；有积压但 10 分钟内没有任何 ack；DLQ 有新增；outbox 延迟超过 60 秒；outbox 有被隔离的记录；有效缓冲时长低于运维窗口；发布错误率升高。
 - **MQ-74 必须**：processor、data-writer 等数据链路消费者配置 KEDA 的 NATS JetStream 扩缩器，按积压扩缩。
 - **MQ-75 必须**：NATS 服务端指标（JetStream 存储、stream 与 consumer 状态、慢消费者、集群路由）由 exporter 采集到 Prometheus，部署配置放在 `deploy/nats/`。
@@ -518,7 +518,7 @@ processor: {
 | `iot_mq_outbox_lag_seconds` | gauge | `svc` | 最老未发布记录的年龄（不含被隔离的记录） |
 | `iot_mq_outbox_dead_records` | gauge | `svc` | 被隔离（`dead_at`）的 outbox 记录数（MQ-42） |
 | `iot_mq_outbox_priority_lag_seconds` | gauge | `svc` | 优先 subject 中最老未发布记录的年龄（MQ-40；只在配置了优先 subject 的服务上有值） |
-| `iot_mq_stream_buffer_seconds` | gauge | `stream` | 有效缓冲时长估算（MQ-10） |
+| `iot_mq_stream_buffer_seconds` | gauge | `stream` | 由 nats-exporter 指标经 Prometheus [记录规则](../../deploy/observability/prometheus/rules/mq.rules.yaml) 估算有效缓冲时长（MQ-10） |
 | `iot_mq_connection_events_total` | counter | `event`（disconnected、reconnected、closed、error、slow_consumer） | NATS 连接事件 |
 | `iot_mq_connected` | gauge | 无 | 连接是否处于已连接状态 |
 | `iot_mq_outbox_relayed_total` | counter | `svc`、`result`（published、duplicate、failed、dead） | outbox relay 的发布结果 |

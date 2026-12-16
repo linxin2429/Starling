@@ -1081,6 +1081,8 @@ product 在 P1 没有 durable consumer。
 
 ## 12. 容量评估
 
+DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream 容量评估](jetstream.md#1-单副本容量评估)。
+
 | 维度 | 估算值 | 依据 / 假设 | 压测实测 |
 |---|---|---|---|
 | 产品 | 2 万（1000 租户 × 平均 20；上限每租户 1000） | 设计基线 | — |

@@ -1,0 +1,69 @@
+# JetStream 值班手册
+
+打开 Grafana [IoT 平台 / 基础设施](http://127.0.0.1:3000/d/iot-infra) 的 NATS 区域，确认告警发生时间、流、分区、durable 和发布方。规则见 [mq.rules.yaml](../../../../deploy/observability/prometheus/rules/mq.rules.yaml)，配置与估算限制见[容量设计](../../../design/jetstream.md)。
+
+| 告警 | 级别 | 先做什么 |
+|---|---|---|
+| [IotMqStreamUnbounded](iot-mq-stream-unbounded.md) | warning | 核对历史上限和当前用量，制定迁移计划 |
+| [IotMqStreamBufferLow](iot-mq-stream-buffer-low.md) | warning | 推迟维护，判断拒写或淘汰历史消息的风险 |
+| [IotMqConsumerBacklogGrowing](iot-mq-consumer-backlog-growing.md) | warning | 区分分区倾斜、入流增加与处理变慢 |
+| [IotMqConsumerNoAck](iot-mq-consumer-no-ack.md) | critical | 保留消费位置，恢复拉取和依赖 |
+| [IotMqDlqMessages](iot-mq-dlq-messages.md) | warning / critical | 确认转入来源，保护死信，判断是否有审计或吊销缺口 |
+| [IotMqPublishErrorRateHigh](iot-mq-publish-error-rate-high.md) | warning | 按发布方、流族和错误类型定位失败 |
+| [IotInfraNatsJetstreamStorageHigh](../infra/iot-infra-nats-jetstream-storage-high.md) | warning | 核对实例文件存储与卷空间 |
+
+## 共同检查
+
+本地环境在仓库根目录执行下列只读操作。命令使用 Compose 注入的管理账号，修改过端口时以部署配置为准。生产使用受控只读上下文运行等价的 NATS CLI 命令。
+
+```bash
+docker compose --project-directory deploy/compose --env-file deploy/compose/.env --profile infra --profile demo ps
+docker compose --project-directory deploy/compose --env-file deploy/compose/.env --profile infra --profile demo run --rm --no-deps -T nats-init nats status
+docker compose --project-directory deploy/compose --env-file deploy/compose/.env run --rm --no-deps -T nats-box nats stream report
+```
+
+在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P1 默认 8 个分区，一共应有 12 个限容业务流。
+
+```promql
+up{job="nats"}
+count(stream:iot_mq_limit_bytes:max > 0)
+min by (service) (iot_mq_connected)
+sum by (service,consumer,result) (increase(iot_mq_messages_handled_total[5m]))
+```
+
+按时间范围在 Loki 中查错误，并用脱敏后的 trace_id 关联 Tempo。不要在工单或聊天中粘贴消息正文、密钥、签名链接、原始 subject 或租户数据。
+
+```logql
+{service_name=~"iam|apigw|device|product|pki"} | json | level="ERROR"
+```
+
+## outbox 与服务专属处置
+
+各服务负责本服务的延迟和隔离告警。最老待发布记录超过 60 秒和已隔离记录是两类不同故障，隔离记录不会自动进入正常发布队列。先按 `svc` 确认责任方，结合选主、数据库和发布结果检查。
+
+```promql
+max by (svc) (iot_mq_outbox_lag_seconds)
+max by (svc) (iot_mq_outbox_dead_records)
+sum by (svc,result) (increase(iot_mq_outbox_relayed_total[5m]))
+sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
+```
+
+| 服务 | 延迟 | 隔离 | 死信 |
+|---|---|---|---|
+| iam | [延迟](../iam/iot-iam-outbox-lag-high.md) | [隔离](../iam/iot-iam-outbox-quarantined.md) | [审计死信](../iam/iot-iam-audit-dlq.md) |
+| product | [延迟](../product/iot-product-outbox-lag-high.md) | [隔离](../product/iot-product-outbox-quarantined.md) | 无 durable |
+| device | [延迟](../device/iot-device-outbox-lag-high.md) 与[优先吊销](../device/iot-device-revocation-publish-lag.md) | [隔离](../device/iot-device-outbox-quarantined.md) | [任务与状态死信](../device/iot-device-dlq-messages.md) |
+| pki | [延迟](../pki/iot-pki-outbox-lag-high.md) | [隔离](../pki/iot-pki-outbox-quarantined.md) | 无 durable |
+| apigw | [代租户审计发布](../apigw/iot-apigw-delegation-audit-failing.md) | 无 outbox | [吊销与租户状态死信](../apigw/iot-apigw-consumer-dlq.md) |
+
+## 变更与回滚
+
+1. 优先恢复依赖和上一兼容服务版本，保留迁移、outbox、durable、消息序号与去重记录。禁止清空业务流、重建消费者以跳过积压或手动确认未处理消息。
+2. 需要扩容时先检查每个节点的卷空间、存储限制和副本放置，按 [iotctl 第 7 节](../../iotctl.md#7-nats-jetstream-初始化) 同步修改单流上限和预算，再校验配置。应用回退时保留新容量，不运行会移除上限的旧版初始化程序。
+3. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
+
+## 响应与升级
+
+- warning 在 30 分钟内确认，目标 4 小时内缓解。若出现流写满、拒写、审计中断或可能丢失数据，立即按 critical 响应。
+- critical 在 5 分钟内确认，15 分钟未缓解通知服务负责人，30 分钟未缓解升级架构组。跨服务影响或数据丢失风险同时通知相关负责人。
+- 疑似越权、凭据泄露或事件伪造时同步安全值班，按[安全策略](../../../../SECURITY.md)处理。critical 事件在 5 个工作日内复盘并更新手册。

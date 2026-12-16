@@ -27,7 +27,7 @@ flowchart LR
   KEK --> KMS["本地 keyring 文件 / OpenBao Transit"]
   CA --> KMS
   TD --> TDE["TDengine（taosAdapter）"]
-  NATS --> JS["NATS JetStream<br/>DOMAIN · AUDIT · DLQ · iot_leader"]
+  NATS --> JS["NATS JetStream<br/>DOMAIN · AUDIT · DLQ · TASKS · EVENTS · iot_leader"]
   HC --> DEPS["服务 /readyz · PostgreSQL · Valkey · NATS · TDengine · HTTP"]
   MIG --> BIN["服务二进制 migrate 子命令"]
 ```
@@ -68,7 +68,13 @@ nats:                     # 管理连接（pkg/mq.Config），iotctl 账号；�
   servers: ["nats://nats.iot.svc:4222"]
   user: iotctl
   partitions: 8
-events_max_bytes: 536870912 # 示例为本地单分区容量，生产按 MQ-10 另行测算
+# 以下为本地容量示例，按单份副本计，生产按 MQ-10 另行测算。
+stream_budget_bytes: 8589934592
+domain_max_bytes: 2147483648
+audit_max_bytes: 1073741824
+dlq_max_bytes: 536870912
+tasks_max_bytes: 536870912
+events_max_bytes: 536870912 # 每个分区
 health:
   timeout: 5s
   services:
@@ -268,7 +274,7 @@ iotctl tdengine status
 | stream `EVENTS_{p}` | `pkg/mq.EventsStream` | `iot.evt.{p}.>`，Interest，24h，满时拒绝新消息，去重窗口 2m |
 | KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
 
-stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和 `events_max_bytes`（每个分区的字节数，默认 512 MiB）。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
+stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和各流容量。所有字节数必须为正，DOMAIN、AUDIT、DLQ、TASKS 加上分区数乘以 `events_max_bytes` 不能超过 `stream_budget_bytes`。本地每副本预算为 8 GiB，详见[容量评估与告警](../design/jetstream.md)。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
 
 ```bash
 iotctl nats init                  # 副本数默认：env=prod 为 3，其余为 1
@@ -276,9 +282,20 @@ iotctl nats init --replicas 3     # 显式指定副本数（1～5）
 iotctl nats status                # 只校验；不一致时逐项报告，退出码非 0
 ```
 
-- **init**：stream 按标准定义创建或更新（幂等），已存在 stream 中可更新的参数被纠正为标准值；保留策略、存储类型等不可更新的参数不一致时报错。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
-- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，另校验每个 EVENTS 分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
+- **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
+- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，另校验所有业务流及每个 EVENTS 分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
 - **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
+
+升级已有环境前，先运行 `iotctl nats status` 和 `nats stream report`，保存已有上限、已用量和副本配置。历史上限为 -1 的流可以迁入有限容量。迁移前暂停相关写入并确认有足够磁盘余量。复核与更新之间存在并发窗口，JetStream 不提供跨流事务。中途失败时用 `status` 复查，修复后幂等重试，不删除业务流。
+
+例如既有 DOMAIN 上限为 3 GiB，其余沿用本地示例，须保留较大容量并把每副本预算调到至少 9 GiB。先核实节点可用空间、存储上限及选主 KV 余量，以下两项应一起写入部署配置，确保重跑时仍生效。环境变量可用于受控维护窗口。
+
+```bash
+export IOT_IOTCTL_DOMAIN_MAX_BYTES=3221225472
+export IOT_IOTCTL_STREAM_BUDGET_BYTES=9663676416
+iotctl nats init
+iotctl nats status
+```
 
 本地 `nats-init` 挂载 `configs/iotctl/dev.yaml`，服务地址替换为 Compose 内部地址。在仓库根目录可运行下列只读校验。任何分区调整都要同步服务配置与逐分区授权。已有环境不得直接缩减分区数或下调存量流容量。
 
@@ -358,7 +375,7 @@ bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、device、product、ap
 |---|---|
 | `kek init` / `jwt init` / `jwt keypair` 报「文件已存在 …（确认需要覆盖时使用 --force）」 | 默认不覆盖密钥文件；确认旧密钥不再使用后才加 `--force` |
 | `jwt keypair` 报「kid … 非法」 | kid 只允许 1～32 位小写字母与数字（不含 `-`、`_` 与大写字母） |
-| `nats status` 报 `mq: stream 与期望配置不一致` | stream 不存在或关键参数被改动：执行 `nats init` 纠正；报保留策略或存储类型不一致时 init 无法原地更新，需评审后在维护窗口重建 stream |
+| `nats status` 报 `mq: stream 与期望配置不一致` | 先按第 7 节确认上限与用量，保留较大的现有容量。缺失的流由 `nats init` 创建。保留策略或存储类型不一致时先评审迁移方案，在维护窗口保留存量消息和消费进度 |
 | `nats init` / `nats status` 报 bucket `iot_leader` 的 TTL「不一致」或缺少 LimitMarkerTTL | bucket 由旧版本服务或手工创建、参数不同：停止全部使用选主的服务，删除该 bucket（`nats kv del iot_leader`，只含租约，可安全重建）后重新执行 `nats init`，再启动服务 |
 | `nats init` 报 `replicas > 1 not supported in non-clustered mode` 或资源不足 | 副本数超过 NATS 集群节点数：单节点（本地开发）使用 `--replicas 1` 或 `env` 非 prod 的默认值 |
 | `读取 secret 文件 …kek.keys` | `IOT_IOTCTL_KMS__LOCAL__KEYS_FILE` 指向的文件不存在：先 `kek init`，再设置变量 |

@@ -1,6 +1,7 @@
 package mq
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -95,4 +96,34 @@ func TestEnsureAndVerifyStreams(t *testing.T) {
 	bad := DomainStream(StreamOptions{})
 	bad.Retention = jetstream.WorkQueuePolicy
 	require.ErrorContains(t, EnsureStreams(ctx, env.conn.js, bad), "DOMAIN")
+}
+
+func TestCheckStreamUpdate(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	ctx := t.Context()
+	js := env.conn.js
+	current := DomainStream(StreamOptions{MaxAge: 14 * day})
+	want := DomainStream(StreamOptions{MaxBytes: 4 << 20})
+	require.NoError(t, CheckStreamUpdate(ctx, js, want), "尚未创建")
+	require.NoError(t, EnsureStreams(ctx, js, current))
+	require.NoError(t, CheckStreamUpdate(ctx, js, want), "空流可修复保留时长")
+	_, err := js.Publish(ctx, "dom.test.event", make([]byte, 2048))
+	require.NoError(t, err)
+	require.ErrorContains(t, EnsureStreams(ctx, js, want), "MaxAge")
+	want.MaxAge = current.MaxAge
+	require.NoError(t, CheckStreamUpdate(ctx, js, want))
+	want.MaxBytes = 1024
+	require.ErrorContains(t, EnsureStreams(ctx, js, want), "已用")
+	want.MaxBytes = 4 << 20
+	require.NoError(t, EnsureStreams(ctx, js, want))
+	require.ErrorContains(t, EnsureStreams(ctx, js, current), "不能移除")
+	want.MaxBytes--
+	require.ErrorContains(t, EnsureStreams(ctx, js, want), "不能下调")
+	want.Storage = jetstream.MemoryStorage
+	require.ErrorContains(t, CheckStreamUpdate(ctx, js, want), "不兼容")
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, CheckStreamUpdate(canceled, js, want), context.Canceled)
 }

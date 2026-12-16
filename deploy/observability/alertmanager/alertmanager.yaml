@@ -44,3 +44,7 @@ inhibit_rules:
   - source_matchers: ['severity="critical"']
     target_matchers: ['severity="warning"']
     equal: [service, alertname]
+  # 同一个 durable 停止确认时，以无确认告警为主。其他流、其他分区、其他 durable 仍独立通知。
+  - source_matchers: ['alertname="IotMqConsumerNoAck"']
+    target_matchers: ['alertname="IotMqConsumerBacklogGrowing"']
+    equal: [env, cluster, stream_name, consumer_name]

@@ -105,3 +105,17 @@ func TestJWTKeyPair(t *testing.T) {
 	h.mustFail("jwt", "keypair", "--dir", dir, "--kid", "IamDev1")
 	h.mustFail("jwt", "keypair", "--kid", "iamdev1")
 }
+
+func TestNATSStreamBudget(t *testing.T) {
+	t.Parallel()
+	server := "IOT_IOTCTL_NATS__SERVERS=" + mqtest.RunServer(t)
+	defaultPlan := newHarness(t, server)
+	defaultPlan.mustRun("nats", "init")
+	const larger = "IOT_IOTCTL_DOMAIN_MAX_BYTES=3221225472"
+	assert.Contains(t, newHarness(t, server, larger).mustFail("nats", "init"), "stream_budget_bytes")
+	expanded := newHarness(t, server, larger, "IOT_IOTCTL_STREAM_BUDGET_BYTES=9663676416")
+	assert.Contains(t, expanded.mustFail("nats", "status"), "DOMAIN MaxBytes 期望 3221225472，实际 2147483648")
+	expanded.mustRun("nats", "init")
+	assert.Contains(t, defaultPlan.mustFail("nats", "init"), "不能下调")
+	expanded.mustRun("nats", "status")
+}

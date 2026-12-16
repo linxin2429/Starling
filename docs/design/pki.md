@@ -228,6 +228,8 @@ NATS 独立用户仅能发布本服务审计和吊销事件、操作 `outbox.pki
 
 ## 10. 容量评估
 
+DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream 容量评估](jetstream.md#1-单副本容量评估)。
+
 以下是初始估算，须在 P5 校准，不能作为实测承诺。
 
 | 项目 | 估算与限制 |

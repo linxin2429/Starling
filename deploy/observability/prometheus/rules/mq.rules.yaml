@@ -1,0 +1,173 @@
+# P1 业务流（MQ-10 / MQ-61 / MQ-73）。只取 IOT 账号的 leader，先合并采集副本再计算变化，
+# 不把 server_id、租户、subject 或选主 KV 的临时 consumer 带到记录规则。
+# outbox 延迟和隔离由各服务各自告警，值班入口见 docs/ops/runbooks/mq/README.md。
+groups:
+  - name: iot-mq
+    interval: 15s
+    rules:
+      - record: stream:iot_mq_limit_bytes:max
+        expr: |
+          max by (stream_name) (
+            jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+      - record: stream:iot_mq_stored_bytes:max
+        expr: |
+          max by (stream_name) (
+            jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+      - record: stream:iot_mq_stored_messages:max
+        expr: |
+          max by (stream_name) (
+            jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+      - record: stream:iot_mq_last_sequence:max
+        expr: |
+          max by (stream_name) (
+            jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+
+      # last_seq 只在重建流时回退，按计数器求速率；消费、过期、删除不会抵销入流。
+      # exporter 无逐流入站字节计数，按 5 分钟样本的平均留存消息大小估算，窗口内一直为空时按 1 KiB/条。
+      - record: stream:iot_mq_ingress_bytes:rate5m
+        expr: |
+          rate(stream:iot_mq_last_sequence:max[5m])
+          * (
+            sum_over_time(stream:iot_mq_stored_bytes:max[5m])
+              / (sum_over_time(stream:iot_mq_stored_messages:max[5m]) > 0)
+            or (0 * stream:iot_mq_stored_messages:max + 1024)
+          )
+      - record: stream:iot_mq_remaining_bytes:min
+        expr: clamp_min((stream:iot_mq_limit_bytes:max > 0) - stream:iot_mq_stored_bytes:max, 0)
+      # 有余量且零入流时为 +Inf。已满时直接取 0，避免 0/0 得到 NaN。无限容量单独告警。
+      - record: iot_mq_stream_buffer_seconds
+        expr: |
+          max by (stream) (
+            label_replace(
+              (stream:iot_mq_remaining_bytes:min > 0) / stream:iot_mq_ingress_bytes:rate5m
+                or (stream:iot_mq_remaining_bytes:min == 0),
+              "stream", "$1", "stream_name", "(.+)"
+            )
+          )
+
+      - alert: IotMqStreamUnbounded
+        expr: stream:iot_mq_limit_bytes:max <= 0
+        for: 5m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "JetStream 业务流缺少容量上限"
+          description: "{{ $labels.stream_name }} 的 MaxBytes 为 {{ $value }}，连续 5 分钟无法估算有效缓冲时长"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-stream-unbounded.md"
+
+      - alert: IotMqStreamBufferLow
+        expr: iot_mq_stream_buffer_seconds < 86400
+        for: 2m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "JetStream 业务流的预计缓冲不足 24 小时"
+          description: "{{ $labels.stream }} 按近 5 分钟入流估算仅余 {{ $value | humanizeDuration }}，连续 2 分钟低于维护窗口"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-stream-buffer-low.md"
+
+      # 使用服务端 durable 状态，业务进程停机时仍可区分未投递、在途和从未 ack 的消费者。
+      - record: stream_consumer:iot_mq_backlog_messages:max
+        expr: |
+          max by (stream_name, consumer_name) (
+            jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            + jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+      - record: stream_consumer:iot_mq_ack_floor:max
+        expr: |
+          max by (stream_name, consumer_name) (
+            jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+          )
+      - alert: IotMqConsumerBacklogGrowing
+        expr: |
+          (stream_consumer:iot_mq_backlog_messages:max > 0)
+          and (delta(stream_consumer:iot_mq_backlog_messages:max[2m]) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "JetStream 消费积压持续增长"
+          description: "{{ $labels.stream_name }} / {{ $labels.consumer_name }} 有 {{ $value }} 条未完成消息，连续 10 分钟的两分钟增量均为正"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-consumer-backlog-growing.md"
+
+      # 从未 ack 的 consumer 没有 last_ack_seconds。用 ack floor 的变化打断计时；
+      # 乱序 ack 可能无法推进 floor，此时还要排除最近两个采集周期内有 ack 的 consumer。
+      - alert: IotMqConsumerNoAck
+        expr: |
+          (stream_consumer:iot_mq_backlog_messages:max > 0)
+          and (changes(stream_consumer:iot_mq_ack_floor:max[30s]) == 0)
+          unless (
+            max by (stream_name, consumer_name) (
+              jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true"}
+            ) < 30
+          )
+        for: 10m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "JetStream 消费者有积压且未确认"
+          description: "{{ $labels.stream_name }} / {{ $labels.consumer_name }} 有 {{ $value }} 条未完成消息，已连续 10 分钟未观察到确认"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-consumer-no-ack.md"
+
+      # 死信被删除或过期时仍能从 last_seq 识别新增。服务专属规则按原因告警，
+      # 此处只补未被它们覆盖的新增；5 分钟内达到 10 条直接升级。
+      - record: stream:iot_mq_dlq_messages:increase5m
+        expr: round(increase(stream:iot_mq_last_sequence:max{stream_name="DLQ"}[5m]))
+      - alert: IotMqDlqMessages
+        expr: |
+          (stream:iot_mq_dlq_messages:increase5m < 10)
+          > scalar(
+            round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*"}[5m])))
+            or vector(0)
+          )
+        for: 30s
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "JetStream 有服务告警未覆盖的新增死信"
+          description: "DLQ 近 5 分钟新增约 {{ $value }} 条，超过已监控服务报告的数量，请核对转入来源"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-dlq-messages.md"
+      - alert: IotMqDlqMessages
+        expr: stream:iot_mq_dlq_messages:increase5m >= 10
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "JetStream 死信突增"
+          description: "DLQ 近 5 分钟新增约 {{ $value }} 条，已达 10 条升级阈值，请确认受影响的消费者"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-dlq-messages.md"
+
+      # pkg/mq 仅在成功收到 PubAck 时观察耗时。失败数加成功数才是尝试总数。
+      - record: service_stream:iot_mq_publish_errors:increase5m
+        expr: sum by (service, stream) (increase(iot_mq_publish_errors_total{stream!="core"}[5m]))
+      - record: service_stream:iot_mq_publish_error_ratio:ratio5m
+        expr: |
+          (service_stream:iot_mq_publish_errors:increase5m > 0)
+          / (
+            service_stream:iot_mq_publish_errors:increase5m
+            + (
+              sum by (service, stream) (increase(iot_mq_publish_duration_seconds_count[5m]))
+              or (0 * service_stream:iot_mq_publish_errors:increase5m)
+            )
+          )
+      - alert: IotMqPublishErrorRateHigh
+        expr: |
+          (service_stream:iot_mq_publish_error_ratio:ratio5m > 0.05)
+          and (service_stream:iot_mq_publish_errors:increase5m >= 3)
+        for: 2m
+        labels:
+          severity: warning
+          publisher: "{{ $labels.service }}"
+          service: mq
+        annotations:
+          summary: "JetStream 发布错误率过高"
+          description: "{{ $labels.service }} 发布到 {{ $labels.stream }} 的近 5 分钟错误率为 {{ $value | humanizePercentage }}，连续 2 分钟超过 5% 且至少失败 3 次"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-publish-error-rate-high.md"

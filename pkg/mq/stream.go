@@ -204,11 +204,46 @@ func StandardStreams(partitions int, o StreamOptions) []jetstream.StreamConfig {
 	)
 }
 
+// CheckStreamUpdate 只读检查目标流是否可安全地按计划设置容量（MQ-10）。
+// 新流可以创建。既有流允许从无限容量迁入或扩容，但不能淘汰存量消息或降低已有上限。
+func CheckStreamUpdate(ctx context.Context, js jetstream.JetStream, want jetstream.StreamConfig) error {
+	s, err := js.Stream(ctx, want.Name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mq: 读取 stream %s: %w", want.Name, err)
+	}
+	info := s.CachedInfo()
+	got := &info.Config
+	switch {
+	case got.Storage != want.Storage || got.Retention != want.Retention:
+		return fmt.Errorf("%w: stream %s 存储类型或保留策略不兼容", ErrStreamMismatch, want.Name)
+	case want.MaxBytes > 0 && info.State.Bytes > uint64(want.MaxBytes):
+		return fmt.Errorf("%w: stream %s 已用 %d 字节，超过目标 MaxBytes=%d",
+			ErrStreamMismatch, want.Name, info.State.Bytes, want.MaxBytes)
+	case got.MaxBytes > 0 && want.MaxBytes <= 0:
+		return fmt.Errorf("%w: stream %s 不能移除已有 MaxBytes=%d", ErrStreamMismatch, want.Name, got.MaxBytes)
+	case got.MaxBytes > want.MaxBytes:
+		return fmt.Errorf("%w: stream %s 不能下调 MaxBytes（已有 %d，目标 %d）",
+			ErrStreamMismatch, want.Name, got.MaxBytes, want.MaxBytes)
+	case info.State.Msgs > 0 && want.MaxAge > 0 && (got.MaxAge == 0 || got.MaxAge > want.MaxAge):
+		return fmt.Errorf("%w: stream %s 仍有消息，不能缩短 MaxAge（已有 %s，目标 %s）",
+			ErrStreamMismatch, want.Name, got.MaxAge, want.MaxAge)
+	}
+	return nil
+}
+
 // EnsureStreams 幂等地创建或更新 stream（供 iotctl / 部署流程使用，MQ-11）；汇总全部失败后返回。
 func EnsureStreams(ctx context.Context, js jetstream.JetStream, cfgs ...jetstream.StreamConfig) error {
 	var errs []error
 	for i := range cfgs {
 		cfg := &cfgs[i]
+		// 部署批量预检后可能仍有新写入，落地前重新读取该流的实际占用。
+		if err := CheckStreamUpdate(ctx, js, *cfg); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if _, err := js.CreateOrUpdateStream(ctx, *cfg); err != nil {
 			errs = append(errs, fmt.Errorf("mq: 创建或更新 stream %s: %w", cfg.Name, err))
 		}

@@ -1,0 +1,229 @@
+# docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entrypoint promtool \
+#   prom/prometheus:v3.16.0 test rules /rules/tests/mq.rules.test.yaml
+rule_files:
+  - ../mq.rules.yaml
+  - ../iam.rules.yaml
+  - ../product.rules.yaml
+  - ../device.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 逐流按字节计算，排除副本、其他账号和 KV，区分空闲、写满与未限容
+    interval: 15s
+    input_series:
+      # DOMAIN 当前留存 2 条、每条 1024 字节。每秒新增一条，同时有消息过期，留存不变。
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DOMAIN"}'
+        values: '61442048x23 122882048x12'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DOMAIN"}'
+        values: '2048x36'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DOMAIN"}'
+        values: '2x36'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DOMAIN"}'
+        values: '0+15x36'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="false",stream_name="DOMAIN"}'
+        values: '40960x36'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="OTHER",is_stream_leader="true",stream_name="DOMAIN"}'
+        values: '900000000x36'
+      # EVENTS 的消息全部在采集周期内确认，仍有入流，使用 1 KiB 兜底。
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="EVENTS_0"}'
+        values: '122880000x36'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="EVENTS_0"}'
+        values: '0x36'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="EVENTS_0"}'
+        values: '0x36'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="EVENTS_0"}'
+        values: '0+15x36'
+      # 重建后序号归零，不能把回退当作正向流量。
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TASKS"}'
+        values: '1024x36'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TASKS"}'
+        values: '0x36'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TASKS"}'
+        values: '0x36'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TASKS"}'
+        values: '1000x16 0x19'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="AUDIT"}'
+        values: '4096x23 8192x12'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="AUDIT"}'
+        values: '4096x36'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="AUDIT"}'
+        values: '1x36'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="AUDIT"}'
+        values: '1x36'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DLQ"}'
+        values: '-1x23 1024x12'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="KV_iot_leader"}'
+        values: '-1x36'
+    promql_expr_test:
+      - expr: max by (stream) (iot_mq_stream_buffer_seconds < +Inf)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{stream="DOMAIN"}'
+            value: 60000
+          - labels: '{stream="EVENTS_0"}'
+            value: 120000
+          - labels: '{stream="AUDIT"}'
+            value: 0
+      - expr: count by (stream) (iot_mq_stream_buffer_seconds == +Inf)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{stream="TASKS"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",service="mq"})
+        eval_time: 1m45s
+        exp_samples: []
+      - expr: count by (alertname,stream,stream_name,severity) (ALERTS{alertstate="firing",service="mq"})
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{alertname="IotMqStreamUnbounded",stream_name="DLQ",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotMqStreamBufferLow",stream="AUDIT",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotMqStreamBufferLow",stream="DOMAIN",severity="warning"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",service="mq"})
+        eval_time: 6m15s
+        exp_samples: []
+
+  - name: 同名消费者按分区隔离，初次投递未确认、正常确认、乱序确认与空闲分别处理
+    interval: 15s
+    input_series:
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="device-status"}'
+        values: '0+1x48 0x10'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="device-status"}'
+        values: '0x59'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="device-status"}'
+        values: '0+1x59'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="device-status"}'
+        values: '0x59'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="device-status"}'
+        values: '1x48 0x10'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="device-status"}'
+        values: '0x48 1x10'
+      # 一个未完成的早期投递挡住 ack floor，其他消息仍在确认。
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="AUDIT",consumer_name="iam-audit"}'
+        values: '1x59'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="AUDIT",consumer_name="iam-audit"}'
+        values: '1x59'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="AUDIT",consumer_name="iam-audit"}'
+        values: '8x59'
+      - series: 'jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="AUDIT",consumer_name="iam-audit"}'
+        values: '5x59'
+      # 短时增长后走平，5 分钟时推进一次确认，必须重新计时。
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TASKS",consumer_name="device-task-import"}'
+        values: '0+1x4 4x54'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TASKS",consumer_name="device-task-import"}'
+        values: '0x59'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TASKS",consumer_name="device-task-import"}'
+        values: '8x19 9x39'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing",service="mq"})
+        eval_time: 9m45s
+        exp_samples: []
+      - expr: count by (alertname,stream_name,consumer_name,severity) (ALERTS{alertstate="firing",service="mq"})
+        eval_time: 10m15s
+        exp_samples:
+          - labels: '{alertname="IotMqConsumerBacklogGrowing",stream_name="EVENTS_0",consumer_name="device-status",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotMqConsumerNoAck",stream_name="EVENTS_1",consumer_name="device-status",severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",service="mq"})
+        eval_time: 12m30s
+        exp_samples: []
+
+  - name: 死信按服务告警去重，未覆盖新增预警，突增升级，重建后恢复
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="DLQ"}'
+        values: '0x20 1x3 2x3 10x5 0x25'
+      - series: 'iot_mq_dlq_messages_total{svc="device",consumer="device-status",reason="permanent"}'
+        values: '0x20 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing",alertname=~"IotDeviceDlqMessages|IotMqDlqMessages"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotDeviceDlqMessages"}'
+            value: 1
+      - expr: count by (severity) (ALERTS{alertstate="firing",alertname="IotMqDlqMessages"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+      - expr: count by (severity) (ALERTS{alertstate="firing",alertname="IotMqDlqMessages"})
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",alertname="IotMqDlqMessages"})
+        eval_time: 13m
+        exp_samples: []
+
+  - name: 发布错误按服务和流族分开，覆盖全失败无成功样本、低频失败、core 排除和恢复
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_publish_errors_total{service="device",stream="DOMAIN",kind="timeout"}'
+        values: '0+1x25 25x25'
+      - series: 'iot_mq_publish_duration_seconds_count{service="device",stream="DOMAIN"}'
+        values: '0+9x25 225x25'
+      - series: 'iot_mq_publish_errors_total{service="product",stream="AUDIT",kind="rejected"}'
+        values: '0+1x25 25x25'
+      - series: 'iot_mq_publish_errors_total{service="device",stream="AUDIT",kind="rejected"}'
+        values: '0x10 1x40'
+      - series: 'iot_mq_publish_errors_total{service="device",stream="core",kind="timeout"}'
+        values: '0+1x50'
+      - series: 'iot_mq_publish_errors_total{service="iam",stream="DOMAIN",kind="timeout"}'
+        values: '0+1x50'
+      - series: 'iot_mq_publish_duration_seconds_count{service="iam",stream="DOMAIN"}'
+        values: '0+99x50'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing",alertname="IotMqPublishErrorRateHigh"})
+        eval_time: 2m
+        exp_samples: []
+      - expr: count by (publisher,stream) (ALERTS{alertstate="firing",alertname="IotMqPublishErrorRateHigh"})
+        eval_time: 5m
+        exp_samples:
+          - labels: '{publisher="product",stream="AUDIT"}'
+            value: 1
+          - labels: '{publisher="device",stream="DOMAIN"}'
+            value: 1
+      - expr: max by (service) (service_stream:iot_mq_publish_error_ratio:ratio5m{service="device",stream="DOMAIN"})
+        eval_time: 5m
+        exp_samples:
+          - labels: '{service="device"}'
+            value: 0.1
+      - expr: count(ALERTS{alertstate="firing",alertname="IotMqPublishErrorRateHigh"})
+        eval_time: 12m
+        exp_samples: []
+
+  - name: 复用现有各服务 outbox 规则，延迟超过 60 秒持续 5 分钟及隔离各通知一次
+    interval: 1m
+    input_series:
+      - series: 'iot_mq_outbox_lag_seconds{svc="iam"}'
+        values: '60 61x5 0x2'
+      - series: 'iot_mq_outbox_lag_seconds{svc="product"}'
+        values: '60 61x5 0x2'
+      - series: 'iot_mq_outbox_lag_seconds{svc="device"}'
+        values: '60 61x5 0x2'
+      - series: 'iot_mq_outbox_dead_records{svc="iam"}'
+        values: '1x6 0x2'
+      - series: 'iot_mq_outbox_dead_records{svc="product"}'
+        values: '1x6 0x2'
+      - series: 'iot_mq_outbox_dead_records{svc="device"}'
+        values: '1x6 0x2'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing",alertname=~".*OutboxLagHigh"})
+        eval_time: 5m45s
+        exp_samples: []
+      - expr: count by (service) (ALERTS{alertstate="firing",alertname=~".*Outbox(LagHigh|Quarantined)"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{service="iam"}'
+            value: 2
+          - labels: '{service="product"}'
+            value: 2
+          - labels: '{service="device"}'
+            value: 2
+      - expr: count(ALERTS{alertstate="firing",alertname=~".*Outbox(LagHigh|Quarantined)"})
+        eval_time: 7m
+        exp_samples: []
