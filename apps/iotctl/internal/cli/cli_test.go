@@ -242,7 +242,10 @@ func TestJWT(t *testing.T) {
 	h.mustFail("jwt", "init", "--dir", filepath.Join(blocker, "jwt"))
 }
 
-type fakeAdmin struct{ err error }
+type fakeAdmin struct {
+	tdinit.AccountAdmin
+	err error
+}
 
 func (f *fakeAdmin) EnsureDatabase(_ context.Context, o tdx.DatabaseOptions) (tdx.DatabaseInfo, error) {
 	return tdx.DatabaseInfo{

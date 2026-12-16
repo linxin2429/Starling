@@ -26,7 +26,7 @@ func (a *app) tdengineCommand() *cobra.Command {
 	t := &tdCmd{a: a}
 	cmd := &cobra.Command{
 		Use:   "tdengine",
-		Short: "TDengine 库的版本化初始化（TD-06～TD-09，计划版本 " + tdinit.PlanVersion + "）",
+		Short: "TDengine 业务账号和库的版本化初始化（库计划版本 " + tdinit.PlanVersion + "）",
 	}
 	cmd.PersistentFlags().StringVar(&t.profile, "profile", "",
 		"库参数 profile：dev（REPLICA 1）或 prod（REPLICA 3）；默认按配置 env 选择")
@@ -34,7 +34,7 @@ func (a *app) tdengineCommand() *cobra.Command {
 	cmd.PersistentFlags().IntVar(&t.vgroups, "vgroups", 0, "每个库的 VGROUPS（0 表示 TDengine 默认值；按压测结果设置，TD-08）")
 	cmd.PersistentFlags().IntVar(&t.cacheSizeMB, "cachesize", 0, "设备库每个 vnode 的 CACHESIZE（MB，0 表示默认值）")
 	cmd.PersistentFlags().StringSliceVar(&t.dbs, "db", nil, "只处理指定的库（逗号分隔，默认计划中的全部库）")
-	cmd.AddCommand(t.initCommand(), t.statusCommand())
+	cmd.AddCommand(t.initCommand(), t.statusCommand(), t.accountsCommand())
 	return cmd
 }
 

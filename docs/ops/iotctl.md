@@ -19,7 +19,7 @@ flowchart LR
   CLI --> CA["ca<br/>init · rotate · retire · verify · status"]
   CLI --> PG["pg init"]
   PG --> PGS["PostgreSQL 主库<br/>分库、角色、默认权限"]
-  CLI --> TD["tdengine<br/>init · status"]
+  CLI --> TD["tdengine<br/>init · status · accounts"]
   CLI --> NATS["nats<br/>init · status"]
   CLI --> OUTBOX["outbox requeue"]
   OUTBOX --> SVCDB["服务库 mq_outbox<br/>预览或恢复隔离记录"]
@@ -44,6 +44,7 @@ flowchart LR
 | `ca …` | 平台根 CA / 中间 CA | `kms`（`status`、`retire` 不需要） |
 | `pg init --service 服务名` | 准备单个服务的 PostgreSQL 库、角色与默认权限 | `pg`（直连主库） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
+| `tdengine accounts` | 核对业务账号身份并补建缺失账号，保留已有口令 | `tdengine`、`td_accounts` |
 | `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS 与分区 EVENTS stream 和选主租约 bucket | `nats`（iotctl 账号） |
 | `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
@@ -243,7 +244,7 @@ flowchart LR
 - `ca init` / `ca rotate` 中途失败时回滚本次写出的证书与 sealed 私钥，`pki.json`、`ca-chain.pem`、`trust-bundle.pem` 保持原状，排除故障后直接重试即可。
 - 根 CA 私钥仅在离线环境保管。`pki import-ca --dir <目录>` 使用受限导入账号，验证清单、证书链与密封的中间 CA 私钥后写入数据库。导入包只含 `pki.json`、`dek-store.json`、公开证书和密封的中间 CA 私钥。运行服务不挂载 CA 目录，参见[本地全栈](local-environment.md#611-pki-的初始化与凭据)。
 
-## 6. TDengine 库初始化
+## 6. TDengine 库与业务账号初始化
 
 `tdengine init` 按版本化计划（当前 `v1`）幂等建库，已存在的库**不修改参数**，只比对并报告差异（TD-08：建库后调整代价很高，需评审后以新版本计划与改动记录处理）。
 
@@ -263,6 +264,8 @@ iotctl tdengine status
 ```
 
 预发布和生产环境（`env=staging` 或 `prod`）检测到弱口令（如默认的 `taosdata`）时拒绝执行（TD-53）。业务账号 `iot_writer` / `iot_reader` 在本地由 compose 的 `tdengine-init` 创建。
+
+部署 Job 使用 `iotctl tdengine accounts` 补建缺失账号，使用 `iotctl tdengine accounts --check` 只读核对两个账号的属性和登录。该命令要求独立的 root、writer 和 reader 口令文件，保留已有口令。安装步骤、预发布与生产链路要求和恢复流程见 [TDengine 业务账号初始化](tdengine-accounts.md)。
 
 ## 7. NATS JetStream 初始化
 

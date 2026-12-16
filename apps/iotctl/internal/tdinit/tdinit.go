@@ -120,8 +120,14 @@ func Describe(o tdx.DatabaseOptions) string {
 	return sb.String()
 }
 
-// Admin 是执行计划需要的 TDengine 操作，由 *tdx.Client 实现。
+// Admin 是 iotctl 的 TDengine 管理连接，由 *tdx.Client 实现。
 type Admin interface {
+	DatabaseAdmin
+	AccountAdmin
+}
+
+// DatabaseAdmin 是执行库计划需要的 TDengine 操作。
+type DatabaseAdmin interface {
 	// EnsureDatabase 幂等建库。
 	EnsureDatabase(ctx context.Context, opts tdx.DatabaseOptions) (tdx.DatabaseInfo, error)
 	// DescribeDatabase 返回库的当前参数。
@@ -141,7 +147,7 @@ type Result struct {
 }
 
 // Apply 按顺序幂等创建计划中的库，并比对现有参数。遇到错误立即返回已完成的结果与错误。
-func Apply(ctx context.Context, admin Admin, plan []tdx.DatabaseOptions) ([]Result, error) {
+func Apply(ctx context.Context, admin DatabaseAdmin, plan []tdx.DatabaseOptions) ([]Result, error) {
 	results := make([]Result, 0, len(plan))
 	for _, o := range plan {
 		info, err := admin.EnsureDatabase(ctx, o)
@@ -154,7 +160,7 @@ func Apply(ctx context.Context, admin Admin, plan []tdx.DatabaseOptions) ([]Resu
 }
 
 // Status 读取计划中各库的当前参数；库不存在时 Info 为空、Diffs 为「库不存在」。
-func Status(ctx context.Context, admin Admin, plan []tdx.DatabaseOptions) ([]Result, error) {
+func Status(ctx context.Context, admin DatabaseAdmin, plan []tdx.DatabaseOptions) ([]Result, error) {
 	results := make([]Result, 0, len(plan))
 	for _, o := range plan {
 		info, err := admin.DescribeDatabase(ctx, o.Name)

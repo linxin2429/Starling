@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/outboxops"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/pginit"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/mq"
@@ -47,6 +48,8 @@ type Config struct {
 	Outbox outboxops.Config `koanf:"outbox"`
 	// TDengine 为 TDengine 管理连接（root 账号，TD-52），用于 tdengine 子命令。
 	TDengine tdx.Config `koanf:"tdengine"`
+	// TDAccounts 是 tdengine accounts 专用的业务账号凭据和传输设置（TD-52 至 TD-55）。
+	TDAccounts tdinit.AccountConfig `koanf:"td_accounts"`
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；
 	// 口令经 IOT_IOTCTL_NATS__PASSWORD（或 _FILE）注入。
 	NATS mq.Config `koanf:"nats"`
