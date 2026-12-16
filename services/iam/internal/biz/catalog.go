@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 
@@ -165,8 +166,8 @@ const maxMenuDepth = 5
 // 模板与套餐引用的功能存在、权限模式合法；平台专用与功能依赖沿树向下继承。menus 按父节点在前的顺序给出。
 func NewCatalog(version int, menus []Menu, templates []RoleTemplate, plans []Plan, features []Feature,
 ) (*Catalog, error) {
-	if version <= 0 {
-		return nil, errors.New("catalog: catalog_version 必须为正数")
+	if version <= 0 || version > math.MaxInt32 {
+		return nil, errors.New("catalog: catalog_version 须为 1 至 2147483647 的整数")
 	}
 	c := &Catalog{
 		version: version, menuByCode: map[string]*Menu{}, templateIdx: map[string]*RoleTemplate{},

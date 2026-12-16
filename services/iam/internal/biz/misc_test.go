@@ -3,6 +3,8 @@ package biz_test
 import (
 	"context"
 	"errors"
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -134,6 +136,18 @@ func TestTenantHelpersAndFeatures(t *testing.T) {
 	tenants.EXPECT().ListTenantIDs(canceled, uuid.Nil, 2).Return(ids[:2], nil)
 	require.ErrorIs(t, biz.ForEachTenant(canceled, tenants, 2, func(context.Context, uuid.UUID) error { return nil }),
 		context.Canceled)
+}
+
+func TestCatalogVersionBounds(t *testing.T) {
+	t.Parallel()
+	maxVersion := math.MaxInt32
+	catalog, err := biz.NewCatalog(maxVersion, nil, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, maxVersion, catalog.Version())
+	if strconv.IntSize == 64 {
+		_, err = biz.NewCatalog(maxVersion+1, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "catalog_version")
+	}
 }
 
 func TestNewCatalogValidation(t *testing.T) {

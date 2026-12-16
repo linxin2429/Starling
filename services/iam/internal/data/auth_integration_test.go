@@ -99,6 +99,7 @@ func TestAuthRepoRecordLoginFailure(t *testing.T) {
 		assert.Equal(t, before.Revision, got.Revision, "认证列不递增 revision")
 		assert.True(t, before.UpdatedAt.Equal(got.UpdatedAt), "不改 updated_at")
 		assert.Equal(t, before.UpdatedBy, got.UpdatedBy, "不改 updated_by")
+		checkPair(t, u, failurePair, x.ID, int32(got.FailedLoginCount), new(int64(got.FailedLoginCount)))
 		return got.FailedLoginCount, got.FailedWindowStart, got.LockedUntil
 	}
 

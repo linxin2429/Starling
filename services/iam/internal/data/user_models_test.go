@@ -18,6 +18,7 @@ import (
 var (
 	createTablePattern = regexp.MustCompile(`(?s)CREATE TABLE (\w+) \((.*?)\n\);`)
 	columnLinePattern  = regexp.MustCompile(`^\s+(\w+)\s+`)
+	addColumnPattern   = regexp.MustCompile(`(?m)^ALTER TABLE (\w+) ADD COLUMN (\w+)\s+`)
 )
 
 // migrationColumns 从 SQL 迁移中提取每张表的列名。
@@ -29,13 +30,17 @@ func migrationColumns(t *testing.T) map[string][]string {
 	for _, f := range files {
 		b, err := fs.ReadFile(migrations.FS, f)
 		require.NoError(t, err)
-		for _, m := range createTablePattern.FindAllStringSubmatch(string(b), -1) {
+		up, _, _ := strings.Cut(string(b), "-- +goose Down")
+		for _, m := range createTablePattern.FindAllStringSubmatch(up, -1) {
 			for line := range strings.SplitSeq(m[2], "\n") {
 				c := columnLinePattern.FindStringSubmatch(line)
 				if len(c) == 2 && c[1] != "CONSTRAINT" {
 					out[m[1]] = append(out[m[1]], c[1])
 				}
 			}
+		}
+		for _, m := range addColumnPattern.FindAllStringSubmatch(up, -1) {
+			out[m[1]] = append(out[m[1]], m[2])
 		}
 	}
 	return out

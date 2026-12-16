@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql/driver"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -185,7 +186,10 @@ func TestInsertUsersRowCountMismatch(t *testing.T) {
 	require.ErrorContains(t, err, "期望写入 2 行，实际 1 行")
 	calls := insertCalls(fake)
 	require.Len(t, calls, 1)
-	assert.Regexp(t, `\),\(\$22,.*ON CONFLICT \("tenant_id","username"\)\s+WHERE deleted_at IS NULL DO NOTHING$`,
+	assert.Contains(t, calls[0].SQL, `"failed_login_count","failed_login_count_v2"`)
+	assert.Len(t, calls[0].Args, 2*len(userInsertColumns))
+	secondRow := fmt.Sprintf(`\),\(\$%d,`, len(userInsertColumns)+1)
+	assert.Regexp(t, secondRow+`.*ON CONFLICT \("tenant_id","username"\)\s+WHERE deleted_at IS NULL DO NOTHING$`,
 		calls[0].SQL, "一条多值 INSERT，冲突目标为登录名部分唯一索引")
 	assert.NotContains(t, calls[0].SQL, "RETURNING")
 }

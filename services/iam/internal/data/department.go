@@ -19,7 +19,7 @@ import (
 // constraintDepartmentName 是同级部门显示名的唯一约束。
 const constraintDepartmentName = "uk_department_tenant_id_parent_id_display_name"
 
-// departmentColumns 是 department 的全部列（读取、写入与 RETURNING 共用）。
+// departmentColumns 是读取与 RETURNING 共用的列。双写期只从原列读取排序号。
 var departmentColumns = []string{
 	"id", "tenant_id", "parent_id", "kind", "display_name", "sort_order", "leader_user_id", "path", "depth",
 	"revision", "created_at", "updated_at", "created_by", "updated_by",
@@ -437,9 +437,11 @@ func (r *DepartmentRepo) InsertDepartment(ctx context.Context, d *biz.Department
 	if err != nil {
 		return err
 	}
-	err = tx.Select(departmentColumns).Create(&departmentModel{
+	cols := append(slices.Clip(departmentColumns), "sort_order_v2")
+	err = tx.Select(cols).Create(&departmentModel{
 		ID: d.ID, TenantID: d.TenantID, ParentID: nullableID(d.ParentID), Kind: string(d.Kind),
-		DisplayName: d.DisplayName, SortOrder: d.SortOrder, LeaderUserID: nullableID(d.LeaderUserID), Path: d.Path,
+		DisplayName: d.DisplayName, SortOrder: d.SortOrder, SortOrderV2: new(int64(d.SortOrder)),
+		LeaderUserID: nullableID(d.LeaderUserID), Path: d.Path,
 		Depth: departmentDepth(d.Depth), Revision: d.Revision,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, CreatedBy: d.CreatedBy, UpdatedBy: d.UpdatedBy,
 	}).Error
@@ -464,6 +466,7 @@ func (r *DepartmentRepo) UpdateDepartment(ctx context.Context, tenantID, id uuid
 	}
 	if patch.SortOrder != nil {
 		values["sort_order"] = *patch.SortOrder
+		values["sort_order_v2"] = int64(*patch.SortOrder)
 	}
 	if patch.LeaderUserID != nil {
 		values["leader_user_id"] = nullableID(*patch.LeaderUserID)

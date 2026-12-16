@@ -14,6 +14,7 @@ type departmentModel struct {
 	Kind         string     `gorm:"column:kind"`
 	DisplayName  string     `gorm:"column:display_name"`
 	SortOrder    int32      `gorm:"column:sort_order"`
+	SortOrderV2  *int64     `gorm:"column:sort_order_v2"`
 	LeaderUserID *uuid.UUID `gorm:"column:leader_user_id"`
 	Path         string     `gorm:"column:path"`
 	Depth        int16      `gorm:"column:depth"`

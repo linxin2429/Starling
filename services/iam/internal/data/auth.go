@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"database/sql"
 	"net/netip"
 	"time"
 
@@ -11,18 +12,23 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// authFailureSQL 递增库内失败计数：窗口起点为空或不晚于 windowStart 时从 1 开始并以 now 作为新窗口起点；
-// 已删除或仍在锁定期内的用户不修改（无行返回）。参数：windowStart、windowStart、now、租户、用户、now。
+// nextFailureCountSQL 始终基于旧列计算。PostgreSQL 的同一条 UPDATE 中两处赋值都看到更新前的行，
+// 即便旧实例此前只改了原列，本次计数也能同步两列。窗口到期则从 1 重新计数。
+const nextFailureCountSQL = `CASE WHEN failed_window_start IS NULL OR failed_window_start <= @cutoff THEN 1
+    ELSE failed_login_count + 1 END`
+
+// authFailureSQL 递增失败计数并更新窗口。已删除或仍在锁定期内的用户不修改（无行返回）。
 const authFailureSQL = `UPDATE iam_user SET
-  failed_login_count  = CASE WHEN failed_window_start IS NULL OR failed_window_start <= ? THEN 1
-    ELSE failed_login_count + 1 END,
-  failed_window_start = CASE WHEN failed_window_start IS NULL OR failed_window_start <= ? THEN ?
+  failed_login_count = ` + nextFailureCountSQL + `,
+  failed_login_count_v2 = ` + nextFailureCountSQL + `,
+  failed_window_start = CASE WHEN failed_window_start IS NULL OR failed_window_start <= @cutoff THEN @now
     ELSE failed_window_start END
-WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND (locked_until IS NULL OR locked_until <= ?)
+WHERE tenant_id = @tenant AND id = @user AND deleted_at IS NULL AND (locked_until IS NULL OR locked_until <= @now)
 RETURNING failed_login_count`
 
 // authLockSQL 写库内锁定并清零失败计数。参数：锁定到期时间、租户、用户。
-const authLockSQL = `UPDATE iam_user SET locked_until = ?, failed_login_count = 0, failed_window_start = NULL
+const authLockSQL = `UPDATE iam_user SET locked_until = ?,
+  failed_login_count = 0, failed_login_count_v2 = 0, failed_window_start = NULL
 WHERE tenant_id = ? AND id = ?`
 
 // AuthRepo 实现 biz.AuthRepo：tenant 行的共享锁与 iam_user 的认证列（不递增 revision、不改 updated_at / updated_by，
@@ -63,7 +69,8 @@ func (r *AuthRepo) RecordLoginFailure(ctx context.Context, tenantID, userID uuid
 	now = now.UTC()
 	windowStart := now.Add(-p.FailureWindow)
 	var counts []int32
-	err = tx.Raw(authFailureSQL, windowStart, windowStart, now, tenantID, userID, now).Scan(&counts).Error
+	err = tx.Raw(authFailureSQL, sql.Named("cutoff", windowStart), sql.Named("now", now),
+		sql.Named("tenant", tenantID), sql.Named("user", userID)).Scan(&counts).Error
 	if err != nil {
 		return nil, wrap("记录登录失败", err)
 	}
@@ -86,8 +93,8 @@ func (r *AuthRepo) RecordLoginSuccess(ctx context.Context, tenantID, userID uuid
 		return err
 	}
 	cols := map[string]any{
-		"failed_login_count": 0, "failed_window_start": nil, "locked_until": nil, "last_login_at": now.UTC(),
-		"last_login_ip": sessionIPColumn(ip),
+		"failed_login_count": 0, "failed_login_count_v2": 0, "failed_window_start": nil, "locked_until": nil,
+		"last_login_at": now.UTC(), "last_login_ip": sessionIPColumn(ip),
 	}
 	if rehash != "" {
 		cols["password_hash"] = rehash

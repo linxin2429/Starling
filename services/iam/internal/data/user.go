@@ -17,7 +17,7 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// userColumns 是 iam_user 的全部列（读取与 RETURNING 共用，禁止 SELECT * / RETURNING *）。
+// userColumns 是读取与 RETURNING 共用的列。双写期只从原列读取登录失败计数。
 var userColumns = []string{
 	"id", "tenant_id", "username", "display_name", "email_cipher", "phone_cipher", "email_hmac", "phone_hmac",
 	"pii_key_version", "department_id", "state", "password_hash", "password_updated_at",
@@ -26,11 +26,12 @@ var userColumns = []string{
 	"updated_by", "deleted_at",
 }
 
-// userInsertColumns 是创建用户时写入的列；认证流程维护的列（锁定、失败计数、最近登录）与 deleted_at 取列默认值。
+// userInsertColumns 是创建用户时写入的列。两列失败计数同时置零，锁定、最近登录与 deleted_at 取列默认值。
 var userInsertColumns = []string{
 	"id", "tenant_id", "username", "display_name", "email_cipher", "phone_cipher", "email_hmac", "phone_hmac",
 	"pii_key_version", "department_id", "state", "password_hash", "password_updated_at",
-	"is_password_change_required", "password_history", "authz_version", "revision", "created_at", "updated_at",
+	"is_password_change_required", "failed_login_count", "failed_login_count_v2", "password_history",
+	"authz_version", "revision", "created_at", "updated_at",
 	"created_by", "updated_by",
 }
 
@@ -315,7 +316,7 @@ func (r *UserRepo) SetPassword(ctx context.Context, tenantID, id uuid.UUID, chan
 // （设计第 7.2 节，不使管理员手里的 etag 失效）。
 func (r *UserRepo) ClearLockout(ctx context.Context, tenantID, id uuid.UUID) (*biz.User, error) {
 	return r.update(ctx, tenantID, id, map[string]any{
-		"locked_until": nil, "failed_login_count": 0, "failed_window_start": nil,
+		"locked_until": nil, "failed_login_count": 0, "failed_login_count_v2": 0, "failed_window_start": nil,
 	}, false, "清除用户锁定")
 }
 
@@ -384,7 +385,8 @@ func userToRow(u *biz.User) userModel {
 		PhoneHMAC: u.PII.PhoneHMAC, PIIKeyVersion: keyVersionColumn(u.PII.KeyVersion), State: string(u.State),
 		PasswordHash: u.PasswordHash, PasswordUpdatedAt: u.PasswordUpdatedAt,
 		IsPasswordChangeRequired: u.PasswordChangeRequired, PasswordHistory: textArray(u.PasswordHistory),
-		AuthzVersion: u.AuthzVersion, Revision: u.Revision, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		FailedLoginCountV2: new(int64(0)),
+		AuthzVersion:       u.AuthzVersion, Revision: u.Revision, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 		CreatedBy: u.CreatedBy, UpdatedBy: u.UpdatedBy,
 	}
 	if u.DepartmentID != uuid.Nil {

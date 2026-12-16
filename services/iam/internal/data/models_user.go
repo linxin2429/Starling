@@ -27,6 +27,7 @@ type userModel struct {
 	IsPasswordChangeRequired bool       `gorm:"column:is_password_change_required"`
 	LockedUntil              *time.Time `gorm:"column:locked_until"`
 	FailedLoginCount         int32      `gorm:"column:failed_login_count"`
+	FailedLoginCountV2       *int64     `gorm:"column:failed_login_count_v2"`
 	FailedWindowStart        *time.Time `gorm:"column:failed_window_start"`
 	PasswordHistory          textArray  `gorm:"column:password_history"`
 	AuthzVersion             int64      `gorm:"column:authz_version"`

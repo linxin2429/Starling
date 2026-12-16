@@ -105,7 +105,7 @@ func (r *BuiltinRoleRepo) ReplaceRolePermissions(ctx context.Context, tenantID, 
 func (r *BuiltinRoleRepo) SetCatalogVersion(ctx context.Context, tenantID uuid.UUID, version int) error {
 	err := r.d.conn(ctx).Model(&tenantSettingModel{}).Where("tenant_id = ?", tenantID).
 		Updates(map[string]any{
-			"catalog_version": toInt32(version), "updated_at": r.d.now(), "updated_by": biz.CreatedBy(ctx),
+			"catalog_version": version, "updated_at": r.d.now(), "updated_by": biz.CreatedBy(ctx),
 		}).Error
 	return wrap("记录目录版本", err)
 }
