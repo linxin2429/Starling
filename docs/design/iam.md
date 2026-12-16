@@ -1358,7 +1358,7 @@ services/iam/
 - **发布顺序**：`iam migrate` → `iam bootstrap`（首次；已存在时不改动）→ `iam serve`（leader 执行平台目录同步）；新增内部令牌签发方时先发布其公钥与 kid 策略到全部服务，再启用签发；NATS 的 DOMAIN / AUDIT / DLQ stream 必须先由部署流程创建（MQ-11、L-22），iam 启动时 `VerifyStreams` 校验（缺少 DLQ 时 `iam-audit` 的永久错误无法进入死信，只能反复重投，因此一并校验）。
 - **灰度**：iam 无状态，按副本滚动；令牌密钥轮换按第 14 节步骤，先发布公钥再切换。
 - **回滚**：回滚应用版本，不执行 down 迁移；refresh / JWT 的密钥配置保留新旧两版即可跨版本回滚。
-- **Helm（DoD §5.5 偏差，已登记）**：仓库尚无 Helm Chart（总体设计 §10 把「Helm 全量」放在 P5），P1 不为 iam 单独起草 Chart。iam 的 Helm 模板（Deployment、Service、探针、资源、PDB、HPA、NetworkPolicy、ServiceMonitor、迁移与 bootstrap 的 hook Job、ExternalSecrets）随 P5 的 `starling` Chart 一并交付，截止 P5；P1 以 compose 为部署基线，本设计的探针、资源、副本数、密钥清单（第 11、12、15 节）作为 Chart 的输入。登记于改动记录 0024 与遗留 N-15。
+- **Helm**（N-15）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。
 - **开关**：`features.*` 默认关闭；`login.default_tenant_code` 只用于私有化单租户部署；生产检测到默认密钥拒绝启动。
 
 ## 19. 实现任务拆分
@@ -1454,5 +1454,5 @@ flowchart LR
 | N-12 | （已完成，0025）规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | API-121 三种形态与 AGENTS.md §6 例外、API-113 与 Device 模板（0025）；0024 登记的自助方法偏差随之关闭 |
 | N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；其余由 P1 各业务服务设计（product、device、pki 起）落实 |
 | N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
-| N-15 | iam 的 Helm 模板（DoD §5.5 偏差，已登记） | P5（`starling` Chart） |
+| N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |

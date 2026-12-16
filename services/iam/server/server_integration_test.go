@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/iam/conf"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
@@ -147,6 +149,37 @@ func TestCatalogSyncComponent(t *testing.T) {
 	assert.GreaterOrEqual(t, published, 2)
 }
 
+// TestMigrationJob 从空库验证独立作业仅凭迁移配置建表，可重复执行且生产环境拒绝回退。
+func TestMigrationJob(t *testing.T) {
+	ctx := t.Context()
+	d := pg.NewDatabase(t)
+	dir := t.TempDir()
+	password := filepath.Join(dir, "migrator")
+	require.NoError(t, os.WriteFile(password, []byte(d.Password+"\n"), 0o600))
+	t.Setenv(conf.EnvPrefix+"MIGRATE__PASSWORD_FILE", password)
+	t.Setenv(conf.EnvPrefix+"DB__PASSWORD_FILE", filepath.Join(dir, "absent"))
+	t.Setenv(conf.EnvPrefix+"KMS__LOCAL__KEYS_FILE", filepath.Join(dir, "absent"))
+	cfg := fmt.Sprintf("app:\n  env: prod\nmigrate:\n  dsn: %s\n  app_role: %s\n  platform_role: %s\naudit:\n  retention: 8760h\nlogin_log:\n  retention: 4320h\n",
+		d.MigratorDSN, d.AppRole(), d.PlatformRole())
+	file := filepath.Join(dir, "migration.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(cfg), 0o600))
+	for range 2 {
+		require.NoError(t, Migrate(ctx, file, []string{db.MigrateUp}))
+	}
+	require.ErrorIs(t, Migrate(ctx, file, []string{db.MigrateDown}), db.ErrDestructiveMigration)
+	appDB, err := db.Open(ctx, testutil.Config(d.AppDSN, d.Password, nil))
+	require.NoError(t, err)
+	t.Cleanup(appDB.Close)
+	var n int
+	require.NoError(t, appDB.Conn(ctx).Raw("SELECT count(id) FROM mq_outbox").Row().Scan(&n))
+	assert.Zero(t, n)
+	for _, parent := range []string{"audit_log", "login_log"} {
+		err := appDB.Conn(ctx).Raw("SELECT count(*) FROM pg_inherits WHERE inhparent = ?::regclass", parent).Row().Scan(&n)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, n, 4, parent)
+	}
+}
+
 func TestMigrateAndCommands(t *testing.T) {
 	d := testutil.NewDB(t, pg, clock.Real())
 	cfg := testConfig(t, d.Database, map[string]signer{
@@ -160,10 +193,10 @@ func TestMigrateAndCommands(t *testing.T) {
 	assert.Contains(t, out.String(), "partman audit_log")
 	require.Error(t, RunMigrate(context.Background(), cfg, []string{"bogus"}, &out))
 
-	// 经配置文件运行 migrate 子命令（环境变量提供密钥以外的全部配置均取默认值时校验失败）。
+	// 迁移仍要求明确的迁移连接，服务仍需完整运行时配置。
 	file := filepath.Join(t.TempDir(), "iam.yaml")
 	require.NoError(t, os.WriteFile(file, []byte("app:\n  env: dev\n"), 0o600))
-	require.Error(t, Migrate(context.Background(), file, []string{db.MigrateStatus}), "缺少密钥配置时拒绝")
+	require.Error(t, Migrate(context.Background(), file, []string{db.MigrateStatus}), "缺少迁移连接时拒绝")
 	require.Error(t, Serve(context.Background(), file))
 
 	for _, name := range []string{"bootstrap", "seed", "user", "dek"} {

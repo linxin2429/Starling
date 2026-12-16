@@ -1,0 +1,7 @@
+apiVersion: v2
+name: starling
+description: Starling P1 身份与模型服务
+type: application
+version: 0.1.0
+kubeVersion: ">=1.28.0-0"
+home: https://github.com/linxin2429/Starling

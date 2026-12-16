@@ -56,7 +56,7 @@
 | 租户自定义品类 | 不做；租户以「复制产品」复用模型 | 品类是平台目录 |
 | Alink 原格式物模型的导入 | **P6** 云云对接适配前评估（附录 A P-N-9） | 规范格式已覆盖导入导出；格式转换需要对照验证，云云对接是第一个需要它的场景 |
 | 产品的部门数据范围 | 不做（D15） | 产品是租户内共享的模型定义 |
-| Helm 模板 | **P5**（DoD §5.5 偏差，与 iam、apigw 相同） | 仓库尚无 Chart |
+| Helm 生产部署 | P5 | 0088 已提供服务模板，P5 集成全量依赖并演练 |
 
 ## 4. 架构
 
@@ -1276,7 +1276,7 @@ services/product/
 - **灰度**：product 无状态，按副本滚动；`tsl.text_ext_threshold` 的修改只影响之后首次发布的属性（已发布属性的列宽上限记在台账中），可随时调整；滚动期间各副本阈值不同时，同一草稿的试算与发布可能对新属性给出不同的存储位置，以发布时的结果为准。
 - **格式与字段的两步上线**：TSL 文档的新内容（第 5.5 节）、台账的新字段与新增的配置字段都分两步：先发布能读取它们的版本（全部读取方，含 product 各副本与下游服务），确认没有需要回滚到更早版本的可能后，再打开写入或设置它们的功能开关。回滚只回到「能读取」的版本；需要回滚到更早版本时先关闭开关，且已写入的新内容在旧版本中按宽容解析被忽略（新配置字段在旧副本写回时恢复默认值，runbook 写明）。
 - **回滚**：回滚应用版本，不执行 down 迁移。物模型文档按写入时的规范字节存储，读取不依赖当前版本的 `Marshal`；配置回读忽略未知字段；台账高于副本支持的 `format` 时该副本拒绝规划而不是写丢字段。在遵守上述两步上线的前提下，已发布的物模型版本与台账不受应用版本回滚影响。`protocol/tsl` 的规则只能放宽或新增收紧项的识别，不能让已发布的台账变为非法（规则变化须有对照用例：以全部现存台账重新 `Plan` 不产生新的错误）。
-- **Helm（DoD §5.5 偏差，与 iam、apigw 相同）**：随 P5 的 `starling` Chart 交付（附录 A P-N-8）；P1 以 compose 为部署基线。
+- **Helm**（P-N-8）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。全量依赖与生产演练随 P5 交付。
 
 ## 19. 实现任务拆分
 
@@ -1363,7 +1363,7 @@ flowchart LR
 | P-N-5 | data：durable `data-dom-tsl` 按 `StorageSchema` 幂等建表加列，`columns` 为空时不建表、首次非空时再建（验收项）；schema 管理器只把 `StorageColumn` 转为 `tdx.Column`，不自行映射（TD-17）；writer 补偿回源 `ResolveStorageSchema`（不缓存，按超级表 singleflight）；DDL 审计记录 `first_version`（TD-31）；`prop_ext.value` 按 `ExtProperty.encoding` 编解码，`prop_ext` 主键能区分同一报文中的多个属性（Q9，验收项）；Q10 | data（P2） |
 | P-N-6 | 抽取 service / data 的列表、过滤、字段掩码、etag、分页辅助为公共包（product 与 iam 各有一份）：device 设计开工前评估；结论为抽取时，作为独立的 pkg 任务在 device T1 之前实施，iam、product 改用后删除各自的实现 | 结论：抽取（[device 设计](device.md) D20）；已由前置任务 P-D2（0059）完成：`pkg/listing`、`pkg/db` 列表辅助、`pkg/pagination.Pager`、`pkg/aip`，iam、product 已改用并删除各自的实现 |
 | P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | P1：device 的第一个前置任务 P-D1（0058，[device 设计](device.md) D21），在 P-D2 之前串行实施 |
-| P-N-8 | product 的 Helm 模板（DoD §5.5 偏差） | P5（`starling` Chart） |
+| P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | P-N-9 | 评估 Alink 原格式物模型的导入（字段映射与不支持项清单） | P6（云云对接适配前） |
 | P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批） |
 | P-N-11 | 删除产品 saga：设备全部删除后 data 执行 `DROP STABLE prop_{pid}`（TD-60），product 清理软删除产品的草稿、版本、台账与 Topic 类并退还 `tsl_bytes`（版本的 `charged_bytes` 与每产品 4 KiB）；等待「设备全部删除」设超时，超时仍有 device 保留的设备（第 6.5 节）时挂起并告警，运维删除后恢复，不无限等待 | P4 |

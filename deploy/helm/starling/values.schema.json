@@ -1,0 +1,217 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["migrationAccessFor", "environment", "image", "configRevision", "externalSecrets", "keyIDs", "autoscaling", "resources", "migrationResources", "peers", "monitorLabels"],
+  "properties": {
+    "migrationAccessFor": {
+      "type": "string",
+      "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 40
+    },
+    "environment": {
+      "enum": ["staging", "prod"]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digests"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._:/-]*[a-z0-9]$"
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z_][0-9A-Za-z_.-]*$",
+          "maxLength": 128
+        },
+        "digests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "iam": { "$ref": "#/definitions/digest" },
+            "product": { "$ref": "#/definitions/digest" },
+            "device": { "$ref": "#/definitions/digest" },
+            "pki": { "$ref": "#/definitions/digest" },
+            "apigw": { "$ref": "#/definitions/digest" }
+          }
+        }
+      }
+    },
+    "configRevision": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_][-a-zA-Z0-9_.]*$"
+    },
+    "externalSecrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "prefix", "refreshInterval"],
+      "properties": {
+        "store": { "$ref": "#/definitions/label" },
+        "prefix": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$"
+        },
+        "refreshInterval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|m|h)$"
+        }
+      }
+    },
+    "keyIDs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector"],
+      "properties": {
+        "jwt": { "$ref": "#/definitions/kid" },
+        "refresh": { "$ref": "#/definitions/kid" },
+        "apigw": { "$ref": "#/definitions/kid" },
+        "product": { "$ref": "#/definitions/kid" },
+        "device": { "$ref": "#/definitions/kid" },
+        "pki": { "$ref": "#/definitions/kid" },
+        "data": { "$ref": "#/definitions/kid" },
+        "connector": { "$ref": "#/definitions/kid" }
+      }
+    },
+    "additionalKeyIDs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jwt": { "$ref": "#/definitions/kidList" },
+        "refresh": { "$ref": "#/definitions/kidList" }
+      }
+    },
+    "autoscaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minReplicas", "maxReplicas", "cpuUtilization"],
+      "properties": {
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "cpuUtilization": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "resources": { "$ref": "#/definitions/resources" },
+    "migrationResources": { "$ref": "#/definitions/resources" },
+    "peers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dns",
+        "otel",
+        "postgres",
+        "pool",
+        "valkey",
+        "nats",
+        "transit",
+        "s3",
+        "gateway",
+        "prometheus"
+      ],
+      "properties": {
+        "dns": { "$ref": "#/definitions/peer" },
+        "otel": { "$ref": "#/definitions/peer" },
+        "postgres": { "$ref": "#/definitions/peer" },
+        "pool": { "$ref": "#/definitions/peer" },
+        "valkey": { "$ref": "#/definitions/peer" },
+        "nats": { "$ref": "#/definitions/peer" },
+        "transit": { "$ref": "#/definitions/peer" },
+        "s3": { "$ref": "#/definitions/peer" },
+        "gateway": { "$ref": "#/definitions/source" },
+        "prometheus": { "$ref": "#/definitions/source" }
+      }
+    },
+    "monitorLabels": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)?$",
+        "not": {
+          "pattern": "^(app[.]kubernetes[.]io|helm[.]sh)/"
+        }
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 63
+      }
+    }
+  },
+  "definitions": {
+    "label": {
+      "type": "string",
+      "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$",
+      "maxLength": 63
+    },
+    "kid": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*$",
+      "maxLength": 32
+    },
+    "kidList": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/kid" },
+      "uniqueItems": true
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": { "$ref": "#/definitions/budget" },
+        "limits": { "$ref": "#/definitions/budget" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]*m?|[0-9]+[.][0-9]+)$"
+        },
+        "memory": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)$"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace"],
+      "properties": {
+        "name": { "$ref": "#/definitions/label" },
+        "namespace": { "$ref": "#/definitions/label" }
+      }
+    },
+    "peer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "port"],
+      "properties": {
+        "name": { "$ref": "#/definitions/label" },
+        "namespace": { "$ref": "#/definitions/label" },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    }
+  }
+}

@@ -112,6 +112,18 @@ type MigrateConfig struct {
 	PlatformRole string `koanf:"platform_role"`
 }
 
+// Validate 校验迁移连接和供迁移 SQL 使用的部署角色名。
+func (c MigrateConfig) Validate() error {
+	errs := []error{c.Config.Validate()}
+	if err := db.ValidateIdentifier(c.AppRole); err != nil {
+		errs = append(errs, fmt.Errorf("migrate.app_role: %w", err))
+	}
+	if err := db.ValidateIdentifier(c.PlatformRole); err != nil {
+		errs = append(errs, fmt.Errorf("migrate.platform_role: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
 // PasswordConfig 是口令哈希配置。
 type PasswordConfig struct {
 	// Hash 为 argon2id 参数，不得低于 pkg 下限（m=19456 KiB、t=2、p=1）。
@@ -535,11 +547,15 @@ func (c Config) validatePolicy(prod bool) error {
 	return errors.Join(errs...)
 }
 
-func (c Config) validateRetention() error {
-	var errs []error
-	if c.Audit.Retention < minLogRetention || c.LoginLog.Retention < minLogRetention {
-		errs = append(errs, errors.New("audit.retention 与 login_log.retention 不得少于 180 天（PG-60）"))
+func validateLogRetention(audit, login time.Duration) error {
+	if audit < minLogRetention || login < minLogRetention {
+		return errors.New("audit.retention 与 login_log.retention 不得少于 180 天（PG-60）")
 	}
+	return nil
+}
+
+func (c Config) validateRetention() error {
+	errs := []error{validateLogRetention(c.Audit.Retention, c.LoginLog.Retention)}
 	if c.Audit.MaxAge < 15*24*time.Hour || c.Audit.MaxFutureSkew <= 0 {
 		errs = append(errs, errors.New("audit.max_age 不得少于 15 天，audit.max_future_skew 须为正数"))
 	}
@@ -580,11 +596,56 @@ var DevSecretFingerprints = []string{
 // LoadConfig 按「默认值 → YAML（可选）→ IOT_IAM_ 环境变量 → *_FILE」加载配置并校验。
 func LoadConfig(path string, opts ...conf.Option) (Config, error) {
 	cfg := DefaultConfig()
+	if err := load(&cfg, path, opts...); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Migration 只包含迁移作业需要的配置，不持有服务运行时凭据。
+type Migration struct {
+	App     app.Config    `koanf:"app"`
+	Migrate MigrateConfig `koanf:"migrate"`
+	// 分区维护只需两项保留期，不解码审计消费者配置。
+	Audit struct {
+		Retention time.Duration `koanf:"retention"`
+	} `koanf:"audit"`
+	LoginLog LoginLogConfig `koanf:"login_log"`
+}
+
+// Migration 从服务配置提取迁移参数，沿用同一套默认值和部署角色。
+func (c *Config) Migration() Migration {
+	m := Migration{App: c.App, Migrate: c.Migrate}
+	m.Audit.Retention, m.LoginLog = c.Audit.Retention, c.LoginLog
+	return m
+}
+
+// IsProd 决定迁移是否只允许前滚。
+func (c Migration) IsProd() bool { return c.App.IsProd() }
+
+// Validate 校验作业所需的进程和迁移配置。
+func (c Migration) Validate() error {
+	return errors.Join(c.App.Validate(), c.Migrate.Validate(),
+		validateLogRetention(c.Audit.Retention, c.LoginLog.Retention))
+}
+
+// LoadMigration 支持独立作业配置和服务共用的 YAML，忽略无关的运行时环境变量及密钥文件。
+func LoadMigration(path string, opts ...conf.Option) (Migration, error) {
+	defaults := DefaultConfig()
+	cfg := defaults.Migration()
+	opts = append(slices.Clip(opts), conf.WithEnvSections("app", "migrate", "audit.retention", "login_log.retention"))
+	if err := load(&cfg, path, opts...); err != nil {
+		return Migration{}, err
+	}
+	return cfg, nil
+}
+
+func load(target any, path string, opts ...conf.Option) error {
 	all := append([]conf.Option{
 		conf.WithOptionalFile(path), conf.WithEnvPrefix(EnvPrefix), conf.WithSecretPolicy(SecretPolicy()),
 	}, opts...)
-	if err := conf.Load(&cfg, all...); err != nil {
-		return Config{}, fmt.Errorf("iam: 加载配置: %w", err)
+	if err := conf.Load(target, all...); err != nil {
+		return fmt.Errorf("iam: 加载配置: %w", err)
 	}
-	return cfg, nil
+	return nil
 }

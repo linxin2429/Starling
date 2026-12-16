@@ -3,6 +3,7 @@
 # - deploy/compose 以只读方式挂载为容器内的 /etc/iot/device.yaml（serve、migrate 共用），主机名为 compose 服务名
 #   （compose 服务由 device T8 接入）。在宿主机上直接运行时，用 IOT_DEVICE_ 环境变量覆盖地址，例如
 #   IOT_DEVICE_DB__DSN=postgres://device_app@127.0.0.1:5432/iot_device?sslmode=disable。
+# - 迁移命令只挂载迁移口令和开发材料指纹清单，不读取运行期密钥。
 # - 本文件只含非 secret 配置。口令与密钥全部经 *_FILE 环境变量注入（CFG-30），compose 中的映射为：
 #     db.password                                IOT_DEVICE_DB__PASSWORD_FILE（IOT_PG_APP_PASSWORD）
 #     db_platform.password                       IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE（IOT_PG_PLATFORM_PASSWORD）

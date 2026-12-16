@@ -315,6 +315,7 @@ func LoadMigration(path string, opts ...conf.Option) (Migration, error) {
 	c.Migrate.Config = db.DefaultMigrateConfig(Name)
 	c.Migrate.AppRole, c.Migrate.PlatformRole = "pki_app", "pki_platform"
 	c.Migrate.ImportRole, c.Migrate.ReadOnlyRole = "pki_importer", "pki_ro"
+	opts = append(slices.Clip(opts), conf.WithEnvSections("app", "migrate"))
 	if err := load(&c, path, opts...); err != nil {
 		return Migration{}, err
 	}

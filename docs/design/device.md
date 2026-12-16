@@ -84,7 +84,7 @@
 | 租户停用的级联拒绝 | 不做：connector 与 apigw 处理；device 在 P4 随租户注销 saga 清理 | 总体设计 §5.10 |
 | XLSX 导入导出 | **P4** 评估（D-N-14）；P1 只支持 CSV | 不引入新依赖（excelize）与压缩包解析面（SEC-62）；CSV 满足导入任务验收 |
 | 批量删除、批量修改标签 | 不做（P1）；需要时以兼容新增的自定义方法提供 | 没有验收需求 |
-| Helm 模板 | **P5**（DoD §5.5 偏差，与 iam、apigw、product 相同，D-N-15） | 仓库尚无 Chart |
+| Helm 生产部署 | P5 | 0088 已提供服务模板，P5 集成全量依赖并演练 |
 
 ## 4. 架构
 
@@ -1815,7 +1815,7 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupStats, error)
 - **仓库提交之间的本地全栈**：T2 只交付 `CountProductDevices` 与模块内测试，product 仍用过渡实现（恒为 0）；T7 登记 apigw 路由，但 compose 中尚无 device，经 apigw 访问 device 接口返回 `UNAVAILABLE`；T8 在同一提交中加入 compose 的 device（迁移、服务、NATS 授权）并把 product 的 `DeviceCounter` 换为 device 客户端。因此 T2～T7 之间 `make up` 后 product 的删除照常可用，不会因 device 缺席返回 `UNAVAILABLE`；从 T8 起两者一起生效，与上面的发布顺序一致。
 - **灰度**：device 无状态，按副本滚动；四类 durable 的处理逻辑对重投与并发安全（第 10 节），滚动期间新旧副本同时消费不影响结果。
 - **回滚**：回滚应用版本，不执行 down 迁移。product 回滚到 T8 之前的版本会恢复「恒为 0」的计数，绕过设备检查；device 的墓碑清理只删除竞态窗口内的设备，存量设备只告警，因此不会误删，但 runbook 要求在有设备的环境中不把 product 回滚到该版本以下。`pkg/lro` 的任务表与步骤消息格式只做兼容新增，回滚后旧版本能继续执行进行中的任务。
-- **Helm（DoD §5.5 偏差，与 iam、apigw、product 相同）**：随 P5 的 `starling` Chart 交付（D-N-15）；P1 以 compose 为部署基线。
+- **Helm**（D-N-15）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。全量依赖与生产演练随 P5 交付。
 
 ## 19. 实现任务拆分
 
@@ -1962,7 +1962,7 @@ flowchart LR
 | D-N-12 | 资源授权 `device.iot/DeviceGroup`：数据范围不可见时再查授权 | P4（iam §8.6）。验收：数据范围不可见但被授权的设备可访问、未授权的仍返回 `DEVICE_NOT_FOUND`；越权矩阵增加「授权」维度 |
 | D-N-13 | 休眠态：LwM2M 队列模式产出 `SLEEPING`，按 lifetime 判定离线 | P6。验收：LwM2M 队列模式设备在唤醒窗口结束后 `Device.state = STATE_SLEEPING`，超过 lifetime 未 Update 后为 `STATE_OFFLINE`（`connectivity.reason = lifetime_expired`）；DSL `state=STATE_SLEEPING` 能检索到休眠的设备 |
 | D-N-14 | XLSX 导入导出（excelize，评估依赖、许可证与解压上限） | P4 评估。验收：评估结论（依赖、许可证、解压上限与 SEC-62）写入改动记录；若采纳，解压炸弹与超限用例通过 |
-| D-N-15 | device 的 Helm 模板（DoD §5.5 偏差） | P5（`starling` Chart）。验收：`helm template` 的输出与 compose 的配置等价（端口、密钥挂载、迁移 Job、探针），`helm lint` 通过 |
+| D-N-15 | device 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | D-N-16 | `device-status` 是否改为批量 UPSERT（`pkg/mq` 批量 Handler，批次级 span 以 span link 关联消息，OBS-43）以及 KEDA 扩缩 | P2 压测后决定。验收：10 万连接整体重连时积压在 60 秒内清空；压测报告给出 `device_connectivity` 的索引膨胀与 autovacuum 表现、状态消费者占用的连接数 |
 | D-N-17 | KEK 轮换后的 `device dek rewrap` 运维子命令（L-25） | P5（与 KEK 轮换工具同批）。验收：rewrap 后旧 DEK 版本不再被任何密文引用，`kek retire` 对 device 的检查通过 |
 | D-N-18 | 设备表按租户哈希分区的评估（1000 万设备级别） | P5 压测项。验收：压测报告给出是否分区的结论与依据（单租户 1000 万设备时列表、计数、设备集合解析的耗时） |

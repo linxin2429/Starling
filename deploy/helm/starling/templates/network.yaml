@@ -1,0 +1,93 @@
+{{/* 一个 from/to 中的两个选择器必须同时匹配。 */}}
+{{- define "starling.peer" -}}
+namespaceSelector:
+  matchLabels:
+    kubernetes.io/metadata.name: {{ .namespace | quote }}
+podSelector:
+  matchLabels:
+    app.kubernetes.io/name: {{ .name | quote }}
+{{- end -}}
+{{- define "starling.internal" -}}
+podSelector:
+  matchLabels:
+    {{- include "starling.selector" (dict "root" .root "name" .name "role" "serve") | nindent 4 }}
+{{- end -}}
+
+{{- $access := not (empty .Values.migrationAccessFor) }}
+{{- $role := ternary "migrate" "serve" $access }}
+{{- $peers := .Values.peers }}
+{{/* 用同一张调用关系表生成两端的规则。iam 的 JWKS 只对 apigw 开放。 */}}
+{{- $calls := dict "apigw" (list "iam" "product" "device" "pki") "iam" (list) "product" (list "iam" "device")
+    "device" (list "iam" "product") "pki" (list "iam" "device") }}
+{{- $deps := dict "iam" (list "pool" "postgres" "transit" "valkey") "apigw" (list "valkey")
+    "product" (list "pool" "transit") "device" (list "pool" "transit" "s3") "pki" (list "pool" "transit") }}
+{{- range $name, $dest := $calls }}
+{{- if not (and $access (eq $name "apigw")) }}
+{{- $ctx := dict "root" $ "name" $name "role" $role }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "starling.instance" $ }}-{{ $name }}{{ if $access }}-migrate{{ end }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "starling.selector" $ctx | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if $access }}
+  ingress: []
+  {{- else }}
+  ingress:
+    - from:
+        - {{ include "starling.peer" $peers.prometheus | nindent 10 | trim }}
+      ports: [{port: 9090, protocol: TCP}]
+    {{- if eq $name "apigw" }}
+    - from:
+        - {{ include "starling.peer" $peers.gateway | nindent 10 | trim }}
+      ports: [{port: 8080, protocol: TCP}]
+    {{- end }}
+    {{- range $caller, $targets := $calls }}
+    {{- if has $name $targets }}
+    - from:
+        - {{ include "starling.internal" (dict "root" $ "name" $caller) | nindent 10 | trim }}
+      ports:
+        - {port: 9000, protocol: TCP}
+        {{- if and (eq $name "iam") (eq $caller "apigw") }}
+        - {port: 8080, protocol: TCP}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $peers.dns.namespace | quote }}
+          podSelector:
+            matchLabels:
+              k8s-app: {{ $peers.dns.name | quote }}
+      ports:
+        - {port: {{ $peers.dns.port }}, protocol: TCP}
+        - {port: {{ $peers.dns.port }}, protocol: UDP}
+    {{- $endpoints := ternary (list "postgres") (concat (list "otel" "nats") (get $deps $name)) $access }}
+    {{- range $endpoints }}
+    {{- $peer := get $peers . }}
+    - to:
+        - {{ include "starling.peer" $peer | nindent 10 | trim }}
+      ports: [{port: {{ $peer.port }}, protocol: TCP}]
+    {{- end }}
+    {{- if not $access }}
+    {{- range $dest }}
+    - to:
+        - {{ include "starling.internal" (dict "root" $ "name" .) | nindent 10 | trim }}
+      ports:
+        - {port: 9000, protocol: TCP}
+        {{- if and (eq . "iam") (eq $name "apigw") }}
+        - {port: 8080, protocol: TCP}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

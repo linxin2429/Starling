@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -269,4 +270,86 @@ func conf2Environ(vars map[string]string) pkgconf.Option {
 		}
 		return out
 	})
+}
+
+// 迁移作业可共用服务 YAML，文件读取、强口令和指纹检查只针对作业配置。
+func TestLoadMigration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	secret, deny := filepath.Join(dir, "migration"), filepath.Join(dir, "deny")
+	strong := rand.Text()
+	dev := readEnvExample(t)["IOT_PG_MIGRATOR_PASSWORD"]
+	require.NotEmpty(t, dev)
+	for _, env := range []string{"staging", "prod"} {
+		require.NoError(t, os.WriteFile(deny, []byte(sha256Hex(dev)+"\n"), 0o600))
+		source := pkgconf.WithEnviron(func() []string {
+			return []string{
+				EnvPrefix + "APP__ENV=" + env,
+				EnvPrefix + "APP__DEV_SECRET_SHA256_FILE=" + deny,
+				EnvPrefix + "MIGRATE__PASSWORD_FILE=" + secret,
+				EnvPrefix + "MIGRATE__APP_ROLE=custom_app",
+				EnvPrefix + "MIGRATE__PLATFORM_ROLE=custom_platform",
+				EnvPrefix + "DB__PASSWORD_FILE=" + secret + "-missing",
+				EnvPrefix + "NATS__PASSWORD_FILE=" + secret + "-missing",
+				EnvPrefix + "KMS__LOCAL__KEYS_FILE=" + secret + "-missing",
+				EnvPrefix + "MIGRATE_OTHER__TOKEN_FILE=" + secret + "-missing",
+			}
+		})
+		require.NoError(t, os.WriteFile(secret, []byte(strong+"\n"), 0o600))
+		cfg, err := LoadMigration(iamYAMLPath, source)
+		require.NoError(t, err)
+		assert.Equal(t, env == "prod", cfg.IsProd())
+		assert.Equal(t, Name, cfg.App.Name)
+		assert.Equal(t, strong, cfg.Migrate.Password)
+		assert.Equal(t, "custom_app", cfg.Migrate.AppRole)
+		assert.Equal(t, "custom_platform", cfg.Migrate.PlatformRole)
+		assert.Contains(t, cfg.Migrate.DSN, Name+"_migrator")
+		// 强口令也须遵守部署时附加的密钥指纹清单。
+		require.NoError(t, os.WriteFile(deny, []byte(sha256Hex(strong)+"\n"), 0o600))
+		_, err = LoadMigration(iamYAMLPath, source)
+		require.ErrorContains(t, err, "指纹")
+		assert.NotContains(t, err.Error(), strong)
+		for _, pw := range []string{"short", dev} {
+			require.NoError(t, os.WriteFile(secret, []byte(pw), 0o600))
+			_, err := LoadMigration(iamYAMLPath, source)
+			require.ErrorContains(t, err, "密钥检查")
+			assert.NotContains(t, err.Error(), pw)
+		}
+	}
+}
+
+func TestMigrationConfig(t *testing.T) {
+	t.Parallel()
+	empty := conf2Environ(nil)
+	cfg, err := LoadMigration(iamYAMLPath, empty)
+	require.NoError(t, err)
+	assert.Equal(t, Name+"_app", cfg.Migrate.AppRole)
+	assert.Equal(t, Name+"_platform", cfg.Migrate.PlatformRole)
+	assert.Equal(t, 15*time.Minute, cfg.Migrate.StatementTimeout)
+	_, err = LoadMigration("", empty)
+	require.ErrorContains(t, err, "dsn")
+	for _, key := range []string{"APP__ENV", "MIGRATE__APP_ROLE", "MIGRATE__PLATFORM_ROLE", "MIGRATE__PASSWORD_FILE"} {
+		_, err = LoadMigration(iamYAMLPath, conf2Environ(map[string]string{EnvPrefix + key: "invalid-value"}))
+		require.Error(t, err, key)
+	}
+}
+
+func TestMigrationRetention(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadMigration(iamYAMLPath, conf2Environ(nil))
+	require.NoError(t, err)
+	assert.Equal(t, 365*24*time.Hour, cfg.Audit.Retention)
+	assert.Equal(t, 180*24*time.Hour, cfg.LoginLog.Retention)
+	cfg, err = LoadMigration(iamYAMLPath, conf2Environ(map[string]string{
+		EnvPrefix + "AUDIT__RETENTION":               "4800h",
+		EnvPrefix + "LOGIN_LOG__RETENTION":           "5040h",
+		EnvPrefix + "AUDIT__CONSUMER__ACK_WAIT_FILE": filepath.Join(t.TempDir(), "absent"),
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, 200*24*time.Hour, cfg.Audit.Retention)
+	assert.Equal(t, 210*24*time.Hour, cfg.LoginLog.Retention)
+	for _, key := range []string{"AUDIT__RETENTION", "LOGIN_LOG__RETENTION"} {
+		_, err = LoadMigration(iamYAMLPath, conf2Environ(map[string]string{EnvPrefix + key: "4319h"}))
+		require.ErrorContains(t, err, "180")
+	}
 }

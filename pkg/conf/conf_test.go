@@ -110,3 +110,38 @@ func TestLoadErrors(t *testing.T) {
 	require.NoError(t, conf.Load(&v, conf.WithEnvPrefix("IOT_V_"), environ("IOT_V_PORT=8080")))
 	assert.Equal(t, 8080, v.Port)
 }
+
+func TestEnvSections(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := writeFile(t, dir, "dsn", "postgres://local\n")
+	name := writeFile(t, dir, "name", "local\n")
+	missing := filepath.Join(dir, "absent")
+	prefix := conf.WithEnvPrefix("IOT_TEST_")
+	env := environ(
+		"IOT_TEST_DB__DSN_FILE="+file,
+		"IOT_TEST_DB__DSN=shadowed",
+		"IOT_TEST_DB__MAX_CONNS=3",
+		"IOT_TEST_DB_ADMIN__PASSWORD_FILE="+missing,
+		"IOT_TEST_DBX__DSN_FILE="+missing,
+		"IOT_TEST_NAME_FILE="+name,
+		"IOT_TEST_HOSTS=a,b",
+		"IOT_TEST_DEBUG_FILE="+missing,
+	)
+	var cfg testConfig
+	require.NoError(t, conf.Load(&cfg, prefix, conf.WithEnvSections("db", "name"), env))
+	assert.Equal(t, "local", cfg.Name)
+	assert.Equal(t, "postgres://local", cfg.DB.DSN)
+	assert.Equal(t, 3, cfg.DB.MaxConns)
+	assert.Nil(t, cfg.Hosts)
+
+	// 选定单个完整键时，排除同段的其他条目与相似前缀。筛选与环境来源的选项顺序无关。
+	var selected testConfig
+	require.NoError(t, conf.Load(&selected, prefix, env, conf.WithEnvSections("db.max_conns")))
+	assert.Equal(t, testConfig{DB: dbConfig{MaxConns: 3}}, selected)
+	var empty testConfig
+	require.NoError(t, conf.Load(&empty, prefix, env, conf.WithEnvSections()))
+	assert.Equal(t, testConfig{}, empty)
+	require.Error(t, conf.Load(&empty, prefix, env, conf.WithEnvSections("debug")))
+	require.Error(t, conf.Load(&empty, prefix, env))
+}

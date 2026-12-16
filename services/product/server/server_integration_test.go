@@ -580,6 +580,32 @@ func TestComponentsOutboxRelayAndBroadcast(t *testing.T) {
 	}, 30*time.Second, 100*time.Millisecond)
 }
 
+// TestMigrationJob 从空库验证独立作业仅凭迁移配置建表，可重复执行且生产环境拒绝回退。
+func TestMigrationJob(t *testing.T) {
+	ctx := t.Context()
+	d := pg.NewDatabase(t)
+	dir := t.TempDir()
+	password := filepath.Join(dir, "migrator")
+	require.NoError(t, os.WriteFile(password, []byte(d.Password+"\n"), 0o600))
+	t.Setenv(conf.EnvPrefix+"MIGRATE__PASSWORD_FILE", password)
+	t.Setenv(conf.EnvPrefix+"DB__PASSWORD_FILE", filepath.Join(dir, "absent"))
+	t.Setenv(conf.EnvPrefix+"KMS__LOCAL__KEYS_FILE", filepath.Join(dir, "absent"))
+	cfg := fmt.Sprintf("app:\n  env: prod\nmigrate:\n  dsn: %s\n  app_role: %s\n  platform_role: %s\n",
+		d.MigratorDSN, d.AppRole(), d.PlatformRole())
+	file := filepath.Join(dir, "migration.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(cfg), 0o600))
+	for range 2 {
+		require.NoError(t, Migrate(ctx, file, []string{db.MigrateUp}))
+	}
+	require.ErrorIs(t, Migrate(ctx, file, []string{db.MigrateDown}), db.ErrDestructiveMigration)
+	appDB, err := db.Open(ctx, testutil.Config(d.AppDSN, d.Password, nil))
+	require.NoError(t, err)
+	t.Cleanup(appDB.Close)
+	var n int
+	require.NoError(t, appDB.Conn(ctx).Raw("SELECT count(id) FROM mq_outbox").Row().Scan(&n))
+	assert.Zero(t, n)
+}
+
 func TestMigrateAndConfigFailures(t *testing.T) {
 	d := testutil.NewDB(t, pg, clock.Real())
 	cfg, _ := testConfig(t, d.Database, "127.0.0.1:1",
@@ -597,7 +623,7 @@ func TestMigrateAndConfigFailures(t *testing.T) {
 	bad.Migrate.ConnectTimeout = 200 * time.Millisecond
 	require.Error(t, RunMigrate(context.Background(), &bad, []string{db.MigrateStatus}, &out), "连接失败")
 
-	// 经配置文件运行：缺少密钥配置时校验失败
+	// 迁移仍要求明确的迁移连接，服务仍需完整运行时配置。
 	file := filepath.Join(t.TempDir(), "product.yaml")
 	require.NoError(t, os.WriteFile(file, []byte("app:\n  env: dev\n"), 0o600))
 	require.Error(t, Migrate(context.Background(), file, []string{db.MigrateStatus}))

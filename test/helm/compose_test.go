@@ -1,0 +1,81 @@
+//go:build helm
+
+package helm_test
+
+import (
+	"encoding/json/v2"
+	"maps"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestComposeMigrationAccess(t *testing.T) {
+	t.Parallel()
+	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
+	cmd := exec.CommandContext(t.Context(), "docker", "compose", "--env-file", ".env.example",
+		"--profile", "*", "config", "--no-env-resolution", "--format", "json")
+	cmd.Dir = "../../deploy/compose"
+	out, err := cmd.Output()
+	require.NoError(t, err)
+
+	type service struct {
+		Command     []string          `json:"command"`
+		Environment map[string]string `json:"environment"`
+		Secrets     []struct {
+			Source string `json:"source"`
+		} `json:"secrets"`
+	}
+	var cfg struct {
+		Services map[string]service `json:"services"`
+	}
+	require.NoError(t, json.Unmarshal(out, &cfg))
+	names := func(s service) []string {
+		result := make([]string, 0, len(s.Secrets))
+		for _, item := range s.Secrets {
+			result = append(result, item.Source)
+		}
+		return result
+	}
+	for _, name := range []string{"iam", "product", "device", "pki"} {
+		m := cfg.Services[name+"-migrate"]
+		require.Equal(t, []string{"migrate", "up"}, m.Command)
+		require.ElementsMatch(t, []string{"pg_migrator_password", "dev-secret.sha256"}, names(m))
+		prefix := "IOT_" + strings.ToUpper(name) + "_"
+		require.Equal(t, map[string]string{
+			prefix + "APP__DEV_SECRET_SHA256_FILE": "/run/secrets/dev-secret.sha256",
+			prefix + "MIGRATE__PASSWORD_FILE":      "/run/secrets/pg_migrator_password",
+		}, m.Environment)
+		if name != "iam" {
+			require.NotContains(t, names(cfg.Services[name]), "pg_migrator_password")
+		}
+	}
+	// 只有 IAM 常驻进程需要迁移连接维护分区。工具作业保留其余配置与各自独立的附加凭据。
+	const migrateFile = "IOT_IAM_MIGRATE__PASSWORD_FILE"
+	iam := cfg.Services["iam"]
+	base := names(iam)
+	require.Contains(t, base, "iam_jwt_iamdev1")
+	require.Contains(t, base, "pg_migrator_password")
+	require.Equal(t, "/run/secrets/pg_migrator_password", iam.Environment[migrateFile])
+	base = slices.DeleteFunc(base, func(key string) bool { return key == "pg_migrator_password" })
+	for job, extra := range map[string]string{
+		"iam-bootstrap":  "iam_bootstrap_password",
+		"iam-seed":       "iam_seed_password",
+		"iam-dek-rewrap": "pg_platform_password",
+	} {
+		s := cfg.Services[job]
+		require.NotContains(t, base, extra)
+		require.ElementsMatch(t, append([]string{extra}, base...), names(s), job)
+		require.NotContains(t, s.Environment, migrateFile, job)
+		want := maps.Clone(iam.Environment)
+		delete(want, migrateFile)
+		if job == "iam-dek-rewrap" {
+			want["IOT_IAM_DB_PLATFORM__DSN"] = "postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable"
+			want["IOT_IAM_DB_PLATFORM__PASSWORD_FILE"] = "/run/secrets/pg_platform_password"
+		}
+		require.True(t, maps.Equal(want, s.Environment), "%s 的环境变量与预期不符", job)
+	}
+}

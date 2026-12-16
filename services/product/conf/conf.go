@@ -100,6 +100,18 @@ type MigrateConfig struct {
 	PlatformRole string `koanf:"platform_role"`
 }
 
+// Validate 校验迁移连接和供迁移 SQL 使用的部署角色名。
+func (c MigrateConfig) Validate() error {
+	errs := []error{c.Config.Validate()}
+	if err := db.ValidateIdentifier(c.AppRole); err != nil {
+		errs = append(errs, fmt.Errorf("migrate.app_role: %w", err))
+	}
+	if err := db.ValidateIdentifier(c.PlatformRole); err != nil {
+		errs = append(errs, fmt.Errorf("migrate.platform_role: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
 // PrincipalTokenConfig 是内部主体令牌的校验配置。
 type PrincipalTokenConfig struct {
 	authn.PrincipalTokenConfig `koanf:",squash"`
@@ -244,12 +256,6 @@ func (c Config) Validate() error {
 	if c.Device.Target == "" || c.Device.Timeout <= 0 || c.Device.Timeout > time.Second || c.Device.MaxAttempts != 1 {
 		errs = append(errs, errors.New("device.target 不能为空，timeout 须在 (0, 1s] 内，max_attempts 须为 1"))
 	}
-	if err := db.ValidateIdentifier(c.Migrate.AppRole); err != nil {
-		errs = append(errs, fmt.Errorf("migrate.app_role: %w", err))
-	}
-	if err := db.ValidateIdentifier(c.Migrate.PlatformRole); err != nil {
-		errs = append(errs, fmt.Errorf("migrate.platform_role: %w", err))
-	}
 	if len(c.Pagination.Key) < 32 {
 		errs = append(errs, errors.New("pagination.key 长度须 ≥ 32"))
 	}
@@ -352,11 +358,49 @@ var DevSecretFingerprints = []string{
 // LoadConfig 按「默认值 → YAML（可选）→ IOT_PRODUCT_ 环境变量 → *_FILE」加载配置并校验。
 func LoadConfig(path string, opts ...conf.Option) (Config, error) {
 	cfg := DefaultConfig()
+	if err := load(&cfg, path, opts...); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Migration 只包含迁移作业需要的配置，不持有服务运行时凭据。
+type Migration struct {
+	App     app.Config    `koanf:"app"`
+	Migrate MigrateConfig `koanf:"migrate"`
+}
+
+// Migration 从服务配置提取迁移参数，沿用同一套默认值和部署角色。
+func (c *Config) Migration() Migration {
+	m := Migration{App: c.App, Migrate: c.Migrate}
+	return m
+}
+
+// IsProd 决定迁移是否只允许前滚。
+func (c Migration) IsProd() bool { return c.App.IsProd() }
+
+// Validate 校验作业所需的进程和迁移配置。
+func (c Migration) Validate() error {
+	return errors.Join(c.App.Validate(), c.Migrate.Validate())
+}
+
+// LoadMigration 支持独立作业配置和服务共用的 YAML，忽略无关的运行时环境变量及密钥文件。
+func LoadMigration(path string, opts ...conf.Option) (Migration, error) {
+	defaults := DefaultConfig()
+	cfg := defaults.Migration()
+	opts = append(slices.Clip(opts), conf.WithEnvSections("app", "migrate"))
+	if err := load(&cfg, path, opts...); err != nil {
+		return Migration{}, err
+	}
+	return cfg, nil
+}
+
+func load(target any, path string, opts ...conf.Option) error {
 	all := append([]conf.Option{
 		conf.WithOptionalFile(path), conf.WithEnvPrefix(EnvPrefix), conf.WithSecretPolicy(SecretPolicy()),
 	}, opts...)
-	if err := conf.Load(&cfg, all...); err != nil {
-		return Config{}, fmt.Errorf("product: 加载配置: %w", err)
+	if err := conf.Load(target, all...); err != nil {
+		return fmt.Errorf("product: 加载配置: %w", err)
 	}
-	return cfg, nil
+	return nil
 }

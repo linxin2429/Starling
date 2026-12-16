@@ -17,6 +17,7 @@ require (
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/device v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/pki v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
@@ -181,5 +182,6 @@ replace (
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
 	github.com/linxin2429/Starling/services/device => ../services/device
 	github.com/linxin2429/Starling/services/iam => ../services/iam
+	github.com/linxin2429/Starling/services/pki => ../services/pki
 	github.com/linxin2429/Starling/services/product => ../services/product
 )

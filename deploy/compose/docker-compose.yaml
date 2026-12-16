@@ -46,7 +46,7 @@ x-aws-cli: &aws-cli
     AWS_REQUEST_CHECKSUM_CALCULATION: when_required
     AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
 
-# iam 镜像的公共部分（serve、migrate、bootstrap、seed 共用同一份配置与 secret）：
+# iam 镜像的常驻配置。serve 需迁移连接维护分区，migrate 和三个工具作业分别覆盖密钥映射。
 # 非 secret 配置只来自挂载的 configs/iam.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
 # pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，与 configs/iam.yaml 中的键一致。
 # 平台连接（iam_platform，绕过 RLS）不在公共部分：只由一次性服务 iam-dek-rewrap 注入。
@@ -111,7 +111,7 @@ x-product: &product
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  environment: &product-env
+  environment:
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_PRODUCT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -145,7 +145,7 @@ x-device: &device
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  environment: &device-env
+  environment:
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_DEVICE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -679,17 +679,36 @@ services:
     profiles: [demo]
     restart: "no"
     command: ["migrate", "up"]
+    environment:
+      IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+    secrets:
+      - dev-secret.sha256
+      - pg_migrator_password
     depends_on:
       postgres:
         condition: service_healthy
 
+  # 三个工具作业只打开应用和 DEK 连接，重包装另需平台连接。extends 会合并 secrets 序列，
+  # 因此各自列出允许挂载的文件，并同时移除迁移口令的环境变量。TestComposeMigrationAccess 校验展开结果。
   iam-bootstrap:
     # 平台租户不存在时创建平台租户与超级管理员 admin（初始口令 IOT_IAM_BOOTSTRAP_PASSWORD，首次登录须修改）；已存在时直接成功
-    extends: iam-migrate
+    extends: iam
+    restart: "no"
+    ports: !reset []
+    healthcheck: !reset null
     command: ["bootstrap", "--admin-password-file", "/run/secrets/iam_bootstrap_password"]
-    secrets:
-      - iam_bootstrap_password
-    depends_on:
+    environment:
+      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
+    secrets: !override [
+      dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
+      iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
+      principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
+      iam_bootstrap_password
+    ]
+    depends_on: !override
+      postgres:
+        condition: service_healthy
       iam-migrate:
         condition: service_completed_successfully
       valkey:
@@ -697,26 +716,48 @@ services:
 
   iam-seed:
     # 演示租户 demo 与用户 admin、viewer（口令 IOT_IAM_SEED_PASSWORD），只由 make seed 执行（tools profile，make up 不会运行）
-    extends: iam-migrate
+    extends: iam
+    restart: "no"
+    ports: !reset []
+    healthcheck: !reset null
     profiles: !override [tools]
     command: ["seed", "demo", "--password-file", "/run/secrets/iam_seed_password"]
-    secrets:
-      - iam_seed_password
-    depends_on:
+    environment:
+      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
+    secrets: !override [
+      dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
+      iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
+      principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
+      iam_seed_password
+    ]
+    depends_on: !override
+      postgres:
+        condition: service_healthy
       valkey:
         condition: service_healthy
 
   iam-dek-rewrap:
     # KEK 轮换后重新包装 DEK（docs/ops/runbooks/iam/key-rotation.md），tools profile，只供手工执行。
     # 这是唯一拿到平台连接（iam_platform，绕过 RLS）的 iam 容器：DSN 与口令只在这里注入，常驻的 serve 不打开平台连接池
-    extends: iam-migrate
+    extends: iam
+    restart: "no"
+    ports: !reset []
+    healthcheck: !reset null
     profiles: !override [tools]
     command: ["dek", "rewrap"]
     environment:
+      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
       IOT_IAM_DB_PLATFORM__DSN: postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable
       IOT_IAM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
-    secrets:
-      - pg_platform_password
+    secrets: !override [
+      dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
+      iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
+      principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
+      pg_platform_password
+    ]
+    depends_on: !override
+      postgres:
+        condition: service_healthy
 
   iam:
     <<: *iam
@@ -753,22 +794,10 @@ services:
     restart: "no"
     command: ["migrate", "up"]
     environment:
-      <<: *device-env
+      IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_DEVICE_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     secrets:
       - dev-secret.sha256
-      - pg_app_password
-      - pg_platform_password
-      - nats_device_password
-      - device_kek
-      - device_pagination_key
-      - s3_device_secret_key
-      - principal_devicedev1_key
-      - principal_apigwdev1_pub
-      - principal_productdev1_pub
-      - principal_pkidev1_pub
-      - principal_datadev1_pub
-      - principal_connectordev1_pub
       - pg_migrator_password
     depends_on:
       postgres:
@@ -811,21 +840,12 @@ services:
     profiles: [demo]
     restart: "no"
     command: ["migrate", "up"]
-    # migrate 与 serve 加载同一份完整配置（校验相同），另加 migrator 口令；YAML 合并不拼接列表，secret 需全部列出
     environment:
-      <<: *product-env
+      IOT_PRODUCT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_PRODUCT_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     secrets:
       - dev-secret.sha256
-      - pg_app_password
       - pg_migrator_password
-      - nats_product_password
-      - product_kek
-      - product_pagination_key
-      - principal_productdev1_key
-      - principal_apigwdev1_pub
-      - principal_devicedev1_pub
-      - principal_datadev1_pub
     depends_on:
       postgres:
         condition: service_healthy

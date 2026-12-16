@@ -46,10 +46,11 @@ type Validator interface {
 }
 
 type options struct {
-	files     []fileSpec
-	envPrefix string
-	environ   func() []string
-	readFile  func(string) ([]byte, error)
+	files       []fileSpec
+	envPrefix   string
+	envSections map[string]bool
+	environ     func() []string
+	readFile    func(string) ([]byte, error)
 	// secretPolicy 为预发布和生产环境的密钥检查策略。
 	secretPolicy SecretPolicy
 }
@@ -79,6 +80,16 @@ func WithOptionalFile(path string) Option {
 // WithEnvPrefix 指定环境变量前缀（如 "IOT_DEVICE_"），为空则不读取环境变量。
 func WithEnvPrefix(prefix string) Option {
 	return func(o *options) { o.envPrefix = prefix }
+}
+
+// WithEnvSections 将环境变量限制在指定的顶层配置段（如 "migrate"）或完整键（如 "audit.retention"）。
+// 先筛选再读取 *_FILE。不指定此选项时加载所有段，空列表不加载任何段。YAML 仍按目标结构体解码。
+func WithEnvSections(keys ...string) Option {
+	allowed := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		allowed[envKey(key)] = true
+	}
+	return func(o *options) { o.envSections = allowed }
 }
 
 // WithEnviron 替换环境变量来源（仅用于测试）。
@@ -141,22 +152,21 @@ func envValues(o options) (map[string]any, error) {
 		if !ok || !strings.HasPrefix(name, o.envPrefix) {
 			continue
 		}
-		key := strings.TrimPrefix(name, o.envPrefix)
-		if trimmed, isFile := strings.CutSuffix(key, fileSuffix); isFile {
-			if trimmed == "" {
-				continue
-			}
+		raw, isFile := strings.CutSuffix(strings.TrimPrefix(name, o.envPrefix), fileSuffix)
+		key := envKey(raw)
+		section, _, _ := strings.Cut(key, delim)
+		if key == "" || (o.envSections != nil && !o.envSections[section] && !o.envSections[key]) {
+			continue
+		}
+		if isFile {
 			data, err := o.readFile(filepath.Clean(value))
 			if err != nil {
 				return nil, fmt.Errorf("conf: 读取 secret 文件 %s（来自 %s）: %w", value, name, err)
 			}
-			files[envKey(trimmed)] = strings.TrimRight(string(data), "\r\n")
+			files[key] = strings.TrimRight(string(data), "\r\n")
 			continue
 		}
-		if key == "" {
-			continue
-		}
-		values[envKey(key)] = value
+		values[key] = value
 	}
 	// CFG-05：同名 *_FILE 始终优先，避免环境变量顺序覆盖已挂载的密钥或拒绝清单。
 	maps.Copy(values, files)

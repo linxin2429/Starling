@@ -184,7 +184,7 @@ sequenceDiagram
 | 账号 | 口令变量 | 属性与权限 | 使用方 |
 |---|---|---|---|
 | `postgres` | `IOT_PG_SUPERUSER_PASSWORD` | 超级用户 | 只用于初始化与排障 |
-| `<svc>_migrator` | `IOT_PG_MIGRATOR_PASSWORD` | 库与 `public` schema 的 owner，`NOBYPASSRLS` | `<svc> migrate` |
+| `<svc>_migrator` | `IOT_PG_MIGRATOR_PASSWORD` | 库与 `public` schema 的 owner，`NOBYPASSRLS` | `<svc> migrate`、iam 的分区维护器 |
 | `<svc>_app` | `IOT_PG_APP_PASSWORD` | **非 owner**，`NOBYPASSRLS`；经默认权限获得 migrator 所建表的 DML、序列使用权 | 服务运行时 |
 | `<svc>_platform` | `IOT_PG_PLATFORM_PASSWORD` | `BYPASSRLS`；表级 DML 由迁移脚本按表显式 `GRANT`（PG-28） | 登记过的跨租户平台任务 |
 | `<svc>_ro` | `IOT_PG_RO_PASSWORD` | 非 owner，`NOBYPASSRLS`，经默认权限获得只读 | 排障、报表 |
@@ -204,6 +204,8 @@ sequenceDiagram
 - 已预加载 `pg_stat_statements` 并在每个库中创建扩展。
 - 连接串示例（宿主机）：`postgres://device_app:<IOT_PG_APP_PASSWORD>@127.0.0.1:5432/iot_device?sslmode=disable`。
 - 生产环境由 [`iotctl pg init`](iotctl.md#13-postgresql-分库初始化) 直连主库初始化库、角色与默认权限，每个账号独立口令，业务经 PgBouncer 连接（PG-04、PG-05）。
+
+四个服务的 `migrate up` 都可以共用本地服务的 YAML。作业仅读取 `app`、`migrate` 和 iam 的两项分区保留期，不挂载服务签名私钥、KEK 或业务账号口令。独立部署方式见 [Helm 工作负载说明](../../deploy/helm/starling/README.md)。
 
 ### 6.2 Valkey
 
@@ -279,7 +281,7 @@ bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`
 
 ### 6.7 iam 的 secret 与密钥
 
-iam 的非 secret 配置只来自 `configs/iam.yaml`（只读挂载为容器内的 `/etc/iot/iam.yaml`）；secret 全部由 `make env` 写到 `deploy/compose/data/secrets/`，以 compose secret 挂载为 `/run/secrets/<名称>`，经 `IOT_IAM_*_FILE` 注入。`iam`、`iam-migrate`、`iam-bootstrap`、`iam-seed`、`iam-dek-rewrap` 共用同一份配置与 secret，引导口令只挂载给 `iam-bootstrap`，演示口令只挂载给 `iam-seed`。平台连接（`iam_platform`，`BYPASSRLS`）只供 `iam dek rewrap`：`configs/iam.yaml` 不配置 `db_platform`，只有一次性服务 `iam-dek-rewrap` 以环境变量 `IOT_IAM_DB_PLATFORM__DSN` 与 `IOT_IAM_DB_PLATFORM__PASSWORD_FILE` 注入，常驻的 `iam serve` 不打开平台连接池。
+iam 的非 secret 配置只来自 `configs/iam.yaml`（只读挂载为容器内的 `/etc/iot/iam.yaml`）；secret 全部由 `make env` 写到 `deploy/compose/data/secrets/`，以 compose secret 挂载为 `/run/secrets/<名称>`，经 `IOT_IAM_*_FILE` 注入。`iam-migrate` 仅挂载迁移口令与开发材料指纹清单。常驻的 `iam` 通过独立连接执行分区维护，仍需迁移口令。`iam-bootstrap`、`iam-seed` 与 `iam-dek-rewrap` 都不挂载迁移口令。引导口令只挂载给 `iam-bootstrap`，演示口令只挂载给 `iam-seed`。平台连接（`iam_platform`，`BYPASSRLS`）只供 `iam dek rewrap`：`configs/iam.yaml` 不配置 `db_platform`，只有一次性服务 `iam-dek-rewrap` 以环境变量 `IOT_IAM_DB_PLATFORM__DSN` 与 `IOT_IAM_DB_PLATFORM__PASSWORD_FILE` 注入，常驻的 `iam serve` 不打开平台连接池。
 
 | 用途 | `.env` 变量 / 来源 | secret 文件 | 配置键 |
 |---|---|---|---|
@@ -401,7 +403,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
 ## 8. NATS 生产环境 subject 授权方案
 
-本地 iam、apigw、product 和 device 均使用独立授权，data-api 预留重放账号。其余尚未部署的服务使用第 6.3 节的共用账号策略。生产环境按 MQ-64、MQ-65 分配最小权限。
+本地 iam、apigw、product、device、pki 均使用独立授权，data-api 预留重放账号。其余尚未部署的服务使用第 6.3 节的共用账号策略。生产环境按 MQ-64、MQ-65 分配最小权限。
 
 1. **账号与凭据**：NATS 运行在 operator（JWT）模式，账号与用户由 `nsc` 管理并纳入配置即代码（`deploy/nats/`，私钥不入库）；账号仍为 `SYS` + `IOT`，`IOT` 内**每个部署单元**一个用户（如 `connector-mqtt`、`data-writer`、`data-api`、`rule-eval`、`rule-sink`），用户凭据（`.creds`）经 ExternalSecrets 挂载，服务以 `nats.creds_path` 读取。
 2. **默认拒绝**：每个用户只授予 publish / subscribe 允许列表，禁止 `>` 全通配；JetStream API 只授予自己 durable 相关的 subject。

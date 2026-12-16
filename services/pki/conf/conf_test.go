@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -197,4 +198,50 @@ func TestIsolatedSecrets(t *testing.T) {
 	env[len(env)-1] = EnvPrefix + "APP__ENV=prod"
 	_, err = LoadImport(pkiYAMLPath, opt)
 	require.Error(t, err)
+}
+
+// 迁移作业可共用服务 YAML，文件读取、强口令和指纹检查只针对作业配置。
+func TestLoadMigration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	secret, deny := filepath.Join(dir, "migration"), filepath.Join(dir, "deny")
+	strong := rand.Text()
+	dev := readEnvExample(t)["IOT_PG_MIGRATOR_PASSWORD"]
+	require.NotEmpty(t, dev)
+	for _, env := range []string{"staging", "prod"} {
+		require.NoError(t, os.WriteFile(deny, []byte(sha256Hex(dev)+"\n"), 0o600))
+		source := pkgconf.WithEnviron(func() []string {
+			return []string{
+				EnvPrefix + "APP__ENV=" + env,
+				EnvPrefix + "APP__DEV_SECRET_SHA256_FILE=" + deny,
+				EnvPrefix + "MIGRATE__PASSWORD_FILE=" + secret,
+				EnvPrefix + "MIGRATE__APP_ROLE=custom_app",
+				EnvPrefix + "MIGRATE__PLATFORM_ROLE=custom_platform",
+				EnvPrefix + "DB__PASSWORD_FILE=" + secret + "-missing",
+				EnvPrefix + "NATS__PASSWORD_FILE=" + secret + "-missing",
+				EnvPrefix + "KMS__LOCAL__KEYS_FILE=" + secret + "-missing",
+				EnvPrefix + "MIGRATE_OTHER__TOKEN_FILE=" + secret + "-missing",
+			}
+		})
+		require.NoError(t, os.WriteFile(secret, []byte(strong+"\n"), 0o600))
+		cfg, err := LoadMigration(pkiYAMLPath, source)
+		require.NoError(t, err)
+		assert.Equal(t, env == "prod", cfg.IsProd())
+		assert.Equal(t, Name, cfg.App.Name)
+		assert.Equal(t, strong, cfg.Migrate.Password)
+		assert.Equal(t, "custom_app", cfg.Migrate.AppRole)
+		assert.Equal(t, "custom_platform", cfg.Migrate.PlatformRole)
+		assert.Contains(t, cfg.Migrate.DSN, Name+"_migrator")
+		// 强口令也须遵守部署时附加的密钥指纹清单。
+		require.NoError(t, os.WriteFile(deny, []byte(sha256Hex(strong)+"\n"), 0o600))
+		_, err = LoadMigration(pkiYAMLPath, source)
+		require.ErrorContains(t, err, "指纹")
+		assert.NotContains(t, err.Error(), strong)
+		for _, pw := range []string{"short", dev} {
+			require.NoError(t, os.WriteFile(secret, []byte(pw), 0o600))
+			_, err := LoadMigration(pkiYAMLPath, source)
+			require.ErrorContains(t, err, "密钥检查")
+			assert.NotContains(t, err.Error(), pw)
+		}
+	}
 }

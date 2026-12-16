@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # 使用 go.work 中的 go 指令（go1.27.3），本地与 CI 一致
+  # 使用 go.work 中的 go 指令，本地与 CI 一致
   GOTOOLCHAIN: auto
 
 jobs:
@@ -48,6 +48,16 @@ jobs:
       - name: 静态检查与生成代码漂移检查
         # lint = golangci-lint + buf lint / api-linter + archcheck + actionlint
         run: make lint check-generated
+      - name: Helm 服务模板与启动配置
+        run: |
+          mkdir -p tmp
+          work=$(mktemp -d ./tmp/helm.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz -o "$work/helm.tar.gz"
+          echo "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656  $work/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$work/helm.tar.gz" --strip-components=1 -C "$work" linux-amd64/helm
+          PATH="$PWD/$work:$PATH" make lint-helm
       - name: 契约破坏性检查（buf breaking）
         if: github.event_name == 'pull_request'
         env:

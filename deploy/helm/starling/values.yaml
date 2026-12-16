@@ -1,0 +1,69 @@
+# 迁移访问层独立发布。指定应用 release 名后，只同步四份迁移凭据和对应的网络策略。
+# 应用 release 留空。两个 release 在同一命名空间，顺序见 README。
+migrationAccessFor: ""
+environment: staging
+image:
+  repository: starling
+  tag: starling
+  # 生产必须为五个服务分别指定 sha256 摘要，使用摘要时忽略 tag。
+  digests: {}
+# 变更外部配置或轮换密钥后递增，触发服务滚动更新。
+configRevision: "1"
+externalSecrets:
+  store: starling
+  prefix: starling/staging
+  refreshInterval: 1h
+
+# 与服务配置中的 active 和 keys 使用同一组小写 kid。服务间只互换公钥。
+keyIDs:
+  jwt: iam1
+  refresh: refresh1
+  apigw: apigw1
+  product: product1
+  device: device1
+  pki: pki1
+  data: data1
+  connector: connector1
+
+# 仅供 IAM 轮换时预发布或保留其他 kid。当前签发密钥仍由外置配置中的 active 选择。
+# 此处只填标识，材料来自 <prefix>/iam/serve。每个 kid 在两组配置中全局唯一。
+additionalKeyIDs:
+  jwt: []
+  refresh: []
+
+# 资源值是预发布起点。生产按容量测量结果调整。
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 6
+  cpuUtilization: 70
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+migrationResources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# 依赖与入口按目标 Pod 的 app.kubernetes.io/name 和所属命名空间选择。
+# port 指 Pod 监听端口。dns 使用 k8s-app 标签。集群需支持 NetworkPolicy。
+peers:
+  dns: {namespace: kube-system, name: kube-dns, port: 53}
+  gateway: {namespace: ingress-nginx, name: ingress-nginx}
+  prometheus: {namespace: monitoring, name: prometheus}
+  otel: {namespace: monitoring, name: otel-collector, port: 4317}
+  postgres: {namespace: databases, name: postgres, port: 5432}
+  pool: {namespace: databases, name: pgbouncer, port: 6432}
+  valkey: {namespace: databases, name: valkey, port: 6379}
+  nats: {namespace: messaging, name: nats, port: 4222}
+  transit: {namespace: security, name: openbao, port: 8200}
+  s3: {namespace: storage, name: seaweedfs-s3, port: 8333}
+
+# 供 Prometheus 的 serviceMonitorSelector 选择。
+monitorLabels: {}

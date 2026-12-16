@@ -239,6 +239,12 @@ lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellc
 	@actionlint
 	@echo "✓ actionlint 通过"
 
+.PHONY: lint-helm
+lint-helm: tools ## Helm 模板、迁移隔离及配置装载检查（需 helm）
+	@helm lint --strict deploy/helm/starling
+	@helm lint --strict deploy/helm/starling --set migrationAccessFor=p1
+	@cd test && golangci-lint run --build-tags helm ./helm && $(GO) test -race -shuffle=on -tags helm -count=1 ./helm
+
 .PHONY: lint-commits
 lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交的提交信息（commitlint）
 	@./scripts/check-commits.sh '$(BASE)..HEAD'

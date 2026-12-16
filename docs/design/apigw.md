@@ -37,7 +37,7 @@
 | G8 | 分层限流：IP（全部请求）、匿名路由 IP、租户、用户、应用；超限 429 `RATE_LIMITED` + `Retry-After`；Valkey 故障降级进程内 | 单测 + e2e（应用级限流触发 429 并带 `Retry-After`） |
 | G9 | 幂等：非 GET 请求的 `Idempotency-Key` 由 apigw 统一处理，24 小时内回放、冲突与处理中语义符合 API-81 | 集成测试覆盖首次 / 回放 / 摘要不同 / 处理中 / 含密钥响应不可回放；请求未发出的 `UNAVAILABLE` 与后端明确返回的 `UNAVAILABLE` 释放；后端超时 → `outcome_unknown`；客户端断开后重试得到回放；超出租户或全局预算 → 429 且不转发；超出字节预算的结果记为不可回放 |
 | G10 | 统一错误体与 i18n、保留后端 `ErrorInfo.domain`、`Retry-After`、413、405、5 秒截止时间全链路传递、CORS、安全头 | `pkg/httpx` 与 apigw 单测；e2e 断言错误体 `reason` 与状态码 |
-| G11 | 可观测：INFO 级完整访问日志（含还原的客户端 IP 与主体）、RED 与认证 / 吊销 / 限流 / 幂等指标、看板、告警、SLO、runbook；OpenAPI 聚合与 Swagger UI | DoD §5.4、§5.5（Helm 除外，见第 17 节）；`/docs/openapi.json` 只含已登记后端的对外路由 |
+| G11 | 可观测：INFO 级完整访问日志（含还原的客户端 IP 与主体）、RED 与认证 / 吊销 / 限流 / 幂等指标、看板、告警、SLO、runbook；OpenAPI 聚合与 Swagger UI | DoD §5.4、§5.5（服务模板见第 17 节）；`/docs/openapi.json` 只含已登记后端的对外路由 |
 | G12 | 性能：apigw 自身开销（不含后端处理）P99 < 10ms；单副本（2 核）≥ 2000 请求 / 秒 | P5 压测（k6）；P1 以基准测试估算认证与 Valkey 往返开销 |
 
 ## 3. 非目标
@@ -53,7 +53,7 @@
 | 租户配额（`QUOTA_EXCEEDED`） | P4 | 设计 §10 P4「配额」；P1 的租户层限流只是速率保护 |
 | 北向 TLS 终止与 HSTS | 由 Ingress 负责（SEC-110） | apigw 位于 Ingress 之后，监听明文 HTTP |
 | OpenAPI 3、AK/SK 在 Swagger UI 中在线调试 | 不做 | protoc-gen-openapiv2 只能输出 2.0（API-150 已知限制）；签名需要 SK，不应在浏览器中录入 |
-| Helm 模板 | P5（DoD §5.5 偏差，第 17 节） | 与 iam 相同 |
+| Helm 生产部署 | P5 | 0088 已提供服务模板，P5 集成全量依赖并演练 |
 
 ## 4. 架构
 
@@ -1087,12 +1087,12 @@ services/apigw/
 - **灰度**：apigw 无状态，按副本滚动；路由表与 OpenAPI 在每个副本启动时独立生成，新旧版本并存期间路由集合可能不同（新路由在新副本上可用），客户端以 404 判断即可。
 - **回滚**：回滚应用版本；Valkey 中的状态与 durable 兼容旧版本（键结构只新增不修改）。跨越纪元变更时执行 `apigw revocation reset-epoch`；跨越封禁哈希结构变更时删除整个 `iot:apigw:tenant:states`（旧格式的条目不可信），已认证请求返回 503，直到自动重建完成，执行前确认 iam 可用。
 - **内部令牌密钥轮换**：按 iam §14：新 kid 先连同策略发布到全部后端，再切换 `principal_token.active`，旧公钥保留 60 秒以上。
-- **Helm（DoD §5.5 偏差，与 iam N-15 相同）**：P1 以 compose 为部署基线，apigw 的 Helm 模板（Deployment、Service、探针、PDB、HPA、NetworkPolicy、ServiceMonitor、ExternalSecrets）随 P5 的 `starling` Chart 交付，本设计第 10、11、14 节作为输入（附录 A G-N-2）。
+- **Helm**（G-N-2）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。全量依赖与生产演练随 P5 交付。
 - **开关**：`features.api_docs`（默认关闭）；生产模式下检测到开发密钥或口令拒绝启动。
 
 ## 18. 实现任务拆分
 
-本设计为改动记录 0037；实现拆为 1 个 pkg 前置任务 + 6 个 apigw 任务，改动记录编号 P-B = 0038、T1 = 0039、T2 = 0040、T3 = 0041、T5 = 0042、T4 = 0043、T6 = 0044（如有其他改动先占用编号则整体顺延，任务、依赖与文件归属不变）。ADR 下一个可用编号为 0033。全部任务已按上述编号完成；Helm、ZAP 等不在本设计实现范围内的事项见附录 A。
+本设计为改动记录 0037；实现拆为 1 个 pkg 前置任务 + 6 个 apigw 任务，改动记录编号 P-B = 0038、T1 = 0039、T2 = 0040、T3 = 0041、T5 = 0042、T4 = 0043、T6 = 0044（如有其他改动先占用编号则整体顺延，任务、依赖与文件归属不变）。ADR 下一个可用编号为 0033。全部任务已按上述编号完成；Helm 进度与 ZAP 等后续事项见附录 A。
 
 ```mermaid
 flowchart LR
@@ -1147,7 +1147,7 @@ flowchart LR
 | 编号 | 事项 | 落地 |
 |---|---|---|
 | G-N-1 | product / device / pki 交付 proto 后在后端登记表追加，并在各自 `principal_token.keys` 登记 apigw 公钥（`user`、`app`、`service`） | 已完成。后端登记表已追加 product（0054）、device（0069）与 pki（0078），`principal_token.keys` 由各服务配置登记 |
-| G-N-2 | apigw 的 Helm 模板（DoD §5.5 偏差） | P5（`starling` Chart） |
+| G-N-2 | apigw 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | G-N-3 | `state_store.durable_replicas` 与生产 Valkey 拓扑一致（Q1） | P5 |
 | G-N-4 | ZAP 对聚合 OpenAPI 的基线与 API 扫描（TEST-51） | CI 规划 |
 | G-N-5 | OpenAPI 3 转换（API-150 已知限制） | 发布流程 |

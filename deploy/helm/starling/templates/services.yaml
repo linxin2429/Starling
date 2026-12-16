@@ -1,0 +1,106 @@
+{{- $extra := .Values.additionalKeyIDs | default dict }}
+{{- $kids := concat (values .Values.keyIDs) ($extra.jwt | default list) ($extra.refresh | default list) }}
+{{- if ne (len (uniq $kids)) (len $kids) }}{{ fail "kid 不得重复" }}{{ end }}
+{{- if not .Values.migrationAccessFor }}
+{{- $scale := .Values.autoscaling }}
+{{- if gt (int $scale.minReplicas) (int $scale.maxReplicas) }}{{ fail "minReplicas 不能超过 maxReplicas" }}{{ end }}
+{{- range $name := list "iam" "product" "device" "pki" "apigw" }}
+{{- $id := printf "%s-%s" (include "starling.instance" $) $name }}
+{{- $ctx := dict "root" $ "name" $name "id" $id "role" "serve" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels:
+      {{- include "starling.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "starling.selector" $ctx | nindent 8 }}
+      annotations:
+        starling.io/config-revision: {{ $.Values.configRevision | quote }}
+    spec:
+      {{- include "starling.pod" $ctx | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "starling.selector" $ctx | nindent 4 }}
+  ports:
+    {{- if ne $name "apigw" }}
+    - {name: grpc, port: 9000, targetPort: grpc, appProtocol: kubernetes.io/h2c}
+    {{- end }}
+    {{- if has $name (list "iam" "apigw") }}
+    - {name: http, port: 8080, targetPort: http}
+    {{- end }}
+    - {name: admin, port: 9090, targetPort: admin}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $id }}}
+  minReplicas: {{ $scale.minReplicas }}
+  maxReplicas: {{ $scale.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: {{ $scale.cpuUtilization }}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "starling.selector" $ctx | nindent 6 }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+    {{- with $.Values.monitorLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  jobLabel: app.kubernetes.io/name
+  scrapeProtocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+  selector:
+    matchLabels:
+      {{- include "starling.selector" $ctx | nindent 6 }}
+  endpoints:
+    - port: admin
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      # 告警和看板使用服务短名，避免 release 前缀进入 service 标签。
+      relabelings:
+        - action: replace
+          targetLabel: service
+          replacement: {{ $name | quote }}
+{{- end }}
+{{- end }}
