@@ -75,6 +75,9 @@ type fakeIAM struct {
 var rolePermissions = map[string][]string{
 	"pki_admin": {"pki:*:*"},
 	"viewer":    {"pki:deviceCertificate:read"},
+	"issuer":    {"pki:deviceCertificate:issue"},
+	"generator": {"pki:deviceCertificate:generate"},
+	"revoker":   {"pki:deviceCertificate:revoke"},
 }
 
 // ResolveRolePermissions 实现 iamv1.InternalServiceServer。
@@ -160,6 +163,7 @@ type fakeDevice struct {
 	request  atomic.Pointer[devicev1.ResolveDeviceIdentityRequest]
 	id       atomic.Value
 	tenant   string
+	creator  string
 	disabled atomic.Bool
 }
 
@@ -178,6 +182,9 @@ func (f *fakeDevice) ResolveDeviceIdentity(ctx context.Context, req *devicev1.Re
 		return nil, status.Error(codes.Unavailable, "设备服务不可用")
 	}
 	if req.GetTenantId() != f.tenant || req.GetProductKey() != productKey || req.GetDeviceName() != deviceName {
+		return nil, status.Error(codes.NotFound, "设备不可见")
+	}
+	if req.GetScope().GetDataScope() == iamv1.DataScope_DATA_SCOPE_SELF && req.GetScope().GetCreator() != f.creator {
 		return nil, status.Error(codes.NotFound, "设备不可见")
 	}
 	id, _ := f.id.Load().(string)
@@ -354,7 +361,7 @@ func (e *testEnv) startBackends(t *testing.T, pkiPub string) string {
 	dv, err := authn.NewPrincipalTokenVerifier(authn.DefaultPrincipalTokenConfig(), keys, clock.Real(),
 		authn.WithKeyPolicies(policies))
 	require.NoError(t, err)
-	e.device = &fakeDevice{verifier: dv, tenant: e.tenant}
+	e.device = &fakeDevice{verifier: dv, tenant: e.tenant, creator: "user:" + e.actor}
 	e.device.id.Store(idgen.NewString())
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")

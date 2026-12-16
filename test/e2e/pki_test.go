@@ -59,12 +59,22 @@ func TestPKIOverGateway(t *testing.T) {
 	assert.Equal(t, d.GetName(), "devices/"+binding.GetDeviceId())
 	generated := owner.generateCertificate(t, d, roots)
 	assert.NotEqual(t, generated.GetFingerprintSha256(), issued.GetFingerprintSha256())
-	require.Len(t, owner.certificates(t, d).GetDeviceCertificates(), 2)
+	before := owner.certificates(t, d)
+	require.Len(t, before.GetDeviceCertificates(), 2)
 	t.Run("租户、范围、签发前核对与服务授权", func(t *testing.T) {
-		scoped := owner.pkiOperator(t, tenant)
-		for _, a := range []tenantAPI{outsider, scoped} {
-			a.checkCertificateHidden(t, issued, d)
-		}
+		scoped := owner.pkiOperator(t, tenant, &iamv1.Role{
+			Code: "certoperator", DisplayName: "仅管理本人的设备证书", DataScope: iamv1.DataScope_DATA_SCOPE_SELF,
+			Permissions: []string{"pki:deviceCertificate:read", "pki:deviceCertificate:issue", "pki:deviceCertificate:generate", "pki:deviceCertificate:revoke"},
+		})
+		reader := owner.pkiOperator(t, tenant, &iamv1.Role{
+			Code: "devicereader", DisplayName: "仅读取设备", DataScope: iamv1.DataScope_DATA_SCOPE_ALL,
+			Permissions: []string{"device:device:read"},
+		})
+		path := "/api/v1/" + d.GetName()
+		require.Equal(t, http.StatusOK, reader.call(t, http.MethodGet, path, nil).status)
+		checkCertificateAccess(t, issued, d, reader, scoped, outsider)
+		require.True(t, proto.Equal(before, owner.certificates(t, d)), "拒绝请求后，证书数量、版本和状态应保持不变")
+		resolveBinding(t, connector, tenant.id, issued)
 		assert.Equal(t, http.StatusForbidden, scoped.call(t, http.MethodGet, certificatesPath, nil).status)
 		req := &pkiv1.ResolveCertificateBindingRequest{TenantId: other.id, FingerprintSha256: issued.GetFingerprintSha256()}
 		_, err := connector.ResolveCertificateBinding(probeCtx(t), req)
@@ -76,7 +86,6 @@ func TestPKIOverGateway(t *testing.T) {
 		r := owner.call(t, http.MethodPost, certificatesPath+":generate", missing)
 		assert.Equal(t, "PKI_DEVICE_NOT_FOUND", r.body.Reason)
 		assertNoPrivateKey(t, r)
-		path := "/api/v1/" + d.GetName()
 		var state devicev1.Device
 		owner.call(t, http.MethodPost, path+":disable", &devicev1.DisableDeviceRequest{}).decode(t, &state)
 		r = owner.call(t, http.MethodPost, certificatesPath+":generate", generateFor(d))
@@ -163,22 +172,31 @@ func verifyDeviceLeaf(t *testing.T, c *pkiv1.DeviceCertificate, d *devicev1.Devi
 	return leaf, chains[0][1]
 }
 
-func (a tenantAPI) issueCertificate(t *testing.T, d *devicev1.Device, roots *x509.CertPool) (*pkiv1.DeviceCertificate, *x509.Certificate, *x509.Certificate) {
+func signedCSR(t *testing.T, key *ecdsa.PrivateKey, cn string) string {
+	t.Helper()
+	raw, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, key)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: raw}))
+}
+
+func issueFor(t *testing.T, d *devicev1.Device) (*pkiv1.IssueDeviceCertificateRequest, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	csr := func(cn string) string {
-		raw, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, key)
-		require.NoError(t, err)
-		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: raw}))
-	}
-	req := &pkiv1.IssueDeviceCertificateRequest{
-		ProductKey: d.GetProductKey(), DeviceName: d.GetDeviceName(), CsrPem: csr("other.name"),
+	return &pkiv1.IssueDeviceCertificateRequest{
+		ProductKey: d.GetProductKey(), DeviceName: d.GetDeviceName(),
+		CsrPem:   signedCSR(t, key, d.GetProductKey()+"."+d.GetDeviceName()),
 		Validity: durationpb.New(24 * time.Hour), RequestId: uuid.NewV4().String(),
-	}
-	r := a.call(t, http.MethodPost, certificatesPath+":issue", req)
+	}, key
+}
+
+func (a tenantAPI) issueCertificate(t *testing.T, d *devicev1.Device, roots *x509.CertPool) (*pkiv1.DeviceCertificate, *x509.Certificate, *x509.Certificate) {
+	t.Helper()
+	req, key := issueFor(t, d)
+	invalid := proto.CloneOf(req)
+	invalid.CsrPem = signedCSR(t, key, "other.name")
+	r := a.call(t, http.MethodPost, certificatesPath+":issue", invalid)
 	require.Equal(t, "PKI_CSR_INVALID", r.body.Reason)
-	req.CsrPem = csr(d.GetProductKey() + "." + d.GetDeviceName())
 	var c, retry pkiv1.DeviceCertificate
 	r = a.call(t, http.MethodPost, certificatesPath+":issue", req)
 	assertNoPrivateKey(t, r)
@@ -221,40 +239,68 @@ func (a tenantAPI) generateCertificate(t *testing.T, d *devicev1.Device, roots *
 	return c
 }
 
+func certificateListPath(d *devicev1.Device) string {
+	filter := "product_key=\"" + d.GetProductKey() + "\" AND device_name=\"" + d.GetDeviceName() + "\""
+	return certificatesPath + "?filter=" + url.QueryEscape(filter)
+}
+
 func (a tenantAPI) certificates(t *testing.T, d *devicev1.Device) *pkiv1.ListDeviceCertificatesResponse {
 	t.Helper()
-	filter := "product_key=\"" + d.GetProductKey() + "\" AND device_name=\"" + d.GetDeviceName() + "\""
-	r := a.call(t, http.MethodGet, certificatesPath+"?filter="+url.QueryEscape(filter), nil)
+	r := a.call(t, http.MethodGet, certificateListPath(d), nil)
 	assertNoPrivateKey(t, r)
 	var page pkiv1.ListDeviceCertificatesResponse
 	r.decodePrivate(t, &page)
 	return &page
 }
 
-func (a tenantAPI) pkiOperator(t *testing.T, tenant e2eTenant) tenantAPI {
+func (a tenantAPI) pkiOperator(t *testing.T, tenant e2eTenant, spec *iamv1.Role) tenantAPI {
 	t.Helper()
 	var role iamv1.Role
-	a.call(t, http.MethodPost, "/api/v1/roles", &iamv1.Role{
-		Code: "cert_operator", DisplayName: "仅管理本人的设备证书", DataScope: iamv1.DataScope_DATA_SCOPE_SELF,
-		Permissions: []string{"pki:deviceCertificate:read", "pki:deviceCertificate:issue", "pki:deviceCertificate:generate", "pki:deviceCertificate:revoke"},
-	}).decode(t, &role)
+	a.call(t, http.MethodPost, "/api/v1/roles", spec).decode(t, &role)
 	var u iamv1.User
 	a.call(t, http.MethodPost, "/api/v1/users", &iamv1.User{
-		Username: "certoperator", DisplayName: "证书操作员", Password: iamInitialPassword, Roles: []string{role.GetName()},
+		Username: spec.GetCode(), DisplayName: spec.GetDisplayName(), Password: iamInitialPassword, Roles: []string{role.GetName()},
 	}).decode(t, &u)
 	return tenantAPI{g: a.g, auth: a.g.firstLogin(t, tenant.code, u.GetUsername()).auth()}
 }
 
-func (a tenantAPI) checkCertificateHidden(t *testing.T, c *pkiv1.DeviceCertificate, d *devicev1.Device) {
+// checkCertificateAccess 以相同的合法输入区分缺权、超出数据范围与跨租户。断言失败时不输出原始响应。
+func checkCertificateAccess(t *testing.T, c *pkiv1.DeviceCertificate, d *devicev1.Device, reader, scoped, outsider tenantAPI) {
 	t.Helper()
 	path := "/api/v1/" + c.GetName()
-	assert.Equal(t, "PKI_CERTIFICATE_NOT_FOUND", a.call(t, http.MethodGet, path, nil).body.Reason)
-	r := a.call(t, http.MethodPost, path+":revoke", &pkiv1.RevokeDeviceCertificateRequest{})
-	assert.Equal(t, "PKI_CERTIFICATE_NOT_FOUND", r.body.Reason)
-	r = a.call(t, http.MethodPost, certificatesPath+":generate", generateFor(d))
-	assertNoPrivateKey(t, r)
-	assert.Equal(t, "PKI_DEVICE_NOT_FOUND", r.body.Reason)
-	assert.Empty(t, a.certificates(t, d).GetDeviceCertificates())
+	issue, _ := issueFor(t, d)
+	for _, op := range []struct {
+		name, method, path, hidden string
+		body                       proto.Message
+	}{
+		{"Get", http.MethodGet, path, "PKI_CERTIFICATE_NOT_FOUND", nil},
+		{"List", http.MethodGet, certificateListPath(d), "", nil},
+		{"Issue", http.MethodPost, certificatesPath + ":issue", "PKI_DEVICE_NOT_FOUND", issue},
+		{"Generate", http.MethodPost, certificatesPath + ":generate", "PKI_DEVICE_NOT_FOUND", generateFor(d)},
+		{"Revoke", http.MethodPost, path + ":revoke", "PKI_CERTIFICATE_NOT_FOUND", &pkiv1.RevokeDeviceCertificateRequest{Etag: c.GetEtag()}},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			r := reader.call(t, op.method, op.path, op.body)
+			assertNoPrivateKey(t, r)
+			require.Equal(t, http.StatusForbidden, r.status)
+			assert.Equal(t, errorx.ReasonPermissionDenied, r.body.Reason)
+			for _, a := range []tenantAPI{scoped, outsider} {
+				r = a.call(t, op.method, op.path, op.body)
+				assertNoPrivateKey(t, r)
+				assert.False(t, strings.Contains(r.raw, c.GetFingerprintSha256()))
+				if op.hidden != "" {
+					require.Equal(t, http.StatusNotFound, r.status)
+					assert.Equal(t, op.hidden, r.body.Reason)
+					continue
+				}
+				var page pkiv1.ListDeviceCertificatesResponse
+				r.decodePrivate(t, &page)
+				assert.Zero(t, len(page.GetDeviceCertificates()))
+				assert.Zero(t, page.GetTotalSize())
+				assert.Empty(t, page.GetNextPageToken())
+			}
+		})
+	}
 }
 
 func (a tenantAPI) revoke(t *testing.T, c *pkiv1.DeviceCertificate, id string) *pkiv1.DeviceCertificate {

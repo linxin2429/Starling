@@ -35,6 +35,7 @@ func TestPKIIntegration(t *testing.T) {
 	assert.Equal(t, e.tenant, e.device.request.Load().GetTenantId())
 	assert.Equal(t, "user:"+e.actor, e.device.request.Load().GetScope().GetCreator())
 	e.authorization(t, c)
+	t.Run("AuthorizationMatrix", func(t *testing.T) { e.authorizationMatrix(t, c) })
 	e.csr(t)
 	e.pages(t)
 	e.revoke(t, c)
@@ -124,14 +125,7 @@ func (e *testEnv) binding(t *testing.T, c *pkiv1.DeviceCertificate, tenant strin
 func (e *testEnv) authorization(t *testing.T, c *pkiv1.DeviceCertificate) {
 	t.Helper()
 	req := &pkiv1.GetDeviceCertificateRequest{Name: c.GetName()}
-	other := idgen.NewString()
-	cross := e.signed(t, e.gw, &principal.Principal{
-		Type: principal.TypeUser, ID: e.actor, TenantID: other,
-		Roles: []string{"pki_admin"}, DataScope: principal.ScopeAll,
-	})
-	_, err := e.api.GetDeviceCertificate(cross, req)
-	reason(t, err, biz.ErrNotFound.Reason())
-	_, err = e.binding(t, c, other)
+	_, err := e.binding(t, c, idgen.NewString())
 	reason(t, err, biz.ErrNotFound.Reason())
 	scoped := e.clientContext(t, principal.ScopeSelf)
 	_, err = e.api.GetDeviceCertificate(scoped, req)
@@ -145,17 +139,6 @@ func (e *testEnv) authorization(t *testing.T, c *pkiv1.DeviceCertificate) {
 	_, err = e.api.ListDeviceCertificates(scoped, &pkiv1.ListDeviceCertificatesRequest{})
 	reason(t, err, errorx.ReasonPermissionDenied)
 	r := &pkiv1.GenerateDeviceCertificateRequest{ProductKey: productKey, DeviceName: deviceName}
-	for _, p := range []*principal.Principal{
-		{Type: principal.TypeUser, ID: e.actor, TenantID: e.tenant, Roles: []string{"viewer"}},
-		{
-			Type: principal.TypeUser, ID: e.actor, TenantID: e.tenant, Roles: []string{"pki_admin"},
-			HomeTenantID: other, PlatformAdmin: true,
-		},
-		{Type: principal.TypeApp, ID: e.actor, TenantID: e.tenant, Scopes: []string{"pki:deviceCertificate:generate"}},
-	} {
-		_, err = e.api.GenerateDeviceCertificate(e.signed(t, e.gw, p), r)
-		require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
-	}
 	e.device.disabled.Store(true)
 	_, err = e.api.GenerateDeviceCertificate(scoped, r)
 	reason(t, err, biz.ErrDisabled.Reason())
@@ -173,19 +156,24 @@ func (e *testEnv) authorization(t *testing.T, c *pkiv1.DeviceCertificate) {
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
 }
 
-func (e *testEnv) csr(t *testing.T) {
+func newCSRRequest(t *testing.T) (*pkiv1.IssueDeviceCertificateRequest, *ecdsa.PrivateKey) {
 	t.Helper()
-	ctx := e.clientContext(t, principal.ScopeAll)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: productKey + "." + deviceName}, DNSNames: []string{"untrusted.example"},
 	}, key)
 	require.NoError(t, err)
-	r := &pkiv1.IssueDeviceCertificateRequest{
+	return &pkiv1.IssueDeviceCertificateRequest{
 		ProductKey: productKey, DeviceName: deviceName, RequestId: uuid.NewString(), Validity: durationpb.New(time.Hour),
 		CsrPem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})),
-	}
+	}, key
+}
+
+func (e *testEnv) csr(t *testing.T) {
+	t.Helper()
+	ctx := e.clientContext(t, principal.ScopeAll)
+	r, key := newCSRRequest(t)
 	c, err := e.api.IssueDeviceCertificate(ctx, r)
 	require.NoError(t, err)
 	require.True(t, key.PublicKey.Equal(leaf(t, c).PublicKey))
