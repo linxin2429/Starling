@@ -1,0 +1,77 @@
+# pki 本地全栈配置（docs/ops/local-environment.md；配置项说明见 services/pki/conf 与设计文档 pki §8、11）。
+#
+# - deploy/compose 以只读方式挂载为容器内的 /etc/iot/pki.yaml（serve、migrate、import-ca 各取所需部分），主机名为 compose 服务名。
+#   在宿主机上直接运行时，用 IOT_PKI_ 环境变量覆盖地址，例如
+#   IOT_PKI_DB__DSN=postgres://pki_app@127.0.0.1:5432/iot_pki?sslmode=disable。
+# - 本文件只含非 secret 配置。口令与密钥全部经 *_FILE 环境变量注入（CFG-30），compose 中的映射为：
+#     db.password                                 IOT_PKI_DB__PASSWORD_FILE（IOT_PG_APP_PASSWORD）
+#     migrate.password                            IOT_PKI_MIGRATE__PASSWORD_FILE（IOT_PG_MIGRATOR_PASSWORD）
+#     db_platform.password                        IOT_PKI_DB_PLATFORM__PASSWORD_FILE
+#     db_import.password                          IOT_PKI_DB_IMPORT__PASSWORD_FILE
+#     nats.password                               IOT_PKI_NATS__PASSWORD_FILE
+#     kms.local.keys                              IOT_PKI_KMS__LOCAL__KEYS_FILE
+#     pagination.key                              IOT_PKI_PAGINATION__KEY_FILE
+#     service_token.keys.pkidev1.private_key  IOT_PKI_SERVICE_TOKEN__KEYS__PKIDEV1__PRIVATE_KEY_FILE
+#                                                 （make env 生成的 keys/pkidev1.key）
+#     principal_token.keys.<kid>.public_key       IOT_PKI_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE（keys/<kid>.pub）
+# - pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，本文件中的 kid 与环境变量中的写法一致。
+
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+# pki 没有业务 HTTP 端口（管理端口由 app.admin 提供）
+grpc:
+  addr: ":9000"
+
+# 本地没有 PgBouncer，直连 PostgreSQL；账号见 deploy/postgres/initdb/10-iot-databases.sh。
+db:
+  dsn: postgres://pki_app@postgres:5432/iot_pki?sslmode=disable
+db_platform:
+  dsn: postgres://pki_platform@postgres:5432/iot_pki?sslmode=disable
+db_import:
+  dsn: postgres://pki_importer@postgres:5432/iot_pki?sslmode=disable
+migrate:
+  dsn: postgres://pki_migrator@postgres:5432/iot_pki?sslmode=disable
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: pki
+
+# leader 租约 bucket 与 TTL 取 pkg/leader 默认值（iot_leader、15s），由 iotctl nats init 预建
+leader: {}
+
+kms:
+  provider: local
+  local:
+    primary: 1
+
+# 内部主体令牌（受众 iot-internal）的签发方策略：apigw 可代表用户、应用与服务，
+# 下游服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入。
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    connectordev1:
+      service: connector
+      principal_types: [service]
+
+# 仅为下游 iam、device 调用签发 pki 服务身份。
+service_token:
+  active: pkidev1
+
+iam:
+  target: dns:///iam:9000
+
+# 解析设备时清除上游令牌，使用服务身份和申请者数据范围。
+device:
+  target: dns:///device:9000
+  timeout: 1s
+  max_attempts: 1

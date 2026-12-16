@@ -39,6 +39,7 @@
 | `<svc>_migrator` | 全部对象的 owner，`NOBYPASSRLS` | DDL | 仅 `<svc> migrate` 子命令（K8s Job / Helm hook） |
 | `<svc>_app` | 非 owner，`NOBYPASSRLS` | 业务表 `SELECT`、`INSERT`、`UPDATE`、`DELETE` | 服务运行时 |
 | `<svc>_platform` | `BYPASSRLS` | 指定表的 DML | 设计文档登记过的跨租户平台任务：巡检、数据回填、计量汇总、租户注销清理 |
+| `pki_importer` | 非 owner，`NOBYPASSRLS` | `pki_ca` 列级导入与 `mq_outbox` 追加，不能写 CRL 编号 | [PKI 离线导入作业](../design/pki.md) `pki import-ca` |
 | `<svc>_ro`（可选） | 非 owner，`NOBYPASSRLS` | `SELECT` | 排障、报表；同样受 RLS 约束 |
 
 ## 3. 命名

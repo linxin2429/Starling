@@ -1,0 +1,246 @@
+//go:build integration
+
+package server
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/proto"
+
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/pki/conf"
+	"github.com/linxin2429/Starling/services/pki/internal/data"
+)
+
+func (e *testEnv) delivery(t *testing.T, c *pkiv1.DeviceCertificate) {
+	t.Helper()
+	ctx := t.Context()
+	counts := map[string]int64{
+		"audit.pki.certificate.generated": 1, "audit.pki.certificate.issued": 1, "audit.pki.certificate.revoked": 1,
+		"dom.pki.certificate.revoked": 1, "audit.pki.ca.crl_signed": 2, "audit.pki.ca.imported": 3,
+	}
+	require.Eventually(t, func() bool {
+		var pending, checked int
+		err := e.admin.QueryRow(ctx, `SELECT count(*) FILTER (WHERE published_at IS NULL),
+   count(*) FILTER (WHERE subject = 'audit.pki.ca.expiry_checked') FROM mq_outbox`).Scan(&pending, &checked)
+		return err == nil && pending == 0 && checked > 0
+	}, 12*time.Second, 50*time.Millisecond)
+	for subject, want := range counts {
+		var n int64
+		require.NoError(t, e.admin.QueryRow(ctx,
+			"SELECT count(*) FROM mq_outbox WHERE subject = $1", subject).Scan(&n))
+		assert.Equal(t, want, n, subject)
+	}
+	var leaked int
+	require.NoError(t, e.admin.QueryRow(ctx, `SELECT count(*) FROM mq_outbox
+  WHERE position('PRIVATE KEY'::bytea IN payload)>0 OR position('CERTIFICATE'::bytea IN payload)>0`).Scan(&leaked))
+	assert.Zero(t, leaked)
+	nc, err := nats.Connect(e.nats)
+	require.NoError(t, err)
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+	stream, err := js.Stream(ctx, "DOMAIN")
+	require.NoError(t, err)
+	msg, err := stream.GetLastMsgForSubject(ctx, "dom.pki.certificate.revoked")
+	require.NoError(t, err)
+	var domain eventv1.DomainEvent
+	require.NoError(t, proto.Unmarshal(msg.Data, &domain))
+	require.Equal(t, domain.GetId(), msg.Header.Get("Nats-Msg-Id"))
+	require.Equal(t, e.tenant, domain.GetTenantId())
+	require.Equal(t, "certificate", domain.GetAggregateType())
+	require.Equal(t, int64(2), domain.GetAggregateVersion())
+	var payload pkiv1.CertificateRevokedPayload
+	require.NoError(t, domain.GetPayload().UnmarshalTo(&payload))
+	require.Equal(t, c.GetName(), "deviceCertificates/"+payload.GetCertificateId())
+	require.Equal(t, c.GetFingerprintSha256(), payload.GetFingerprintSha256())
+	require.NotEmpty(t, e.adminGet(t, "/healthz"))
+	body := e.adminGet(t, "/metrics")
+	for _, metric := range []string{
+		"iot_pki_operations_total", "iot_pki_expiry_check_timestamp_seconds",
+		"iot_pki_internal_calls_total", "iot_pki_issuer_expiration_timestamp_seconds",
+	} {
+		assert.Contains(t, body, metric)
+	}
+	assert.NotContains(t, body, c.GetFingerprintSha256())
+	assert.NotContains(t, body, e.tenant)
+}
+
+func (e *testEnv) privileges(t *testing.T, c *pkiv1.DeviceCertificate) {
+	t.Helper()
+	ctx := t.Context()
+	var missing int
+	require.NoError(t, e.admin.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+  LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+  WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'goose_db_version'
+  AND (obj_description(c.oid,'pg_class') IS NULL OR col_description(c.oid,a.attnum) IS NULL)`).Scan(&missing))
+	require.Zero(t, missing)
+	for _, table := range []string{"pki_request", "device_certificate"} {
+		var count int
+		query := "SELECT count(*) FROM " + table
+		require.Error(t, e.app.Conn(ctx).Raw(query).Row().Scan(&count))
+		foreign := db.WithTenant(ctx, idgen.NewString())
+		require.NoError(t, e.app.InTx(foreign, func(ctx context.Context) error {
+			return e.app.Conn(ctx).Raw(query).Row().Scan(&count)
+		}))
+		assert.Zero(t, count, table)
+		require.NoError(t, e.app.InTx(db.WithTenant(ctx, e.tenant), func(ctx context.Context) error {
+			return e.app.Conn(ctx).Raw(query).Row().Scan(&count)
+		}))
+		assert.Equal(t, 2, count, table)
+	}
+	for _, test := range []struct {
+		pool  *db.DB
+		query string
+	}{
+		{e.app, "UPDATE pki_ca SET active=false"},
+		{e.app, "DELETE FROM device_certificate"},
+		{e.app, "UPDATE device_certificate SET device_id=id"},
+		{e.importer, "UPDATE pki_ca SET crl_number=0"},
+		{e.importer, "SELECT id FROM device_certificate"},
+		{e.platform, "SELECT tenant_id FROM device_certificate"},
+		{e.platform, "UPDATE pki_ca SET active=false"},
+		{e.platform, "SELECT digest FROM pki_request"},
+	} {
+		err := test.pool.InTx(db.WithTenant(ctx, e.tenant), func(ctx context.Context) error {
+			return test.pool.Conn(ctx).Exec(test.query).Error
+		})
+		assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(db.MapError(err)), test.query)
+	}
+	var n int
+	require.NoError(t, e.platform.InTx(db.AsPlatform(ctx), func(ctx context.Context) error {
+		return e.platform.Conn(ctx).Raw("SELECT count(serial_number) FROM device_certificate WHERE issuer_id = ?",
+			c.GetIssuerId()).Row().Scan(&n)
+	}))
+	require.Equal(t, 2, n)
+}
+
+func (e *testEnv) rotate(t *testing.T, first *pkiv1.DeviceCertificate) {
+	t.Helper()
+	manifest := filepath.Join(e.dir, "pki.json")
+	old, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	e.iotctl(t, "ca", "rotate", "intermediate", "--dir", e.dir)
+	require.NoError(t, ImportCA(t.Context(), e.config, e.dir))
+	c := e.generated(t)
+	require.NotEqual(t, first.GetIssuerId(), c.GetIssuerId())
+	list, err := e.internal.ResolveCertificateRevocationList(e.backend(t),
+		&pkiv1.ResolveCertificateRevocationListRequest{IssuerId: first.GetIssuerId()})
+	require.NoError(t, err)
+	verifyCRL(t, first, list, 3)
+	e.iotctl(t, "ca", "rotate", "root", "--dir", e.dir)
+	require.NoError(t, ImportCA(t.Context(), e.config, e.dir))
+	e.rewrap(t, first)
+	require.NoError(t, os.WriteFile(manifest, old, 0o600))
+	require.Error(t, ImportCA(t.Context(), e.config, e.dir))
+	corrupt := strings.Replace(string(old), "intermediate-ca-g1.key.sealed", "../unexpected", 1)
+	require.NoError(t, os.WriteFile(manifest, []byte(corrupt), 0o600))
+	require.Error(t, ImportCA(t.Context(), e.config, e.dir))
+}
+
+// atomicWrites 通过真实拒绝写审计模拟业务写入之后的异常，检查证书和幂等键均未提交。
+func (e *testEnv) atomicWrites(t *testing.T) {
+	t.Helper()
+	ctx := e.clientContext(t, principal.ScopeAll)
+	req := &pkiv1.GenerateDeviceCertificateRequest{ProductKey: productKey, DeviceName: deviceName, RequestId: uuid.NewString()}
+	_, err := e.admin.Exec(ctx, "REVOKE INSERT ON mq_outbox FROM "+e.pg.AppRole())
+	require.NoError(t, err)
+	response, err := e.api.GenerateDeviceCertificate(ctx, req)
+	require.Error(t, err)
+	require.True(t, response == nil)
+	var n int
+	require.NoError(t, e.admin.QueryRow(ctx, "SELECT count(*) FROM device_certificate").Scan(&n))
+	require.Equal(t, 2, n)
+	_, err = e.admin.Exec(ctx, "GRANT INSERT ON mq_outbox TO "+e.pg.AppRole())
+	require.NoError(t, err)
+	var group errgroup.Group
+	results := make(chan bool, 8) // 每个竞争者仅写入一次，等待组完成后汇总
+	for range cap(results) {
+		group.Go(func() error {
+			r, err := e.api.GenerateDeviceCertificate(ctx, req)
+			if err != nil && errorx.ReasonOf(grpcx.FromError(err)) != errorx.ReasonConflict {
+				return err
+			}
+			results <- r.GetPrivateKeyPem() != ""
+			return nil
+		})
+	}
+	require.NoError(t, group.Wait())
+	close(results)
+	success := 0
+	for ok := range results {
+		if ok {
+			success++
+		}
+	}
+	require.Equal(t, 1, success)
+	require.NoError(t, e.admin.QueryRow(ctx, "SELECT count(*) FROM device_certificate").Scan(&n))
+	require.Equal(t, 3, n)
+	_, err = e.admin.Exec(ctx, "UPDATE pki_request SET expire_time=created_at WHERE request_id=$1", req.GetRequestId())
+	require.NoError(t, err)
+	r, err := e.api.GenerateDeviceCertificate(ctx, req)
+	require.NoError(t, err)
+	require.NotEmpty(t, r.GetPrivateKeyPem())
+}
+
+// rewrap 在测试自己的临时密钥环退役 v1，确认三代中间 CA 的 DEK 已全部切换到 v2。
+func (e *testEnv) rewrap(t *testing.T, first *pkiv1.DeviceCertificate) {
+	t.Helper()
+	ctx := t.Context()
+	dir := filepath.Join(filepath.Dir(e.dir), "kek")
+	e.iotctl(t, "kek", "rotate", "--dir", dir)
+	e.iotctl(t, "kek", "rewrap", "--pki-dir", e.dir)
+	require.NoError(t, ImportCA(ctx, e.config, e.dir))
+	var n int
+	require.NoError(t, e.admin.QueryRow(ctx, "SELECT count(*) FROM pki_ca WHERE kek_version=2").Scan(&n))
+	require.Equal(t, 3, n)
+	e.iotctl(t, "kek", "retire", "--dir", dir, "--version", "1", "--pki-dir", e.dir)
+	cfg, err := conf.LoadImport(e.config)
+	require.NoError(t, err)
+	kms, err := crypto.NewKMS(cfg.KMS, nil)
+	require.NoError(t, err)
+	store, err := data.New(e.app, e.platform, kms, clock.Real(), nil)
+	require.NoError(t, err)
+	require.NoError(t, store.Ready(ctx))
+	ctx = principal.WithPrincipal(ctx, &principal.Principal{Type: principal.TypeService, ID: "connector"})
+	issuer, err := uuid.Parse(first.GetIssuerId())
+	require.NoError(t, err)
+	var group errgroup.Group
+	numbers := make(chan int64, 6) // 每次并发签名最多写一个编号
+	for range cap(numbers) {
+		group.Go(func() error {
+			crl, err := store.RevocationList(ctx, issuer)
+			if err != nil {
+				return err
+			}
+			numbers <- crl.Number
+			return nil
+		})
+	}
+	require.NoError(t, group.Wait())
+	close(numbers)
+	var seen []int64
+	for n := range numbers {
+		seen = append(seen, n)
+	}
+	require.ElementsMatch(t, []int64{4, 5, 6, 7, 8, 9}, seen)
+}

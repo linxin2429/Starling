@@ -9,6 +9,7 @@ use (
 	./services/apigw
 	./services/device
 	./services/iam
+	./services/pki
 	./services/product
 	./test
 )
