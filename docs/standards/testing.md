@@ -18,7 +18,7 @@
 | 变更行覆盖率 ≥ 80% | `make cover-diff BASE=<基线>`（diffcover，属于 `make ci`，默认基线 `main`；合并单元与集成测试覆盖率；CI cover-diff job 对 PR 以目标分支为基线执行） | 已启用 |
 | 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
-| e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`；e2e 由 `make e2e` 运行（需先 `make up`） | e2e 目标已提供（[0018](../0018-docker-build-and-iotctl.md)），其余后续阶段提供 |
+| e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`。e2e 由 `make e2e` 运行（需先 `make up` 与 `make seed`） | 已提供 [P1 全栈 CI](../ops/p1-e2e.md)，其余按阶段交付 |
 | 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
 
 ## 2. 测试分层
@@ -29,7 +29,7 @@
 | fuzz | 被测包内的 `FuzzXxx` | 无 | 无 | 种子语料随 `make test` 运行；长时运行见第 7 节 | 每次提交；长时 fuzz 定时运行（CI 规划） |
 | 集成 | 包内的 `*_integration_test.go`；跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动 data 层或 `pkg` 基础设施包时提交前必跑；CI |
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
-| e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | 主干合并后与夜间（CI 规划）；阶段验收 |
+| e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | P1 夜间与手动验收，主干合并后自动运行仍在规划中 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |
 | 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | 场景脚本（后续阶段提供） | P2、P5 验收；发布前 |
 | 混沌 | `test/chaos` | `e2e` | compose 全栈 + toxiproxy | 场景脚本（后续阶段提供） | P5 演练；重大变更前 |
@@ -44,7 +44,8 @@ flowchart LR
   IT --> CI
   CI --> COMMIT["本地提交"]
   COMMIT --> PIPE["CI（GitHub Actions）<br/>单元 · 集成 · 契约 · 变更行覆盖率 · 安全扫描"]
-  PIPE --> NIGHT["主干合并后与夜间<br/>e2e · 长时 fuzz · ZAP"]
+  COMMIT --> NIGHT["全栈 CI<br/>夜间与手动 e2e"]
+  PIPE --> STAGE
   NIGHT --> STAGE["阶段验收<br/>互通 · 压测 · 混沌 · 越权矩阵"]
 ```
 

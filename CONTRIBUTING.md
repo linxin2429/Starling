@@ -34,6 +34,7 @@ flowchart LR
 | git | 近期版本 | 提交钩子由 lefthook 管理 |
 | GNU make | ≥ 3.82 | Makefile 使用 `.SHELLFLAGS`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
+| jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
 
 - **网络**：自动下载工具链和依赖需要访问 GOPROXY。国内网络建议执行 `go env -w GOPROXY=https://goproxy.cn,direct`。
 - **操作系统**：Linux 或 macOS；Windows 请在 WSL2 中开发。
@@ -76,7 +77,8 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | lint + docs-lint + test + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
+| `make ci` | lint + docs-lint + test + test-scripts + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
+| `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
 | `make iotctl` | 只构建 `bin/iotctl` | 可用 |
 | `make docker` | 构建镜像（`SVC=xxx` 只构建单个；`PLATFORMS`、`PUSH`、`IMAGE_REPO` 见 [容器镜像](docs/ops/container-images.md)） | 可用 |

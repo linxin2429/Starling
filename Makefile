@@ -331,6 +331,13 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 .PHONY: ci
 ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
+.PHONY: ci-e2e ci-e2e-clean
+ci-e2e: ## GitHub 托管运行器上的 P1 全栈验收（本地复现见 docs/ops/p1-e2e.md）
+	@./scripts/ci-e2e.sh run
+
+ci-e2e-clean: ## 回收本次 CI 作业创建的全栈环境
+	@./scripts/ci-e2e.sh clean
+
 ##@ 技术验证
 
 # 技术验证②：go-coap v3 自研 LwM2M 服务端与 Leshan demo client 互通（ADR-0021）。

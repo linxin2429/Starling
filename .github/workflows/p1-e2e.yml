@@ -1,0 +1,36 @@
+# 全栈需要独占宿主端口与 Docker 日志目录。使用一次性托管运行器，独立于 PR 门禁。
+name: p1-e2e
+
+on:
+  schedule:
+    - cron: "17 18 * * *" # 北京时间次日 02:17
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p1-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          # 给镜像、构建层和数据卷留空间，避免解压和回传全仓编译缓存。
+          cache: false
+      - name: 冷启动、两轮种子、冒烟、观测与业务验收
+        id: stack
+        timeout-minutes: 75
+        run: make ci-e2e
+      - name: 回收本次全栈与临时凭据
+        if: always() && steps.stack.outcome != 'skipped'
+        timeout-minutes: 5
+        run: make ci-e2e-clean
