@@ -31,6 +31,8 @@ backends:
     target: dns:///product:9000
   device:
     target: dns:///device:9000
+  pki:
+    target: dns:///pki:9000
 iam_internal:
   target: dns:///iam:9000
 

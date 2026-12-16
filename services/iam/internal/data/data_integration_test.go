@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -360,6 +362,49 @@ func TestVersionsRevokerAndEvents(t *testing.T) {
 		return err
 	})
 	require.ErrorIs(t, err, biz.ErrTenantNotFound)
+}
+
+// TestPKICatalogUpgrade 在已有内置角色的租户上验证目录升级及新旧副本并存时的权限版本。
+func TestPKICatalogUpgrade(t *testing.T) {
+	e := newEnv(t)
+	current, err := catalog.Load()
+	require.NoError(t, err)
+	templates := current.Templates()
+	for i, tpl := range templates {
+		templates[i].Permissions = slices.DeleteFunc(slices.Clone(tpl.Permissions), func(code string) bool {
+			return strings.HasPrefix(code, "pki:")
+		})
+	}
+	previous, err := biz.NewCatalog(3, nil, templates, nil, nil)
+	require.NoError(t, err)
+	ctx := t.Context()
+	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
+	resolver := biz.NewRoleResolver(e.tx, data.NewVersionRepo(e.data), data.NewVersionRepo(e.data))
+	syncCatalog := func(cat *biz.Catalog, wantUpdate bool) {
+		t.Helper()
+		syncer := biz.NewCatalogSyncer(e.tx, cat, data.NewTenantReader(e.data), data.NewBuiltinRoleRepo(e.data),
+			e.versions, e.auditor, idgen.V7{}, nil)
+		updated, err := syncer.SyncTenant(ctx, tenant)
+		require.NoError(t, err)
+		assert.Equal(t, wantUpdate, updated)
+	}
+	syncCatalog(previous, true)
+	perms, version, err := resolver.Resolve(ctx, tenant, "tenant_viewer")
+	require.NoError(t, err)
+	assert.Contains(t, perms, "device:device:read")
+	assert.NotContains(t, perms, "pki:deviceCertificate:read")
+	syncCatalog(current, true)
+	syncCatalog(previous, false)
+	syncCatalog(current, false)
+	for role, want := range map[string]string{
+		"tenant_admin": "pki:deviceCertificate:*", "tenant_viewer": "pki:deviceCertificate:read",
+	} {
+		got, updated, err := resolver.Resolve(ctx, tenant, role)
+		require.NoError(t, err)
+		assert.Equal(t, version+1, updated, "新旧副本重跑都不能重复递增权限版本")
+		assert.Contains(t, got, want)
+		assert.NotContains(t, got, "pki:*:*")
+	}
 }
 
 func TestCatalogSyncIntegration(t *testing.T) {

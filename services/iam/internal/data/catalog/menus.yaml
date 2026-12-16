@@ -3,7 +3,7 @@
 # platform_only 的节点只对平台租户可见，其权限码不能授予普通租户的角色；feature 非空时租户未开通该功能则节点不可见。
 # 一致性由 catalog_test.go 保证：proto 中每个非内部方法的权限码都必须出现在某个节点上（iam:menu:read 除外，
 # 它是控制台加载菜单树所需的根节点隐式权限），节点上的每个权限码都必须能在 proto 中找到。
-# 已登记 iam、product 与 device；pki 等服务的菜单随各自的实现任务以单独小提交追加。
+# 已登记 iam、product、device 与 pki。其他服务的菜单随各自的实现任务以单独小提交追加。
 menus:
   - code: platform
     kind: directory
@@ -251,3 +251,20 @@ menus:
         children:
           - {code: device-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: device:deviceExportTask:create, sort_order: 10}
           - {code: device-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: device:deviceExportTask:cancel, sort_order: 20}
+  - code: pki
+    kind: directory
+    name: {zh: 证书管理, en: "Certificate management"}
+    icon: certificate
+    sort_order: 60
+    children:
+      - code: pki-device-certificate
+        kind: page
+        name: {zh: 设备证书, en: "Device certificates"}
+        permission: pki:deviceCertificate:read
+        path: /pki/device-certificates
+        icon: certificate
+        sort_order: 10
+        children:
+          - {code: pki-device-certificate-issue, kind: action, name: {zh: 签发, en: "Issue"}, permission: pki:deviceCertificate:issue, sort_order: 10}
+          - {code: pki-device-certificate-generate, kind: action, name: {zh: 代生成, en: "Generate"}, permission: pki:deviceCertificate:generate, sort_order: 20}
+          - {code: pki-device-certificate-revoke, kind: action, name: {zh: 吊销, en: "Revoke"}, permission: pki:deviceCertificate:revoke, sort_order: 30}

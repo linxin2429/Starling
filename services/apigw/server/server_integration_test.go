@@ -31,6 +31,7 @@ import (
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -120,6 +121,25 @@ func (f *fakeDevice) CreateDevice(ctx context.Context, req *devicev1.CreateDevic
 	return &devicev1.CreateDeviceResponse{
 		Device:       &devicev1.Device{Name: "devices/" + sampleID, Product: d.GetProduct(), DeviceName: d.GetDeviceName()},
 		DeviceSecret: deviceSecretValue,
+	}, nil
+}
+
+// fakePKI 用标记值代替私钥，便于断言日志和幂等记录中没有该字段。
+type fakePKI struct {
+	pkiv1.UnimplementedDeviceCertificateServiceServer
+	recorder
+}
+
+const pkiKeyMarker = "unique-private-key-response-marker"
+
+func (f *fakePKI) GenerateDeviceCertificate(ctx context.Context, req *pkiv1.GenerateDeviceCertificateRequest,
+) (*pkiv1.GenerateDeviceCertificateResponse, error) {
+	f.record(ctx, "GenerateDeviceCertificate")
+	return &pkiv1.GenerateDeviceCertificateResponse{
+		DeviceCertificate: &pkiv1.DeviceCertificate{
+			Name: "deviceCertificates/" + sampleID, ProductKey: req.GetProductKey(), DeviceName: req.GetDeviceName(),
+		},
+		PrivateKeyPem: pkiKeyMarker,
 	}, nil
 }
 
@@ -215,6 +235,7 @@ type env struct {
 	iam     *fakeIAM
 	product *fakeProduct
 	device  *fakeDevice
+	pki     *fakePKI
 	jwks    *jwksServer
 	users   *authn.UserTokenIssuer
 	gwKeys  *authn.KeySet
@@ -276,6 +297,7 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 	cfg.Backends = map[string]grpcx.ClientConfig{
 		"iam": {Target: "passthrough:///bufnet"}, "product": {Target: "passthrough:///bufnet"},
 		"device": {Target: "passthrough:///bufnet"},
+		"pki":    {Target: "passthrough:///bufnet"},
 	}
 	cfg.IAMInternal.Target = "passthrough:///bufnet"
 	cfg.JWKS.URL = jwksURL
@@ -290,17 +312,19 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 func startEnv(t *testing.T, o envOptions) *env {
 	t.Helper()
 	e := &env{
-		iam: &fakeIAM{}, product: &fakeProduct{}, device: &fakeDevice{}, jwks: newJWKS(t), logs: &syncBuffer{},
+		iam: &fakeIAM{}, product: &fakeProduct{}, device: &fakeDevice{}, pki: &fakePKI{},
+		jwks: newJWKS(t), logs: &syncBuffer{},
 		conns: map[string]*grpc.ClientConn{},
 	}
 	e.jwks.down.Store(o.jwksDown)
-	// iam、product 与 device 的假服务注册在同一个 bufconn 上，各后端连接都拨到这里（按方法全名区分）
+	// 各后端的假服务注册在同一个 bufconn 上，各后端连接都拨到这里（按方法全名区分）
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	iamv1.RegisterAuthServiceServer(gs, e.iam)
 	iamv1.RegisterUserServiceServer(gs, e.iam)
 	productv1.RegisterProductServiceServer(gs, e.product)
 	devicev1.RegisterDeviceServiceServer(gs, e.device)
+	pkiv1.RegisterDeviceCertificateServiceServer(gs, e.pki)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 
@@ -570,25 +594,69 @@ func TestDeviceBackend(t *testing.T) {
 	assert.Equal(t, "completed_not_replayable", detail(r, "idempotency_state"))
 	assert.NotContains(t, r.raw, deviceSecretValue)
 	assert.Equal(t, 1, e.device.countOf("CreateDevice"), "不可回放的路由同样至多执行一次")
-	rdb := redis.NewClient(&redis.Options{Addr: valkey.Addr, Password: valkey.Password})
-	t.Cleanup(func() { _ = rdb.Close() })
-	ctx := context.Background()
-	keys, err := rdb.Keys(ctx, "iot:apigw:idem:*").Result()
-	require.NoError(t, err)
-	require.NotEmpty(t, keys, "CreateDevice 应写入幂等记录")
-	for _, k := range keys {
-		fields, err := rdb.HGetAll(ctx, k).Result()
-		require.NoError(t, err)
-		for f, v := range fields {
-			assert.NotContains(t, v, deviceSecretValue, "%s 的字段 %s", k, f)
-		}
-	}
+	assertNotInIdempotency(t, deviceSecretValue)
 
 	m := e.metrics(t)
 	assert.Contains(t, m, `iot_apigw_idempotency_requests_total{result="not_replayable"} 1`)
 	assert.Contains(t, m, `iot_http_requests_total{code="200",method="GET",route="/api/v1/{name=devices/*}",server="api"} 1`)
 	assert.Contains(t, m, `iot_http_requests_total{code="200",method="POST",route="/api/v1/devices",server="api"} 1`)
 	assert.Contains(t, m, `iot_http_requests_total{code="409",method="POST",route="/api/v1/devices",server="api"} 1`)
+}
+
+// TestPKIBackend 经完整网关调用代生成，确保同键重试无法再次取得设备私钥。
+func TestPKIBackend(t *testing.T) {
+	t.Parallel()
+	e := startEnv(t, envOptions{})
+	h := map[string]string{
+		"Authorization":   "Bearer " + e.token(t),
+		"Idempotency-Key": idgen.NewString(), "X-Request-Id": "req-pki-1",
+	}
+	const (
+		path = "/api/v1/deviceCertificates:generate"
+		body = `{"productKey":"a1B2c3D4e5F","deviceName":"pump-001"}`
+	)
+	r := e.do(t, http.MethodPost, path, body, h)
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+	assert.Contains(t, r.raw, `"privateKeyPem":"`+pkiKeyMarker+`"`)
+	assert.Contains(t, r.raw, `"deviceName":"pump-001"`)
+	c := e.pki.last(t)
+	assertWhitelisted(t, c.md)
+	assert.Equal(t, []string{"req-pki-1"}, c.md.Get("x-request-id"))
+	p, err := e.verifyPrincipalFor(t, c.md, audienceInternal)
+	require.NoError(t, err)
+	assert.Equal(t, principal.TypeUser, p.Type)
+	assert.Equal(t, "t1", p.TenantID)
+	_, err = e.verifyPrincipalFor(t, c.md, authn.AudienceInternalIAM)
+	require.Error(t, err)
+
+	r = e.do(t, http.MethodPost, path, body, h)
+	require.Equal(t, http.StatusConflict, r.status, r.raw)
+	assert.Equal(t, "completed_not_replayable", detail(r, "idempotency_state"))
+	assert.NotContains(t, r.raw, pkiKeyMarker)
+	assert.Equal(t, 1, e.pki.countOf("GenerateDeviceCertificate"))
+	assert.Zero(t, e.iam.count()+e.product.count()+e.device.count())
+	assertNotInIdempotency(t, pkiKeyMarker)
+	require.Eventually(t, func() bool { return strings.Contains(e.logs.String(), "req-pki-1") }, 5*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, e.logs.String(), pkiKeyMarker)
+	assert.Contains(t, e.metrics(t), `iot_apigw_idempotency_requests_total{result="not_replayable"} 1`)
+}
+
+// assertNotInIdempotency 核对所有幂等记录中没有一次性交付的标记值。
+func assertNotInIdempotency(t *testing.T, marker string) {
+	t.Helper()
+	rdb := redis.NewClient(&redis.Options{Addr: valkey.Addr, Password: valkey.Password})
+	t.Cleanup(func() { _ = rdb.Close() })
+	ctx := t.Context()
+	keys, err := rdb.Keys(ctx, "iot:apigw:idem:*").Result()
+	require.NoError(t, err)
+	require.NotEmpty(t, keys, "应写入幂等记录")
+	for _, k := range keys {
+		fields, err := rdb.HGetAll(ctx, k).Result()
+		require.NoError(t, err)
+		for f, v := range fields {
+			assert.NotContains(t, v, marker, "%s 的字段 %s", k, f)
+		}
+	}
 }
 
 // logLine 返回包含 marker 的访问日志行。
@@ -835,7 +903,7 @@ func TestStartupFailures(t *testing.T) {
 		want   string
 	}{
 		"后端配置与登记表不一致": {
-			func(c *conf.Config) { c.Backends["pki"] = grpcx.ClientConfig{Target: "passthrough:///x"} }, "不一致",
+			func(c *conf.Config) { c.Backends["command"] = grpcx.ClientConfig{Target: "passthrough:///x"} }, "不一致",
 		},
 		"HTTP 端口冲突": {func(c *conf.Config) { c.HTTP.Addr = busy.Addr().String() }, "监听 HTTP"},
 		"可信代理非法":    {func(c *conf.Config) { c.Gateway.TrustedProxies = []string{"x"} }, "CIDR"},

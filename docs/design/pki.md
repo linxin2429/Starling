@@ -283,7 +283,7 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | 事项 | 落地方式 |
 |---|---|
 | P1 服务实现 | [0077](../0077-pki-service.md) 已实现服务、导入、鉴权、持久化、指标和真实依赖测试 |
-| P1 跨服务登记 | 单独提交 apigw 目标、路由和 iam 权限模板，递增 catalog_version |
+| P1 跨服务登记 | [0078](../0078-pki-apigw-iam-catalog.md) 已登记 5 条路由和 IAM 目录 v4。`tenant_admin` 获得 `pki:deviceCertificate:*`，`tenant_viewer` 获得 `pki:deviceCertificate:read`，两者均无内部权限 |
 | P1 发布 | 本地全栈、PKI 种子材料、观测、故障处置与 e2e |
 | ADR-0039 | 提议，待所有者和架构组评审。未替代现有 ADR |
 | P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 分发和缓存 |

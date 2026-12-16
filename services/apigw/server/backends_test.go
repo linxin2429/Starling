@@ -47,7 +47,7 @@ func splitRPC(t *testing.T, rpc string) (svc, method string) {
 	return svc, method
 }
 
-// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条、device 29 条）、每条路由的 RPC 属于
+// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条、device 29 条、pki 5 条）、每条路由的 RPC 属于
 // 该后端登记的服务、匿名方法与限流类别、InternalService 不可达。
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
@@ -69,26 +69,26 @@ func TestBackendRoutes(t *testing.T) {
 			anonymous[r.RPC] = r.AnonymousClass
 		}
 	}
-	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 29}, perBackend)
-	assert.Equal(t, 65+29+29, tbl.Len())
+	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 29, "pki": 5}, perBackend)
+	assert.Equal(t, 65+29+29+5, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
 		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/ChangeExpiredPassword": biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/RefreshToken":          biz.AnonymousClassRefresh,
-	}, anonymous, "product 与 device 没有匿名方法")
+	}, anonymous, "product、device 与 pki 没有匿名方法")
 
 	specs := map[string]string{}
 	for _, b := range backends() {
 		specs[b.Name] = b.Audience
 	}
 	assert.Equal(t, map[string]string{
-		"iam": authn.AudienceInternalIAM, "product": audienceInternal, "device": audienceInternal,
+		"iam": authn.AudienceInternalIAM, "product": audienceInternal, "device": audienceInternal, "pki": audienceInternal,
 	}, specs, "发往 iam 以外后端的内部令牌受众为 iot-internal（D16）")
 	assert.Equal(t, authn.DefaultPrincipalTokenConfig().Audience, audienceInternal, "与业务服务校验的受众一致")
 	require.NoError(t, checkBackendConfig(backends(), validTestBackends()))
 	require.Error(t, checkBackendConfig(backends(), nil), "缺少全部后端")
-	for _, name := range []string{"product", "device"} {
+	for _, name := range []string{"product", "device", "pki"} {
 		cfgs := validTestBackends()
 		delete(cfgs, name)
 		require.Error(t, checkBackendConfig(backends(), cfgs), "缺少 %s", name)
@@ -100,12 +100,14 @@ func validTestBackends() map[string]grpcx.ClientConfig {
 		"iam":     grpcx.DefaultClientConfig("passthrough:///iam"),
 		"product": grpcx.DefaultClientConfig("passthrough:///product"),
 		"device":  grpcx.DefaultClientConfig("passthrough:///device"),
+		"pki":     grpcx.DefaultClientConfig("passthrough:///pki"),
 	}
 }
 
 // TestRouteTableConsistency：已认证且非 GET 的路由中，不可回放的恰好是 iam 的 CreateAccessKey、RotateAccessKey（响应含 SK）、
 // product 的 ResetProductSecret、RevealProductSecret（响应含 productSecret，product 设计第 9.1 节）与 device 返回明文密钥
-// 或预签名 URL 的 8 个方法（device 设计 D19、第 9.2 节「回放：否」），且都带 audit = true（代租户审计只补写 audit = false
+// 或预签名 URL 的 8 个方法（D19），以及 pki 返回一次性私钥的 GenerateDeviceCertificate。
+// 所有已认证非 GET 方法都带 audit = true（代租户审计只补写 audit = false
 // 的读方法，设计第 5.4、8.2 节）。登记新服务导致集合变化时需人工确认。
 func TestRouteTableConsistency(t *testing.T) {
 	t.Parallel()
@@ -130,6 +132,7 @@ func TestRouteTableConsistency(t *testing.T) {
 		"/iot.device.v1.DeviceService/ResetDeviceSecret",
 		"/iot.device.v1.DeviceService/RevealDeviceSecret",
 		"/iot.iam.v1.AppService/CreateAccessKey", "/iot.iam.v1.AppService/RotateAccessKey",
+		"/iot.pki.v1.DeviceCertificateService/GenerateDeviceCertificate",
 		"/iot.product.v1.ProductService/ResetProductSecret", "/iot.product.v1.ProductService/RevealProductSecret",
 	}, notReplayable)
 }
@@ -313,6 +316,7 @@ func TestGatewayResolvesEveryRoute(t *testing.T) {
 		"/iot.iam.v1.InternalService/ResolveAccessKey", "/iot.product.v1.InternalService/ResolveProductConfig",
 		"/iot.device.v1.InternalService/CountProductDevices", "/iot.device.v1.InternalService/ResolveDeviceAuthContext",
 		"/iot.device.v1.InternalService/ResolveDeviceTargets", "/iot.device.v1.InternalService/ResolveDeviceIdentity",
+		"/iot.pki.v1.InternalService/ResolveCertificateBinding", "/iot.pki.v1.InternalService/ResolveCertificateRevocationList",
 	} {
 		req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, p, http.NoBody)
 		w = httptest.NewRecorder()

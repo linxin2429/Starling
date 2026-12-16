@@ -3,6 +3,7 @@ package server
 import (
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
@@ -52,6 +53,16 @@ func backends() []service.BackendSpec {
 			{
 				FullName: "iot.device.v1.DeviceExportTaskService",
 				Register: devicev1.RegisterDeviceExportTaskServiceHandler,
+			},
+		},
+	}, {
+		// 只登记证书管理服务。绑定核验与 CRL 仅供 connector 经 gRPC 调用。
+		Name:     "pki",
+		Audience: audienceInternal,
+		Services: []service.ServiceSpec{
+			{
+				FullName: "iot.pki.v1.DeviceCertificateService",
+				Register: pkiv1.RegisterDeviceCertificateServiceHandler,
 			},
 		},
 	}}

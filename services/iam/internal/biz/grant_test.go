@@ -102,6 +102,7 @@ func (e *grantEnv) padm() *biz.Caller {
 // deptAdminPerms 是部门管理员的有效权限（覆盖 tenant_viewer，不覆盖安全策略）：device:*:* 覆盖 tenant_viewer 的四个
 // device 读权限（目录版本 3），也覆盖自定义角色用例中的 device:*:read。
 var deptAdminPerms = []string{
+	"pki:deviceCertificate:read",
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read", "device:*:*",
 	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:category:read",
 }
@@ -122,6 +123,14 @@ var noDeviceTenantAdminPerms = []string{
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
 	"iam:menu:read", "iam:securityPolicy:read",
 	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+}
+
+// noPKIAdminPerms 模拟目录版本 3 的自定义管理员，读写全部设备，尚未授权设备证书。
+var noPKIAdminPerms = []string{
+	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
+	"iam:menu:read", "iam:securityPolicy:read",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+	"device:device:*", "device:deviceGroup:*", "device:deviceImportTask:*", "device:deviceExportTask:*",
 }
 
 // notGrantableKeys 是 errors.proto 中 PERMISSION_NOT_GRANTABLE 注释列出的 metadata 键（ERR-12）。
@@ -420,7 +429,8 @@ func TestCheckAssignRoles(t *testing.T) {
 	iamOnly, _ := e.caller(principal.ScopeAll, nil, iamOnlyAdminPerms...)
 	// noDevice 模拟目录版本 3 之前创建、补了 product 但没有补 device 权限的自定义管理角色。
 	noDevice, _ := e.caller(principal.ScopeAll, nil, noDeviceAdminPerms...)
-	// noDeviceAdmin 持有目录版本 2 的 tenant_admin 全部权限、没有 device 权限：分配版本 3 的 tenant_admin 只缺 device。
+	noPKI, _ := e.caller(principal.ScopeAll, nil, noPKIAdminPerms...)
+	// noDeviceAdmin 持有目录版本 2 的 tenant_admin 全部权限，按模板注册顺序先因缺少 device 权限被拒。
 	noDeviceAdmin, _ := e.caller(principal.ScopeAll, nil, noDeviceTenantAdminPerms...)
 	viewer := e.template("tenant_viewer")
 	custom := &biz.Role{
@@ -493,6 +503,18 @@ func TestCheckAssignRoles(t *testing.T) {
 			[]string{"check", biz.GrantCheckPermission, "permission", "device:device:*"},
 		},
 		{
+			"自定义管理员缺少证书读权限不能分配只读用户", noPKI,
+			[]*biz.Role{viewer},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "pki:deviceCertificate:read"},
+		},
+		{
+			"自定义管理员缺少证书管理权限不能分配系统管理员", noPKI,
+			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "pki:deviceCertificate:*"},
+		},
+		{
 			"内置角色的权限更宽", below,
 			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
 			tr.A1.ID,
@@ -533,6 +555,7 @@ func TestCheckManageUser(t *testing.T) {
 	below, _ := e.caller(principal.ScopeOrgAndBelow, []uuid.UUID{tr.A.ID}, deptAdminPerms...)
 	iamOnly, _ := e.caller(principal.ScopeAll, nil, iamOnlyAdminPerms...)
 	noDevice, _ := e.caller(principal.ScopeAll, nil, noDeviceAdminPerms...)
+	noPKI, _ := e.caller(principal.ScopeAll, nil, noPKIAdminPerms...)
 	user := func(dept uuid.UUID) *biz.User {
 		return &biz.User{ID: uuid.New(), DepartmentID: dept, State: biz.UserActive}
 	}
@@ -577,6 +600,11 @@ func TestCheckManageUser(t *testing.T) {
 			biz.ErrPermissionNotGrantable,
 		},
 		{"未补 device 权限的自定义管理角色仍可解锁只读用户", noDevice, user(tr.B.ID), roles("tenant_viewer"), biz.ManageScopeOnly, nil},
+		{
+			"未获证书权限的自定义管理员不能重置只读用户", noPKI, user(tr.B.ID), roles("tenant_viewer"), biz.ManageFull,
+			biz.ErrPermissionNotGrantable,
+		},
+		{"未获证书权限的自定义管理员仍能解锁只读用户", noPKI, user(tr.B.ID), roles("tenant_viewer"), biz.ManageScopeOnly, nil},
 		{
 			"部门管理员不能重置数据范围更宽的用户", below, user(tr.A1.ID),
 			[]*biz.Role{{Code: "wide", DataScope: biz.DataScopeAll, Permissions: []string{"iam:user:read"}}},

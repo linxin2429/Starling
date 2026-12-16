@@ -33,10 +33,9 @@ var (
 	errUserBoom  = errors.New("boom")
 )
 
-// userAdminPerms 是测试调用方（系统管理员）的有效权限：须覆盖内置模板 tenant_admin（含其 product 权限与目录版本 3 的
-// device 逐资源通配，后者由 device:*:* 覆盖）。
+// userAdminPerms 是测试调用方（系统管理员）的有效权限：覆盖目录版本 4 的 tenant_admin，包括证书管理权限。
 var userAdminPerms = []string{
-	"iam:*:*", "device:*:*",
+	"iam:*:*", "device:*:*", "pki:deviceCertificate:*",
 	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
 }
 

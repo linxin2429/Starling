@@ -14,6 +14,7 @@ import (
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"  // 注册 device proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"     // 注册 iam proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"     // 注册 pki proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1" // 注册 product proto 描述符
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
@@ -25,6 +26,7 @@ var templateDigests = map[int]string{
 	1: "7f6e890eb4dd26afd6a489f3b5bc07ed8b3d69a60e5f6eca2f3b925f46d50a99",
 	2: "a009a9910c2f170670fed1abba68bddc7e38a469aa8cca141b0bf4033dbbad93",
 	3: "a8d4b2bed3ef9d8ca3b97fb16bc7554cbaff1f8cb545a7b8a9236fa32ed581e8",
+	4: "0d20dc5068365b28d531be2595ac461e60365abccc1f02579addb3b730887c70",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -52,7 +54,7 @@ func TestTemplatesVersionDigest(t *testing.T) {
 }
 
 // catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
-var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1", "iot.device.v1"}
+var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1", "iot.device.v1", "iot.pki.v1"}
 
 // protoPermissions 返回 catalogPackages 的 proto 中声明的权限码：外部方法与内部方法分开。
 func protoPermissions(t *testing.T) (external, internal []string) {
@@ -359,4 +361,54 @@ func mustMenu(t *testing.T, c *biz.Catalog, code string) biz.Menu {
 	m, ok := c.Menu(code)
 	require.True(t, ok)
 	return m
+}
+
+// TestPKICatalog 校验 proto 对账、证书目录与模板授权，确保connector 专属内部权限不会授予租户。
+func TestPKICatalog(t *testing.T) {
+	t.Parallel()
+	c := load(t)
+	external, internal := protoPermissions(t)
+	filterPKI := func(codes []string) []string {
+		var found []string
+		for _, code := range codes {
+			if strings.HasPrefix(code, "pki:") {
+				found = append(found, code)
+			}
+		}
+		return found
+	}
+	const page = "pki-device-certificate"
+	perms := []string{
+		"pki:deviceCertificate:read", "pki:deviceCertificate:issue",
+		"pki:deviceCertificate:generate", "pki:deviceCertificate:revoke",
+	}
+	assert.ElementsMatch(t, perms, filterPKI(external))
+	assert.ElementsMatch(t, []string{"pki:certificateBinding:resolve", "pki:certificateRevocationList:read"}, filterPKI(internal))
+	for i, code := range []string{page, page + "-issue", page + "-generate", page + "-revoke"} {
+		m := mustMenu(t, c, code)
+		assert.Equal(t, perms[i], m.Permission)
+		assert.False(t, m.PlatformOnly)
+		if code == page {
+			assert.Equal(t, "pki", m.Parent)
+			assert.Equal(t, biz.MenuPage, m.Kind)
+		} else {
+			assert.Equal(t, page, m.Parent)
+			assert.Equal(t, biz.MenuAction, m.Kind)
+		}
+	}
+	for _, code := range []string{
+		"tenant_admin", "tenant_viewer", "tenant_security_admin",
+		"tenant_auditor", "platform_auditor", "platform_operator",
+	} {
+		tpl, ok := c.Template(code)
+		require.True(t, ok, code)
+		set := authz.MustNewSet(tpl.Permissions...)
+		for _, p := range perms {
+			want := code == "tenant_admin" || (code == "tenant_viewer" && p == "pki:deviceCertificate:read")
+			assert.Equal(t, want, set.AllowsCode(p), "%s %s", code, p)
+		}
+		for _, p := range filterPKI(internal) {
+			assert.False(t, set.AllowsCode(p), "%s %s", code, p)
+		}
+	}
 }
