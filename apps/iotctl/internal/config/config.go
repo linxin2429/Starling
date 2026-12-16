@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/pginit"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/mq"
@@ -37,6 +38,8 @@ type Config struct {
 	Env string `koanf:"env"`
 	// KMS 为 KEK 提供方配置（与服务的 kms 配置段相同）。
 	KMS crypto.KMSConfig `koanf:"kms"`
+	// PG 为 pg init 的管理连接和角色凭据（PG-04）。
+	PG pginit.Config `koanf:"pg"`
 	// TDengine 为 TDengine 管理连接（root 账号，TD-52），用于 tdengine 子命令。
 	TDengine tdx.Config `koanf:"tdengine"`
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；

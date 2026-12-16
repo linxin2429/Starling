@@ -143,7 +143,7 @@ func NewRoot(deps *Deps) *cobra.Command {
 		"配置文件路径（也可用环境变量 "+config.EnvPrefix+"CONFIG 指定；默认文件不存在时只使用默认值与环境变量）")
 	root.AddCommand(
 		a.versionCommand(), a.kekCommand(), a.jwtCommand(), a.caCommand(), a.tdengineCommand(),
-		a.natsCommand(), a.seedCommand(), a.healthCommand(), a.migrateCommand(),
+		a.pgCommand(), a.natsCommand(), a.seedCommand(), a.healthCommand(), a.migrateCommand(),
 	)
 	return root
 }

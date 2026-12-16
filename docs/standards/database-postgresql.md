@@ -29,7 +29,7 @@
 - **PG-01 必须**：每个服务使用独立的 database（命名 `iot_<svc>`，如 `iot_device`）和独立的数据库账号；一个 database 只被一个服务读写。
 - **PG-02 禁止**：跨 database 访问（`dblink`、`postgres_fdw`、共享账号）以及直连其他服务的数据库。需要其他服务的数据时，通过 gRPC 生成客户端调用，或订阅领域事件维护本地读模型（见 [分层规范](layering.md)）。
 - **PG-03 必须**：账号按用途分离、最小权限，见下表。
-- **PG-04 必须**：database、角色、默认权限（`ALTER DEFAULT PRIVILEGES`）由 `iotctl` 初始化；凭据经 Secret 文件注入（`*_FILE` 约定，见 [配置规范](configuration.md)）。禁止在代码、迁移文件、配置默认值中出现口令。
+- **PG-04 必须**：database、角色、默认权限（`ALTER DEFAULT PRIVILEGES`）由 [`iotctl pg init`](../ops/iotctl.md#13-postgresql-分库初始化) 初始化；凭据经 Secret 文件注入（`*_FILE` 约定，见 [配置规范](configuration.md)）。禁止在代码、迁移文件、配置默认值中出现口令。
 - **PG-05 必须**：运行时连接经 PgBouncer（事务池模式）；迁移直连 PostgreSQL 主库（goose 使用会话级 advisory lock，见 PG-49）。两者使用不同的连接配置与凭据。
 - **PG-06 推荐**：可以容忍复制延迟的只读查询（列表、统计）走只读副本（CloudNativePG 的 `-ro` 服务）；写后立即读、带 etag 校验的读取必须走主库。
 - **PG-07 禁止**：在 PostgreSQL 中存储设备时序数据（属性、事件、上下线、指令流水走 TDengine，见 [TDengine 规范](database-tdengine.md)）；禁止存放大对象，超过 1MB 的文件、导出结果放 S3，表中只存 object key。

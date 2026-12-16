@@ -7,7 +7,7 @@
 | 配置 | `--config`（默认 `/etc/iot/iotctl.yaml`，可选）+ `IOT_IOTCTL_` 环境变量 + `*_FILE` secret 文件；示例 `configs/iotctl/dev.yaml` |
 | 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；[NATS 规范](../standards/messaging-nats.md) MQ-07、MQ-11；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0035](../0035-iam-deploy-observability-integration.md) |
 
-iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，TDengine 库与 NATS JetStream 资源的初始化，种子数据，部署后健康检查，以及把数据库迁移透传给各服务。
+iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，PostgreSQL 分库、TDengine 库与 NATS JetStream 资源的初始化，种子数据，部署后健康检查，以及把数据库迁移透传给各服务。
 
 ## 1. 命令总览
 
@@ -17,6 +17,8 @@ flowchart LR
   CLI --> KEK["kek<br/>init · rotate · retire · rewrap"]
   CLI --> JWT["jwt<br/>init · rotate · activate · retire · status · keypair"]
   CLI --> CA["ca<br/>init · rotate · retire · verify · status"]
+  CLI --> PG["pg init"]
+  PG --> PGS["PostgreSQL 主库<br/>分库、角色、默认权限"]
   CLI --> TD["tdengine<br/>init · status"]
   CLI --> NATS["nats<br/>init · status"]
   CLI --> SEED["seed<br/>list · run"]
@@ -38,6 +40,7 @@ flowchart LR
 | `jwt init/rotate/activate/retire/status` | 带清单与 JWKS 的签名密钥集（Ed25519，kid 为 JWK 指纹） | 无（只操作 `--dir`） |
 | `jwt keypair --kid` | 按指定的小写 kid 生成一对 Ed25519 密钥文件 | 无（只操作 `--dir`） |
 | `ca …` | 平台根 CA / 中间 CA | `kms`（`status`、`retire` 不需要） |
+| `pg init --service 服务名` | 准备单个服务的 PostgreSQL 库、角色与默认权限 | `pg`（直连主库） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS 与分区 EVENTS stream 和选主租约 bucket | `nats`（iotctl 账号） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
@@ -364,3 +367,24 @@ bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、device、product、ap
 | `ca retire` 报「仍签发着未退役的 CA」 | 先退役由该根签发的旧中间 CA，再退役旧根 |
 | `kek retire` 报「仍有 N 个数据密钥由 KEK vX 包裹」 | 先 `kek rewrap --pki-dir …`，各服务完成自身 DEK 的 Rewrap 后再移除 |
 | `tdengine init` 报告差异 | 现有库参数与计划不同；评估后新增计划版本，不要直接 `ALTER DATABASE` |
+
+## 13. PostgreSQL 分库初始化
+
+[PG-04](../standards/database-postgresql.md) 在业务迁移前执行。每次明确选择一个服务，在受控的一次性作业中使用专用管理凭据直连主库的 `postgres` 库。管理角色需要创建角色与数据库、设置 `BYPASSRLS`、在连接数限制为零时授权及安装 `pg_stat_statements` 的权限。本地使用 `postgres` 超级用户。会话锁跨事务，禁止经过事务池。不要将管理口令挂载给应用或迁移作业。
+
+```bash
+export IOT_IOTCTL_ENV=staging
+export IOT_IOTCTL_PG__DSN='postgres://postgres@pg-primary:5432/postgres?sslmode=verify-full&sslrootcert=/run/secrets/pg_ca.crt'
+export IOT_IOTCTL_PG__PASSWORD_FILE=/run/secrets/pg_admin
+export IOT_IOTCTL_PG__MIGRATOR_PASSWORD_FILE=/run/secrets/pki_migrator
+export IOT_IOTCTL_PG__APP_PASSWORD_FILE=/run/secrets/pki_app
+export IOT_IOTCTL_PG__PLATFORM_PASSWORD_FILE=/run/secrets/pki_platform
+export IOT_IOTCTL_PG__RO_PASSWORD_FILE=/run/secrets/pki_ro
+export IOT_IOTCTL_PG__IMPORTER_PASSWORD_FILE=/run/secrets/pki_importer
+iotctl pg init --service pki
+```
+
+- 服务名限 `iam product device pki command scheduler rule alarm notify ota data asset edge video`。命令只接受 PostgreSQL URL，必须显式设置 `sslmode`，仅允许 TLS 参数。预发布和生产使用 `verify-full`、独立口令和 Secret 文件。
+- 管理口令必须提供。只在新建角色时要求对应口令，存量角色保留口令。仅 `pki` 使用 `IMPORTER_PASSWORD_FILE`。该角色只能连接并使用 schema，导入所需的列权限由 PKI 迁移显式授予。若集群已有 `iot_monitor`，同时授予目标库连接权。
+- 核对已有角色属性、库与 `public` 的所有者后执行授权，按 PG-42 设置超时。新对象的默认权限按迁移角色生效，已有对象的权限由迁移单独审查。完成后使用服务自身的 `migrate up`，业务连接按 PG-05 走 PgBouncer。
+- 角色准备、建库与授权分步完成。失败时保留既有对象，缺失口令先补文件再重跑。所有权、角色属性或角色成员关系冲突先核实归属，命令拒绝接管。新库在撤销 PUBLIC 权限前将连接数限制为零。若进程此时中断，先由 DBA 核实建库记录和原有维护状态，收回 PUBLIC 的全部数据库权限，确认可以开放后再恢复连接限制并重跑。已暂停连接的库不会自动开放。

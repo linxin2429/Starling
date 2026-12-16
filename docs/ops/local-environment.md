@@ -202,7 +202,7 @@ sequenceDiagram
 - `PUBLIC` 对库和 `public` schema 的默认权限已收回；函数的 `EXECUTE` 只授予 app 与 platform。
 - 已预加载 `pg_stat_statements` 并在每个库中创建扩展。
 - 连接串示例（宿主机）：`postgres://device_app:<IOT_PG_APP_PASSWORD>@127.0.0.1:5432/iot_device?sslmode=disable`。
-- 生产环境由 `iotctl` 初始化库、角色与默认权限，每个账号独立口令，经 PgBouncer 连接（PG-04、PG-05）。
+- 生产环境由 [`iotctl pg init`](iotctl.md#13-postgresql-分库初始化) 直连主库初始化库、角色与默认权限，每个账号独立口令，业务经 PgBouncer 连接（PG-04、PG-05）。
 
 ### 6.2 Valkey
 

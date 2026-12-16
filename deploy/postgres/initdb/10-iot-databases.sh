@@ -30,7 +30,8 @@ psql_base=(psql -v ON_ERROR_STOP=1 --no-psqlrc --quiet --username "${POSTGRES_US
 # ensure_role 创建或更新登录角色（已存在时同步属性与口令），口令经 psql 变量以字面量方式传入，避免注入。
 ensure_role() {
   local role=$1 attrs=$2 password=$3
-  "${psql_base[@]}" --dbname postgres -v role="$role" -v attrs="$attrs" -v pass="$password" <<'SQL'
+  IOT_INIT_ROLE_PASSWORD="$password" "${psql_base[@]}" --dbname postgres -v role="$role" -v attrs="$attrs" <<'SQL'
+\getenv pass IOT_INIT_ROLE_PASSWORD
 SELECT format('CREATE ROLE %I LOGIN %s PASSWORD %L', :'role', :'attrs', :'pass')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
 SELECT format('ALTER ROLE %I LOGIN %s PASSWORD %L', :'role', :'attrs', :'pass') \gexec
@@ -89,7 +90,9 @@ SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE
               :'svc' || '_migrator', :'svc' || '_app') \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT ON TABLES TO %I',
               :'svc' || '_migrator', :'svc' || '_ro') \gexec
--- 函数默认对 PUBLIC 开放 EXECUTE，收回后按需授予
+-- 函数默认对 PUBLIC 开放 EXECUTE，按 schema 的撤销不能覆盖全局默认权限。
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
+              :'svc' || '_migrator') \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
               :'svc' || '_migrator') \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO %I, %I',
