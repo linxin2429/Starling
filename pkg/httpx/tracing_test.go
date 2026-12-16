@@ -1,7 +1,9 @@
 package httpx_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -18,6 +20,59 @@ import (
 	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
 	"github.com/linxin2429/Starling/pkg/httpx"
 )
+
+func TestServeMuxRoute(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, method, target, route string
+		status                      int
+	}{
+		{"方法与主机", http.MethodGet, "http://example.org/items/42?debug=1", "/items/{id}", http.StatusNoContent},
+		{"HEAD 复用 GET", http.MethodHead, "http://example.org/items/99", "/items/{id}", http.StatusNoContent},
+		{"仅路径模板", http.MethodPost, "/files/a/b", "/files/{rest...}", http.StatusNoContent},
+		{"未知路径", http.MethodGet, "/missing/42", "unmatched", http.StatusNotFound},
+		{"方法不匹配", http.MethodPost, "http://example.org/items/42", "unmatched", http.StatusMethodNotAllowed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+			t.Cleanup(func() { assert.NoError(t, tp.Shutdown(context.Background())) })
+			reg := prometheus.NewRegistry()
+			mw, err := httpx.Metrics(reg, "http")
+			require.NoError(t, err)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			mux := http.NewServeMux()
+			handler := httpx.ServeMuxRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NotEmpty(t, r.Pattern)
+				if r.PathValue("id") != "" {
+					assert.Equal(t, "GET example.org/items/{id}", r.Pattern)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			mux.Handle("GET example.org/items/{id}", handler)
+			mux.Handle("/files/{rest...}", handler)
+			// BodyLimit 复制请求，与 IAM 的处理链一致。
+			h := httpx.Chain(mux, httpx.Tracing("iam", otelhttp.WithTracerProvider(tp)), mw,
+				httpx.AccessLog(logger, slog.LevelInfo), httpx.BodyLimit(1024))
+			res := do(t, h, tt.method, tt.target, "", nil)
+			require.Equal(t, tt.status, res.Code)
+			assert.Contains(t, logs.String(), `"route":"`+tt.route+`"`)
+			spans := rec.Ended()
+			require.Len(t, spans, 1)
+			span := spans[0]
+			assert.Equal(t, tt.method+" "+tt.route, span.Name())
+			route, ok := attrValue(span.Attributes(), "http.route")
+			if tt.route == "unmatched" {
+				assert.False(t, ok)
+			} else {
+				assert.Equal(t, tt.route, route)
+			}
+			assert.Equal(t, span.SpanContext().TraceID().String(),
+				exemplarTraceID(t, reg, "iot_http_request_duration_seconds", tt.route))
+		})
+	}
+}
 
 // TestTracingRouteAndExemplar 校验推荐的中间件顺序（Tracing 在 Metrics 之外）下：
 // span 名为「方法 + 路由模板」并带 http.route 属性，HTTP 指标附带当前 trace_id 的 exemplar。

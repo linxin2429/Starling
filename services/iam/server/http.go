@@ -20,7 +20,7 @@ const jwksMaxAge = 5 * time.Minute
 // newHTTPServer 创建 iam 的 HTTP 服务端：只提供 JWKS，外层为平台标准中间件链。
 func newHTTPServer(cfg *conf.Config, a *app.App, keys *authn.KeySet) (*httpx.Server, error) {
 	mux := http.NewServeMux()
-	mux.Handle("GET "+JWKSPath, authn.JWKSHandler(keys, jwksMaxAge))
+	mux.Handle("GET "+JWKSPath, httpx.ServeMuxRoute(authn.JWKSHandler(keys, jwksMaxAge)))
 	ew := httpx.ErrorWriter{Domain: conf.Name + ".iot"}
 	metricsMW, err := httpx.Metrics(a.Metrics(), "http")
 	if err != nil {

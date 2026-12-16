@@ -168,7 +168,7 @@ func AccessLog(logger *slog.Logger, successLevel slog.Level) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			holder := &logAttrs{}
-			ctx := context.WithValue(r.Context(), logAttrsKey{}, holder)
+			ctx := context.WithValue(withRouteHolder(r.Context()), logAttrsKey{}, holder)
 			req := r.WithContext(ctx)
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, req)
@@ -208,7 +208,20 @@ func SetRoute(ctx context.Context, route string) {
 	}
 }
 
-// withRouteHolder 确保请求 context 中有路由模板容器：Tracing 与 Metrics 共用同一个，先执行者创建。
+// ServeMuxRoute 包装注册到 [http.ServeMux] 的处理器，向外层追踪、指标和访问日志回填路由模板。
+// 匹配后只取登记模式中的路径，去掉可选的方法与主机，保留请求原有的 Pattern 与路径参数。
+//
+//	mux.Handle("GET /items/{id}", httpx.ServeMuxRoute(handler))
+func ServeMuxRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i := strings.IndexByte(r.Pattern, '/'); i >= 0 {
+			SetRoute(r.Context(), r.Pattern[i:])
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withRouteHolder 确保追踪、指标与访问日志共用一个路由模板容器，先执行者创建。
 func withRouteHolder(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(routeKey{}).(*routeHolder); ok {
 		return ctx
@@ -217,13 +230,14 @@ func withRouteHolder(ctx context.Context) context.Context {
 }
 
 func routeOf(r *http.Request) string {
-	if r.Pattern != "" {
-		return r.Pattern
-	}
+	// 未复制请求时仍能读到完整的 Pattern，优先使用处理器回填的路径，避免方法重复。
 	if h, ok := r.Context().Value(routeKey{}).(*routeHolder); ok {
 		if v, ok := h.v.Load().(string); ok && v != "" {
 			return v
 		}
+	}
+	if r.Pattern != "" {
+		return r.Pattern
 	}
 	return routeUnmatched
 }
@@ -333,10 +347,9 @@ func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (M
 // Tracing 为请求创建服务端 span（W3C TraceContext 透传），span 名为「方法 + 路由模板」（OBS-40）。
 //
 // 路由模板由内层处理器匹配后经 SetRoute 回填，span 开始时尚未确定，因此在内层返回后更新
-// span 名称并设置 http.route 属性。目前只有 grpc-gateway（GatewayOptions）会自动回填；
-// 标准库 http.ServeMux 只把 r.Pattern 写到传给最内层处理器的请求副本上，外层中间件看不到，
-// 此时需由路由处理器自行调用 SetRoute(r.Context(), r.Pattern)，否则 span 名为「方法 unmatched」、
-// route 指标标签为 unmatched。Tracing 应位于 Metrics、AccessLog 之外，
+// span 名称并设置 http.route 属性。grpc-gateway 由 GatewayOptions 自动回填。标准库 http.ServeMux
+// 在内层请求副本上写入 r.Pattern，注册时用 ServeMuxRoute 包装处理器即可回填。
+// Tracing 应位于 Metrics、AccessLog 之外，
 // 推荐顺序为 RequestID → Tracing → Metrics → AccessLog → Recover：这样 HTTP 指标能附带 trace_id exemplar，
 // 访问日志也带有 trace_id。
 //

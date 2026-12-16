@@ -39,13 +39,32 @@ func withToken(token string) context.Context {
 func TestServeEndToEnd(t *testing.T) {
 	e := startServer(t)
 
-	// JWKS：公开用户令牌公钥，带缓存头。
-	status, body, header := e.httpGet(t, JWKSPath)
-	assert.Equal(t, http.StatusOK, status)
-	assert.Contains(t, body, `"kid":"jwt-1"`)
-	assert.Equal(t, "public, max-age=300", header.Get("Cache-Control"))
-	status, _, _ = e.httpGet(t, "/nope")
-	assert.Equal(t, http.StatusNotFound, status)
+	// 通过完整中间件链检查 JWKS 的缓存语义与路由标签。HEAD 匹配 GET 模板，错误方法不会进入处理器。
+	for _, tt := range []struct {
+		method, path, route string
+		status              int
+	}{
+		{http.MethodGet, JWKSPath, JWKSPath, http.StatusOK},
+		{http.MethodHead, JWKSPath, JWKSPath, http.StatusOK},
+		{http.MethodPost, JWKSPath, "unmatched", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/nope", "unmatched", http.StatusNotFound},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			status, body, header := e.httpRequest(t, tt.method, tt.path)
+			require.Equal(t, tt.status, status)
+			if tt.status == http.StatusOK {
+				assert.Equal(t, "public, max-age=300", header.Get("Cache-Control"))
+				if tt.method == http.MethodGet {
+					assert.Contains(t, body, `"kid":"jwt-1"`)
+				} else {
+					assert.Empty(t, body)
+				}
+			}
+			labels := []string{`server="http"`, `method="` + tt.method + `"`, `route="` + tt.route + `"`}
+			assert.InDelta(t, 1, authITMetric(t, e, "iot_http_requests_total", labels...), 0)
+			assert.InDelta(t, 1, authITMetric(t, e, "iot_http_request_duration_seconds_count", labels...), 0)
+		})
+	}
 
 	// 准备一个租户：目录同步组件（leader catalog.iam）为它写入内置角色。
 	tenant := e.db.CreateTenant(t, testutil.TenantSpec{})

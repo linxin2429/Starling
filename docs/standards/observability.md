@@ -239,6 +239,7 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 ### 3.2 span 规范
 
 - **OBS-40 必须**：span 名低基数：gRPC 为完整方法名（`iot.device.v1.DeviceService/GetDevice`）；HTTP 为「方法 + 路由模板」（`GET /api/v1/devices/{id}`）；消息为「操作 + stream 或 subject 模板」（`publish iot.up.{p}`、`process EVENTS`）；内部操作为 `<包>.<操作>`（`tdx.WriteBatch`）。
+  - 标准库 `http.ServeMux` 在内层请求上记录匹配结果。注册时可用 `mux.Handle("GET /items/{id}", httpx.ServeMuxRoute(handler))` 把 `/items/{id}` 回填到外层追踪、指标与访问日志，保留实际请求方法。参见 [IAM 的 JWKS 注册](../../services/iam/server/http.go)。
 - **OBS-41 必须**：业务上下文用属性表达，统一前缀 `iot.`：`iot.tenant_id`、`iot.device_id`、`iot.product_id`、`iot.mid`；其他属性遵循 OpenTelemetry 语义约定（`rpc.*`、`http.*`、`messaging.*`、`db.*`）。
 - **OBS-42 必须**：错误时设置 span 状态为 Error 并记录 `code`、`reason`；预期内的业务失败（如 `NOT_FOUND`）不标记为 Error。
 - **OBS-43 必须**：批量消费时为每个批次创建 span，并用 span link 关联批内各消息的上游上下文；不要把整批挂到某一条消息的 trace 下。

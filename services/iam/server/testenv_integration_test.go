@@ -233,10 +233,12 @@ func (e *testEnv) stop() {
 	}
 }
 
-// httpGet 读取 iam HTTP 端口上的资源。
-func (e *testEnv) httpGet(t *testing.T, path string) (int, string, http.Header) {
+// httpRequest 请求 iam HTTP 端口上的资源。
+func (e *testEnv) httpRequest(t *testing.T, method, path string) (int, string, http.Header) {
 	t.Helper()
-	resp, err := http.Get("http://" + e.handle.HTTPAddr() + path) //nolint:noctx // 测试
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+e.handle.HTTPAddr()+path, http.NoBody)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)

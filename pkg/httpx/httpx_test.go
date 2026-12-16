@@ -78,6 +78,20 @@ func TestRecoverRethrowsAbortHandler(t *testing.T) {
 	assert.PanicsWithValue(t, http.ErrAbortHandler, func() { do(t, h, http.MethodGet, "/", "", nil) })
 }
 
+func TestServeMuxRouteWithAccessLogOnly(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	mux := http.NewServeMux()
+	mux.Handle("GET /items/{id}", httpx.ServeMuxRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "42", r.PathValue("id"))
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	h := httpx.Chain(mux, httpx.AccessLog(logger, slog.LevelInfo))
+	do(t, h, http.MethodGet, "/items/42", "", nil)
+	assert.Contains(t, logs.String(), `"route":"/items/{id}"`)
+}
+
 func TestAccessLogAndMetrics(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
