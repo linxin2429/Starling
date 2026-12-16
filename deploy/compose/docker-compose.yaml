@@ -7,7 +7,7 @@
 #                  iam-seed、iam-dek-rewrap 依赖 infra 的服务，不能单独启用 --profile tools；直接 run 工具服务时无需带
 #                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
 #   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
-#                  iam-bootstrap）、device 与 device-migrate、product 及其一次性前置服务 product-migrate、API 网关 apigw；后续的业务服务与
+#                  iam-bootstrap）、device 与 device-migrate、product 及其一次性前置服务 product-migrate、pki 及其一次性前置作业、API 网关 apigw；后续的业务服务与
 #                  模拟器也加入该 profile
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
@@ -173,6 +173,18 @@ x-device: &device
   volumes:
     - ../../configs/device.yaml:/etc/iot/device.yaml:ro
 
+# pki 三类进程共享镜像与非敏感配置。授权、挂载、环境变量分别声明。
+x-pki: &pki
+  image: starling/pki:${COMPOSE_PROJECT_NAME:-starling}
+  pull_policy: never
+  profiles: [demo]
+  logging: *logging
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - ../../configs/pki.yaml:/etc/iot/pki.yaml:ro
+
 services:
   # ======================================================================
   # infra：数据与中间件
@@ -253,7 +265,7 @@ services:
     restart: unless-stopped
     logging: *logging
     command: ["nats-server", "--config", "/etc/nats/nats-server.conf"]
-    env_file: [./data/secrets/nats-data-api.env]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/pki/nats.env]
     environment:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -835,6 +847,108 @@ services:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # ---- pki：分库授权 → 迁移 → 导入密封包 → 签发服务（设计文档 pki §14） ----
+  # PostgreSQL 初始化脚本已建通用的四类账号，管理员只在此补建导入账号与默认权限。
+  pki-pg-init:
+    image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: "no"
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["pg", "init", "--service", "pki"]
+    environment:
+      IOT_IOTCTL_PG__DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
+      IOT_IOTCTL_PG__PASSWORD_FILE: /run/secrets/pg_superuser_password
+      IOT_IOTCTL_PG__IMPORTER_PASSWORD_FILE: /run/secrets/pg_importer_password
+    secrets:
+      - pg_superuser_password
+      - pg_importer_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  pki-migrate:
+    <<: *pki
+    restart: "no"
+    command: ["migrate", "up"]
+    environment:
+      IOT_PKI_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+    secrets:
+      - pg_migrator_password
+    depends_on:
+      pki-pg-init:
+        condition: service_completed_successfully
+
+  pki-ca-init:
+    <<: *pki
+    restart: "no"
+    command: ["import-ca", "--dir", "/run/ca"]
+    volumes:
+      - ../../configs/pki.yaml:/etc/iot/pki.yaml:ro
+      - ./data/secrets/pki/import:/run/ca:ro
+    environment:
+      IOT_PKI_DB_IMPORT__PASSWORD_FILE: /run/secrets/pg_importer_password
+      IOT_PKI_KMS__LOCAL__KEYS_FILE: /run/secrets/pki_kek
+      IOT_PKI_KMS__LOCAL__PRIMARY_FILE: /run/secrets/pki_kek_primary
+    secrets:
+      - pg_importer_password
+      - pki_kek
+      - pki_kek_primary
+    depends_on:
+      pki-migrate:
+        condition: service_completed_successfully
+
+  pki:
+    <<: *pki
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      - 127.0.0.1:${IOT_PKI_GRPC_PORT:-19005}:9000
+      - 127.0.0.1:${IOT_PKI_ADMIN_PORT:-19095}:9090
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_PKI_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_PKI_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+      IOT_PKI_NATS__PASSWORD_FILE: /run/secrets/nats_pki_password
+      IOT_PKI_KMS__LOCAL__KEYS_FILE: /run/secrets/pki_kek
+      IOT_PKI_KMS__LOCAL__PRIMARY_FILE: /run/secrets/pki_kek_primary
+      IOT_PKI_PAGINATION__KEY_FILE: /run/secrets/pki_pagination_key
+      IOT_PKI_SERVICE_TOKEN__KEYS__PKIDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_pkidev1_key
+      IOT_PKI_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+      IOT_PKI_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_connectordev1_pub
+    secrets:
+      - pg_app_password
+      - pg_platform_password
+      - nats_pki_password
+      - pki_kek
+      - pki_kek_primary
+      - pki_pagination_key
+      - principal_pkidev1_key
+      - principal_apigwdev1_pub
+      - principal_connectordev1_pub
+    depends_on:
+      pki-ca-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      device:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   # ---- apigw：北向 REST 的唯一入口（设计文档 apigw §17：NATS 授权与 Valkey ACL → iam → apigw） ----
   # 非 secret 配置只来自挂载的 configs/apigw.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
   # /readyz 只含「路由表已构建、JWKS 首次拉取成功」，因此依赖 iam healthy；Valkey、NATS 故障只延迟后台组件，不影响就绪
@@ -873,7 +987,9 @@ services:
         condition: service_completed_successfully
       iam:
         condition: service_healthy
-      # apigw 就绪不依赖后端连接；依赖 product 与 device 只保证 make up 完成时北向路由可用
+      # 让本地全栈在所有业务后端就绪后开放 REST 入口。
+      pki:
+        condition: service_healthy
       product:
         condition: service_healthy
       device:
@@ -893,7 +1009,7 @@ services:
     image: natsio/nats-box:0.20.2
     profiles: [tools]
     logging: *logging
-    env_file: [./data/secrets/nats-data-api.env]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/pki/nats.env]
     environment:
       NATS_URL: nats://nats:4222
       NATS_USER: iotctl
@@ -931,6 +1047,20 @@ services:
 secrets:
   obsdemo_api_token:
     file: ./data/secrets/obsdemo_api_token
+  pg_superuser_password:
+    file: ./data/secrets/pg_superuser_password
+  pg_importer_password:
+    file: ./data/secrets/pki/pg_importer_password
+  nats_pki_password:
+    file: ./data/secrets/pki/nats_pki_password
+  pki_kek:
+    file: ./data/secrets/pki/kek.keys
+  pki_kek_primary:
+    file: ./data/secrets/pki/kek.primary
+  pki_pagination_key:
+    file: ./data/secrets/pki/pagination_key
+  principal_pkidev1_key:
+    file: ./data/secrets/keys/pkidev1.key
   pg_app_password:
     file: ./data/secrets/pg_app_password
   pg_platform_password:

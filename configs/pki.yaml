@@ -10,6 +10,7 @@
 #     db_import.password                          IOT_PKI_DB_IMPORT__PASSWORD_FILE
 #     nats.password                               IOT_PKI_NATS__PASSWORD_FILE
 #     kms.local.keys                              IOT_PKI_KMS__LOCAL__KEYS_FILE
+#     kms.local.primary                           IOT_PKI_KMS__LOCAL__PRIMARY_FILE
 #     pagination.key                              IOT_PKI_PAGINATION__KEY_FILE
 #     service_token.keys.pkidev1.private_key  IOT_PKI_SERVICE_TOKEN__KEYS__PKIDEV1__PRIVATE_KEY_FILE
 #                                                 （make env 生成的 keys/pkidev1.key）

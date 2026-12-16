@@ -230,7 +230,7 @@ flowchart LR
 - `ca verify` 除逐张校验外，还检查 `ca-chain.pem`（实际交给 pki 服务与 TLS 端点的文件）恰好是「当前中间 CA + 其签发者」且指纹与清单一致，并用当前中间 CA 在内存中签发一张临时终端证书（不落盘），验证它能经 `ca-chain.pem` 验证到 `trust-bundle.pem`、也能被只信任任一未退役旧根的设备经交叉证书验证。
 - `ca verify` 默认在当前 CA 180 天内到期时给出警告（`--warn-days`），可放入定时任务。
 - `ca init` / `ca rotate` 中途失败时回滚本次写出的证书与 sealed 私钥，`pki.json`、`ca-chain.pem`、`trust-bundle.pem` 保持原状，排除故障后直接重试即可。
-- CA 私钥按 SEC-24 只由 pki 服务持有：pki 服务落地后通过导入流程读取 sealed 文件；iotctl 输出目录只在初始化 / 轮换 Job 与 Secret 中短暂存在。
+- 根 CA 私钥仅在离线环境保管。`pki import-ca --dir <目录>` 使用受限导入账号，验证清单、证书链与密封的中间 CA 私钥后写入数据库。导入包只含 `pki.json`、`dek-store.json`、公开证书和密封的中间 CA 私钥。运行服务不挂载 CA 目录，参见[本地全栈](local-environment.md#611-pki-的初始化与凭据)。
 
 ## 6. TDengine 库初始化
 

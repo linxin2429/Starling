@@ -221,7 +221,7 @@ erDiagram
 |---|---|---|
 | `dom.pki.certificate.revoked` | `iot.pki.certificate.revoked.v1`，`DomainEvent` 包含 `CertificateRevokedPayload`，与首次吊销同事务 | P2 由 connector 失效绑定、刷新 CRL 和复核连接。按证书 ID、版本幂等 |
 | `audit.pki.certificate.{issued,generated,revoked}` | `AuditRecord` 仅含公开标识和状态摘要，操作主体、租户与方法来自服务上下文 | iam 审计消费 |
-| `audit.pki.ca.>` | 导入、平台签名 CRL 和到期检查的范围及结果 | 平台审计，禁止输出证书原文和密钥 |
+| `audit.pki.ca.{imported,crl_signed,expiry_checked}` | 导入、平台签名 CRL 和到期检查的范围及结果 | 平台审计，禁止输出证书原文和密钥 |
 | `dom.iam.permission.changed` | iam 权限变更，逐副本广播 | 更新进程内权限缓存 |
 
 NATS 独立用户仅能发布本服务审计和吊销事件、操作 `outbox.pki` 和 `expiry.pki` 租约及所需管理主题，不能管理业务流。按 [MQ 规范](../standards/messaging-nats.md) 使用 mid 去重，核心安全判断不依赖消息准时到达。
@@ -284,7 +284,7 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 |---|---|
 | P1 服务实现 | [0077](../0077-pki-service.md) 已实现服务、导入、鉴权、持久化、指标和真实依赖测试 |
 | P1 跨服务登记 | [0078](../0078-pki-apigw-iam-catalog.md) 已登记 5 条路由和 IAM 目录 v4。`tenant_admin` 获得 `pki:deviceCertificate:*`，`tenant_viewer` 获得 `pki:deviceCertificate:read`，两者均无内部权限 |
-| P1 发布 | 本地全栈、PKI 种子材料、观测、故障处置与 e2e |
+| P1 发布 | [0081](../0081-pki-deploy-observability-e2e.md) 已接入[本地全栈](../ops/local-environment.md#611-pki-的初始化与凭据)与 [PKI 值班手册](../ops/runbooks/pki/README.md)。`TestPKIOverGateway` 验收签发与吊销、权限、同名重建、CRL、吊销事件和一次性交付 |
 | ADR-0039 | 提议，待所有者和架构组评审。未替代现有 ADR |
 | P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 分发和缓存 |
 | P4 与 P5 | 租户 CA、JITP、在线轮换、按套餐限额、生产 Chart、压测及灾备演练 |

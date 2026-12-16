@@ -341,6 +341,7 @@ echo "ok   iotctl: 建流、发布、Nats-Msg-Id 去重正常"
 
 # 选用尚未单独部署的 push 代表共用口令账号。
 shared() { nats --user push --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+pki() { nats --user pki --password "$IOT_NATS_PKI_PASSWORD" "$@"; }
 device() { nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" "$@"; }
 replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
 shared pub "$subject" "from-push" >/dev/null 2>&1
@@ -364,6 +365,24 @@ for subj in "dom.product.smoke.${S}" "dom.device.smoke.${S}" "audit.device.smoke
   '$KV.iot_leader.outbox.device' '$KV.iot_leader.task-cleanup.device'; do
   deny_publish shared "$subj"
 done
+for subj in dom.pki.certificate.revoked audit.pki.ca.imported audit.pki.certificate.generated \
+  '$KV.iot_leader.outbox.pki' '$KV.iot_leader.expiry.pki'; do
+  deny_publish shared "$subj"
+  deny_publish device "$subj"
+done
+for s in DOMAIN AUDIT KV_iot_leader; do
+  pki req "\$JS.API.STREAM.INFO.$s" '' --raw | grep -q 'stream_info_response'
+done
+for subj in dom.iam.permission.changed "dom.pki.smoke.${S}" "audit.pki.ca.smoke" "audit.device.smoke.${S}" \
+  '$KV.iot_leader.outbox.device' '$JS.API.STREAM.INFO.DLQ' '$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit'; do
+  deny_publish pki "$subj"
+done
+out=$(timeout 5 nats --user pki --password "$IOT_NATS_PKI_PASSWORD" sub dom.iam.app.changed 2>&1 || true)
+case "$out" in
+  *"Permissions Violation for Subscription"*) ;;
+  *) echo "FAIL pki 订阅 dom.iam.app.changed 未被拒绝"; exit 1 ;;
+esac
+echo "ok   pki 独立口令、流查询、审计与吊销主题、两个租约以及权限广播的授权边界"
 for subj in "dom.product.smoke.${S}" "audit.iam.smoke.${S}" '$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit' \
   '$JS.API.CONSUMER.MSG.NEXT.DOMAIN.apigw-dom-token' '$JS.API.STREAM.DELETE.'"$stream"; do
   deny_publish device "$subj"
@@ -557,7 +576,8 @@ check_prom_targets() {
 check_prom_rules() {
   local rules
   rules=$(curl -sf --max-time 10 "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/rules") || return 1
-  [[ $rules == *'"name":"IotInfraTargetDown"'* && $rules == *'"name":"IotDeviceRevocationPublishLag"'* ]]
+  [[ $rules == *'"name":"IotInfraTargetDown"'* && $rules == *'"name":"IotDeviceRevocationPublishLag"'* &&
+    $rules == *'"name":"IotPkiIssuerExpiring"'* ]]
 }
 
 alert_name="IotSmokeTest$(rand_hex 4)"
@@ -601,7 +621,7 @@ check_grafana_datasources() {
 
 check_grafana_dashboard() {
   local uid
-  for uid in iot-infra iot-device; do
+  for uid in iot-infra iot-device iot-pki; do
     curl -sf --max-time 10 -u "${IOT_GRAFANA_ADMIN_USER}:${IOT_GRAFANA_ADMIN_PASSWORD}" \
       "http://${host}:${IOT_GRAFANA_PORT}/api/dashboards/uid/$uid" | grep -F "\"uid\":\"$uid\"" >/dev/null || return 1
   done
@@ -667,9 +687,9 @@ echo ">> ZLMediaKit"
 check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"
 check "Prometheus 全部抓取目标 up" check_prom_targets
-check "Prometheus 已加载基础与 device 告警规则" check_prom_rules
+check "Prometheus 已加载基础、device 与 pki 告警规则" check_prom_rules
 check "Grafana 数据源 health 正常" eventually check_grafana_datasources
-check "Grafana 基础设施与 device 看板已加载" check_grafana_dashboard
+check "Grafana 基础设施、device 与 pki 看板已加载" check_grafana_dashboard
 check "telemetrygen 发送追踪与日志" send_telemetry
 check "Tempo 可查到 telemetrygen 的追踪" eventually tempo_has_trace
 check "Loki 可按 trace_id 查到 telemetrygen 的日志" eventually loki_has "{service_name=\"${svc}\"} | trace_id=\"${trace_id}\"" "smoke log ${svc}"

@@ -1,0 +1,396 @@
+{
+  "uid": "iot-pki",
+  "title": "IoT 平台 / 设备证书 pki",
+  "description": "证书签发与吊销、内部指纹核验和 CRL、有效期与容量、依赖和运行时。请求次数包含幂等重试。按租户定位请查审计与日志。",
+  "tags": ["iot", "pki"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "links": [],
+  "panels": [
+    {"type": "row", "title": "概览（RED 与 SLO）", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {
+      "type": "stat",
+      "title": "实例在线",
+      "description": "pki 各实例的抓取状态（1 在线 / 0 离线）",
+      "id": 2,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 1},
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}, "color": {"mode": "thresholds"}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "value_and_name", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "up{service=\"pki\"}", "legendFormat": "{{instance}}", "instant": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "请求速率",
+      "description": "经 apigw 的证书接口与内部接口。",
+      "id": 3,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_service) (rate(grpc_server_handled_total{grpc_service=~\"iot[.]pki[.]v1[.](DeviceCertificateService|InternalService)\"}[5m]))", "legendFormat": "{{grpc_service}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "服务端错误率",
+      "description": "5 分钟滑窗，无请求时留空。",
+      "id": 4,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:pki_api_errors:ratio_rate5m", "legendFormat": "证书接口"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "service:pki_binding_errors:ratio_rate5m", "legendFormat": "绑定核验"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "返回码",
+      "description": "含业务拒绝，按码区分服务端错误。",
+      "id": 5,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_code) (rate(grpc_server_handled_total{grpc_service=~\"iot[.]pki[.]v1[.](DeviceCertificateService|InternalService)\"}[5m]))", "legendFormat": "{{grpc_code}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "按方法的 P99 耗时",
+      "description": "5 分钟内 gRPC 请求的第 99 百分位。",
+      "id": 6,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=~\"iot[.]pki[.]v1[.](DeviceCertificateService|InternalService)\"}[5m])))", "legendFormat": "{{grpc_method}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "1 小时预算消耗倍数",
+      "description": "对外可用性 99.9%，内部绑定核验 99.95%。1 表示按预算速度消耗。",
+      "id": 7,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 9},
+      "fieldConfig": {"defaults": {"unit": "none", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:pki_api_errors:ratio_rate1h / 0.001", "legendFormat": "证书接口"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "service:pki_binding_errors:ratio_rate1h / 0.0005", "legendFormat": "绑定核验"}
+      ]
+    },
+    {"type": "row", "title": "签发、吊销与内部核验", "id": 8, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 17}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "CSR 签发与平台代生成",
+      "description": "代生成包含一次性私钥的交付，出现突增应核对操作授权。",
+      "id": 9,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method, result) (rate(iot_pki_operations_total{method=~\"IssueDeviceCertificate|GenerateDeviceCertificate\"}[5m]))", "legendFormat": "{{method}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "吊销与签署 CRL",
+      "description": "包含幂等重试。吊销已提交时不因通知延迟重新签发证书。",
+      "id": 10,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method, result) (rate(iot_pki_operations_total{method=~\"RevokeDeviceCertificate|ResolveCertificateRevocationList\"}[5m]))", "legendFormat": "{{method}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "按指纹核验绑定",
+      "description": "rejected 包括已吊销、过期和无此绑定。",
+      "id": 11,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method, result) (rate(iot_pki_operations_total{method=~\"ResolveCertificateBinding\"}[5m]))", "legendFormat": "{{method}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "按调用方的内部授权",
+      "description": "connector 是唯一允许的服务调用方。",
+      "id": 12,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller, result) (rate(iot_pki_internal_calls_total[5m]))", "legendFormat": "{{caller}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "内部接口拒绝次数",
+      "description": "区分未授权调用与找不到有效证书。",
+      "id": 13,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller, method) (increase(iot_pki_internal_calls_total{result=\"denied\"}[10m]))", "legendFormat": "{{caller}} {{method}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "私钥交付与吊销成功",
+      "description": "5 分钟内的成功请求估算值，吊销重试会重复计数。",
+      "id": 14,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method) (increase(iot_pki_operations_total{method=~\"GenerateDeviceCertificate|RevokeDeviceCertificate\",result=\"ok\"}[5m]))", "legendFormat": "{{method}}"}
+      ]
+    },
+    {"type": "row", "title": "签发者与吊销列表（由巡检副本刷新）", "id": 15, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 34}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "中间 CA 剩余天数",
+      "description": "120 天提醒。低于默认 90 天时部分申请可能失败。",
+      "id": 16,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "d", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "(max(iot_pki_issuer_expiration_timestamp_seconds > 0 and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1)) - time()) / 86400", "legendFormat": "当前签发者"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "30 天内到期的叶证书",
+      "description": "只统计尚未吊销且未过期的证书。",
+      "id": 17,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_pki_expiring_certificates and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1))", "legendFormat": "待续期"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "最大完整 CRL 占比",
+      "description": "按有效签发者取最大值，容量 50000 条，80% 告警。",
+      "id": 18,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_pki_crl_max_entries and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1)) / 50000", "legendFormat": "容量占用"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "距上次成功巡检",
+      "description": "当选后立即运行，默认每 15 分钟执行一次。",
+      "id": 19,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 35},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "time() - max(iot_pki_expiry_check_timestamp_seconds > 0)", "legendFormat": "已过去"}
+      ]
+    },
+    {"type": "row", "title": "事件与审计", "id": 20, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 43}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "最老待发事件的年龄",
+      "description": "超过 60 秒持续 5 分钟告警。",
+      "id": 21,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 44},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_mq_outbox_lag_seconds{svc=\"pki\"})", "legendFormat": "outbox"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "待发布与已隔离记录",
+      "description": "隔离记录需在排除根因后人工重投。",
+      "id": 22,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 44},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_mq_outbox_pending_records{svc=\"pki\"})", "legendFormat": "待发布"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max(iot_mq_outbox_dead_records{svc=\"pki\"})", "legendFormat": "已隔离"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "发布与投递结果",
+      "description": "DOMAIN 承载吊销事件，AUDIT 承载设备与平台操作审计。",
+      "id": 23,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 44},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (stream) (rate(iot_mq_publish_duration_seconds_count{service=\"pki\"}[5m]))", "legendFormat": "{{stream}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (result) (rate(iot_mq_outbox_relayed_total{svc=\"pki\"}[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {"type": "row", "title": "依赖（PostgreSQL、IAM、device、NATS）", "id": 24, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 52}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "PostgreSQL 连接池",
+      "description": "iot_db_pool_*：postgres 为业务池（经 PgBouncer），postgres-dek 为 DEKStore 的小连接池",
+      "id": 25,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance, pool) (iot_db_pool_acquired_conns{service=\"pki\"})", "legendFormat": "{{instance}} {{pool}} 使用中"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (pool) (iot_db_pool_max_conns{service=\"pki\"})", "legendFormat": "{{pool}} 上限"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "PostgreSQL 事务",
+      "description": "iot_db_tx_total 按池与结果（error 含业务回滚，如乐观锁冲突与配额拒绝）；P99 事务耗时",
+      "id": 26,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": [{"matcher": {"id": "byFrameRefID", "options": "B"}, "properties": [{"id": "unit", "value": "s"}, {"id": "custom.axisPlacement", "value": "right"}]}]},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (pool, result) (rate(iot_db_tx_total{service=\"pki\"}[5m]))", "legendFormat": "{{pool}} {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, pool) (rate(iot_db_tx_duration_seconds_bucket{service=\"pki\"}[5m])))", "legendFormat": "P99 {{pool}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "iam 鉴权与 NATS 连接",
+      "description": "iot_authz_decisions_total（角色权限经 iam 解析并缓存 5 分钟，iam 不可用超时后 fail closed）与 iot_authz_cache_requests_total；iot_mq_connected 为 0 表示与 NATS 断开（outbox 积压、权限广播中断）",
+      "id": 27,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 53},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_authz_decisions_total{service=\"pki\"}[5m]))", "legendFormat": "鉴权 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (result) (rate(iot_authz_cache_requests_total{service=\"pki\"}[5m]))", "legendFormat": "角色缓存 {{result}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "min by (instance) (iot_mq_connected{service=\"pki\"})", "legendFormat": "{{instance}} NATS 已连接"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "平台事务与签发依赖",
+      "description": "CRL 和巡检使用平台池。签发请求先核对设备，签发与 CRL 依赖 CA 和密钥服务。",
+      "id": 28,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 61},
+      "fieldConfig": {"defaults": {"unit": "ops", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(rate(iot_db_platform_tx_total{service=\"pki\"}[5m]))", "legendFormat": "平台事务"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (method, result) (rate(iot_pki_operations_total{method=~\"GenerateDeviceCertificate|IssueDeviceCertificate|ResolveCertificateRevocationList\"}[5m]))", "legendFormat": "{{method}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "发布确认 P99",
+      "description": "按流观察 JetStream 发布耗时。",
+      "id": 29,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 61},
+      "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le,stream) (rate(iot_mq_publish_duration_seconds_bucket{service=\"pki\"}[5m])))", "legendFormat": "{{stream}}"}
+      ]
+    },
+    {"type": "row", "title": "运行时与选主", "id": 30, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 69}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "租约持有实例数",
+      "description": "两项选举各应有一个持有者。",
+      "id": 31,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (election) (iot_leader_is_leader{election=~\"(outbox|expiry)[.]pki\"})", "legendFormat": "{{election}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "内存",
+      "id": 32,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_resident_memory_bytes{service=\"pki\"})", "legendFormat": "{{instance}} RSS"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (go_memstats_heap_inuse_bytes{service=\"pki\"})", "legendFormat": "{{instance}} heap"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "goroutine",
+      "id": 33,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (go_goroutines{service=\"pki\"})", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "文件句柄",
+      "id": 34,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 70},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_open_fds{service=\"pki\"})", "legendFormat": "{{instance}} 已打开"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (process_max_fds{service=\"pki\"})", "legendFormat": "{{instance}} 上限"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,272 @@
+# pki 设计 §13 与 slo/pki.yaml。按实例先求速率后相加，无流量时不评定可用性。
+# 仅统计初始定义的五种服务错误。绑定核验的正常业务拒绝、CRL 查询不会计为绑定错误。
+# 巡检按当前 leader 选样本，避免旧副本的历史值在交接后掩盖新 CA 或容量变化。
+groups:
+  - name: iot-pki
+    rules:
+      - record: service:pki_api_errors:ratio_rate5m
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[5m])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate30m
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[30m])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate1h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[1h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate2h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[2h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate6h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[6h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate1d
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[1d])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_api_errors:ratio_rate3d
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[3d])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate5m
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[5m])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate30m
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[30m])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate1h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[1h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate2h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[2h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate6h
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[6h])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate1d
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[1d])) > 0)
+        labels:
+          service: pki
+      - record: service:pki_binding_errors:ratio_rate3d
+        expr: |
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[3d])) > 0)
+        labels:
+          service: pki
+
+      - alert: IotPkiInternalCallsDenied
+        expr: |
+          sum(increase(iot_pki_internal_calls_total{result="denied"}[10m])) > 0
+        labels:
+          service: pki
+          severity: warning
+          team: security
+        annotations:
+          summary: "内部证书接口出现越权请求"
+          description: "最近 10 分钟拒绝 {{ $value | humanize }} 次内部调用。核对 connector 的身份与权限。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-internal-calls-denied.md"
+
+      - alert: IotPkiKeyGenerationBurst
+        expr: |
+          sum(increase(iot_pki_operations_total{method="GenerateDeviceCertificate",result="ok"}[5m])) > 50
+        for: 1m
+        labels:
+          service: pki
+          severity: warning
+          team: security
+        annotations:
+          summary: "代生成设备私钥的请求量突增"
+          description: "5 分钟内成功交付约 {{ $value | humanize }} 次，检查批量发证变更和操作主体。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-key-generation-burst.md"
+
+      - alert: IotPkiRevocationFailures
+        expr: |
+          sum(increase(iot_pki_operations_total{method="RevokeDeviceCertificate",result="error"}[5m])) > 0
+        labels:
+          service: pki
+          severity: critical
+          team: security
+        annotations:
+          summary: "设备证书吊销请求出现服务错误"
+          description: "5 分钟内约 {{ $value | humanize }} 次吊销操作未正常完成。立即核实权威状态和设备停用措施。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-revocation-failures.md"
+
+      - alert: IotPkiCrlSigningFailures
+        expr: |
+          sum(increase(iot_pki_operations_total{method="ResolveCertificateRevocationList",result="error"}[5m])) > 0
+        labels:
+          service: pki
+          severity: critical
+          team: security
+        annotations:
+          summary: "签发吊销列表失败"
+          description: "5 分钟内出现约 {{ $value | humanize }} 次服务错误，检查中间 CA、KMS 和平台连接。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-crl-signing-failures.md"
+
+      - alert: IotPkiIssuerExpiring
+        expr: |
+          min((iot_pki_issuer_expiration_timestamp_seconds > 0) and on (job, instance) (iot_leader_is_leader{election="expiry.pki"} == 1)) - time() < 120 * 86400
+        for: 5m
+        labels:
+          service: pki
+          severity: warning
+          team: security
+        annotations:
+          summary: "当前中间 CA 的剩余有效期不足 120 天"
+          description: "中间 CA 剩余寿命为 {{ $value | humanizeDuration }}，立即核实签发有效期和替换计划。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-issuer-expiring.md"
+
+      - alert: IotPkiExpiryCheckStale
+        expr: |
+          (time() - max(iot_pki_expiry_check_timestamp_seconds) > 1800) or (absent(iot_pki_expiry_check_timestamp_seconds) and on() max(up{job="pki"}) == 1)
+        for: 5m
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "证书到期巡检未按时返回"
+          description: "正常间隔为 15 分钟，距上次成功超过 30 分钟或缺少样本。返回值 {{ $value | humanizeDuration }}，1 表示指标缺失。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-expiry-check-stale.md"
+
+      - alert: IotPkiCrlCapacityHigh
+        expr: |
+          max(iot_pki_crl_max_entries and on (job, instance) (iot_leader_is_leader{election="expiry.pki"} == 1)) >= 40000
+        for: 5m
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "单个中间 CA 的吊销列表超过容量预警线"
+          description: "当前 {{ $value | humanize }} 条，完整列表上限为 50000 条，评估容量与签发者切换方案。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-crl-capacity-high.md"
+
+      - alert: IotPkiOutboxLagHigh
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc="pki"}) > 60
+        for: 5m
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "证书事件发布滞后"
+          description: "最老待发布事件已等待 {{ $value | humanizeDuration }}，吊销通知和审计可能延迟。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-outbox-lag-high.md"
+
+      - alert: IotPkiOutboxQuarantined
+        expr: |
+          max(iot_mq_outbox_dead_records{svc="pki"}) > 0
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "证书事件被隔离"
+          description: "{{ $value | humanize }} 条吊销通知或审计已停止重试，检查主题、凭据与消息上限。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-outbox-quarantined.md"
+
+      - alert: IotPkiIssuerExpiring
+        expr: |
+          min((iot_pki_issuer_expiration_timestamp_seconds > 0) and on (job, instance) (iot_leader_is_leader{election="expiry.pki"} == 1)) - time() < 90 * 86400
+        for: 2m
+        labels:
+          service: pki
+          severity: critical
+          team: security
+        annotations:
+          summary: "中间 CA 寿命已不足默认签发时长"
+          description: "当前剩余 {{ $value | humanizeDuration }}，默认 90 天的证书申请可能被拒绝。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-issuer-expiring.md"
+
+      - alert: IotPkiApiAvailabilityBudgetBurn
+        expr: |
+          (service:pki_api_errors:ratio_rate1h > (14.4 * 0.001)
+            and service:pki_api_errors:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:pki_api_errors:ratio_rate6h > (6 * 0.001)
+            and service:pki_api_errors:ratio_rate30m > (6 * 0.001))
+        labels:
+          service: pki
+          severity: critical
+        annotations:
+          summary: "外部证书接口可用性预算消耗过快"
+          description: "当前长窗口错误率 {{ $value | humanizePercentage }}。30 天目标 99.9%，1h 与 5m 同超 14.4 倍，或 6h 与 30m 同超 6 倍预算消耗速率。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-api-availability-budget-burn.md"
+
+      - alert: IotPkiApiAvailabilityBudgetBurn
+        expr: |
+          (service:pki_api_errors:ratio_rate1d > (3 * 0.001)
+            and service:pki_api_errors:ratio_rate2h > (3 * 0.001))
+          or
+          (service:pki_api_errors:ratio_rate3d > (1 * 0.001)
+            and service:pki_api_errors:ratio_rate6h > (1 * 0.001))
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "外部证书接口可用性预算消耗过快"
+          description: "当前长窗口错误率 {{ $value | humanizePercentage }}。30 天目标 99.9%，1d 与 2h 同超 3 倍，或 3d 与 6h 同超 1 倍预算消耗速率。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-api-availability-budget-burn.md"
+
+      - alert: IotPkiBindingAvailabilityBudgetBurn
+        expr: |
+          (service:pki_binding_errors:ratio_rate1h > (14.4 * 0.0005)
+            and service:pki_binding_errors:ratio_rate5m > (14.4 * 0.0005))
+          or
+          (service:pki_binding_errors:ratio_rate6h > (6 * 0.0005)
+            and service:pki_binding_errors:ratio_rate30m > (6 * 0.0005))
+        labels:
+          service: pki
+          severity: critical
+        annotations:
+          summary: "内部指纹绑定核验可用性预算消耗过快"
+          description: "当前长窗口错误率 {{ $value | humanizePercentage }}。30 天目标 99.95%，1h 与 5m 同超 14.4 倍，或 6h 与 30m 同超 6 倍预算消耗速率。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-binding-availability-budget-burn.md"
+
+      - alert: IotPkiBindingAvailabilityBudgetBurn
+        expr: |
+          (service:pki_binding_errors:ratio_rate1d > (3 * 0.0005)
+            and service:pki_binding_errors:ratio_rate2h > (3 * 0.0005))
+          or
+          (service:pki_binding_errors:ratio_rate3d > (1 * 0.0005)
+            and service:pki_binding_errors:ratio_rate6h > (1 * 0.0005))
+        labels:
+          service: pki
+          severity: warning
+        annotations:
+          summary: "内部指纹绑定核验可用性预算消耗过快"
+          description: "当前长窗口错误率 {{ $value | humanizePercentage }}。30 天目标 99.95%，1d 与 2h 同超 3 倍，或 3d 与 6h 同超 1 倍预算消耗速率。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-binding-availability-budget-burn.md"

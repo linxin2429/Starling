@@ -1,0 +1,49 @@
+# pki 设计 §13。30 天窗口，与下述同名的多窗口燃烧率告警一致。
+# 统一 Sloth 生成工具链交付后由规格生成，手写规则见 prometheus/rules/pki.rules.yaml。
+version: "prometheus/v1"
+service: "pki"
+labels:
+  team: platform
+slos:
+  - name: "api-availability"
+    objective: 99.9
+    description: "30 天内外部证书接口未出现服务端错误的请求比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService"}[{{.window}}]))
+    alerting:
+      name: IotPkiApiAvailabilityBudgetBurn
+      labels:
+        service: pki
+      annotations:
+        runbook_url: "docs/ops/runbooks/pki/iot-pki-api-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "binding-availability"
+    objective: 99.95
+    description: "30 天内内部指纹绑定核验未出现服务端错误的请求比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding"}[{{.window}}]))
+    alerting:
+      name: IotPkiBindingAvailabilityBudgetBurn
+      labels:
+        service: pki
+      annotations:
+        runbook_url: "docs/ops/runbooks/pki/iot-pki-binding-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

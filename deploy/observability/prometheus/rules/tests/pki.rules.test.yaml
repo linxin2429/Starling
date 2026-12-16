@@ -1,0 +1,193 @@
+# 用 promtool test rules /rules/tests/pki.rules.test.yaml 检查告警触发、恢复和标签。
+rule_files:
+  - ../pki.rules.yaml
+
+evaluation_interval: 15s
+tests:
+  # 外部和绑定接口持续返回服务端错误，两个 SLO 的快慢窗口均燃尽。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code="OK"}'
+        values: '0+97x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code="Unavailable"}'
+        values: '0+3x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="OK"}'
+        values: '0+99x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="DataLoss"}'
+        values: '0+1x180'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 40m
+        exp_samples:
+          - labels: '{alertname="IotPkiApiAvailabilityBudgetBurn",service="pki",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotPkiApiAvailabilityBudgetBurn",service="pki",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPkiBindingAvailabilityBudgetBurn",service="pki",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotPkiBindingAvailabilityBudgetBurn",service="pki",severity="warning"}'
+            value: 1
+
+  # 相同的千分之 0.8 错误率仅消耗绑定接口的慢窗口预算。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code="OK"}'
+        values: '0+1249x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code="Internal"}'
+        values: '0+1x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="OK"}'
+        values: '0+1249x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="Internal"}'
+        values: '0+1x180'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 40m
+        exp_samples:
+          - labels: '{alertname="IotPkiBindingAvailabilityBudgetBurn",service="pki",severity="warning"}'
+            value: 1
+
+  # 租户拒绝、错误的 CSR、其他方法、旧的 leader 与无请求都不产生可用性或容量告警。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.DeviceCertificateService",grpc_code="InvalidArgument"}'
+        values: '0+8x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="NotFound"}'
+        values: '0+8x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateBinding",grpc_code="DataLoss"}'
+        values: '0x180'
+      - series: 'grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateRevocationList",grpc_code="Internal"}'
+        values: '0+5x180'
+      - series: 'iot_leader_is_leader{instance="old",election="expiry.pki"}'
+        values: '0x180'
+      - series: 'iot_pki_crl_max_entries{instance="old"}'
+        values: '49000x180'
+      - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="old"}'
+        values: '6000x180'
+      - series: 'iot_pki_internal_calls_total{result="allowed"}'
+        values: '0+100x180'
+      - series: 'iot_pki_operations_total{method="GenerateDeviceCertificate",result="rejected"}'
+        values: '0+10x180'
+      - series: 'iot_mq_outbox_dead_records{svc="other"}'
+        values: '4x180'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 40m
+        exp_samples: []
+
+  # 计数器增长后停止，吊销、CRL、内部拒绝与异常代生成先后恢复。
+  - interval: 15s
+    input_series:
+      - series: 'iot_pki_operations_total{method="GenerateDeviceCertificate",result="ok"}'
+        values: '0x8 55x66'
+      - series: 'iot_pki_operations_total{method="RevokeDeviceCertificate",result="error"}'
+        values: '0x8 1x66'
+      - series: 'iot_pki_operations_total{method="ResolveCertificateRevocationList",result="error"}'
+        values: '0x8 1x66'
+      - series: 'iot_pki_internal_calls_total{result="denied",caller="unknown"}'
+        values: '0x8 1x66'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 2m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotPkiKeyGenerationBurst",service="pki",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiRevocationFailures",service="pki",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiCrlSigningFailures",service="pki",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiInternalCallsDenied",service="pki",severity="warning",team="security"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotPkiInternalCallsDenied",service="pki",severity="warning",team="security"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 14m
+        exp_samples: []
+
+  # 切换 CA 后当前实例与旧副本读数不同。持续积压与隔离会分别通知，只有当前巡检副本参与容量判断。
+  - interval: 15s
+    input_series:
+      - series: 'iot_leader_is_leader{instance="a",election="expiry.pki"}'
+        values: '1x48 0x48'
+      - series: 'iot_leader_is_leader{instance="b",election="expiry.pki"}'
+        values: '0x48 1x48'
+      - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="a"}'
+        values: '8640000x28 6000000x68'
+      - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="b"}'
+        values: '18000000x96'
+      - series: 'iot_pki_crl_max_entries{instance="a"}'
+        values: '40000x96'
+      - series: 'iot_pki_crl_max_entries{instance="b"}'
+        values: '700x96'
+      - series: 'iot_mq_outbox_lag_seconds{svc="pki"}'
+        values: '65x48 0x48'
+      - series: 'iot_mq_outbox_dead_records{svc="pki"}'
+        values: '1x48 0x48'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotPkiOutboxQuarantined",service="pki",severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiCrlCapacityHigh",service="pki",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPkiOutboxLagHigh",service="pki",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPkiOutboxQuarantined",service="pki",severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiCrlCapacityHigh",service="pki",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPkiOutboxLagHigh",service="pki",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPkiOutboxQuarantined",service="pki",severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 14m
+        exp_samples: []
+
+  # 超过两个默认巡检周期，恢复成功样本后告警清除。
+  - interval: 15s
+    input_series:
+      - series: 'iot_pki_expiry_check_timestamp_seconds'
+        values: '15x155 2340x48'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 34m
+        exp_samples: []
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 37m
+        exp_samples:
+          - labels: '{alertname="IotPkiExpiryCheckStale",service="pki",severity="warning"}'
+            value: 1
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 42m
+        exp_samples: []
+
+  # 实例可抓取但缺巡检指标也需处置。
+  - interval: 15s
+    input_series:
+      - series: 'up{job="pki"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: count by (alertname, service, severity, team) (ALERTS{alertstate="firing",alertname=~"IotPki.*"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotPkiExpiryCheckStale",service="pki",severity="warning"}'
+            value: 1

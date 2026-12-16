@@ -53,6 +53,7 @@ COMPOSE_SECRETS := $(COMPOSE_DIR)/data/secrets
 # secret 文件名=.env 变量名（文件内容为变量值，不含换行）
 COMPOSE_SECRET_VARS := \
 	obsdemo_api_token=IOT_DEMO_API_TOKEN \
+	pg_superuser_password=IOT_PG_SUPERUSER_PASSWORD \
 	pg_app_password=IOT_PG_APP_PASSWORD \
 	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
 	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
@@ -83,12 +84,12 @@ COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DI
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam device product apigw iotctl
+DEMO_IMAGES := obsdemo iam device product pki apigw iotctl
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
 # healthy，再用 run 逐个执行。被常驻服务以 service_completed_successfully 依赖的一次性服务（nats-init、iam-migrate、
-# iam-bootstrap、device-migrate、product-migrate）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
+# iam-bootstrap、device-migrate、product-migrate、pki-pg-init、pki-migrate、pki-ca-init）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
 COMPOSE_INIT_SERVICES := tdengine-init s3-init
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
@@ -424,6 +425,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 		echo ">> 生成本地密钥对 $$kid"; $(BIN_DIR)/iotctl jwt keypair --dir $(COMPOSE_SECRETS)/keys --kid $$kid; \
 	done; \
 	for kid in $(COMPOSE_KEY_IDS); do chmod 0644 $(COMPOSE_SECRETS)/keys/$$kid.key $(COMPOSE_SECRETS)/keys/$$kid.pub; done
+	@$(COMPOSE_DIR)/init-pki.sh $(BIN_DIR)/iotctl $(COMPOSE_SECRETS)/pki
 
 .PHONY: docker-demo
 docker-demo: env ## 构建 demo profile 的镜像（标签为 .env 中的 COMPOSE_PROJECT_NAME，多套环境互不覆盖）
@@ -490,7 +492,7 @@ seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤�
 	@echo ">> device seed demo（演示水泵设备）"
 	@ENV_FILE="$(COMPOSE_ENV)" $(COMPOSE_DIR)/seed-device.sh
 
-# iam、product 与 apigw 的用例（test/e2e/iam_test.go、product_test.go、test/e2e/security）经 apigw 访问；平台租户的验证码
+# iam、product、device 与 pki 的北向用例经 apigw 访问；平台租户的验证码
 # 恒为 ALWAYS，平台超级管理员的访问令牌由测试以本地用户令牌签名密钥 iamdev1 签发（IOT_E2E_IAM_JWT_KEY_FILE），demo 租户
 # 用户需先 make seed；product 的内部接口由测试以下游服务的本地密钥（IOT_E2E_KEYS_DIR 下的 devicedev1、datadev1）签发
 # 服务令牌，经 product 的 gRPC 端口（IOT_E2E_PRODUCT_GRPC_ADDR）调用
@@ -509,8 +511,9 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_APIGW_ADMIN_URL="http://$$h:$${IOT_APIGW_ADMIN_PORT}" \
 		IOT_E2E_IAM_JWT_KEY_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/keys/iamdev1.key" \
 		IOT_E2E_KEYS_DIR="$(CURDIR)/$(COMPOSE_SECRETS)/keys" IOT_E2E_PRODUCT_GRPC_ADDR="$$h:$${IOT_PRODUCT_GRPC_PORT}" \
-		IOT_E2E_DEVICE_GRPC_ADDR="$$h:$${IOT_DEVICE_GRPC_PORT}" IOT_E2E_S3_ENDPOINT="http://$$h:$${IOT_S3_PORT}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz"; \
+		IOT_E2E_DEVICE_GRPC_ADDR="$$h:$${IOT_DEVICE_GRPC_PORT}" IOT_E2E_PKI_GRPC_ADDR="$$h:$${IOT_PKI_GRPC_PORT}" \
+		IOT_E2E_PKI_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/pki/ca/trust-bundle.pem" IOT_E2E_S3_ENDPOINT="http://$$h:$${IOT_S3_PORT}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录
