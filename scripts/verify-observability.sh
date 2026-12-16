@@ -14,7 +14,7 @@
 # 依赖：bash、curl、jq；本地全栈已由 make up 启动（含 demo profile）。
 # 环境变量：
 #   ENV_FILE        口令与端口文件，默认 deploy/compose/.env
-#   VERIFY_TIMEOUT  异步链路（抓取、尾部采样、日志采集）的最长等待秒数，默认 180
+#   VERIFY_TIMEOUT  数据源就绪及异步链路（抓取、尾部采样、日志采集）的重试时限，默认每项 180 秒
 #   VERIFY_REQUESTS 发送的请求数，默认 30
 set -Eeuo pipefail
 
@@ -108,13 +108,16 @@ check_demo_ready() {
 }
 
 check_datasource_health() {
-  local uid out fails=0
+  local uid code body="$work/datasource-health.json" fails=0
   for uid in prometheus loki tempo; do
-    out=$(gf "/api/datasources/uid/${uid}/health" || true)
-    if jq -e '.status == "OK"' <<<"$out" >/dev/null 2>&1; then
-      echo "ok   ${uid}: $(jq -r .message <<<"$out")"
+    # 插件的消息可能包含上游地址或凭据，只输出数据源和 HTTP 状态。
+    : >"$body" || return 1
+    if code=$(gf "/api/datasources/uid/${uid}/health" -o "$body" -w '%{http_code}') &&
+      [[ $code == 200 ]] && jq -es 'length == 1 and .[0].status == "OK"' "$body" >/dev/null 2>&1; then
+      echo "ok   ${uid} HTTP ${code}"
     else
-      echo "FAIL ${uid}: ${out}"
+      [[ $code =~ ^[0-9]{3}$ ]] || code=000
+      echo "FAIL ${uid} HTTP ${code}"
       fails=$((fails + 1))
     fi
   done
@@ -335,7 +338,7 @@ servicegraph_present() {
 # ---------------------------------------------------------------------------
 echo ">> 前置"
 check "示例服务 ${SERVICE} 就绪" check_demo_ready
-check "Grafana 数据源 health 正常" check_datasource_health
+check "Grafana 数据源 health 正常" eventually check_datasource_health
 check "Grafana 数据源关联配置齐全" check_datasource_links
 check "Grafana 示例服务看板已加载（延迟面板开启 exemplar）" eventually check_demo_dashboard
 echo ">> 产生流量"

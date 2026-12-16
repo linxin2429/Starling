@@ -529,6 +529,8 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      # 镜像已带签名数据源。禁止启动时后台预装和更新，避免验收期间卸载已注册的插件。
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_LOG_MODE: console
       GF_LOG_CONSOLE_FORMAT: json

@@ -521,7 +521,9 @@ curl -s -X POST -H "Authorization: Bearer ${IOT_DEMO_API_TOKEN}" -d '{"message":
 4. 用 Tempo 数据源 `tracesToLogsV2` 的查询模板，在 Loki 中按该 `trace_id` 查到 obsdemo 的日志，日志带 `trace_id` 字段（Loki 派生字段据此跳回 Tempo）；
 5. Tempo 的 span-metrics 与 service-graph 已写入 Prometheus。
 
-`VERIFY_TIMEOUT`（默认 180 秒）控制异步链路的最长等待时间，`VERIFY_REQUESTS`（默认 30）控制请求数。
+本地 Grafana 在空卷上使用镜像随附的签名数据源插件。已有卷可能加载此前安装的其他版本，见[两种环境的验收记录](../0098-grafana-plugin-startup.md)。Compose 通过 [`GF_PLUGINS_PREINSTALL_DISABLED=true`](https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/#preinstall_disabled) 关闭启动时的后台预装，避免验收期间更新插件。保留原有 `grafana-data` 卷及插件签名校验。环境维护者应随镜像升级和安全修复复核镜像内与卷中已有的插件，核对 Grafana 实际加载的版本、签名和安全公告，再分别验证空卷和保留卷的启动与观测链路。
+
+`VERIFY_TIMEOUT`（默认 180 秒）控制数据源检查和各异步链路的重试时限，`VERIFY_REQUESTS`（默认 30）控制请求数。数据源每轮均检查 Prometheus、Loki 和 Tempo，三者必须同轮返回 HTTP 200 且 `status` 为 `OK`。超时仍失败时按输出的数据源排查。HTTP 000 检查连接，404 核对数据源 UID 与插件注册日志，200 仍失败时核对上游连接与数据源配置。勿公开凭据或健康响应正文。
 
 **在 Grafana 中手工跳转**：打开看板 `iot-obsdemo` → 在「HTTP P99 延迟」等面板上悬停 exemplar 菱形点 →「查看追踪」进入 Tempo → 在 span 上点击「Logs for this span」进入 Loki → 展开日志行，`trace_id` 派生字段「查看追踪」回到 Tempo。
 
