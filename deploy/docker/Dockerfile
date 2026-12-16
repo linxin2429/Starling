@@ -39,8 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     test -n "${SVC}" || { echo "缺少 --build-arg SVC=<services/xxx|apps/xxx>" >&2; exit 1; }; \
     main="${MAIN:-./cmd/$(basename "${SVC}")}"; \
     test -f "${SVC}/go.mod" -a -d "${SVC}/${main}" || { echo "${SVC} 不是带入口 ${main} 的模块" >&2; exit 1; }; \
-    cd "${SVC}"; \
-    GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -buildvcs=false \
+    GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go -C "${SVC}" build -trimpath -buildvcs=false \
       -ldflags "-s -w \
         -X github.com/linxin2429/Starling/pkg/buildinfo.Version=${VERSION} \
         -X github.com/linxin2429/Starling/pkg/buildinfo.Commit=${COMMIT} \

@@ -1,0 +1,3 @@
+# 开发与 CI 的门禁一致，包含 style 级别，不允许 Dockerfile 内的注释绕过检查。
+failure-threshold: style
+disable-ignore-pragma: true

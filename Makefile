@@ -160,8 +160,12 @@ $(TOOLS_BIN)/git-cliff: scripts/install-git-cliff.sh
 	@./scripts/install-git-cliff.sh $(TOOLS_BIN)
 	@touch $@
 
+.PHONY: tools-squawk tools-hadolint
+tools-squawk tools-hadolint:
+	@./scripts/install-deploy-lint.sh $(@:tools-%=%) "$(TOOLS_BIN)"
+
 .PHONY: tools
-tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff ## 编译 / 安装全部开发工具到 .cache/tools/bin
+tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff tools-squawk tools-hadolint ## 编译 / 安装全部开发工具到 .cache/tools/bin
 
 .PHONY: hooks
 hooks: tools ## 安装 git 提交钩子（lefthook）
@@ -201,7 +205,18 @@ fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done
 
 .PHONY: lint
-lint: lint-go lint-proto lint-arch lint-ci lint-tidy ## 全部静态检查
+lint: lint-go lint-proto lint-arch lint-ci lint-tidy lint-sql lint-docker ## 全部静态检查
+
+.PHONY: lint-sql
+lint-sql: $(TOOLS_BIN)/.stamp tools-squawk ## Squawk 校验 PostgreSQL 服务迁移（goose Up）
+	@$(TOOLS_BIN)/migrationlint
+
+.PHONY: lint-docker
+lint-docker: tools-hadolint ## Hadolint 校验仓库 Dockerfile，包含尚未提交的新文件
+	@test -f deploy/docker/Dockerfile
+	@git ls-files -z --cached --others --exclude-standard -- ':(icase,glob)**/Dockerfile' \
+		':(icase,glob)**/Dockerfile.*' ':(icase,glob)**/*.Dockerfile' ':(exclude,icase,glob)**/*.dockerignore' | \
+		xargs -0 env -i "$(TOOLS_BIN)/hadolint" --config .hadolint.yaml --no-color --
 
 .PHONY: lint-tidy
 lint-tidy: ## 检查各模块（含 tools）的 go.mod / go.sum 已整理（GOWORK=off go mod tidy -diff）
@@ -302,7 +317,7 @@ test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
 
 .PHONY: test-scripts
-test-scripts: ## 脚本自测（scripts/*-test.sh）
+test-scripts: tools ## 脚本自测（scripts/*-test.sh）
 	@for f in scripts/*-test.sh; do "./$$f"; done
 
 .PHONY: cover-check

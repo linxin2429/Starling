@@ -20,7 +20,7 @@
 | 禁止 `SELECT *` / `RETURNING *` | GORM `QueryFields`（`pkg/db.Open` 固定开启）、显式的 `clause.Returning` 列、代码评审、data 层集成测试（PG-38） | 已执行 |
 | 禁止 GORM 自动迁移（`AutoMigrate` / `Migrator()`） | forbidigo（`make lint`，PG-76） | 已启用 |
 | biz 层不依赖 GORM、`database/sql`、pgx | depguard（`make lint`，PG-71） | 已启用 |
-| 迁移安全（锁表、重写、改名、删列） | squawk | CI 规划，工具版本在 CI 改动记录中固定 |
+| 迁移安全（锁表、重写、改名、删列） | Squawk | [`make lint-sql`](../ops/deployment-lint.md)，本地与 CI 均执行 |
 | COMMENT 齐全、RLS 生效 | 集成测试：迁移后执行注释检查 SQL、跨租户隔离用例（`make test-integration`） | 随各服务落地 |
 | 命名、必备列、分区、账号权限 | 代码评审（[评审清单](code-review-checklist.md)） | 已执行 |
 
@@ -292,7 +292,7 @@ if res.RowsAffected == 0 {
 - **PG-54 必须**：对已有数据的表执行变更时遵循下表的安全做法。有锁表风险的语句依赖迁移账号的 `lock_timeout`（5s）快速失败；失败后在低峰期重试，禁止调大 `lock_timeout` 硬等。
 - **PG-55 必须**：`CREATE INDEX CONCURRENTLY`、`DROP INDEX CONCURRENTLY`、`DETACH PARTITION … CONCURRENTLY` 不能在事务块内执行：单独成文件，加 `-- +goose NO TRANSACTION`，一个文件只放一条语句；失败后先删除残留的 INVALID 索引再重试。
 - **PG-56 禁止**：在迁移文件中对租户表执行 DML。`FORCE ROW LEVEL SECURITY` 下迁移账号同样受策略约束，会因为没有设置 `app.tenant_id` 而报错。数据回填写成由 `<svc>_platform` 执行的平台任务：分批（每批不超过 5000 行）、幂等、可断点续跑、记审计。平台级表的种子数据可以写在迁移中。
-- **PG-57 必须**：迁移脚本通过 squawk 检查（CI 规划），确需豁免的规则在迁移文件中用注释写明理由并在评审中确认。
+- **PG-57 必须**：SQL 迁移的 goose Up 通过 [Squawk 检查](../ops/deployment-lint.md)。确需豁免的规则限单条语句，在迁移文件中用注释写明规则名和理由并在评审中确认。
 - **PG-76 禁止**：用 GORM 的 `AutoMigrate` / `Migrator()` 创建或修改表结构（forbidigo 拦截）；表结构、COMMENT、RLS 策略、索引一律写 goose 迁移（SQL 文件，或 PG-48 受控例外中的 Go 迁移），模型只描述已有的列。
 
 | 变更 | 风险 | 安全做法 |

@@ -296,7 +296,7 @@ sequenceDiagram
 
   | job | 内容 | PR 上额外执行 |
   |---|---|---|
-  | lint | `make lint check-generated`（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
+  | lint | `make lint check-generated`（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
   | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
   | integration | `make test-integration`，上传覆盖率产物 `coverage-integration` | — |
@@ -304,7 +304,7 @@ sequenceDiagram
   | security | trivy 文件系统扫描（HIGH / CRITICAL 阻断）；`make security`（govulncheck、gitleaks、go-licenses） | — |
   | build | `make build` | — |
 
-- 工作流约定：汇总 job `ci-ok` 把 `skipped` 视为通过（cover-diff 只在 PR 上运行）；开发工具由本地复合 action `.github/actions/setup-tools` 按工具模块、自研工具源码、Makefile 与 go.work 的哈希缓存 `.cache/tools/bin`，只需单个工具的步骤（`make lint-commits`、`make cover-diff`）由 make 单独编译该工具；默认只读权限（`contents: read`），需要更多权限的 job 单独声明；PR 上新的推送会取消同一 PR 的旧运行；第三方 action 按 commit SHA 固定（[依赖管理规范](dependency-management.md) DEP-45）；修改工作流后执行 `make lint-ci`（actionlint）。
+- 工作流约定：汇总 job `ci-ok` 把 `skipped` 视为通过（cover-diff 只在 PR 上运行）；开发工具由本地复合 action `.github/actions/setup-tools` 按工具模块、自研工具源码、工具安装脚本、Makefile 与 go.work 的哈希缓存 `.cache/tools/bin`，只需单个工具的步骤（`make lint-commits`、`make cover-diff`）由 make 单独编译该工具；默认只读权限（`contents: read`），需要更多权限的 job 单独声明；PR 上新的推送会取消同一 PR 的旧运行；第三方 action 按 commit SHA 固定（[依赖管理规范](dependency-management.md) DEP-45）；修改工作流后执行 `make lint-ci`（actionlint）。
 - 规模：建议单个 PR 不超过约 400 行有效改动（不含生成代码），过大时拆分。
 
 ## 9. 版本与发布

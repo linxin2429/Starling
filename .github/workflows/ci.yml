@@ -45,8 +45,8 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: 编译开发工具（带缓存）
         uses: ./.github/actions/setup-tools
-      - name: 静态检查与生成代码漂移检查
-        # lint = golangci-lint + buf lint / api-linter + archcheck + actionlint
+      - name: 静态检查（含 Squawk、Hadolint）与生成代码漂移检查
+        # lint = golangci-lint + buf lint / api-linter + archcheck + actionlint + lint-tidy + lint-sql + lint-docker
         run: make lint check-generated
       - name: Helm 服务模板与启动配置
         run: |
