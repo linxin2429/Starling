@@ -20,6 +20,7 @@ import (
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 )
 
@@ -235,6 +236,11 @@ func eventSamples() map[string]eventSample {
 						{ColumnName: "c_temperature", Type: productv1.StorageColumn_COLUMN_TYPE_DOUBLE, FirstVersion: 1},
 					},
 				},
+			}),
+		"iot.pki.certificate.revoked.v1": domainSample("pki.certificate.revoked", "certificate", 2,
+			&pkiv1.CertificateRevokedPayload{
+				CertificateId: sampleTenantID, DeviceId: sampleUserID, IssuerId: samplePlatformID,
+				FingerprintSha256: strings.Repeat("a1", 32), RevokeTime: timestamppb.New(sampleTime),
 			}),
 		"iot.device.device.changed.v1": domainSample("device.device.changed", "device", 2,
 			&devicev1.DeviceChangedPayload{

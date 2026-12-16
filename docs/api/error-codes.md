@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 6 个，reason 97 个。
+- 错误枚举 7 个，reason 103 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -140,6 +140,23 @@
 | `APP_DISABLED` | `FAILED_PRECONDITION` | 400 | 应用已禁用，不能创建或轮换访问密钥。metadata：app\_id。 |
 | `ACCESS_KEY_NOT_FOUND` | `NOT_FOUND` | 404 | 访问密钥不存在、已禁用或已过期（内部查询统一返回本原因，apigw 再映射为 SIGNATURE\_INVALID）。metadata：无。 |
 | `ACCESS_KEY_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。 |
+
+## iot.pki.v1
+
+### PkiErrorReason
+
+- 定义：`iot/pki/v1/errors.proto` 中的 `iot.pki.v1.PkiErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：PkiErrorReason 定义 pki.iot 的专属错误。权限、并发、限流与依赖故障使用公共错误。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `PKI_CERTIFICATE_NOT_FOUND` | `NOT_FOUND` | 404 | 证书不可见或指纹没有有效绑定，不区分其他租户和不存在。 |
+| `PKI_DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 签发设备不存在、已删除、属于其他租户或超出签发者数据范围。 |
+| `PKI_DEVICE_DISABLED` | `FAILED_PRECONDITION` | 400 | 设备已禁用，不能签发新证书。 |
+| `PKI_CSR_INVALID` | `INVALID_ARGUMENT` | 400 | CSR 的格式、签名、算法、公钥或 CN 不合规，不回显请求体。 |
+| `PKI_VALIDITY_INVALID` | `INVALID_ARGUMENT` | 400 | 有效期超出签发策略或 CA 的剩余有效期。 |
+| `PKI_ISSUER_NOT_FOUND` | `NOT_FOUND` | 404 | 中间 CA 不存在或不再提供吊销列表。 |
 
 ## iot.product.v1
 

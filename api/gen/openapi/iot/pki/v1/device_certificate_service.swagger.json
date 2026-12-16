@@ -1,0 +1,419 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling PKI API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceCertificateService",
+      "description": "DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。\n签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。\n证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/deviceCertificates": {
+      "get": {
+        "summary": "ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，\n例如 product_key=\"a1B2c3D4e5F\" AND device_name=\"pump-001\"。非 ALL 范围必须指定该组合。\n过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。",
+        "operationId": "DeviceCertificateService_ListDeviceCertificates",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.ListDeviceCertificatesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页默认 20 条。超过 500 时按 500 条处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的 next_page_token，条件变更须重新查询。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数，不得与非空 page_token 一起使用。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "同时指定 product_key 和 device_name 的等值条件。仅 ALL 可以省略。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "create_time 或 create_time desc（默认）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceCertificateService"
+        ]
+      }
+    },
+    "/api/v1/deviceCertificates/{deviceCertificate}": {
+      "get": {
+        "summary": "GetDeviceCertificate 获取证书。越权与不存在统一返回 PKI_CERTIFICATE_NOT_FOUND。",
+        "operationId": "DeviceCertificateService_GetDeviceCertificate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.DeviceCertificate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceCertificate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceCertificateService"
+        ]
+      }
+    },
+    "/api/v1/deviceCertificates/{deviceCertificate}:revoke": {
+      "post": {
+        "summary": "RevokeDeviceCertificate 原子吊销并登记审计和吊销事件。重复吊销不重复写事件。\n提交后按指纹查询立即失效，CRL 由内部接口按签发 CA 提供。",
+        "operationId": "DeviceCertificateService_RevokeDeviceCertificate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.DeviceCertificate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceCertificate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificateBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceCertificateService"
+        ]
+      }
+    },
+    "/api/v1/deviceCertificates:generate": {
+      "post": {
+        "summary": "GenerateDeviceCertificate 代生成 P-256 密钥并签发。仅限有专门权限的本租户用户。\nPKCS#8 私钥只在首次成功响应中出现，禁止缓存。丢失时吊销并重新生成。",
+        "operationId": "DeviceCertificateService_GenerateDeviceCertificate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.GenerateDeviceCertificateResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.GenerateDeviceCertificateRequest"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceCertificateService"
+        ]
+      }
+    },
+    "/api/v1/deviceCertificates:issue": {
+      "post": {
+        "summary": "IssueDeviceCertificate 核验 PKCS#10 签名和 CN，按平台模板签发。只使用申请中的公钥，不继承扩展或其他主体属性。",
+        "operationId": "DeviceCertificateService_IssueDeviceCertificate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.DeviceCertificate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.IssueDeviceCertificateRequest"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceCertificateService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.pki.v1.DeviceCertificate": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，由服务端分配。"
+        },
+        "device": {
+          "type": "string",
+          "title": "签发时绑定的设备资源名，同名重建后保持原值。",
+          "readOnly": true
+        },
+        "productKey": {
+          "type": "string",
+          "title": "产品标识。",
+          "readOnly": true
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名。",
+          "readOnly": true
+        },
+        "serialNumber": {
+          "type": "string",
+          "title": "证书序列号，正整数的十六进制小写表示。",
+          "readOnly": true
+        },
+        "fingerprintSha256": {
+          "type": "string",
+          "title": "叶证书 DER 的 SHA-256，64 位小写十六进制。",
+          "readOnly": true
+        },
+        "issuerId": {
+          "type": "string",
+          "title": "签发中间 CA 的 ID（UUID）。",
+          "readOnly": true
+        },
+        "certificatePem": {
+          "type": "string",
+          "title": "叶证书，PEM 格式。",
+          "readOnly": true
+        },
+        "caChainPem": {
+          "type": "string",
+          "title": "PEM 证书链，依次为中间 CA 和根 CA。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.pki.v1.DeviceCertificate.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "生效时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "过期时间。",
+          "readOnly": true
+        },
+        "revokeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "吊销时间，未吊销时不设置。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后变更时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发令牌。自然过期不递增版本。"
+        }
+      },
+      "title": "DeviceCertificate 是设备的公开证书及不可变的签发绑定。"
+    },
+    "iot.pki.v1.DeviceCertificate.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_REVOKED",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 处于证书有效期内且未被吊销。\n - STATE_REVOKED: 已吊销，不能恢复。\n - STATE_EXPIRED: 已过期。",
+      "title": "State 由吊销标志和有效期合成，吊销优先。"
+    },
+    "iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的版本，不符时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。"
+        }
+      },
+      "title": "RevokeDeviceCertificateRequest 请求吊销证书。"
+    },
+    "iot.pki.v1.GenerateDeviceCertificateRequest": {
+      "type": "object",
+      "properties": {
+        "productKey": {
+          "type": "string",
+          "title": "产品标识，必须与证书 CN 中的产品标识相同。"
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名，区分大小写，CN 为 product_key 和 device_name 以点连接。"
+        },
+        "validity": {
+          "type": "string",
+          "title": "有效时长，省略采用部署默认值。范围为 1 小时至 365 天，不得超出签发 CA 的有效期。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。"
+        }
+      },
+      "title": "GenerateDeviceCertificateRequest 请求平台代生成设备密钥并签发证书。",
+      "required": [
+        "productKey",
+        "deviceName"
+      ]
+    },
+    "iot.pki.v1.GenerateDeviceCertificateResponse": {
+      "type": "object",
+      "properties": {
+        "deviceCertificate": {
+          "$ref": "#/definitions/iot.pki.v1.DeviceCertificate",
+          "title": "新签发的证书。"
+        },
+        "privateKeyPem": {
+          "type": "string",
+          "title": "PEM 编码的 PKCS#8 设备私钥。只返回一次，丢失后只能吊销重签。"
+        }
+      },
+      "title": "GenerateDeviceCertificateResponse 一次性交付设备私钥。"
+    },
+    "iot.pki.v1.IssueDeviceCertificateRequest": {
+      "type": "object",
+      "properties": {
+        "productKey": {
+          "type": "string",
+          "title": "产品标识，必须与证书 CN 中的产品标识相同。"
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名，区分大小写，CN 为 product_key 和 device_name 以点连接。"
+        },
+        "validity": {
+          "type": "string",
+          "title": "有效时长，省略采用部署默认值。范围为 1 小时至 365 天，不得超出签发 CA 的有效期。"
+        },
+        "csrPem": {
+          "type": "string",
+          "title": "一个 PEM 编码的 CERTIFICATE REQUEST。仅接受 ECDSA P-256 或 RSA 2048 至 4096 位。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。"
+        }
+      },
+      "title": "IssueDeviceCertificateRequest 请求使用设备提供的公钥签发证书。",
+      "required": [
+        "productKey",
+        "deviceName",
+        "csrPem"
+      ]
+    },
+    "iot.pki.v1.ListDeviceCertificatesResponse": {
+      "type": "object",
+      "properties": {
+        "deviceCertificates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.pki.v1.DeviceCertificate"
+          },
+          "title": "当前页的证书。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合查询条件的证书总数。"
+        }
+      },
+      "title": "ListDeviceCertificatesResponse 是证书分页结果。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

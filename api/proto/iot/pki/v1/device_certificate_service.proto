@@ -1,0 +1,338 @@
+syntax = "proto3";
+
+package iot.pki.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling PKI API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
+// 签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。
+// 证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。
+service DeviceCertificateService {
+  // GetDeviceCertificate 获取证书。越权与不存在统一返回 PKI_CERTIFICATE_NOT_FOUND。
+  rpc GetDeviceCertificate(GetDeviceCertificateRequest) returns (DeviceCertificate) {
+    option (google.api.http) = {get: "/api/v1/{name=deviceCertificates/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "pki:deviceCertificate:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，
+  // 例如 product_key="a1B2c3D4e5F" AND device_name="pump-001"。非 ALL 范围必须指定该组合。
+  // 过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。
+  rpc ListDeviceCertificates(ListDeviceCertificatesRequest) returns (ListDeviceCertificatesResponse) {
+    option (google.api.http) = {get: "/api/v1/deviceCertificates"};
+    option (iot.common.v1.auth) = {
+      permission: "pki:deviceCertificate:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // IssueDeviceCertificate 核验 PKCS#10 签名和 CN，按平台模板签发。只使用申请中的公钥，不继承扩展或其他主体属性。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-20 在证书集合上使用 :issue，方法直接返回已签发的证书资源。 --)
+  rpc IssueDeviceCertificate(IssueDeviceCertificateRequest) returns (DeviceCertificate) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceCertificates:issue"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:deviceCertificate:issue"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GenerateDeviceCertificate 代生成 P-256 密钥并签发。仅限有专门权限的本租户用户。
+  // PKCS#8 私钥只在首次成功响应中出现，禁止缓存。丢失时吊销并重新生成。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 按 API-20 在证书集合上使用 :generate，与 :issue 区分密钥的生成方。 --)
+  rpc GenerateDeviceCertificate(GenerateDeviceCertificateRequest) returns (GenerateDeviceCertificateResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/deviceCertificates:generate"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:deviceCertificate:generate"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RevokeDeviceCertificate 原子吊销并登记审计和吊销事件。重复吊销不重复写事件。
+  // 提交后按指纹查询立即失效，CRL 由内部接口按签发 CA 提供。
+  rpc RevokeDeviceCertificate(RevokeDeviceCertificateRequest) returns (DeviceCertificate) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceCertificates/*}:revoke"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:deviceCertificate:revoke"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceCertificate 是设备的公开证书及不可变的签发绑定。
+message DeviceCertificate {
+  option (google.api.resource) = {
+    type: "pki.iot/DeviceCertificate"
+    pattern: "deviceCertificates/{device_certificate}"
+    singular: "deviceCertificate"
+    plural: "deviceCertificates"
+  };
+
+  // State 由吊销标志和有效期合成，吊销优先。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 处于证书有效期内且未被吊销。
+    STATE_ACTIVE = 1;
+    // 已吊销，不能恢复。
+    STATE_REVOKED = 2;
+    // 已过期。
+    STATE_EXPIRED = 3;
+  }
+
+  // 资源名，由服务端分配。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 签发时绑定的设备资源名，同名重建后保持原值。
+  string device = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 产品标识。
+  string product_key = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备名。
+  string device_name = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 证书序列号，正整数的十六进制小写表示。
+  string serial_number = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 叶证书 DER 的 SHA-256，64 位小写十六进制。
+  string fingerprint_sha256 = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 签发中间 CA 的 ID（UUID）。
+  string issuer_id = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 叶证书，PEM 格式。
+  string certificate_pem = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // PEM 证书链，依次为中间 CA 和根 CA。
+  string ca_chain_pem = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前状态。
+  State state = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 生效时间。
+  google.protobuf.Timestamp start_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 过期时间。
+  google.protobuf.Timestamp expire_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 吊销时间，未吊销时不设置。
+  google.protobuf.Timestamp revoke_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后变更时间。
+  google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发令牌。自然过期不递增版本。
+  string etag = 16 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetDeviceCertificateRequest 请求读取一张证书。
+message GetDeviceCertificateRequest {
+  // 证书资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/DeviceCertificate",
+    (buf.validate.field).string.pattern = "^deviceCertificates/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDeviceCertificatesRequest 查询租户下的证书。
+message ListDeviceCertificatesRequest {
+  // 每页默认 20 条。超过 500 时按 500 条处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的 next_page_token，条件变更须重新查询。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+  // 跳过的条数，不得与非空 page_token 一起使用。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 同时指定 product_key 和 device_name 的等值条件。仅 ALL 可以省略。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 512
+  ];
+  // create_time 或 create_time desc（默认）。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListDeviceCertificatesResponse 是证书分页结果。
+message ListDeviceCertificatesResponse {
+  // 当前页的证书。
+  repeated DeviceCertificate device_certificates = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 符合查询条件的证书总数。
+  int32 total_size = 3;
+}
+
+// IssueDeviceCertificateRequest 请求使用设备提供的公钥签发证书。
+message IssueDeviceCertificateRequest {
+  // 产品标识，必须与证书 CN 中的产品标识相同。
+  string product_key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+  ];
+  // 设备名，区分大小写，CN 为 product_key 和 device_name 以点连接。
+  string device_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"
+  ];
+  // 有效时长，省略采用部署默认值。范围为 1 小时至 365 天，不得超出签发 CA 的有效期。
+  google.protobuf.Duration validity = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 31536000}
+    }
+  ];
+  // 一个 PEM 编码的 CERTIFICATE REQUEST。仅接受 ECDSA P-256 或 RSA 2048 至 4096 位。
+  string csr_pem = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 16384
+    }
+  ];
+  // 调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceCertificateRequest 请求平台代生成设备密钥并签发证书。
+message GenerateDeviceCertificateRequest {
+  // 产品标识，必须与证书 CN 中的产品标识相同。
+  string product_key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+  ];
+  // 设备名，区分大小写，CN 为 product_key 和 device_name 以点连接。
+  string device_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"
+  ];
+  // 有效时长，省略采用部署默认值。范围为 1 小时至 365 天，不得超出签发 CA 的有效期。
+  google.protobuf.Duration validity = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 31536000}
+    }
+  ];
+  // 调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceCertificateResponse 一次性交付设备私钥。
+message GenerateDeviceCertificateResponse {
+  // 新签发的证书。
+  DeviceCertificate device_certificate = 1;
+  // PEM 编码的 PKCS#8 设备私钥。只返回一次，丢失后只能吊销重签。
+  string private_key_pem = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// RevokeDeviceCertificateRequest 请求吊销证书。
+message RevokeDeviceCertificateRequest {
+  // 证书资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/DeviceCertificate",
+    (buf.validate.field).string.pattern = "^deviceCertificates/[0-9a-f-]{36}$"
+  ];
+  // 期望的版本，不符时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。北向请求同时可用 Idempotency-Key。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

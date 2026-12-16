@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package iot.pki.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// PkiErrorReason 定义 pki.iot 的专属错误。权限、并发、限流与依赖故障使用公共错误。
+enum PkiErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  PKI_ERROR_REASON_UNSPECIFIED = 0;
+  // 证书不可见或指纹没有有效绑定，不区分其他租户和不存在。
+  PKI_ERROR_REASON_PKI_CERTIFICATE_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 签发设备不存在、已删除、属于其他租户或超出签发者数据范围。
+  PKI_ERROR_REASON_PKI_DEVICE_NOT_FOUND = 2 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 设备已禁用，不能签发新证书。
+  PKI_ERROR_REASON_PKI_DEVICE_DISABLED = 3;
+  // CSR 的格式、签名、算法、公钥或 CN 不合规，不回显请求体。
+  PKI_ERROR_REASON_PKI_CSR_INVALID = 4 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 有效期超出签发策略或 CA 的剩余有效期。
+  PKI_ERROR_REASON_PKI_VALIDITY_INVALID = 5 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 中间 CA 不存在或不再提供吊销列表。
+  PKI_ERROR_REASON_PKI_ISSUER_NOT_FOUND = 6 [(iot.common.v1.error_code) = NOT_FOUND];
+}

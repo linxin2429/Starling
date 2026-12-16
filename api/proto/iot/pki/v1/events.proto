@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package iot.pki.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// CertificateRevokedPayload 是 dom.pki.certificate.revoked 的领域载荷，封装于 iot.event.v1.DomainEvent。
+// aggregate_type 为 certificate，aggregate_id 为证书 ID，aggregate_version 为吊销后的 revision。
+// 仅触发连接侧绑定失效与 CRL 刷新。不得凭未核实的重放消息修改设备身份或签发证书。
+message CertificateRevokedPayload {
+  // 证书 ID。
+  string certificate_id = 1;
+  // 签发时绑定的不可变设备 ID。
+  string device_id = 2;
+  // 叶证书 DER 的 SHA-256，64 位小写十六进制。
+  string fingerprint_sha256 = 3;
+  // 中间 CA 标识。
+  string issuer_id = 4;
+  // 吊销时间。
+  google.protobuf.Timestamp revoke_time = 5;
+}

@@ -1,0 +1,285 @@
+# pki 服务设计
+
+| 项目 | 取值 |
+|---|---|
+| 阶段 | P1 身份与模型，证书基础 |
+| 模块 | `services/pki`，管理面 gRPC，REST 由 apigw 转码 |
+| 契约 | [iot.pki.v1](../../api/proto/iot/pki/v1)，[ADR-0039](../adr/0039-pki-device-certificate-binding.md)（提议） |
+| 关联 | [0076](../0076-pki-design-and-contracts.md)、[总体设计](../architecture/platform-design.md) §2、§5.1、§6、§10，[设备协议](../protocol/device-protocol-v1.md) §2.7，[device](device.md) D-N-19、D-N-23、D-N-24 |
+
+## 1. 背景
+
+平台以 `productKey.deviceName` 作为设备证书的 CN。设备名可以复用，证书和密钥却可能存续多年。名称本身无法说明发证时的设备与连接中的设备是否相同。P1 在设备注册之后完成签发和吊销，向 P2 提供可核对的绑定与吊销列表。
+
+## 2. 目标
+
+| 编号 | 验收条件 |
+|---|---|
+| G1 | 导入 iotctl 的密封 CA 文件和被包裹的 DEK，验证链、指纹和密钥配对。重复导入不重置签发身份，不在数据库保存根私钥 |
+| G2 | 用户或应用以正确签名的 CSR 签发客户端证书，校验证书链、用途、有效期和公钥。具备代生成权限的用户能一次性取得设备私钥 |
+| G3 | 使用租户和真实发起者的数据范围核对设备，拒绝越权、禁用、CN 错配和错误签名。指纹只指向原设备 ID |
+| G4 | 并发吊销只产生一次状态变更、审计和通知。事务提交后主库核验立即拒绝。签名 CRL 包含对应序列号且编号递增 |
+| G5 | 经网关验证 IAM 目录、鉴权、分页、etag、不可回放、BOLA、同名重建，内部接口仅允许 connector 服务身份 |
+| G6 | 本地初始化、重启、运行时依赖、最小权限、指标、日志、追踪、SLO、规则测试和处置手册可验证 |
+
+## 3. 非目标
+
+- P2 由 connector 终止 TLS、校验链与会话，负责实际连接拒绝、失效传播、会话复核与踢线。P1 验收使用签发的真实证书和受限服务身份。
+- P4 接入设备在线轮换、租户 CA 注册与私钥持有证明、JITP 和租户注销。设备发起的轮换以连接认证得到的 ID 为准，禁止重新按名称绑定。
+- 生产 Helm、容量压测和生产 KMS 运维随 P5 统一交付。沿用 P1 其他服务的 Compose 验收基线。
+
+## 4. 架构
+
+```mermaid
+flowchart LR
+  subgraph Ops["离线与一次性运维"]
+    I["iotctl ca init / verify"] -->|"密封包"| B["pki import-ca"]
+  end
+  subgraph Plane["管理面"]
+    G["apigw"] -->|"用户或应用"| P["pki"]
+    P -->|"SERVICE pki"| D["device"]
+    P -->|"角色权限"| A["iam"]
+    P --> K["KMS"]
+    P --> PG[("iot_pki")]
+    P -->|"审计、证书吊销"| N["JetStream"]
+    N -->|"iam 权限失效"| P
+  end
+  B --> PG
+  B --> K
+  C["connector（P2）"] -->|"指纹与 CRL"| P
+  N -->|"吊销复核"| C
+```
+
+- `service` 只做资源名、主体、分页、错误与 protobuf 映射。`biz` 定义证书、身份、签名与仓储端口、授权和事务边界。`data` 负责 PostgreSQL、KMS、X.509、审计、outbox 和 device 客户端。`server` 装配与关闭资源。
+- iam、device 走生成客户端，分别使用 `iot-internal-iam`、`iot-internal`。出站清除入站令牌。内部授权默认拒绝，服务令牌不携带租户。通过 `pkg/iamclient` 订阅权限广播并处理断线后的失效。
+- 使用 `pkg/clock` 和 `pkg/idgen`。证书序列号由 `crypto/rand` 生成正的 128 位随机值，资源 ID 是 UUIDv7，两者用途不同。
+
+## 5. 关键流程
+
+### 5.1 导入
+
+`iotctl ca init` 持有离线根密钥。一次性作业读取 [iotctl 文件规范](../ops/iotctl.md) 的 `pki.json`、证书文件、中间 CA 的 `*.key.sealed` 和 `dek-store.json`。只接受已知格式版本、合法文件名、相互匹配的代次、UUID、有效期和指纹。校验自签根、中间 CA 的路径长度为零、签发用途、CRL 用途、公开链与密封私钥的公钥。用 `pkg/crypto` 的 `platform / pki_ca / private_key / CA ID` 作为 AAD。校验不通过时不写库。
+
+导入在平台事务内串行。相同 CA 再导入不得清除已签发证书、重置 CRL 编号或变更身份。只有经过完整验证的较新一代能变为当前签发者，历史签发者保留只读验证与 CRL 能力。KEK 重包裹后可重新导入同一代的密封材料。服务实例从数据库读取中间 CA，运行期不挂载离线目录或迁移凭据。
+
+### 5.2 签发
+
+```mermaid
+sequenceDiagram
+  participant U as 用户或应用
+  participant G as apigw
+  participant P as pki
+  participant D as device
+  participant S as 签发器
+  participant DB as iot_pki
+  U->>G: 申请签发或显式代生成
+  G->>P: 已认证主体、请求、跟踪上下文
+  P->>P: 校验权限、数据范围来源、参数和限流
+  P->>D: ResolveDeviceIdentity(tenant, pk, dn, scope)
+  D-->>P: 设备 ID 与禁用状态
+  alt 不可见或禁用
+    P-->>G: 拒绝
+  else 已核实
+    P->>S: 校验 CSR 或生成密钥，构造客户端证书
+    S-->>P: 叶证书与可选的一次性私钥
+    P->>DB: 事务写证书、请求去重与审计
+    DB-->>P: 提交成功
+    P-->>G: 公开证书或一次性交付结果
+    G-->>U: 响应
+  end
+```
+
+1. 产品标识和设备名服从设备协议。调用者不能传入租户、部门、凭据身份或任意数据范围。以经过验证的主体构造 `TargetScope`，包括 ALL、部门、部门及下级、自定义与本人。device 负责展开与鉴权。产品不可见、设备不存在或越权均为 `PKI_DEVICE_NOT_FOUND`。已禁用返回 `PKI_DEVICE_DISABLED`。
+2. CSR 至多 16 KiB，必须恰好是一个签名有效的 PKCS#10 请求。CN 必须唯一且与申请目标逐字节相等。接受 ECDSA P-256、RSA 2048 至 4096 位及强签名算法。只取公钥，签发端重新构造 Subject、用途和有效期，忽略外部要求的 CA、SAN、服务端用途或其他扩展。解析与验签入口需要 fuzz 测试。
+3. 代生成只允许有独立权限的本租户用户。设备私钥为 P-256、PKCS#8 PEM，禁止存入数据库、幂等缓存、日志、审计或消息。显式代租户签发一律拒绝，避免管理员取得设备身份。
+4. 有效期 validity 采用 Duration，省略时 90 天，最短 1 小时，最长 365 天。开始时间允许最多五分钟时钟偏差，但不得早于父证书生效时间。申请的截止时间超过 CA 寿命时拒绝。叶证书只用于客户端认证和数字签名。
+5. 每次签发都要重新核对身份。原设备在核验后与事务提交间被删除时，证书仍然指向旧 ID。连接端必须比较设备 ID，不得只看 CN。
+
+### 5.3 吊销与连接校验
+
+```mermaid
+sequenceDiagram
+  participant U as 管理者
+  participant P as pki
+  participant DB as PostgreSQL
+  participant N as DOMAIN
+  participant C as connector
+  U->>P: RevokeDeviceCertificate(name, etag)
+  P->>P: 核对数据范围和原绑定
+  P->>DB: 锁定租户证书行，比较 etag
+  alt 首次吊销
+    P->>DB: 更新状态和版本，写审计与吊销 outbox
+  else 已吊销且版本符合
+    P->>DB: 返回既有状态
+  end
+  DB-->>P: 提交
+  P-->>U: 证书资源
+  P-->>N: relay 发布吊销事件
+  N-->>C: 使缓存失效并复核已有连接
+  C->>P: ResolveCertificateBinding
+  P-->>C: 已吊销的绑定返回 NOT_FOUND
+  C->>P: ResolveCertificateRevocationList
+  P-->>C: 签名 CRL 和单调递增的编号
+```
+
+- 权威状态是主库中的证书记录。仅未吊销且在有效期内的绑定可返回。connector 从已核实的设备上下文取得租户，以实际证书计算指纹，核对设备状态、设备 ID、签发链、时间和 CRL。无法核实则拒绝新连接。P1 不缓存正向指纹结果。
+- CRL 是由中间 CA 签名的全量列表，按签发者分区。内部请求触发有审计的平台操作。按 CA 串行分配编号，仅读取所需的序列号和吊销时间，无租户或设备列表接口。签名或提交失败不返回结果。取列表的并发快照可能落后于刚提交的吊销，连接端仍须核对权威绑定。
+- 新证书与吊销记录分开保留。相同名称下的旧设备证书永不重绑。不在 P1 对 `device.deleted` 事件执行不可逆的自动吊销。ALL 范围管理员可按证书 ID 查询并吊销孤立记录，其他用户必须经实时数据范围核对原设备 ID。
+
+## 6. 状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> 有效: 签发并提交
+  有效 --> 已过期: 到达截止时间
+  有效 --> 已吊销: 管理者吊销
+  已过期 --> 已吊销: 补记吊销
+  已吊销 --> 已吊销: 幂等重复请求
+```
+
+有效期自然结束不改变 revision。吊销是唯一可写的终态，成功返回后没有恢复入口。
+
+```mermaid
+stateDiagram-v2
+  [*] --> 当前: 首次导入
+  当前 --> 当前: 相同身份重导入
+  当前 --> 历史: 新一代生效
+  历史 --> 历史: 维护旧链与 CRL
+```
+
+## 7. 数据模型
+
+```mermaid
+erDiagram
+  PKI_CA ||--o{ DEVICE_CERTIFICATE : signs
+  DEVICE_CERTIFICATE ||--o{ PKI_REQUEST : references
+  PKI_CA {
+    uuid id PK
+    int generation UK
+    text chain_pem
+    bytea private_key_cipher
+    bytea wrapped_dek
+    bigint crl_number
+  }
+  DEVICE_CERTIFICATE {
+    uuid id PK
+    uuid tenant_id
+    uuid device_id
+    uuid issuer_id
+    text serial_number
+    text fingerprint_sha256 UK
+    timestamptz expire_time
+    timestamptz revoked_at
+    bigint revision
+  }
+  PKI_REQUEST {
+    uuid id PK
+    uuid tenant_id
+    uuid request_id
+    text method
+    uuid certificate_id
+    timestamptz expire_time
+  }
+```
+
+- 业务表有标准审计列和逐列注释，关系由代码维护。`device_certificate` 和 `pki_request` 强制 RLS，显式携带租户条件。证书按租户、设备、创建时间与 ID 建索引，签发者与序列号组合唯一，指纹唯一。业务账号不得删除证书。
+- `pki_ca` 为平台级表（PG-27），每代保存可信公开链、密封密钥、版本、被包裹的 DEK 和 CRL 编号。业务账号只读，CA 身份、密封材料由运维作业更新。跨租户 CRL 与到期监控只使用 `pki_platform` 连接、授权列和显式平台上下文（PG-28），在平台租户记录审计。平台账号不参与设备证书的业务签发和吊销。
+- `pki_request` 记录 24 小时的请求摘要、主体与公开结果。对同租户、方法、请求 ID 串行，内容或操作者变化拒绝。代生成的重复请求只返回冲突。到期记录可重用，清理按到期索引分批处理。北向另由 apigw 按 API-82 去重。
+- `mq_outbox` 沿用共享迁移，业务变更和通知原子提交。PG 迁移用 goose，角色名经校验后授权。审计、业务表与签发材料以相同恢复点备份。
+
+## 8. API 与权限
+
+北向前缀为 `/api/v1`。权限码见 [服务契约](../../api/proto/iot/pki/v1/device_certificate_service.proto)，内部方法不注册到网关。
+
+| 方法 | 路径 | 权限 | 主体 |
+|---|---|---|---|
+| GetDeviceCertificate | GET `/deviceCertificates/{id}` | `pki:deviceCertificate:read` | 用户、应用 |
+| ListDeviceCertificates | GET `/deviceCertificates` | 同上 | 用户、应用 |
+| IssueDeviceCertificate | POST `/deviceCertificates:issue` | `pki:deviceCertificate:issue` | 用户、应用 |
+| GenerateDeviceCertificate | POST `/deviceCertificates:generate` | `pki:deviceCertificate:generate` | 本租户用户 |
+| RevokeDeviceCertificate | POST `/deviceCertificates/{id}:revoke` | `pki:deviceCertificate:revoke` | 用户、应用 |
+| ResolveCertificateBinding | 仅 gRPC | `pki:certificateBinding:resolve` | connector |
+| ResolveCertificateRevocationList | 仅 gRPC | `pki:certificateRevocationList:read` | connector |
+
+- Read 按 ID 越权统一 `PKI_CERTIFICATE_NOT_FOUND`。无过滤条件只允许 ALL。其他范围用 `product_key="a1B2c3D4e5F" AND device_name="pump-001"` 的等值组合筛选，查询前核实可见 ID，不可见返回空页。禁止未知字段、重复条件、单边条件与非等值操作。
+- 列表默认按创建时间与 ID 倒序，支持 `create_time` 与 `create_time desc`。默认 20 条，最大 500 条。支持键集令牌和不超过 10000 的 skip，两者互斥。令牌绑定租户、条件、设备 ID 和排序，返回总数。
+- 变更请求可携带 UUIDv4 `request_id`。吊销支持 `etag` 和 `If-Match`，不符返回 `CONFLICT`。授权失败或身份核实依赖异常时不写证书和审计成功记录。
+- [错误码表](../api/error-codes.md) 登记专属原因。无效 CSR 和有效期分别使用 `PKI_CSR_INVALID`、`PKI_VALIDITY_INVALID`。错误消息不回显敏感内容。应用认证、权限、参数、配额和临时依赖错误复用公共原因。
+
+## 9. 事件与审计
+
+| 主题 | 载荷与提交点 | 处理 |
+|---|---|---|
+| `dom.pki.certificate.revoked` | `iot.pki.certificate.revoked.v1`，`DomainEvent` 包含 `CertificateRevokedPayload`，与首次吊销同事务 | P2 由 connector 失效绑定、刷新 CRL 和复核连接。按证书 ID、版本幂等 |
+| `audit.pki.certificate.{issued,generated,revoked}` | `AuditRecord` 仅含公开标识和状态摘要，操作主体、租户与方法来自服务上下文 | iam 审计消费 |
+| `audit.pki.ca.>` | 导入、平台签名 CRL 和到期检查的范围及结果 | 平台审计，禁止输出证书原文和密钥 |
+| `dom.iam.permission.changed` | iam 权限变更，逐副本广播 | 更新进程内权限缓存 |
+
+NATS 独立用户仅能发布本服务审计和吊销事件、操作 `outbox.pki` 租约及所需管理主题，不能管理业务流。按 [MQ 规范](../standards/messaging-nats.md) 使用 mid 去重，核心安全判断不依赖消息准时到达。
+
+## 10. 容量评估
+
+以下是初始估算，须在 P5 校准，不能作为实测承诺。
+
+| 项目 | 估算与限制 |
+|---|---|
+| 数据 | 百万张证书按每张约 2 KiB 的 PEM、绑定与元数据估算约 2 GiB，不含索引、审计和副本。公开链由每代 CA 共享 |
+| 证书列表 | 500 张 × 约 4 KiB 的叶与链约 2 MiB。超大查询按页读取，限制过滤条件与偏移 |
+| 签发 | 签名、设备核实与密钥解包必须有超时和限流，按租户限制签发速率，避免代生成消耗挤压指纹查询 |
+| CRL | 每项按约 40 字节估算，5 万项约 2 MiB。对返回规模设硬上限，触及上限拒绝出具不完整的 CRL，需要提前切换签发代次和评估分片 |
+| 到期提醒 | 受控平台任务统计未来 30 天内未吊销的叶证书和 CA 到期余量，指标无租户或序列号标签 |
+
+## 11. 可靠性
+
+- 签发前的网络读取、签名在持有证书行锁之前完成，事务内固定身份和结果。临时故障返回 `UNAVAILABLE`，不自动重试有副作用的方法。调用方丢失一次性响应时，先查询受影响设备的证书，再吊销和重新申请。
+- 主库无法访问时停止签发、核验和吊销。KMS 不可用时，未能加载签名器的签发和 CRL 请求失败，已有公开证书和吊销写入不依赖私钥。
+- NATS 断开时 outbox 保留待发布记录。恢复后按原 ID 发布，处理隔离记录前先核实失败原因。每个副本维护 iam 缓存，选主发布由 `pkg/leader` 和 `pkg/mq/outbox` 负责。
+- 就绪检查包含数据库、当前签发材料和消息依赖。监控 CRL 编号与恢复点，数据库恢复导致编号倒退时先恢复权威吊销记录并提升编号，再允许连接。
+
+## 12. 安全
+
+| 威胁 | 控制与验证 |
+|---|---|
+| 同名复用或跨租户签发 | 服务端范围快照、设备 UUID 绑定、租户 RLS，模拟跨租户和原设备删除后重建 |
+| 篡改 CSR 或携带 CA 扩展 | 限长、唯一 CN、签名与密钥策略、独立客户端证书模板。测试错误签名、弱密钥、请求 CA、重叠 PEM |
+| 读取或回放设备私钥 | 专门权限、拒绝代租户、SECRET 标记和单次交付。无日志、缓存、落库、事件或审计原文 |
+| 伪造 CA 文件、恢复旧材料 | 严格文件路径、清单版本、签名链、指纹、公钥配对、AAD 与代次检查。密封包只通过受信运维入口导入 |
+| 吊销绕过 | 主库有效期与状态检查，独立验签、检查编号与到期。事件只能触发失效与复核 |
+| 滥用内部服务权限 | 仅 connector 可按指纹查询和取 CRL。只给 pki 查设备身份的权限。记录拒绝和异常签发，部署时按签发方固定公钥与服务名 |
+
+API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文档、测试夹具、仓库或镜像中保存 CA 或叶私钥。测试密钥使用标准库按运行生成。
+
+## 13. 监控告警
+
+管理端口暴露 `/livez`、`/readyz`、`/metrics`。采用共享 gRPC 时延、返回码、池、授权、选主、outbox 指标和 PKI 专属指标。通过 trace_id 串联 apigw、pki 与 device，禁止在 span 中写 CSR 或证书正文。审计与日志按租户定位，指标使用有界结果、操作和服务标签。
+
+| 指标或目标 | 使用方式 |
+|---|---|
+| 对外接口 30 天可用性 99.9% | 按 Unknown、Internal、Unavailable、DataLoss、DeadlineExceeded 计算错误预算 |
+| 内部绑定核验 30 天可用性 99.95% | 单独计算认证关键路径，排除查无有效记录的业务拒绝 |
+| 业务与运行 | 签发结果、吊销数、指纹核验、内部调用拒绝、到期量、CRL 生成与容量、CA 剩余寿命、outbox 延迟与隔离 |
+| 告警与手册 | `iot-pki` 看板，Sloth 规格及多窗口燃烧率、私钥签发异常、CA 到期、吊销和依赖处置。部署任务交付 promtool 测试与逐条手册 |
+
+## 14. 发布与回滚
+
+1. 先发布生成契约。运行 pki 数据库迁移，生成或从受信离线包导入中间 CA。部署 NATS 最小授权、公钥、KEK 与分页密钥。
+2. 检查 iam、device 已登记 pki 公钥与内部权限，发布 pki 并检查健康、验签、指纹和吊销。IAM 目录同步后开放网关，最后运行全栈验收。
+3. 回滚时先停止新的签发与代生成，保留查询与吊销能力。只回退兼容的应用版本，保留已签发的绑定、吊销、outbox 和签发代次。不得回退 CA 私钥或 CRL 编号。迁移只前滚。
+
+## 15. 开放问题与任务
+
+| 事项 | 落地方式 |
+|---|---|
+| P1 服务实现 | 导入、签发、吊销、CRL、迁移、鉴权和测试 |
+| P1 跨服务登记 | 单独提交 apigw 目标、路由和 iam 权限模板，递增 catalog_version |
+| P1 发布 | 本地全栈、PKI 种子材料、观测、故障处置与 e2e |
+| ADR-0039 | 提议，待所有者和架构组评审。未替代现有 ADR |
+| P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 分发和缓存 |
+| P4 与 P5 | 租户 CA、JITP、在线轮换、按套餐限额、生产 Chart、压测及灾备演练 |
+
+## 16. 评审记录
+
+| 日期 | 范围 | 结论 |
+|---|---|---|
+| 2026-12-16 | 实现前自查，审阅数据归属、签发者范围、CA 密文、同名重建及重试 | 将代生成与 CSR 权限分离。吊销通知只负责失效，指纹核验读主库。证书历史保留原 ID，限制低范围用户跨设备列表 |
+| 2026-12-16 | API 合约校验 | 核对七个方法的权限、主体和 HTTP 边界，确认私钥为受限响应字段。固定吊销事件样例。人工架构评审另行记录 |

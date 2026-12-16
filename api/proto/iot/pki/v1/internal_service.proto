@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package iot.pki.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// InternalService 仅供 connector 以服务身份调用，不注册北向路由。解析指纹前必须先验证证书链、有效期和 CN。
+// 调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。
+service InternalService {
+  // ResolveCertificateBinding 从主库核对当前有效的指纹绑定，租户取自已核实的认证上下文。
+  // 不存在、属于他租户、过期及已吊销均返回 PKI_CERTIFICATE_NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 认证内部方法没有北向 HTTP 映射。 --)
+  rpc ResolveCertificateBinding(ResolveCertificateBindingRequest) returns (ResolveCertificateBindingResponse) {
+    option (iot.common.v1.auth) = {
+      internal: true
+      permission: "pki:certificateBinding:resolve"
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveCertificateRevocationList 按中间 CA 获取平台签名的完整 CRL。不包含租户和设备标识。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不暴露 HTTP，按签发 CA 标识读取签名的 DER 文件。 --)
+  rpc ResolveCertificateRevocationList(ResolveCertificateRevocationListRequest) returns (ResolveCertificateRevocationListResponse) {
+    option (iot.common.v1.auth) = {
+      internal: true
+      permission: "pki:certificateRevocationList:read"
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// ResolveCertificateBindingRequest 以叶证书 DER 的指纹查询，不接受由客户端声明的绑定设备 ID。
+message ResolveCertificateBindingRequest {
+  // 已核实的租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 叶证书的 SHA-256 指纹，64 位小写十六进制。
+  string fingerprint_sha256 = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+}
+
+// ResolveCertificateBindingResponse 表示当前有效的证书绑定。缓存不能超出证书到期时间。
+message ResolveCertificateBindingResponse {
+  // 签发时绑定的设备 ID。
+  string device_id = 1;
+  // 证书 ID，供关联吊销事件。
+  string certificate_id = 2;
+  // 中间 CA 的 ID。
+  string issuer_id = 3;
+  // 叶证书的到期时间。
+  google.protobuf.Timestamp expire_time = 4;
+}
+
+// ResolveCertificateRevocationListRequest 按签发中间 CA 的 ID 取完整吊销列表。
+message ResolveCertificateRevocationListRequest {
+  // 中间 CA 的 UUID，来自已认证的签发信息。
+  string issuer_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// ResolveCertificateRevocationListResponse 为签名后的完整吊销列表，使用方须独立验签并核对签发者和更新时间。
+message ResolveCertificateRevocationListResponse {
+  // 签发 CA 标识。
+  string issuer_id = 1;
+  // 签名的 X.509 CRL（DER）。
+  bytes crl_der = 2;
+  // 同一签发者单调递增的 CRL 编号。
+  int64 number = 3;
+  // 本次发布时间。
+  google.protobuf.Timestamp this_update_time = 4;
+  // 下次更新的最晚时间。
+  google.protobuf.Timestamp next_update_time = 5;
+}
