@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/log"
 	"github.com/linxin2429/Starling/pkg/otelx"
 )
@@ -24,6 +25,8 @@ type Config struct {
 	Name string `koanf:"name"`
 	// Env 为运行环境：dev | test | staging | prod。
 	Env string `koanf:"env"`
+	// DevSecretSHA256 为部署时追加的开发材料指纹清单，由 *_FILE 注入。
+	DevSecretSHA256 conf.Fingerprints `koanf:"dev_secret_sha256"`
 	// InstanceID 为实例标识，默认取主机名（K8s 中即 Pod 名）。
 	InstanceID string `koanf:"instance_id"`
 	// Log 为日志配置。
@@ -68,6 +71,9 @@ func DefaultConfig(name string) Config {
 
 // IsProd 表示是否为生产环境。
 func (c Config) IsProd() bool { return c.Env == EnvProd }
+
+// StrictSecrets 表示预发布和生产环境均应拒绝开发凭据，不改变其他生产环境开关。
+func (c Config) StrictSecrets() bool { return c.Env == EnvStaging || c.IsProd() }
 
 // Validate 校验配置。
 func (c Config) Validate() error {

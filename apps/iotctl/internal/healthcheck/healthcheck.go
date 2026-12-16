@@ -31,7 +31,7 @@ type HTTPTarget struct {
 	// Name 为检查项名称。
 	Name string `koanf:"name"`
 	// URL 为探测地址，服务通常为管理端口的 /readyz，如 http://device:9090/readyz。
-	URL string `koanf:"url"`
+	URL string `koanf:"url" secret:"dsn"`
 }
 
 // PostgresTarget 是一个 PostgreSQL 探测目标。
@@ -61,7 +61,7 @@ type NATSTarget struct {
 	// Name 为检查项名称。
 	Name string `koanf:"name"`
 	// Servers 为服务器地址列表，如 nats://nats:4222。
-	Servers []string `koanf:"servers"`
+	Servers []string `koanf:"servers" secret:"dsn"`
 	// User 为用户名。
 	User string `koanf:"user"`
 	// Password 为口令。

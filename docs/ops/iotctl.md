@@ -54,7 +54,7 @@ flowchart LR
 加载顺序与服务一致（[配置规范](../standards/configuration.md)）：结构体默认值 → YAML → `IOT_IOTCTL_` 环境变量（`__` 表示层级）→ `*_FILE`。`--config` 显式指定或设置了 `IOT_IOTCTL_CONFIG` 时，文件必须存在。
 
 ```yaml
-env: prod                 # dev | test | staging | prod；prod 时执行密钥检查并禁止本地 KEK
+env: prod                 # dev | test | staging | prod；staging 和 prod 执行密钥检查，prod 禁止本地 KEK
 kms:                      # 与服务的 kms 配置段相同（pkg/crypto.KMSConfig）
   provider: transit
   transit:
@@ -159,6 +159,8 @@ iotctl jwt keypair --dir ./secrets/keys --kid iamdev1 --force  # 替换已有的
 | iam 用户令牌签名密钥（如 `iamdev1`） | — | `jwt.active: iamdev1`；私钥经 `IOT_IAM_JWT__KEYS__IAMDEV1__PRIVATE_KEY_FILE` 注入 `jwt.keys.iamdev1.private_key`。只验签的旧密钥只配置 `public_key` |
 | 内部主体令牌密钥（如 `apigwdev1`、`productdev1`） | 签发方服务持有私钥 | 只登记公钥与签发策略：`principal_token.keys.<kid>.{public_key, service, principal_types}`；apigw 为 `user/app/service`，其余服务只允许 `service`。配置中出现私钥会被拒绝 |
 
+预发布和生产环境通过 `IOT_IOTCTL_DEV_SECRET_SHA256_FILE` 注入[开发密钥拒绝清单](development-secret-policy.md)。密钥检查不改变 NATS 或 TDengine 的副本默认值。
+
 本地环境由 `make env` 调用 `jwt keypair` 在 `deploy/compose/data/secrets/keys/` 下按需生成（已存在则跳过）：`iamdev1`，以及 `apigwdev1`、`productdev1`、`devicedev1`、`pkidev1`、`datadev1`、`connectordev1`。
 
 轮换独立密钥对时生成新 kid（例如 `iamdev2`），按 iam 的[密钥轮换 runbook](runbooks/iam/key-rotation.md)先发布公钥、再切换签发方、旧令牌过期后移除旧 kid；不要对使用中的 kid 执行 `--force`。
@@ -251,7 +253,7 @@ iotctl tdengine init --profile prod --vgroups 48
 iotctl tdengine status
 ```
 
-生产环境（`env=prod`）检测到弱口令（如默认的 `taosdata`）时拒绝执行（TD-53）。业务账号 `iot_writer` / `iot_reader` 在本地由 compose 的 `tdengine-init` 创建。
+预发布和生产环境（`env=staging` 或 `prod`）检测到弱口令（如默认的 `taosdata`）时拒绝执行（TD-53）。业务账号 `iot_writer` / `iot_reader` 在本地由 compose 的 `tdengine-init` 创建。
 
 ## 7. NATS JetStream 初始化
 

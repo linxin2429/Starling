@@ -17,7 +17,7 @@ type Config struct {
 	// User 是账号（writer 用 iot_writer，api 用 iot_reader，见 TD-52）。
 	User string `koanf:"user"`
 	// Password 是口令，经 *_FILE 注入（TD-53），不得写入日志。
-	Password string `koanf:"password"`
+	Password string `koanf:"password" secret:"optional"`
 	// DialTimeout 是写连接建立 WebSocket（含握手）的超时。驱动默认 45s，端点假死（TCP 可连但不响应）时
 	// 会让故障切换停顿近一分钟（ADR-0019 验证 8），因此写连接使用较短的超时。查询连接池（taosWS）无法定制，仍为 45s。
 	DialTimeout time.Duration `koanf:"dial_timeout"`

@@ -58,6 +58,7 @@ x-iam: &iam
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   environment:
+    IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_IAM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_IAM_DB_DEK__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
@@ -77,6 +78,7 @@ x-iam: &iam
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__PKIDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pkidev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
   secrets:
+    - dev-secret.sha256
     - pg_app_password
     - pg_migrator_password
     - valkey_iam_password
@@ -111,6 +113,7 @@ x-product: &product
   security_opt: ["no-new-privileges:true"]
   environment: &product-env
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+    IOT_PRODUCT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_PRODUCT_NATS__PASSWORD_FILE: /run/secrets/nats_product_password
     IOT_PRODUCT_KMS__LOCAL__KEYS_FILE: /run/secrets/product_kek
@@ -122,6 +125,7 @@ x-product: &product
     IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__DEVICEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_devicedev1_pub
     IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
   secrets:
+    - dev-secret.sha256
     - pg_app_password
     - nats_product_password
     - product_kek
@@ -143,6 +147,7 @@ x-device: &device
   security_opt: ["no-new-privileges:true"]
   environment: &device-env
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+    IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_DEVICE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
     IOT_DEVICE_NATS__PASSWORD_FILE: /run/secrets/nats_device_password
@@ -158,6 +163,7 @@ x-device: &device
     IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
     IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_connectordev1_pub
   secrets:
+    - dev-secret.sha256
     - pg_app_password
     - pg_platform_password
     - nats_device_password
@@ -612,6 +618,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      IOT_OBSDEMO_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_OBSDEMO_APP__ENV: dev
       IOT_OBSDEMO_APP__TELEMETRY__ENABLED: "true"
       IOT_OBSDEMO_APP__TELEMETRY__ENDPOINT: otel-collector:4317
@@ -621,6 +628,7 @@ services:
       # 口令以 _FILE 形式注入（CFG-30），文件内容来自 .env 的 IOT_DEMO_API_TOKEN
       IOT_OBSDEMO_DEMO__API_TOKEN_FILE: /run/secrets/obsdemo_api_token
     secrets:
+      - dev-secret.sha256
       - obsdemo_api_token
     ports:
       # 演示用途，全部只绑定 127.0.0.1；管理端口（/metrics 等）没有认证
@@ -655,10 +663,12 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      IOT_IOTCTL_DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_IOTCTL_NATS__SERVERS: nats://nats:4222
       IOT_IOTCTL_NATS__USER: iotctl
       IOT_IOTCTL_NATS__PASSWORD_FILE: /run/secrets/nats_iotctl_password
     secrets:
+      - dev-secret.sha256
       - nats_iotctl_password
     depends_on:
       nats:
@@ -746,6 +756,7 @@ services:
       <<: *device-env
       IOT_DEVICE_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     secrets:
+      - dev-secret.sha256
       - pg_app_password
       - pg_platform_password
       - nats_device_password
@@ -805,6 +816,7 @@ services:
       <<: *product-env
       IOT_PRODUCT_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     secrets:
+      - dev-secret.sha256
       - pg_app_password
       - pg_migrator_password
       - nats_product_password
@@ -860,10 +872,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     command: ["pg", "init", "--service", "pki"]
     environment:
+      IOT_IOTCTL_DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_IOTCTL_PG__DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       IOT_IOTCTL_PG__PASSWORD_FILE: /run/secrets/pg_superuser_password
       IOT_IOTCTL_PG__IMPORTER_PASSWORD_FILE: /run/secrets/pg_importer_password
     secrets:
+      - dev-secret.sha256
       - pg_superuser_password
       - pg_importer_password
     depends_on:
@@ -875,8 +889,10 @@ services:
     restart: "no"
     command: ["migrate", "up"]
     environment:
+      IOT_PKI_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_PKI_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     secrets:
+      - dev-secret.sha256
       - pg_migrator_password
     depends_on:
       pki-pg-init:
@@ -890,10 +906,12 @@ services:
       - ../../configs/pki.yaml:/etc/iot/pki.yaml:ro
       - ./data/secrets/pki/import:/run/ca:ro
     environment:
+      IOT_PKI_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_PKI_DB_IMPORT__PASSWORD_FILE: /run/secrets/pg_importer_password
       IOT_PKI_KMS__LOCAL__KEYS_FILE: /run/secrets/pki_kek
       IOT_PKI_KMS__LOCAL__PRIMARY_FILE: /run/secrets/pki_kek_primary
     secrets:
+      - dev-secret.sha256
       - pg_importer_password
       - pki_kek
       - pki_kek_primary
@@ -909,6 +927,7 @@ services:
       - 127.0.0.1:${IOT_PKI_GRPC_PORT:-19005}:9000
       - 127.0.0.1:${IOT_PKI_ADMIN_PORT:-19095}:9090
     environment:
+      IOT_PKI_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_PKI_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_PKI_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
@@ -920,6 +939,7 @@ services:
       IOT_PKI_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
       IOT_PKI_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_connectordev1_pub
     secrets:
+      - dev-secret.sha256
       - pg_app_password
       - pg_platform_password
       - nats_pki_password
@@ -964,11 +984,13 @@ services:
     command: ["serve"]
     environment:
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_APIGW_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_APIGW_CACHE__PASSWORD_FILE: /run/secrets/valkey_apigw_password
       IOT_APIGW_NATS__PASSWORD_FILE: /run/secrets/nats_apigw_password
       # 内部主体令牌签名私钥（公钥登记在 configs/iam.yaml 的 principal_token.keys.apigwdev1）
       IOT_APIGW_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_apigwdev1_key
     secrets:
+      - dev-secret.sha256
       - valkey_apigw_password
       - nats_apigw_password
       - principal_apigwdev1_key
@@ -1045,6 +1067,8 @@ services:
 # secret 文件由 make env 根据 .env 生成（data/ 已被 git 忽略）。只读根文件系统的服务只支持 file 来源的 secret
 # keys/ 下的 Ed25519 密钥对（<kid>.key 为 PKCS#8 私钥，<kid>.pub 为 PKIX 公钥）由 make env 调用 iotctl jwt keypair 按需生成。
 secrets:
+  dev-secret.sha256:
+    file: ./data/secrets/dev-secret.sha256
   obsdemo_api_token:
     file: ./data/secrets/obsdemo_api_token
   pg_superuser_password:

@@ -426,6 +426,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 	done; \
 	for kid in $(COMPOSE_KEY_IDS); do chmod 0644 $(COMPOSE_SECRETS)/keys/$$kid.key $(COMPOSE_SECRETS)/keys/$$kid.pub; done
 	@$(COMPOSE_DIR)/init-pki.sh $(BIN_DIR)/iotctl $(COMPOSE_SECRETS)/pki
+	@$(COMPOSE_DIR)/register-dev-secrets.sh "$(COMPOSE_SECRETS)"
 
 .PHONY: docker-demo
 docker-demo: env ## 构建 demo profile 的镜像（标签为 .env 中的 COMPOSE_PROJECT_NAME，多套环境互不覆盖）

@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +12,42 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
+	"github.com/linxin2429/Starling/pkg/crypto"
 )
+
+func TestStrictSecrets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	token := crypto.RandomToken(32)
+	sum := sha256.Sum256([]byte(token))
+	path := filepath.Join(dir, "dev-secret.sha256")
+	require.NoError(t, os.WriteFile(path, []byte(hex.EncodeToString(sum[:])+"\n"), 0o600))
+	for _, env := range []string{config.EnvDev, config.EnvTest, config.EnvStaging, config.EnvProd} {
+		t.Run(env, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Load("", false, func() []string {
+				return []string{
+					"IOT_IOTCTL_ENV=" + env,
+					"IOT_IOTCTL_DEV_SECRET_SHA256_FILE=" + path,
+					"IOT_IOTCTL_PG__IMPORTER_PASSWORD=dev-importer",
+					"IOT_IOTCTL_NATS__PASSWORD=" + token,
+					"IOT_IOTCTL_HEALTH__NATS__SERVERS=nats://one:4222,nats://u:dev-pass@two:4222",
+					"IOT_IOTCTL_TDENGINE__PASSWORD=taosdata",
+				}
+			})
+			if env == config.EnvDev || env == config.EnvTest {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "nats.password: 命中禁止使用的密钥指纹")
+			assert.Contains(t, err.Error(), "tdengine.password")
+			assert.Contains(t, err.Error(), "pg.importer_password")
+			assert.Contains(t, err.Error(), "health.nats.0.servers.1")
+			assert.NotContains(t, err.Error(), token)
+			assert.NotContains(t, err.Error(), "taosdata")
+		})
+	}
+}
 
 func TestLoad(t *testing.T) {
 	t.Parallel()

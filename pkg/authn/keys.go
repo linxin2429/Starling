@@ -284,7 +284,7 @@ type KeyConfig struct {
 	// 开发私钥可通过 conf.SecretPolicy.DenySHA256 按指纹拦截。
 	PrivateKey string `koanf:"private_key" secret:"optional"`
 	// PublicKey 为 PKIX PEM 公钥（只验签时配置）。
-	PublicKey string `koanf:"public_key"`
+	PublicKey string `koanf:"public_key" secret:"optional"`
 }
 
 // KeySetConfig 是密钥集配置。

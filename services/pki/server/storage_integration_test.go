@@ -218,7 +218,7 @@ func (e *testEnv) rewrap(t *testing.T, first *pkiv1.DeviceCertificate) {
 	require.NoError(t, err)
 	kms, err := crypto.NewKMS(cfg.KMS, nil)
 	require.NoError(t, err)
-	store, err := data.New(e.app, e.platform, kms, clock.Real(), nil)
+	store, err := data.New(e.app, e.platform, kms, clock.Real(), nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, store.Ready(ctx))
 	ctx = principal.WithPrincipal(ctx, &principal.Principal{Type: principal.TypeService, ID: "connector"})

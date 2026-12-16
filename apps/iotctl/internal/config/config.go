@@ -1,5 +1,5 @@
 // Package config 定义 iotctl 的配置（configuration.md）：结构体默认值 → YAML（--config）→
-// IOT_IOTCTL_ 环境变量（__ 表示层级）→ *_FILE secret 文件。env=prod 时 pkg/conf 自动执行密钥检查，
+// IOT_IOTCTL_ 环境变量（__ 表示层级）→ *_FILE secret 文件。env 为 staging 或 prod 时 pkg/conf 自动执行密钥检查，
 // 拒绝默认值与弱口令（SEC-05）。
 //
 // 各子命令只校验自己用到的配置段（例如 kek init 不需要 TDengine 配置），全局 Validate 只检查 env。
@@ -36,6 +36,8 @@ const (
 type Config struct {
 	// Env 为运行环境：dev | test | staging | prod。prod 时禁止本地 KEK 并执行密钥检查。
 	Env string `koanf:"env"`
+	// DevSecretSHA256 为部署时追加的开发材料指纹清单，由 *_FILE 注入。
+	DevSecretSHA256 conf.Fingerprints `koanf:"dev_secret_sha256"`
 	// KMS 为 KEK 提供方配置（与服务的 kms 配置段相同）。
 	KMS crypto.KMSConfig `koanf:"kms"`
 	// PG 为 pg init 的管理连接和角色凭据（PG-04）。
@@ -69,6 +71,9 @@ func Default() Config {
 
 // IsProd 实现 conf.Environment。
 func (c Config) IsProd() bool { return c.Env == EnvProd }
+
+// StrictSecrets 表示预发布和生产环境均应拒绝开发凭据。
+func (c Config) StrictSecrets() bool { return c.Env == EnvStaging || c.IsProd() }
 
 // Validate 校验全局配置。
 func (c Config) Validate() error {

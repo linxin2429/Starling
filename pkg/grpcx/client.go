@@ -37,9 +37,9 @@ type ClientConfig struct {
 // TLSConfig 是客户端 TLS 配置。
 type TLSConfig struct {
 	Enabled    bool   `koanf:"enabled"`
-	CAFile     string `koanf:"ca_file"`
+	CAFile     string `koanf:"ca_file" secret:"ca"`
 	CertFile   string `koanf:"cert_file"`
-	KeyFile    string `koanf:"key_file"`
+	KeyFile    string `koanf:"key_file" secret:"file"`
 	ServerName string `koanf:"server_name"`
 }
 

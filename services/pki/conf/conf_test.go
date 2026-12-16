@@ -160,7 +160,7 @@ func TestIsolatedSecrets(t *testing.T) {
 	values := map[string]string{
 		"KMS__LOCAL__KEYS":                                 c.KMS.Local.Keys,
 		"SERVICE_TOKEN__KEYS__PKIDEV1__PRIVATE_KEY":        c.ServiceToken.Keys["pkidev1"].PrivateKey,
-		"PAGINATION__KEY":                                  c.Pagination.Key,
+		"PAGINATION__KEY":                                  crypto.RandomToken(32),
 		"PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY":     c.PrincipalToken.Keys["gw"].PublicKey,
 		"PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY": validConfig(t).PrincipalToken.Keys["gw"].PublicKey,
 	}
@@ -176,12 +176,25 @@ func TestIsolatedSecrets(t *testing.T) {
 	require.Equal(t, "pkidev1", cfg.ServiceToken.Active)
 	require.Equal(t, "pki", cfg.NATS.User)
 	require.Equal(t, "dns:///device:9000", cfg.Device.Target)
+	// 加入只含服务身份私钥指纹的真实部署清单，保持其他材料可用。
+	key := cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey
+	fpPath := filepath.Join(temp, "dev-secret.sha256")
+	require.NoError(t, os.WriteFile(fpPath, []byte(sha256Hex(key)+"\n"), 0o600))
+	stage := pkgconf.WithEnviron(func() []string {
+		return append(env, EnvPrefix+"APP__DEV_SECRET_SHA256_FILE="+fpPath)
+	})
+	env = append(env, EnvPrefix+"APP__ENV=staging")
+	_, err = LoadConfig(pkiYAMLPath, opt)
+	require.NoError(t, err)
+	_, err = LoadConfig(pkiYAMLPath, stage)
+	require.ErrorContains(t, err, "service_token.keys.pkidev1.private_key: 命中禁止使用的密钥指纹")
+	assert.NotContains(t, err.Error(), key)
 	imp, err := LoadImport(pkiYAMLPath, opt)
 	require.NoError(t, err)
 	require.Contains(t, imp.DB.DSN, "pki_importer")
 	imp.DB.AllowPlatform = true
 	require.Error(t, imp.Validate())
-	env = append(env, EnvPrefix+"APP__ENV=prod")
+	env[len(env)-1] = EnvPrefix + "APP__ENV=prod"
 	_, err = LoadImport(pkiYAMLPath, opt)
 	require.Error(t, err)
 }

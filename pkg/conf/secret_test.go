@@ -190,6 +190,9 @@ func TestCheckSecretsInvalidTags(t *testing.T) {
 	type badCombo struct {
 		DSN string `koanf:"dsn" secret:"required,dsn"`
 	}
+	type badFile struct {
+		Key string `koanf:"key" secret:"optional,file"`
+	}
 	type badType struct {
 		Port int `koanf:"port" secret:""`
 	}
@@ -202,6 +205,7 @@ func TestCheckSecretsInvalidTags(t *testing.T) {
 		{name: "min 非正", target: badZero{}, wantErr: "min 必须为正整数"},
 		{name: "未知选项", target: &badOpt{}, wantErr: `未知选项 "bogus"`},
 		{name: "required 与 dsn 冲突", target: &badCombo{}, wantErr: "dsn: secret 标签非法: required 不能与 optional、dsn 同时使用"},
+		{name: "文件标签不能混用", target: badFile{}, wantErr: "ca 和 file 必须单独使用"},
 		{name: "类型不支持", target: &badType{}, wantErr: "port: secret 标签只能用于 string 或 []byte 字段"},
 		{name: "空目标", target: nil, wantErr: "目标不能为空"},
 	}

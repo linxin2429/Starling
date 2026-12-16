@@ -133,7 +133,7 @@ func (s *Store) crlSigner(ctx context.Context, issuer uuid.UUID) (*signer, error
 	if !ca.ExpireTime.After(now) {
 		return nil, biz.ErrIssuer
 	}
-	signer, err := ca.open(ctx, s.kms, s.clock, now)
+	signer, err := ca.open(ctx, s.kms, s.clock, now, s.checkCA)
 	if err != nil {
 		return nil, biz.ErrUnavailable.WithCause(err)
 	}

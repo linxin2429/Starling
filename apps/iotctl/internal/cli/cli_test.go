@@ -299,6 +299,9 @@ func TestTDengine(t *testing.T) {
 	newHarness(t).mustFail("tdengine", "init")
 	prod := newHarness(t, slices.Concat(tdEnv, []string{"IOT_IOTCTL_ENV=prod", "IOT_IOTCTL_KMS__PROVIDER=transit"})...)
 	assert.Contains(t, prod.mustFail("tdengine", "init"), "tdengine.password")
+	staging := newHarness(t, slices.Concat(tdEnv[:2], []string{"IOT_IOTCTL_ENV=staging"})...)
+	assert.Contains(t, staging.mustFail("tdengine", "init"), "tdengine.password: 密钥为空")
+	assert.Contains(t, staging.mustRun("tdengine", "init", "--dry-run"), "profile dev")
 }
 
 type step struct {

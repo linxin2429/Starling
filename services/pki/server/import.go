@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/db"
@@ -30,5 +31,12 @@ func ImportCA(ctx context.Context, path, dir string) error {
 		return fmt.Errorf("pki: 导入数据库连接: %w", err)
 	}
 	defer pool.Close()
-	return data.ImportCA(ctx, pool, kms, clock.Real(), dir)
+	return data.ImportCA(ctx, pool, kms, clock.Real(), dir, caGuard(cfg.App))
+}
+
+func caGuard(c app.Config) data.CAGuard {
+	if !c.StrictSecrets() {
+		return nil
+	}
+	return c.DevSecretSHA256.AddTo(conf.SecretPolicy()).CheckCA
 }

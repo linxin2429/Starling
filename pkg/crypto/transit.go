@@ -34,7 +34,7 @@ var ErrTransitKeyNotFound = errors.New("crypto: Transit 密钥不存在")
 // TransitConfig 是 OpenBao / Vault Transit 配置。
 type TransitConfig struct {
 	// Address 为服务地址，如 https://openbao.iot-system.svc:8200。
-	Address string `koanf:"address"`
+	Address string `koanf:"address" secret:"dsn"`
 	// Mount 为 Transit 引擎挂载路径，默认 transit。
 	Mount string `koanf:"mount"`
 	// KeyName 为 KEK 名称，默认 iot-kek。密钥必须是 derived 的 aes256-gcm96（EnsureKey 按此创建）。
@@ -42,13 +42,13 @@ type TransitConfig struct {
 	// Token 为访问令牌，应通过 *_FILE secret 文件注入；与 TokenFile 二选一，非空时生产环境执行密钥检查。
 	Token string `koanf:"token" secret:"optional"`
 	// TokenFile 为令牌文件路径，每次请求重新读取，配合 OpenBao Agent 自动续期的令牌使用。
-	TokenFile string `koanf:"token_file"`
+	TokenFile string `koanf:"token_file" secret:"file"`
 	// Namespace 为命名空间（X-Vault-Namespace），为空表示根命名空间。
 	Namespace string `koanf:"namespace"`
 	// Timeout 为单次请求超时，默认 5s。
 	Timeout time.Duration `koanf:"timeout"`
 	// CAFile 为校验服务端证书的 CA 文件，为空时使用系统根证书。
-	CAFile string `koanf:"ca_file"`
+	CAFile string `koanf:"ca_file" secret:"ca"`
 	// AllowInsecureHTTP 允许生产模式使用 http:// 地址。令牌与 DEK 明文会以明文 HTTP 传输，
 	// 仅当链路已由服务网格 mTLS 或本机 OpenBao Agent（回环地址）保护时才可开启，并须在部署配置中注明理由。
 	AllowInsecureHTTP bool `koanf:"allow_insecure_http"`
@@ -67,7 +67,7 @@ var transitKeyNameRe = regexp.MustCompile(`^\w([\w.-]*\w)?$`)
 func (c TransitConfig) Validate() error {
 	u, err := url.Parse(c.Address)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("crypto: Transit 地址 %q 非法", c.Address)
+		return errors.New("crypto: Transit 地址非法")
 	}
 	if strings.Trim(c.Mount, "/") == "" || !transitKeyNameRe.MatchString(c.KeyName) {
 		return errors.New("crypto: Transit 的 mount 不能为空，key_name 只能由字母、数字、_ - . 组成，且首尾必须是字母、数字或 _")

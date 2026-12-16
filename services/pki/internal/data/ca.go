@@ -44,6 +44,9 @@ type signer struct {
 	key  *ecdsa.PrivateKey
 }
 
+// CAGuard 在使用根 CA 或中间 CA 前检查部署环境禁止的证书。开发和测试可传 nil。
+type CAGuard func(*x509.Certificate) error
+
 func validateCA(c *x509.Certificate, now time.Time) bool {
 	const usage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
 	key, ok := c.PublicKey.(*ecdsa.PublicKey)
@@ -52,7 +55,7 @@ func validateCA(c *x509.Certificate, now time.Time) bool {
 		allowedSignature(c.SignatureAlgorithm)
 }
 
-func (r *caRow) verifyChain(now time.Time) (*x509.Certificate, error) {
+func (r *caRow) verifyChain(now time.Time, guard CAGuard) (*x509.Certificate, error) {
 	block, rest := pem.Decode([]byte(r.ChainPEM))
 	if block == nil || block.Type != "CERTIFICATE" || fingerprint(block.Bytes) != r.Fingerprint {
 		return nil, errBundle
@@ -61,14 +64,21 @@ func (r *caRow) verifyChain(now time.Time) (*x509.Certificate, error) {
 	if err != nil || !validateCA(c, now) || !c.MaxPathLenZero || !c.NotAfter.Equal(r.ExpireTime) {
 		return nil, errBundle
 	}
-	return verifyRoot(c, rest, now)
+	return verifyRoot(c, rest, now, guard)
 }
 
-func verifyRoot(c *x509.Certificate, rest []byte, now time.Time) (*x509.Certificate, error) {
+func verifyRoot(c *x509.Certificate, rest []byte, now time.Time, guard CAGuard) (*x509.Certificate, error) {
 	root, err := x509.ParseCertificate(singlePEM(rest, "CERTIFICATE"))
 	if err != nil || !validateCA(root, now) || !bytes.Equal(root.RawSubject, root.RawIssuer) ||
 		root.CheckSignatureFrom(root) != nil || c.NotAfter.After(root.NotAfter) || c.NotBefore.Before(root.NotBefore) {
 		return nil, errBundle
+	}
+	if guard != nil {
+		for _, cert := range []*x509.Certificate{root, c} {
+			if err := guard(cert); err != nil {
+				return nil, fmt.Errorf("pki: 签发链检查: %w", err)
+			}
+		}
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
@@ -97,8 +107,9 @@ func (r *caRow) envelope(ctx context.Context, kms crypto.KMS, clk clock.Clock) (
 	return crypto.NewEnvelope(kms, deks, clk, crypto.DefaultEnvelopeConfig())
 }
 
-func (r *caRow) open(ctx context.Context, kms crypto.KMS, clk clock.Clock, now time.Time) (*signer, error) {
-	cert, err := r.verifyChain(now)
+func (r *caRow) open(ctx context.Context, kms crypto.KMS, clk clock.Clock, now time.Time, guard CAGuard,
+) (*signer, error) {
+	cert, err := r.verifyChain(now, guard)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +140,7 @@ func (s *Store) active(ctx context.Context, now time.Time) (*signer, error) {
 	if err != nil {
 		return nil, biz.ErrUnavailable.WithCause(db.MapError(err))
 	}
-	signer, err := r.open(ctx, s.kms, s.clock, now)
+	signer, err := r.open(ctx, s.kms, s.clock, now, s.checkCA)
 	if err != nil {
 		return nil, biz.ErrUnavailable.WithCause(err)
 	}
@@ -145,16 +156,16 @@ func (s *Store) Ready(ctx context.Context) error {
 }
 
 // ImportCA 仅由持有专用导入权限的一次性作业调用，完整校验后才进入平台表事务。
-func ImportCA(ctx context.Context, pool *db.DB, kms crypto.KMS, clk clock.Clock, path string) error {
+func ImportCA(ctx context.Context, pool *db.DB, kms crypto.KMS, clk clock.Clock, path string, guard CAGuard) error {
 	ca, err := loadBundle(path)
 	if err != nil {
 		return err
 	}
 	now := clk.Now().UTC()
-	if _, err := ca.open(ctx, kms, clk, now); err != nil {
+	if _, err := ca.open(ctx, kms, clk, now, guard); err != nil {
 		return fmt.Errorf("pki: 校验中间 CA: %w", err)
 	}
-	history, err := ca.refresh(ctx, pool, kms, clk)
+	history, err := ca.refresh(ctx, pool, kms, clk, guard)
 	if err != nil {
 		return err
 	}
@@ -217,7 +228,8 @@ func (r *caRow) install(tx *gorm.DB, at time.Time) error {
 
 // refresh 复用 iotctl 已重包裹的 DEK，逐代核对能否解开库中历史中间 CA，不依赖离线根密钥。
 // 只在验密时选用历史链有效期内的时刻，已过期的 CA 永远不能经签发或 CRL 入口使用。
-func (b *bundle) refresh(ctx context.Context, pool *db.DB, kms crypto.KMS, clk clock.Clock) ([]caRow, error) {
+func (b *bundle) refresh(ctx context.Context, pool *db.DB, kms crypto.KMS, clk clock.Clock, guard CAGuard,
+) ([]caRow, error) {
 	var history []caRow
 	err := pool.Conn(ctx).Table("pki_ca").Select(caColumns).
 		Where("id <> ? AND kek_version < ?", b.ID, b.KEKVersion).Order("id").Find(&history).Error
@@ -230,7 +242,7 @@ func (b *bundle) refresh(ctx context.Context, pool *db.DB, kms crypto.KMS, clk c
 		if b.deks.attach(row) != nil || row.KEKVersion != b.KEKVersion {
 			return nil, errBundle
 		}
-		if _, err := row.open(ctx, kms, clk, row.ExpireTime.Add(-time.Second)); err != nil {
+		if _, err := row.open(ctx, kms, clk, row.ExpireTime.Add(-time.Second), guard); err != nil {
 			return nil, fmt.Errorf("pki: 核对历史中间 CA 的 DEK: %w", err)
 		}
 	}

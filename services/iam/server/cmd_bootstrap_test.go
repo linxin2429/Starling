@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/app"
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 )
 
@@ -67,7 +68,7 @@ func TestBootstrapInput(t *testing.T) {
 	}
 	cases := []struct {
 		name    string
-		prod    bool
+		env     string
 		f       bootstrapFlags
 		errPart string
 		check   func(t *testing.T, in bootstrapCheck)
@@ -78,7 +79,7 @@ func TestBootstrapInput(t *testing.T) {
 			errPart: "读取 secret 文件",
 		},
 		{
-			name: "生产缺白名单", prod: true, f: flags(func(f *bootstrapFlags) { f.cidrs = " , " }),
+			name: "生产缺白名单", env: app.EnvProd, f: flags(func(f *bootstrapFlags) { f.cidrs = " , " }),
 			errPart: "--platform-login-cidrs",
 		},
 		{
@@ -93,7 +94,14 @@ func TestBootstrapInput(t *testing.T) {
 			},
 		},
 		{
-			name: "生产", prod: true, f: flags(func(*bootstrapFlags) {}),
+			name: "预发布仅严格检查口令", env: app.EnvStaging, f: flags(func(f *bootstrapFlags) { f.cidrs = "" }),
+			check: func(t *testing.T, in bootstrapCheck) {
+				assert.Empty(t, in.allowlist)
+				assert.True(t, in.guarded)
+			},
+		},
+		{
+			name: "生产", env: app.EnvProd, f: flags(func(*bootstrapFlags) {}),
 			check: func(t *testing.T, in bootstrapCheck) {
 				assert.Equal(t, []netip.Prefix{
 					netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.7/32"),
@@ -108,7 +116,7 @@ func TestBootstrapInput(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			in, err := bootstrapInput(c.prod, c.f, pkgconf.SecretPolicy{})
+			in, err := bootstrapInput(app.Config{Env: c.env}, c.f)
 			if c.errPart != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), c.errPart)

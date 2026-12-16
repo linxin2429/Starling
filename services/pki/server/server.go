@@ -59,6 +59,12 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) (_ *Handle, err
 	if err != nil {
 		return nil, err
 	}
+	// 共享环境需要在监听前核对已导入的签发材料，防止复用开发库或旧备份。
+	if cfg.App.StrictSecrets() {
+		if err := w.store.Ready(ctx); err != nil {
+			return nil, fmt.Errorf("pki: 启动时签发材料检查失败: %w", err)
+		}
+	}
 	comps, err := w.components(ctx)
 	if err != nil {
 		return nil, err

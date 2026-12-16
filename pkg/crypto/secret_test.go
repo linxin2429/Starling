@@ -3,6 +3,8 @@ package crypto_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,13 +23,26 @@ func strongSecret(seed string) string {
 // 非空时生产环境执行密钥检查（CFG-50、CFG-53）。
 func TestKMSConfigSecrets(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	dev := filepath.Join(dir, "dev")
+	require.NoError(t, os.WriteFile(token, []byte(strongSecret("rotate")+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(dev, []byte("dev-root-token\n"), 0o600))
 	tests := []struct {
 		name    string
 		mutate  func(c *crypto.KMSConfig)
 		wantErr string
 	}{
 		{name: "默认配置（令牌与密钥环均为空）", mutate: func(*crypto.KMSConfig) {}},
-		{name: "使用令牌文件", mutate: func(c *crypto.KMSConfig) { c.Transit.TokenFile = "/run/secrets/bao-token" }},
+		{name: "使用令牌文件", mutate: func(c *crypto.KMSConfig) { c.Transit.TokenFile = token }},
+		{
+			name: "令牌文件中的开发值", mutate: func(c *crypto.KMSConfig) { c.Transit.TokenFile = dev },
+			wantErr: "transit.token_file: 疑似开发或测试环境的口令",
+		},
+		{
+			name: "无法读取令牌文件", mutate: func(c *crypto.KMSConfig) { c.Transit.TokenFile = token + "-missing" },
+			wantErr: "transit.token_file: 无法读取凭据文件",
+		},
 		{name: "强令牌", mutate: func(c *crypto.KMSConfig) { c.Transit.Token = "hvs." + strongSecret("bao") }},
 		{
 			name: "开发 root 令牌", mutate: func(c *crypto.KMSConfig) { c.Transit.Token = "dev-root-token" },

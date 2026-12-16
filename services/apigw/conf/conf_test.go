@@ -378,9 +378,14 @@ func composeEnviron(t *testing.T) map[string]string {
 
 func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	t.Parallel()
-	cfg, err := LoadConfig(apigwYAMLPath, conf2Environ(composeEnviron(t)))
+	vars := composeEnviron(t)
+	cfg, err := LoadConfig(apigwYAMLPath, conf2Environ(vars))
 	require.NoError(t, err, "configs/apigw.yaml 与 compose 注入的 secret 应能通过开发环境校验")
 	assert.False(t, cfg.IsProd())
+	vars[EnvPrefix+"APP__ENV"] = "staging"
+	_, err = LoadConfig(apigwYAMLPath, conf2Environ(vars))
+	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
+	assert.Contains(t, err.Error(), "nats.password")
 	assert.Equal(t, "http://iam:8080/.well-known/jwks.json", cfg.JWKS.URL)
 	iam, ok := cfg.Backend("iam")
 	require.True(t, ok)

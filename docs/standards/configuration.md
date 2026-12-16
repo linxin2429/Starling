@@ -91,9 +91,9 @@ type Config struct {
 // DBConfig 是 PostgreSQL 连接配置。
 type DBConfig struct {
     // DSN 是不含口令的连接串（经 PgBouncer）。
-    DSN string `koanf:"dsn"`
+    DSN string `koanf:"dsn" secret:"dsn"`
     // Password 是口令，通过 IOT_DEVICE_DB__PASSWORD_FILE 注入。
-    Password string `koanf:"password"`
+    Password string `koanf:"password" secret:"optional"`
     // MaxConns 是连接池上限，取值 1～200。
     MaxConns int `koanf:"max_conns"`
     // StatementTimeout 是语句超时。
@@ -155,21 +155,23 @@ db:
   statement_timeout: 5s
 ```
 
-## 6. 生产模式拒绝默认密钥
+## 6. 预发布和生产环境拒绝默认密钥
 
-- **CFG-50 必须**：`app.env` 为 `prod` 时（`staging` 推荐同样严格），服务在启动校验阶段检查全部密钥配置，命中以下任一情况即拒绝启动：
+- **CFG-50 必须**：服务的 `app.env` 或 iotctl 的 `env` 为 `staging`、`prod` 时，启动校验必须检查全部密钥配置。以下任一情况都会导致启动失败。
   - 值为空（例如 NATS、Valkey、TDengine 未配置凭据）；
   - 值属于已知默认值列表，例如 TDengine 的 `taosdata`、`postgres`、`password`、`changeme`、`admin`、`secret`，以及仓库中 `configs/`、`deploy/compose` 使用的开发口令；
   - 是开发环境的签名密钥、本地 keyring 或开发 CA（按指纹识别）；
   - 低于最小强度（如 HMAC / 签名密钥短于 32 字节）。
 - **CFG-51 必须**：拒绝启动时的错误信息只说明「哪个键不合规、原因是什么」，不输出密钥的值。
-- **CFG-52 必须**：已知默认值列表与检查函数集中维护在 `pkg/conf`（`secret.go`）中；新增开发环境的默认口令时同步加入列表。
+- **CFG-52 必须**：已知默认值列表与检查函数集中维护在 `pkg/conf` 的 `secret.go` 和 `fingerprints.go` 中；新增开发环境的默认口令时同步加入列表。
 - **CFG-53 必须**：服务配置结构体中的每个密钥字段（口令、令牌、AK secret、签名 / HMAC 密钥、渠道凭据等）都加 `secret` 标签，由 `conf.Load` 统一检查，各服务不再自行实现；需要更严格的规则时在服务的 `Validate` 中补充。可能内嵌凭据的连接串与 URL 字段（数据库 DSN、`redis://`、`nats://`、代理 URL 等）加 `secret:"dsn"`，检查其中内嵌的口令。
 - **CFG-54 推荐**：凭据放在独立的密钥字段中（通过 `*_FILE` 注入，CFG-30），连接串只写不含口令的部分；不要依赖 `PGPASSWORD` 等驱动级环境变量传递口令——它们不经过 `conf.Load`，检查覆盖不到。
 
 ### 6.1 `secret` 标签与自动检查
 
-`conf.Load` 解码并执行 `Validate()` 之后，判断配置是否处于生产环境：目标结构体或它**任意层级**的导出字段（含嵌入字段、指针字段，值接收者与指针接收者均可）实现 `conf.Environment`（`IsProd() bool`）且返回 true。服务配置把 `app.Config` 放在顶层的 `app` 字段下（CFG-10），`app.Config` 已实现该接口，因此 `app.env: prod` 时检查自动生效，不需要额外调用；`allinone` 等聚合配置把各服务配置再嵌套一层时，递归查找同样能识别生产环境，检查不会因结构层级变化而静默失效。
+`conf.Load` 解码并执行 `Validate()` 之后，递归查找目标和导出字段上的两种接口。`conf.Environment.IsProd()` 返回 true 时始终检查密钥。可选的 `conf.SecretEnvironment.StrictSecrets()` 允许预发布环境独立启用同样的检查。`app.Config` 和 iotctl 配置都实现了这两个接口，`IsProd()` 仍只在 `prod` 返回 true，迁移、KMS 和副本策略保持原语义。
+
+只要 `allinone` 等聚合配置中的一个字段开启严格检查，检查范围就覆盖整个聚合配置，包括切片、map、指针以及嵌套配置中的密钥。
 
 ```go
 type Config struct {
@@ -190,9 +192,12 @@ type DBConfig struct {
 | `required`（默认，可省略，即 `secret:""`） | 不能为空 |
 | `optional` | 允许为空；非空时照常检查强度 |
 | `min=N` | 最小长度（字符数），默认 `conf.DefaultSecretMinLength`（16）；与 `dsn` 同用时作用于内嵌口令 |
-| `dsn` | 字段是连接串或 URL，本身不是密钥：允许为空、允许不含口令；含口令时对内嵌口令执行下表全部检查，错误信息为「内嵌口令…」。不能与 `required`、`optional` 同用 |
+| `dsn` | 字段是连接串或 URL，本身不是密钥：允许为空、允许不含口令；含口令时对内嵌口令执行下表全部检查，错误信息为「内嵌口令…」。可用于地址列表，逐项检查。不能与 `required`、`optional` 同用 |
+| `keyring` | 除完整配置值外，还检查每个版本的原始 KEK 字节。常用 `optional,keyring` |
+| `ca` | 可选的 PEM 信任文件路径，逐张检查证书。指定文件无法读取或不含证书时拒绝 |
+| `file` | 可选的凭据文件路径，读取文件内容后检查。文件不可读、为空或含弱凭据时拒绝 |
 
-`dsn` 支持两种格式：URL（`scheme://user:pass@host[,host2]/path?password=…`，userinfo 中的口令按百分号转义解码，查询参数 `password` 同样识别）与 libpq 键值对（`host=… password='…'`，支持单引号与反斜杠转义）。连接串无法解析时按「连接串格式非法，无法检查内嵌口令」拒绝启动，不会静默放行。
+`dsn` 支持 URL（`scheme://user:pass@host[,host2]/path?password=…`，userinfo 中的口令按百分号转义解码，查询参数 `password` 同样识别，NATS 还支持 `nats://token@host`）与 libpq 键值对（`host=… password='…'`，支持单引号与反斜杠转义）。重复指定口令或连接串无法解析时按「连接串格式非法，无法检查内嵌口令」拒绝启动，不会静默放行。
 
 `pkg` 中已标注的凭据字段如下；服务配置嵌入这些结构体后自动纳入检查，不需要重复标注：
 
@@ -202,14 +207,19 @@ type DBConfig struct {
 | `db.Config.Password` | `optional` | 证书认证等无口令场景可为空 |
 | `cache.Config.Password` | 必填 | 每个服务一个 ACL 用户（CFG-50 要求 Valkey 必须配置凭据） |
 | `cache.Config.SentinelPassword` | `optional` | 只在 Sentinel 模式使用 |
+| `tdx.Config.Password` | `optional` | iotctl 打开 TDengine 管理连接前要求非空，其他子命令可不配置 |
+| `mq.Config.Servers` | `dsn` | 逐项检查 URL 中的口令与 NATS 令牌 |
+| `mq.Config.Password`、`Token`、`NKeySeed` | `optional` | 按认证方式提供 |
 | `crypto.TransitConfig.Token` | `optional` | 与 `token_file` 二选一 |
-| `crypto.LocalKMSConfig.Keys` | `optional` | 生产模式本身禁止本地 KEK（`KMSConfig.Validate`） |
-| `authn.KeyConfig.PrivateKey` | `optional` | 只验签时配置公钥；开发私钥用 `SecretPolicy.DenySHA256` 按指纹拦截 |
+| `crypto.TransitConfig.TokenFile`、`mq.Config.CredsPath`、TLS 客户端私钥路径 | `file` | 启动时读取凭据，不记录正文 |
+| Valkey、NATS、gRPC、Transit 的 CA 路径 | `ca` | 检查完整 PEM 证书包 |
+| `crypto.LocalKMSConfig.Keys` | `optional,keyring` | 生产模式本身禁止本地 KEK（`KMSConfig.Validate`） |
+| `authn.KeyConfig.PrivateKey`、`PublicKey`、`authn.VerifierKeyConfig.PublicKey` | `optional` | 同时拒绝开发签名私钥及对应验签公钥 |
 | `egress.Config.ProxyURL` | `dsn` | 代理 URL 可能内嵌认证口令 |
 
 标签可用于 `string`、`[]byte` 及以它们为底层类型的命名类型（如 `log.Secret`）；字段可以位于嵌套结构体、指针、切片、map 与接口中，错误信息中的键路径与配置键一致（如 `db.password`、`sinks.0.password`、`channels.sms.password`）。
 
-生产环境下命中以下任一情况即拒绝启动（错误信息只包含键路径和原因，不含值，CFG-51）：
+预发布和生产环境下命中以下任一情况即拒绝启动。错误信息只包含键路径和原因，不含值（CFG-51）。
 
 | 检查 | 说明 |
 |---|---|
@@ -221,9 +231,15 @@ type DBConfig struct {
 | 长度不足 | 短于 `min=N` 或策略的默认最小长度 |
 | 字符种类过少 | 不同字符少于 5 个（如 `aaaa…`、`abab…`） |
 
-- 非生产环境只校验 `secret` 标签本身的写法（未知选项、`min` 非法、用于不支持的字段类型都会报错），不检查值，开发环境可以使用 `deploy/compose` 的开发口令。
+- `dev` 和 `test` 检查标签与已注入清单的格式，允许使用开发材料。
 - 需要调整策略（提高默认长度、追加弱口令或指纹）时，向 `conf.Load` 传入 `conf.WithSecretPolicy(conf.SecretPolicy{...})`；服务也可以在其他场景直接调用 `conf.CheckSecrets(cfg, policy)`。
-- 当前只对 `prod` 强制；`staging` 需要同样严格时，由服务在 `Validate` 中对 staging 调用 `conf.CheckSecrets`。
+- 服务静态指纹、多个 `WithSecretPolicy` 和部署清单的拒绝项均累加，互不覆盖。
+
+### 6.2 开发材料指纹登记
+
+`make env` 在本地生成或轮换材料后执行 `deploy/compose/register-dev-secrets.sh`，将 SHA-256 追加到 `deploy/compose/data/secrets/dev-secret.sha256`，保留旧指纹。签名私钥、公钥和 CA 按 DER 计算，KEK 按解码后的每把密钥计算，普通凭据按去掉尾部换行的最终配置值计算。
+
+部署方将相关开发环境的清单合并后以只读文件挂载。服务使用 `IOT_<SVC>_APP__DEV_SECRET_SHA256_FILE`，iotctl 使用 `IOT_IOTCTL_DEV_SECRET_SHA256_FILE`。`conf.Load` 把 `conf.Fingerprints` 字段追加到 `SecretPolicy.DenySHA256`。PKI 导入、签发和 IAM 初始口令检查复用这份清单。清单的生成、同步、验证与故障处置见[开发密钥拒绝清单](../ops/development-secret-policy.md)。
 
 ## 7. 配置变更与动态配置
 
@@ -241,6 +257,8 @@ containers:
     env:
       - name: IOT_DEVICE_APP__ENV
         value: prod
+      - name: IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE
+        value: /var/run/secrets/iot/dev-secret.sha256
       - name: IOT_DEVICE_DB__PASSWORD_FILE
         value: /var/run/secrets/iot/db-password
     volumeMounts:
@@ -265,5 +283,5 @@ volumes:
 - [ ] 新增配置项有注释、默认值和校验；时长用 duration，带单位的数值在键名中写单位
 - [ ] 业务代码没有直接读取环境变量或文件；配置经构造函数传入
 - [ ] 密钥通过 `_FILE` 注入，输出时包装为 `log.Secret`；键名不以 `_file` 结尾；没有整体打印配置
-- [ ] 生产环境的空密钥与默认口令会被拒绝；新的开发默认口令已加入拒绝列表
+- [ ] 预发布和生产环境拒绝空密钥与默认口令，新增开发材料已登记指纹
 - [ ] 需要热更新的配置在设计文档中说明了一致性与回滚方式

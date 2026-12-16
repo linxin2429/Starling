@@ -152,7 +152,7 @@ func writeJWKS(w http.ResponseWriter, r *http.Request, set JWKS, cacheControl st
 // RemoteJWKSConfig 是远程 JWKS 配置。
 type RemoteJWKSConfig struct {
 	// URL 为 JWKS 地址，如 http://iam.iot-system.svc:8080/.well-known/jwks.json。
-	URL string `koanf:"url"`
+	URL string `koanf:"url" secret:"dsn"`
 	// RefreshInterval 为正常刷新周期，默认 10m。
 	RefreshInterval time.Duration `koanf:"refresh_interval"`
 	// MinRefreshInterval 为两次拉取之间的最小间隔，默认 30s；遇到未知 kid 时也不会比它更频繁地拉取。

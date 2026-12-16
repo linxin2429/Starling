@@ -1,5 +1,5 @@
 // Package conf 是 device 的配置结构（设计文档第 11 节）：默认值、校验与加载。环境变量前缀 IOT_DEVICE_，层级用 __；
-// 密钥一律经 *_FILE 从 secret 文件注入（CFG-30），生产环境由 pkg/conf 检查弱口令、占位符与开发密钥指纹。
+// 密钥一律经 *_FILE 从 secret 文件注入（CFG-30），预发布和生产环境由 pkg/conf 检查弱口令、占位符与开发密钥指纹。
 package conf
 
 import (
@@ -219,7 +219,7 @@ type PaginationConfig struct {
 	// Key 为签名密钥（≥ 32 字符）。
 	Key string `koanf:"key" secret:"min=32"`
 	// PreviousKey 为轮换过渡期的旧密钥（只验签）。
-	PreviousKey string `koanf:"previous_key" secret:"optional"`
+	PreviousKey string `koanf:"previous_key" secret:"optional,min=32"`
 }
 
 // QuotaConfig 是部署级配额（按套餐区分的配额随 P4，D-N-11）。
@@ -562,14 +562,14 @@ func (r RateLimitConfig) validate() error {
 	return errors.Join(errs...)
 }
 
-// SecretPolicy 返回生产环境的密钥检查策略：开发用密钥按指纹拦截（L-16）。
+// SecretPolicy 返回预发布和生产环境的密钥检查策略：开发用密钥按指纹拦截（L-16）。
 func SecretPolicy() conf.SecretPolicy {
 	return conf.SecretPolicy{DenySHA256: DevSecretFingerprints}
 }
 
 // DevSecretFingerprints 是 deploy/compose/.env.example 中 device 用到的固定开发值的 SHA-256（对注入后的最终配置值计算，
-// 即 secret 文件去掉末尾换行后的内容），生产环境的配置密钥命中即拒绝。修改或新增这些开发值时同步登记，
-// 由 conf_test 与 .env.example 逐项比对。make env 随机生成的服务身份私钥（devicedev1）不在此列；
+// 即 secret 文件去掉末尾换行后的内容），预发布和生产环境的配置密钥命中即拒绝。修改或新增这些开发值时同步登记，
+// 由 conf_test 与 .env.example 逐项比对。make env 随机生成的材料由 app.dev_secret_sha256 追加；
 // S3 的 access key 是标识而不是密钥（不带 secret 标签），不登记。
 var DevSecretFingerprints = []string{
 	"b4749ad69caa0bf7b4c3e25144340eff8cfe3fa90b9b5ead3a8d9e6e208d7169", // IOT_PG_APP_PASSWORD（db.password）

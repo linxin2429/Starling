@@ -35,7 +35,7 @@ func (a *app) pgCommand() *cobra.Command {
 			}); err != nil {
 				return err
 			}
-			strict := cfg.IsProd() || cfg.Env == config.EnvStaging
+			strict := cfg.StrictSecrets()
 			if err := pginit.Init(cmd.Context(), cfg.PG, service, strict); err != nil {
 				return err
 			}

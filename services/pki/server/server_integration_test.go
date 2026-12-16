@@ -4,6 +4,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +38,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
+	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/idgen"
@@ -261,6 +265,34 @@ func (e *testEnv) iotctl(t *testing.T, args ...string) {
 	require.NoError(t, err, "%s", output)
 }
 
+func caFingerprint(t *testing.T, dir, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	require.NoError(t, err)
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	digest := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(digest[:])
+}
+
+// deniedImport 使用真实 iotctl 证书，确认根和中间 CA 都在导入事务前被检查。
+func (e *testEnv) deniedImport(t *testing.T) {
+	t.Helper()
+	t.Setenv("IOT_PKI_APP__ENV", app.EnvStaging)
+	for _, name := range []string{"root-ca-g1.crt", "intermediate-ca-g1.crt"} {
+		fp := caFingerprint(t, e.dir, name)
+		path := filepath.Join(t.TempDir(), "dev-secret.sha256")
+		require.NoError(t, os.WriteFile(path, []byte(fp+"\n"), 0o600))
+		t.Setenv("IOT_PKI_APP__DEV_SECRET_SHA256_FILE", path)
+		err := ImportCA(t.Context(), e.config, e.dir)
+		require.ErrorContains(t, err, "CA 命中禁用指纹")
+		assert.NotContains(t, err.Error(), fp)
+	}
+	var count int
+	require.NoError(t, e.admin.QueryRow(t.Context(), "SELECT count(*) FROM pki_ca").Scan(&count))
+	assert.Zero(t, count)
+}
+
 // prepareCA 在真实 iotctl 与服务之间做文件互操作测试，不导入其他模块的内部实现。
 func prepareCA(t *testing.T, e *testEnv) {
 	t.Helper()
@@ -283,6 +315,7 @@ func prepareCA(t *testing.T, e *testEnv) {
 	root := filepath.Join(e.dir, "root-ca-g1.key.sealed")
 	offline := filepath.Join(base, "offline")
 	require.NoError(t, os.Rename(root, offline))
+	t.Run("staging rejects development chain", e.deniedImport)
 	require.NoError(t, ImportCA(t.Context(), e.config, e.dir))
 	require.NoError(t, ImportCA(t.Context(), e.config, e.dir))
 	require.NoError(t, os.Rename(offline, root))
@@ -413,6 +446,15 @@ func (e *testEnv) adminGet(t *testing.T, path string) string {
 
 func (e *testEnv) startFailures(t *testing.T) {
 	t.Helper()
+	t.Run("staging rejects restored development chain", func(t *testing.T) {
+		cfg := *e.cfg
+		cfg.App.Env = app.EnvStaging
+		fp := caFingerprint(t, e.dir, "root-ca-g1.crt")
+		cfg.App.DevSecretSHA256 = pkgconf.Fingerprints(fp)
+		_, err := New(t.Context(), &cfg, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
+		require.ErrorContains(t, err, "启动时签发材料检查失败")
+		assert.NotContains(t, err.Error(), fp)
+	})
 	for _, tc := range []struct {
 		name   string
 		mutate func(*conf.Config)

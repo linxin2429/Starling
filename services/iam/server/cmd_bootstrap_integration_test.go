@@ -5,6 +5,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/netip"
 	"os"
@@ -24,6 +26,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/clock"
+	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
@@ -220,6 +223,19 @@ func TestBootstrapCommandProd(t *testing.T) {
 		"gw-1": newSigner(t, "apigw", []string{"user"}, authn.AudienceInternalIAM),
 	})
 	loader := prodLoader(*cfg)
+	t.Run("预发布引导与种子口令命中部署指纹", func(t *testing.T) {
+		staging := *cfg
+		staging.App.Env = app.EnvStaging
+		sum := sha256.Sum256([]byte(cmdITPassword))
+		staging.App.DevSecretSHA256 = pkgconf.Fingerprints(hex.EncodeToString(sum[:]))
+		file := writeSecret(t, cmdITPassword)
+		for _, args := range [][]string{{"bootstrap", "--admin-password-file", file}, {"seed", "demo", "--password-file", file}} {
+			_, err := runIAM(t, staticLoader(staging), args...)
+			require.ErrorContains(t, err, "指纹")
+			assert.NotContains(t, err.Error(), cmdITPassword)
+			assert.Zero(t, cmdITTenants(t, d))
+		}
+	})
 	const cidrs = "192.0.2.0/24"
 	cases := []struct {
 		name, password, cidrs string

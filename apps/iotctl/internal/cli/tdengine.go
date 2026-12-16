@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -8,7 +9,6 @@ import (
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/config"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
-	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
@@ -20,11 +20,6 @@ type tdCmd struct {
 	vgroups     int
 	cacheSizeMB int
 	dbs         []string
-}
-
-// tdSecret 用于在生产环境检查 TDengine 管理口令（TD-53：拒绝默认口令 taosdata 等弱口令）。
-type tdSecret struct {
-	Password string `koanf:"tdengine.password" secret:""`
 }
 
 func (a *app) tdengineCommand() *cobra.Command {
@@ -69,10 +64,9 @@ func (t *tdCmd) open(cmd *cobra.Command, cfg config.Config) (tdinit.Admin, func(
 	if err := cfg.TDengine.Validate(); err != nil {
 		return nil, nil, err
 	}
-	if cfg.IsProd() {
-		if err := conf.CheckSecrets(tdSecret{Password: cfg.TDengine.Password}, conf.SecretPolicy{}); err != nil {
-			return nil, nil, err
-		}
+	// 口令强度由 conf.Load 统一检查。其他子命令和 dry-run 不需要配置 TDengine。
+	if cfg.StrictSecrets() && cfg.TDengine.Password == "" {
+		return nil, nil, errors.New("tdengine.password: 密钥为空")
 	}
 	return t.a.deps.OpenTDengine(cmd.Context(), cfg.TDengine)
 }

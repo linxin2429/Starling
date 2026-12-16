@@ -14,7 +14,7 @@ import (
 // 校验方只配置公钥：私钥只由签发方（apigw、需要服务身份的服务）持有，校验方配置中出现私钥一律拒绝。
 type VerifierKeyConfig struct {
 	// PublicKey 为 PKIX PEM 公钥。
-	PublicKey string `koanf:"public_key"`
+	PublicKey string `koanf:"public_key" secret:"optional"`
 	// Service 为持有对应私钥的签发方服务名。
 	Service string `koanf:"service"`
 	// PrincipalTypes 为该 kid 允许签发的主体类型：user、app、service、device。

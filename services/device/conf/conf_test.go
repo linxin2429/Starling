@@ -480,9 +480,14 @@ func composeEnviron(t *testing.T) map[string]string {
 
 func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	t.Parallel()
-	cfg, err := LoadConfig(deviceYAMLPath, conf2Environ(composeEnviron(t)))
+	vars := composeEnviron(t)
+	cfg, err := LoadConfig(deviceYAMLPath, conf2Environ(vars))
 	require.NoError(t, err, "configs/device.yaml 与 compose 注入的 secret 应能通过开发环境校验")
 	assert.False(t, cfg.IsProd())
+	vars[EnvPrefix+"APP__ENV"] = "staging"
+	_, err = LoadConfig(deviceYAMLPath, conf2Environ(vars))
+	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
+	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey)
 	require.Len(t, cfg.PrincipalToken.Keys, 5)
 	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)

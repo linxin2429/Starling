@@ -1,5 +1,5 @@
 // Package conf 是 apigw 的配置结构（设计文档第 10 节）：默认值、校验与加载。环境变量前缀 IOT_APIGW_，层级用 __；
-// 密钥一律经 *_FILE 从 secret 文件注入（CFG-30），生产环境由 pkg/conf 检查弱口令、占位符与开发密钥指纹。
+// 密钥一律经 *_FILE 从 secret 文件注入（CFG-30），预发布和生产环境由 pkg/conf 检查弱口令、占位符与开发密钥指纹。
 package conf
 
 import (
@@ -94,7 +94,7 @@ type SigningKeyConfig struct {
 	// PrivateKey 为 PKCS#8 PEM 私钥（经 *_FILE 注入）；只为轮换过渡保留的旧密钥可只配置 PublicKey。
 	PrivateKey string `koanf:"private_key" secret:"optional"`
 	// PublicKey 为 PKIX PEM 公钥。
-	PublicKey string `koanf:"public_key"`
+	PublicKey string `koanf:"public_key" secret:"optional"`
 }
 
 // PrincipalTokenConfig 是内部主体令牌的签发配置（ADR-0027）。
@@ -570,14 +570,14 @@ func (c Config) validateIdempotency() error {
 	return errors.Join(errs...)
 }
 
-// SecretPolicy 返回生产环境的密钥检查策略：开发用口令按指纹拦截（L-16）。
+// SecretPolicy 返回预发布和生产环境的密钥检查策略：开发用口令按指纹拦截（L-16）。
 func SecretPolicy() conf.SecretPolicy {
 	return conf.SecretPolicy{DenySHA256: DevSecretFingerprints}
 }
 
 // DevSecretFingerprints 是 deploy/compose/.env.example 中 apigw 用到的固定开发值的 SHA-256（对注入后的最终配置值计算，
-// 即 secret 文件去掉末尾换行后的内容），生产环境命中即拒绝。修改或新增这些开发值时同步登记，由 conf_test 与
-// .env.example 逐项比对。make env 随机生成的内部令牌私钥（apigwdev1.key）不在此列。
+// 即 secret 文件去掉末尾换行后的内容），预发布和生产环境命中即拒绝。修改或新增这些开发值时同步登记，由 conf_test 与
+// .env.example 逐项比对。make env 随机生成的材料由 app.dev_secret_sha256 追加。
 var DevSecretFingerprints = []string{
 	"ebef68513910b3fbe7ed233343b5181a5fd5d407a104947fc932a059561e6b0b", // IOT_NATS_APIGW_PASSWORD（nats.password）
 	"ea76fbe7578e4e813f3ee380a53a4a587171f6257825812055437209b2f47cfb", // IOT_VALKEY_APIGW_PASSWORD（cache.password）

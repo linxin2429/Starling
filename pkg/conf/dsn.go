@@ -12,7 +12,7 @@ var errDSNMalformed = errors.New("连接串格式非法，无法检查内嵌口�
 // dsnPassword 提取连接串中内嵌的口令；不含口令时返回空字符串。支持两种格式：
 //
 //   - URL：scheme://user:pass@host[,host2]/path?password=…（PostgreSQL、Valkey、NATS、代理等），
-//     userinfo 中的口令与查询参数 password 都会被检查，取第一个非空值；
+//     userinfo 中的口令与查询参数 password 都会被检查，拒绝重复指定，避免与驱动的优先级不一致；
 //   - libpq 键值对：host=… user=… password='…'（值可用单引号包裹，反斜杠转义）。
 //
 // 既不含 "://" 也不含 "=" 的值（如 host:port）视为不含口令。
@@ -20,8 +20,8 @@ func dsnPassword(dsn string) (string, error) {
 	if dsn == "" {
 		return "", nil
 	}
-	if _, rest, ok := strings.Cut(dsn, "://"); ok {
-		return urlPassword(rest)
+	if scheme, rest, ok := strings.Cut(dsn, "://"); ok && !strings.Contains(scheme, "=") {
+		return urlPassword(scheme, rest)
 	}
 	if !strings.Contains(dsn, "=") {
 		return "", nil
@@ -31,28 +31,40 @@ func dsnPassword(dsn string) (string, error) {
 
 // urlPassword 从 URL 去掉 scheme 后的部分提取口令。不使用 url.Parse：PostgreSQL 的多主机写法
 // （host1:5432,host2:5432）与部分驱动特有的写法不被它接受，这里只需要 userinfo 与查询参数。
-func urlPassword(rest string) (string, error) {
+func urlPassword(scheme, rest string) (string, error) {
 	authority, tail := rest, ""
+	var password string
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
 		authority, tail = rest[:i], rest[i:]
 	}
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		if _, pass, ok := strings.Cut(authority[:at], ":"); ok && pass != "" {
+	if userinfo, _, ok := strings.CutLast(authority, "@"); ok {
+		user, pass, hasPassword := strings.Cut(userinfo, ":")
+		// NATS 同时支持 nats://token@host 与 nats://user:pass@host。
+		if !hasPassword && strings.EqualFold(scheme, "nats") {
+			pass = user
+		}
+		if pass != "" {
 			p, err := url.PathUnescape(pass)
 			if err != nil {
 				return "", errDSNMalformed
 			}
-			return p, nil
+			password = p
 		}
 	}
 	query, _, _ := strings.Cut(tail, "#")
 	_, query, ok := strings.Cut(query, "?")
 	if !ok {
-		return "", nil
+		return password, nil
 	}
 	values, err := url.ParseQuery(query)
 	if err != nil {
 		return "", errDSNMalformed
+	}
+	if len(values["password"]) > 1 || password != "" && values.Has("password") {
+		return "", errDSNMalformed
+	}
+	if password != "" {
+		return password, nil
 	}
 	return values.Get("password"), nil
 }
@@ -60,10 +72,12 @@ func urlPassword(rest string) (string, error) {
 // keyValuePassword 按 libpq 键值对语法提取 password 的值。
 func keyValuePassword(dsn string) (string, error) {
 	s := dsn
+	var password string
+	var found bool
 	for {
 		s = strings.TrimLeft(s, " \t\n\r")
 		if s == "" {
-			return "", nil
+			return password, nil
 		}
 		eq := strings.IndexByte(s, '=')
 		if eq <= 0 {
@@ -78,7 +92,10 @@ func keyValuePassword(dsn string) (string, error) {
 			return "", err
 		}
 		if key == "password" {
-			return value, nil
+			if found {
+				return "", errDSNMalformed
+			}
+			password, found = value, true
 		}
 		s = remain
 	}

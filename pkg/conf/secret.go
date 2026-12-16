@@ -1,12 +1,10 @@
 package conf
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,12 +21,12 @@ import (
 //		HMACKey  string `koanf:"hmac_key" secret:"min=32"`       // 必填，最少 32 个字符
 //	}
 //
-// 标签取值为逗号分隔的选项：required（默认）、optional、min=N、dsn。
+// 标签取值为逗号分隔的选项：required（默认）、optional、min=N、dsn、keyring、ca、file。
 // dsn 表示字段是连接串或 URL（如 postgres://user:pass@host/db、redis://:pass@host、
 // "host=… password=…"），字段本身不是密钥：允许为空、允许不含口令，含口令时对内嵌口令执行同样的检查，
 // 防止把默认口令写进连接串绕过检查。
-// Load 解码完成后，若配置处于生产环境（见 Environment），自动调用 CheckSecrets，不通过即返回错误、拒绝启动；
-// 非生产环境只校验标签本身的写法。
+// keyring 还检查密钥环中每个版本的密钥字节。ca 和 file 分别检查可选的 CA 信任文件与凭据文件内容。
+// Load 解码完成后在预发布和生产环境强制检查；其他环境只检查标签和指纹清单格式。
 
 // DefaultSecretMinLength 是密钥的默认最小长度（字符数）。
 const DefaultSecretMinLength = 16
@@ -72,6 +70,12 @@ type Environment interface {
 	IsProd() bool
 }
 
+// SecretEnvironment 允许预发布等环境单独启用严格密钥检查。生产环境始终检查。
+type SecretEnvironment interface {
+	// StrictSecrets 表示是否强制检查密钥，不影响迁移、KMS 或副本策略。
+	StrictSecrets() bool
+}
+
 // SecretPolicy 是密钥检查策略。
 type SecretPolicy struct {
 	// MinLength 为未通过 min=N 单独指定时的最小长度（字符数），≤ 0 时取 DefaultSecretMinLength。
@@ -83,23 +87,33 @@ type SecretPolicy struct {
 	DenySHA256 []string
 }
 
-// WithSecretPolicy 指定 Load 在生产环境下执行密钥检查时使用的策略。
+// WithSecretPolicy 指定预发布和生产环境的检查策略。重复调用时累加弱口令与禁用指纹。
 func WithSecretPolicy(p SecretPolicy) Option {
-	return func(o *options) { o.secretPolicy = p }
+	return func(o *options) {
+		if p.MinLength > 0 {
+			o.secretPolicy.MinLength = p.MinLength
+		}
+		o.secretPolicy.Weak = append(o.secretPolicy.Weak, p.Weak...)
+		o.secretPolicy.DenySHA256 = append(o.secretPolicy.DenySHA256, p.DenySHA256...)
+	}
 }
 
 // secretSpec 是解析后的 secret 标签。
 type secretSpec struct {
 	optional  bool
 	dsn       bool // 字段是连接串，只检查其中内嵌的口令
+	keyring   bool // 密钥环的版本号不参与单把密钥的指纹
+	ca        bool // 可选 CA 信任文件
+	file      bool // 可选凭据文件
 	minLength int  // 0 表示使用策略默认值
 }
 
 func parseSecretTag(tag string) (secretSpec, error) {
 	var spec secretSpec
 	var required bool
-	for _, opt := range strings.Split(tag, ",") {
+	for opt := range strings.SplitSeq(tag, ",") {
 		opt = strings.TrimSpace(opt)
+		length, hasLength := strings.CutPrefix(opt, "min=")
 		switch {
 		case opt == "":
 		case opt == "required" || opt == "true":
@@ -108,20 +122,33 @@ func parseSecretTag(tag string) (secretSpec, error) {
 			spec.optional = true
 		case opt == "dsn":
 			spec.dsn = true
-		case strings.HasPrefix(opt, "min="):
-			n, err := strconv.Atoi(strings.TrimPrefix(opt, "min="))
+		case opt == "keyring":
+			spec.keyring = true
+		case opt == "ca":
+			spec.ca = true
+		case opt == "file":
+			spec.file = true
+		case hasLength:
+			n, err := strconv.Atoi(length)
 			if err != nil || n < 1 {
 				return spec, fmt.Errorf("min 必须为正整数：%q", opt)
 			}
 			spec.minLength = n
 		default:
-			return spec, fmt.Errorf("未知选项 %q（可选 required、optional、min=N、dsn）", opt)
+			return spec, fmt.Errorf("未知选项 %q（可选 required、optional、min=N、dsn、keyring、ca、file）", opt)
 		}
 	}
-	if required && (spec.optional || spec.dsn) {
-		return spec, errors.New("required 不能与 optional、dsn 同时使用")
+	return spec, spec.validate(tag, required)
+}
+
+func (spec secretSpec) validate(tag string, required bool) error {
+	if spec.ca && tag != "ca" || spec.file && tag != "file" || spec.dsn && (spec.optional || spec.keyring) {
+		return errors.New("ca 和 file 必须单独使用，dsn 只能与 min=N 同时使用")
 	}
-	return spec, nil
+	if required && (spec.optional || spec.dsn) {
+		return errors.New("required 不能与 optional、dsn 同时使用")
+	}
+	return nil
 }
 
 // secretField 是遍历时发现的一个密钥字段。
@@ -131,31 +158,44 @@ type secretField struct {
 	spec  secretSpec
 }
 
+type secretWalker struct {
+	production bool
+	strict     bool
+	denySHA256 []string
+	fields     []secretField
+	errs       []error
+}
+
 // CheckSecrets 检查 target 中全部带 secret 标签的字段，返回汇总的错误；错误信息只包含配置键与原因，不含密钥的值。
 //
 // 检查项：必填字段为空；属于已知默认值或弱口令；包含占位符或开发口令标记；摘要命中 DenySHA256；
 // 长度小于要求；不同字符数过少。target 可以是结构体或指向结构体的指针。
 func CheckSecrets(target any, policy SecretPolicy) error {
-	fields, errs := collectSecrets(target)
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	return collectSecrets(target).check(policy)
+}
+
+func (w *secretWalker) check(policy SecretPolicy) error {
+	if len(w.errs) > 0 {
+		return errors.Join(w.errs...)
 	}
+	var errs []error
 	weak := map[string]struct{}{}
-	for _, w := range knownWeakSecrets {
-		weak[w] = struct{}{}
+	for _, word := range knownWeakSecrets {
+		weak[word] = struct{}{}
 	}
-	for _, w := range policy.Weak {
-		weak[strings.ToLower(w)] = struct{}{}
+	for _, word := range policy.Weak {
+		weak[strings.ToLower(word)] = struct{}{}
 	}
-	deny := map[string]struct{}{}
-	for _, d := range policy.DenySHA256 {
-		deny[strings.ToLower(d)] = struct{}{}
+	policy.DenySHA256 = slices.Concat(policy.DenySHA256, w.denySHA256)
+	deny, err := policy.denyList()
+	if err != nil {
+		return err
 	}
 	minLen := policy.MinLength
 	if minLen <= 0 {
 		minLen = DefaultSecretMinLength
 	}
-	for _, f := range fields {
+	for _, f := range w.fields {
 		if problem := secretProblem(f, minLen, weak, deny); problem != "" {
 			errs = append(errs, fmt.Errorf("%s: %s", f.path, problem))
 		}
@@ -164,10 +204,28 @@ func CheckSecrets(target any, policy SecretPolicy) error {
 }
 
 // secretProblem 返回密钥值的问题描述；合格时返回空字符串。
-func secretProblem(f secretField, minLen int, weak, deny map[string]struct{}) string {
+func secretProblem(f secretField, minLen int, weak map[string]struct{}, deny denyList) string {
+	if f.spec.ca {
+		return deny.caFileProblem(f.value)
+	}
+	if f.spec.file {
+		if f.value == "" {
+			return ""
+		}
+		raw, err := readCredentialFile(f.value)
+		if err != nil {
+			return "无法读取凭据文件"
+		}
+		f.value = strings.TrimSpace(string(raw))
+		clear(raw)
+	}
 	if f.spec.dsn {
 		return dsnProblem(f, minLen, weak, deny)
 	}
+	return credentialProblem(f, minLen, weak, deny)
+}
+
+func credentialProblem(f secretField, minLen int, weak map[string]struct{}, deny denyList) string {
 	if f.value == "" {
 		if f.spec.optional {
 			return ""
@@ -188,8 +246,7 @@ func secretProblem(f secretField, minLen int, weak, deny map[string]struct{}) st
 			return "疑似开发或测试环境的口令"
 		}
 	}
-	sum := sha256.Sum256([]byte(f.value))
-	if _, ok := deny[hex.EncodeToString(sum[:])]; ok {
+	if deny.matches(f.value) || f.spec.keyring && deny.matchesKeyring(f.value) {
 		return "命中禁止使用的密钥指纹"
 	}
 	if f.spec.minLength > 0 {
@@ -205,7 +262,7 @@ func secretProblem(f secretField, minLen int, weak, deny map[string]struct{}) st
 }
 
 // dsnProblem 检查连接串中内嵌的口令：不含口令时合格，含口令时按普通密钥检查（min=N 作用于内嵌口令）。
-func dsnProblem(f secretField, minLen int, weak, deny map[string]struct{}) string {
+func dsnProblem(f secretField, minLen int, weak map[string]struct{}, deny denyList) string {
 	password, err := dsnPassword(f.value)
 	if err != nil {
 		return err.Error()
@@ -214,8 +271,8 @@ func dsnProblem(f secretField, minLen int, weak, deny map[string]struct{}) strin
 		return ""
 	}
 	inner := f
-	inner.value, inner.spec.dsn, inner.spec.optional = password, false, false
-	if problem := secretProblem(inner, minLen, weak, deny); problem != "" {
+	inner.value = password
+	if problem := credentialProblem(inner, minLen, weak, deny); problem != "" {
 		return "内嵌口令" + problem
 	}
 	return ""
@@ -230,30 +287,29 @@ func distinctRunes(s string) int {
 }
 
 // collectSecrets 遍历 target，返回全部密钥字段与标签错误。
-func collectSecrets(target any) ([]secretField, []error) {
+func collectSecrets(target any) *secretWalker {
 	w := &secretWalker{}
 	v := reflect.ValueOf(target)
 	if !v.IsValid() {
-		return nil, []error{errors.New("conf: 密钥检查的目标不能为空")}
+		w.errs = append(w.errs, errors.New("conf: 密钥检查的目标不能为空"))
+		return w
 	}
 	w.walk(v, "", 0)
-	return w.fields, w.errs
-}
-
-type secretWalker struct {
-	fields []secretField
-	errs   []error
+	return w
 }
 
 func (w *secretWalker) walk(v reflect.Value, path string, depth int) {
-	if depth > maxSecretWalkDepth {
+	if depth > maxSecretWalkDepth || isNilRef(v) {
+		return
+	}
+	w.inspectEnvironment(v)
+	if v.Type() == reflect.TypeFor[Fingerprints]() {
+		w.denySHA256 = append(w.denySHA256, strings.Fields(v.String())...)
 		return
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
-		if !v.IsNil() {
-			w.walk(v.Elem(), path, depth+1)
-		}
+		w.walk(v.Elem(), path, depth+1)
 	case reflect.Struct:
 		w.walkStruct(v, path, depth)
 	case reflect.Slice, reflect.Array:
@@ -265,7 +321,7 @@ func (w *secretWalker) walk(v reflect.Value, path string, depth int) {
 		}
 	case reflect.Map:
 		keys := v.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i]) < fmt.Sprint(keys[j]) })
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
 		for _, k := range keys {
 			w.walk(v.MapIndex(k), joinPath(path, fmt.Sprint(k)), depth+1)
 		}
@@ -293,6 +349,14 @@ func (w *secretWalker) walkStruct(v reflect.Value, path string, depth int) {
 		spec, err := parseSecretTag(tag)
 		if err != nil {
 			w.errs = append(w.errs, fmt.Errorf("%s: secret 标签非法: %w", fieldPath, err))
+			continue
+		}
+		if spec.dsn && sf.Type.Kind() == reflect.Slice && sf.Type.Elem().Kind() == reflect.String {
+			for j := range v.Field(i).Len() {
+				w.fields = append(w.fields, secretField{
+					path: joinPath(fieldPath, strconv.Itoa(j)), value: v.Field(i).Index(j).String(), spec: spec,
+				})
+			}
 			continue
 		}
 		value, ok := secretValue(v.Field(i))
@@ -340,53 +404,23 @@ func joinPath(prefix, name string) string {
 	return prefix + "." + name
 }
 
-// isProduction 判断配置是否处于生产环境：target 本身或其任意层级的导出字段（含嵌入字段、指针）
-// 实现 Environment 且 IsProd 返回 true。递归查找保证 app.Config 嵌套在聚合配置（如 allinone）中时
-// 检查同样生效，不会因为结构层级变化而静默放行。
-func isProduction(target any) bool {
-	v := reflect.ValueOf(target)
-	if !v.IsValid() {
-		return false
+// inspectEnvironment 与收集密钥共用一次递归，避免聚合配置、切片或 map 中的环境声明被遗漏。
+func (w *secretWalker) inspectEnvironment(v reflect.Value) {
+	if w.production || v.Kind() == reflect.Interface || !v.CanInterface() {
+		return
 	}
-	return findProduction(v, 0)
-}
-
-func findProduction(v reflect.Value, depth int) bool {
-	if depth > maxSecretWalkDepth || isNilRef(v) {
-		return false
-	}
-	if isProdValue(v) {
-		return true
-	}
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		return findProduction(v.Elem(), depth+1)
-	case reflect.Struct:
-		t := v.Type()
-		for i := range t.NumField() {
-			if t.Field(i).IsExported() && findProduction(v.Field(i), depth+1) {
-				return true
-			}
-		}
-	default:
-	}
-	return false
-}
-
-// isProdValue 判断 v（或可寻址时的 &v，以支持指针接收者）是否实现 Environment 且处于生产环境。
-func isProdValue(v reflect.Value) bool {
-	if !v.CanInterface() {
-		return false
-	}
-	if env, ok := v.Interface().(Environment); ok {
-		return env.IsProd()
-	}
+	w.checkEnvironment(v.Interface())
 	if v.Kind() != reflect.Pointer && v.CanAddr() {
-		if env, ok := v.Addr().Interface().(Environment); ok {
-			return env.IsProd()
-		}
+		w.checkEnvironment(v.Addr().Interface())
 	}
-	return false
+}
+
+func (w *secretWalker) checkEnvironment(v any) {
+	if env, ok := v.(Environment); ok && env.IsProd() {
+		w.production = true
+	} else if env, ok := v.(SecretEnvironment); ok && env.StrictSecrets() {
+		w.strict = true
+	}
 }
 
 // isNilRef 判断值是否为 nil 指针或 nil 接口（对其调用值接收者方法会 panic）。
@@ -394,16 +428,22 @@ func isNilRef(v reflect.Value) bool {
 	return (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil()
 }
 
-// checkSecretsOnLoad 在 Load 中调用：生产环境执行完整检查，其他环境只校验标签写法。
+// checkSecretsOnLoad 在预发布和生产环境执行完整检查，其他环境只检查标签和指纹清单格式。
 func checkSecretsOnLoad(target any, policy SecretPolicy) error {
-	if isProduction(target) {
-		if err := CheckSecrets(target, policy); err != nil {
-			return fmt.Errorf("conf: 生产环境密钥检查未通过，拒绝启动: %w", err)
+	w := collectSecrets(target)
+	if w.production || w.strict {
+		if err := w.check(policy); err != nil {
+			env := "预发布"
+			if w.production {
+				env = "生产"
+			}
+			return fmt.Errorf("conf: %s环境密钥检查未通过，拒绝启动: %w", env, err)
 		}
 		return nil
 	}
-	if _, errs := collectSecrets(target); len(errs) > 0 {
-		return fmt.Errorf("conf: %w", errors.Join(errs...))
+	if len(w.errs) > 0 {
+		return fmt.Errorf("conf: %w", errors.Join(w.errs...))
 	}
-	return nil
+	_, err := (SecretPolicy{DenySHA256: w.denySHA256}).denyList()
+	return err
 }

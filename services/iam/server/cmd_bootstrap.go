@@ -139,7 +139,7 @@ func bootstrapCommand(load configLoader) *cobra.Command {
 			}
 			return runTool(cmd, cfg, func(ctx context.Context, e *toolEnv) error {
 				res, err := newTenantUsecase(e.w).Bootstrap(ctx, func() (biz.BootstrapInput, error) {
-					return bootstrapInput(cfg.IsProd(), f, conf.SecretPolicy())
+					return bootstrapInput(cfg.App, f)
 				})
 				if err != nil {
 					return err
@@ -163,8 +163,8 @@ func bootstrapCommand(load configLoader) *cobra.Command {
 }
 
 // bootstrapInput 是 Bootstrap 的 prepare（只在平台租户不存在时调用）：读取口令文件；生产环境要求白名单；解析白名单；
-// 生产环境附加部署口令检查。
-func bootstrapInput(prod bool, f bootstrapFlags, guard pkgconf.SecretPolicy) (biz.BootstrapInput, error) {
+// 预发布和生产环境附加部署口令检查。
+func bootstrapInput(cfg app.Config, f bootstrapFlags) (biz.BootstrapInput, error) {
 	if f.passwordFile == "" {
 		return biz.BootstrapInput{}, errors.New("创建平台租户需要 --admin-password-file")
 	}
@@ -178,7 +178,7 @@ func bootstrapInput(prod bool, f bootstrapFlags, guard pkgconf.SecretPolicy) (bi
 			items = append(items, s)
 		}
 	}
-	if prod && len(items) == 0 {
+	if cfg.IsProd() && len(items) == 0 {
 		return biz.BootstrapInput{}, errors.New("生产环境创建平台租户需要 --platform-login-cidrs（平台租户登录 IP 白名单）")
 	}
 	allowlist, err := biz.ParseAllowlist(items)
@@ -188,8 +188,8 @@ func bootstrapInput(prod bool, f bootstrapFlags, guard pkgconf.SecretPolicy) (bi
 	in := biz.BootstrapInput{
 		AdminUsername: f.username, AdminDisplayName: f.displayName, AdminPassword: pw, LoginAllowlist: allowlist,
 	}
-	if prod {
-		in.PasswordGuard = prodPasswordGuard(guard)
+	if cfg.StrictSecrets() {
+		in.PasswordGuard = prodPasswordGuard(cfg.DevSecretSHA256.AddTo(conf.SecretPolicy()))
 	}
 	return in, nil
 }
@@ -218,7 +218,7 @@ func readSecretFile(path string) (string, error) {
 	return s, nil
 }
 
-// prodPasswordGuard 返回生产环境的口令检查：pkg/conf.CheckSecrets（字段 admin_password，min=12）按 policy 检查已知弱口令、
+// prodPasswordGuard 返回预发布和生产环境的口令检查：pkg/conf.CheckSecrets（字段 admin_password，min=12）按 policy 检查已知弱口令、
 // 占位符、开发前缀、禁用指纹、长度与字符种类；错误只含字段名与原因，不含口令。
 func prodPasswordGuard(policy pkgconf.SecretPolicy) func(string) error {
 	return func(pw string) error {
@@ -248,6 +248,11 @@ func seedCommand(load configLoader) *cobra.Command {
 			pw, err := readSecretFile(passwordFile)
 			if err != nil {
 				return err
+			}
+			if cfg.App.StrictSecrets() {
+				if err := prodPasswordGuard(cfg.App.DevSecretSHA256.AddTo(conf.SecretPolicy()))(pw); err != nil {
+					return err
+				}
 			}
 			return runTool(cmd, cfg, func(ctx context.Context, e *toolEnv) error {
 				res, err := newTenantUsecase(e.w).SeedDemo(ctx, pw)

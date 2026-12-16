@@ -85,11 +85,11 @@ type TLSConfig struct {
 	// Enabled 为 true 时使用 TLS（最低 TLS 1.2）。
 	Enabled bool `koanf:"enabled"`
 	// CAPath 为校验服务端证书的 CA 文件；为空时使用系统根证书。
-	CAPath string `koanf:"ca_path"`
+	CAPath string `koanf:"ca_path" secret:"ca"`
 	// CertPath 为客户端证书（双向 TLS），须与 KeyPath 同时配置。
 	CertPath string `koanf:"cert_path"`
 	// KeyPath 为客户端私钥。
-	KeyPath string `koanf:"key_path"`
+	KeyPath string `koanf:"key_path" secret:"file"`
 	// ServerName 为校验证书时使用的服务端名称；为空时取连接地址的主机名。
 	ServerName string `koanf:"server_name"`
 }

@@ -45,7 +45,7 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wireCtx, error) {
 	if err != nil {
 		return nil, err
 	}
-	w.store, err = data.New(in.db, in.platform, in.kms, a.Clock(), in.metrics)
+	w.store, err = data.New(in.db, in.platform, in.kms, a.Clock(), in.metrics, caGuard(cfg.App))
 	if err != nil {
 		return nil, err
 	}

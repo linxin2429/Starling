@@ -15,13 +15,14 @@
 // 结构体字段使用 `koanf:"..."` 标签；time.Duration 支持 "5s" 形式，[]string 支持逗号分隔。
 // 若目标实现了 Validator，加载完成后会调用 Validate 做校验。
 //
-// 带 secret 标签的字段是密钥（见 CheckSecrets）：目标处于生产环境（目标或其任意层级的字段实现 Environment，
-// 如 app.Config 且 env=prod）时，Load 会拒绝空值、默认值、弱口令与长度不足的密钥（CFG-50、SEC-05）。
+// 带 secret 标签的字段由 CheckSecrets 检查。目标或嵌套字段声明生产环境或开启严格检查时
+// （如 app.Config 的 staging 和 prod），Load 会拒绝空值、默认值、弱口令与开发密钥（CFG-50、SEC-05）。
 package conf
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +50,7 @@ type options struct {
 	envPrefix string
 	environ   func() []string
 	readFile  func(string) ([]byte, error)
-	// secretPolicy 为生产环境密钥检查策略。
+	// secretPolicy 为预发布和生产环境的密钥检查策略。
 	secretPolicy SecretPolicy
 }
 
@@ -86,7 +87,7 @@ func WithEnviron(environ func() []string) Option {
 }
 
 // Load 按顺序加载配置到 target（必须为结构体指针），在 target 实现 Validator 时执行校验，
-// 处于生产环境时执行密钥检查。
+// 处于预发布或生产环境时执行密钥检查。
 func Load(target any, opts ...Option) error {
 	o := options{environ: os.Environ, readFile: os.ReadFile}
 	for _, opt := range opts {
@@ -134,6 +135,7 @@ func loadFile(k *koanf.Koanf, f fileSpec) error {
 // envValues 将带前缀的环境变量转换为扁平键值；_FILE 后缀的变量读取文件内容。
 func envValues(o options) (map[string]any, error) {
 	values := map[string]any{}
+	files := map[string]any{}
 	for _, kv := range o.environ() {
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok || !strings.HasPrefix(name, o.envPrefix) {
@@ -141,18 +143,23 @@ func envValues(o options) (map[string]any, error) {
 		}
 		key := strings.TrimPrefix(name, o.envPrefix)
 		if trimmed, isFile := strings.CutSuffix(key, fileSuffix); isFile {
+			if trimmed == "" {
+				continue
+			}
 			data, err := o.readFile(filepath.Clean(value))
 			if err != nil {
 				return nil, fmt.Errorf("conf: 读取 secret 文件 %s（来自 %s）: %w", value, name, err)
 			}
-			key = trimmed
-			value = strings.TrimRight(string(data), "\r\n")
+			files[envKey(trimmed)] = strings.TrimRight(string(data), "\r\n")
+			continue
 		}
 		if key == "" {
 			continue
 		}
 		values[envKey(key)] = value
 	}
+	// CFG-05：同名 *_FILE 始终优先，避免环境变量顺序覆盖已挂载的密钥或拒绝清单。
+	maps.Copy(values, files)
 	return values, nil
 }
 

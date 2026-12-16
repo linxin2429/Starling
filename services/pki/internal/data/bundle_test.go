@@ -129,6 +129,6 @@ func TestRejectMismatchedMaterials(t *testing.T) {
 	require.NoError(t, err)
 	_, err = r.envelope(t.Context(), crypto.NewLocalKMS(ring), clock.Real())
 	require.ErrorIs(t, err, errBundle)
-	_, err = r.verifyChain(clock.Real().Now())
+	_, err = r.verifyChain(clock.Real().Now(), nil)
 	require.ErrorIs(t, err, errBundle)
 }

@@ -26,6 +26,7 @@ import (
 type Store struct {
 	pool, platform *db.DB
 	kms            crypto.KMS
+	checkCA        CAGuard
 	clock          clock.Clock
 	audit          *audit.Recorder
 	outbox         *outbox.Writer
@@ -40,13 +41,13 @@ var (
 )
 
 // New 创建仓储与共享的事务日志。
-func New(pool, platform *db.DB, kms crypto.KMS, clk clock.Clock, metrics *Metrics) (*Store, error) {
+func New(pool, platform *db.DB, kms crypto.KMS, clk clock.Clock, metrics *Metrics, checkCA CAGuard) (*Store, error) {
 	rec, writer, err := newJournal(clk)
 	if err != nil {
 		return nil, err
 	}
 	return &Store{
-		pool: pool, platform: platform, kms: kms, clock: clk,
+		pool: pool, platform: platform, kms: kms, clock: clk, checkCA: checkCA,
 		audit: rec, outbox: writer, metrics: metrics,
 	}, nil
 }

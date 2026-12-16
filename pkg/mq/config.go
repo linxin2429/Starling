@@ -22,7 +22,7 @@ const (
 // Config 是 NATS 连接配置（键 nats）。凭据类字段通过 *_FILE 环境变量注入（CFG-30）。
 type Config struct {
 	// Servers 为服务端地址列表，例如 nats://nats-0:4222,nats://nats-1:4222；必填。
-	Servers []string `koanf:"servers"`
+	Servers []string `koanf:"servers" secret:"dsn"`
 	// Name 为连接名（出现在服务端监控中），默认取服务名。
 	Name string `koanf:"name"`
 	// User 与 Password 为用户名口令认证；Password 为密钥，经 IOT_<SVC>_NATS__PASSWORD_FILE 注入，
@@ -34,7 +34,7 @@ type Config struct {
 	// NKeySeed 为 NKey 种子（密钥，SU 开头）；与 CredsPath 二选一，非空时生产环境执行密钥检查。
 	NKeySeed string `koanf:"nkey_seed" secret:"optional"`
 	// CredsPath 为 JWT 凭据文件（.creds）路径。
-	CredsPath string `koanf:"creds_path"`
+	CredsPath string `koanf:"creds_path" secret:"file"`
 	// TLS 为传输层安全配置。
 	TLS TLSConfig `koanf:"tls"`
 	// ConnectTimeout 为单次建连超时，默认 5s。
@@ -64,10 +64,10 @@ type TLSConfig struct {
 	// Enabled 为 true 时启用 TLS。
 	Enabled bool `koanf:"enabled"`
 	// CAPath 为 CA 证书路径，为空时使用系统根证书。
-	CAPath string `koanf:"ca_path"`
+	CAPath string `koanf:"ca_path" secret:"ca"`
 	// CertPath 与 KeyPath 为客户端证书与私钥路径（mTLS），须同时配置。
 	CertPath string `koanf:"cert_path"`
-	KeyPath  string `koanf:"key_path"`
+	KeyPath  string `koanf:"key_path" secret:"file"`
 	// ServerName 覆盖证书校验使用的服务端名称。
 	ServerName string `koanf:"server_name"`
 }
