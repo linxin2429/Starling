@@ -133,7 +133,7 @@ func NewRoot(deps *Deps) *cobra.Command {
 	a := &app{deps: deps, configFile: config.DefaultFile}
 	root := &cobra.Command{
 		Use:           Name,
-		Short:         "IoT 平台运维命令行：密钥、平台 CA、TDengine 与 NATS 初始化、种子数据、健康检查与迁移",
+		Short:         "IoT 平台运维命令行：密钥与 CA、基础设施初始化、种子数据、健康检查、迁移与 outbox 恢复",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -143,24 +143,25 @@ func NewRoot(deps *Deps) *cobra.Command {
 		"配置文件路径（也可用环境变量 "+config.EnvPrefix+"CONFIG 指定；默认文件不存在时只使用默认值与环境变量）")
 	root.AddCommand(
 		a.versionCommand(), a.kekCommand(), a.jwtCommand(), a.caCommand(), a.tdengineCommand(),
-		a.pgCommand(), a.natsCommand(), a.seedCommand(), a.healthCommand(), a.migrateCommand(),
+		a.pgCommand(), a.natsCommand(), a.outboxCommand(), a.seedCommand(), a.healthCommand(), a.migrateCommand(),
 	)
 	return root
 }
 
 // loadConfig 加载配置：--config 显式指定或 IOT_IOTCTL_CONFIG 非空时文件必须存在。
 func (a *app) loadConfig(cmd *cobra.Command) (config.Config, error) {
+	return a.loadConfigFrom(cmd, a.deps.Environ())
+}
+
+// loadConfigFrom 用同一份环境快照检查凭据来源并加载配置。
+func (a *app) loadConfigFrom(cmd *cobra.Command, env []string) (config.Config, error) {
 	path, explicit := a.configFile, cmd.Flags().Changed("config")
 	if !explicit {
-		if v := lookupEnv(a.deps.Environ(), config.EnvPrefix+"CONFIG"); v != "" {
+		if v := lookupEnv(env, config.EnvPrefix+"CONFIG"); v != "" {
 			path, explicit = v, true
 		}
 	}
-	cfg, err := config.Load(path, explicit, a.deps.Environ)
-	if err != nil {
-		return config.Config{}, err
-	}
-	return cfg, nil
+	return config.Load(path, explicit, func() []string { return env })
 }
 
 func lookupEnv(environ []string, key string) string {

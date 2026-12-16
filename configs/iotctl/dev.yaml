@@ -14,6 +14,10 @@ kms:
   #   IOT_IOTCTL_KMS__LOCAL__KEYS_FILE=<目录>/kek.keys、IOT_IOTCTL_KMS__LOCAL__PRIMARY_FILE=<目录>/kek.primary
   provider: local
 
+# outbox requeue 每次只连接一个服务。另设 IOT_IOTCTL_OUTBOX__PASSWORD_FILE 指向该服务 app 口令文件。
+# outbox:
+#   dsn: "postgres://device_app@127.0.0.1:5432/iot_device?sslmode=disable"
+
 tdengine:
   # 管理连接使用 root 账号（TD-52），口令经 IOT_IOTCTL_TDENGINE__PASSWORD 注入
   endpoints: ["127.0.0.1:6041"]

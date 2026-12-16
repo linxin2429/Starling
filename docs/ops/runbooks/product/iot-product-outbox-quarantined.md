@@ -48,14 +48,14 @@
 
 ```mermaid
 flowchart TD
-  A["收到告警"] --> B["查询隔离记录的 subject 与 last_error"]
+  A["收到告警"] --> B["按授权租户查询隔离记录与脱敏日志"]
   B --> C{"是否 product.deleted 或 audit"}
   C -->|是| D["评估补偿：设备墓碑、审计缺失"]
   C -->|否| E["product.changed / tsl.published 有兜底"]
   D --> F{"根因能否修复"}
   E --> F
   F -->|是| G["修复后放回发布队列"]
-  F -->|否| H["经服务负责人批准后登记并删除"]
+  F -->|否| H["保留原行并升级给负责人评估补偿"]
 ```
 
 1. **确认数量与日志**：
@@ -68,18 +68,13 @@ flowchart TD
    {service_name="product"} |= "outbox 记录无法发布，已隔离"
    ```
 
-2. **查询隔离记录**（本地以 `product_ro` 只读账号；`mq_outbox` 是基础设施表，不启用 RLS）：
-
-   ```bash
-   docker compose --project-directory deploy/compose --env-file deploy/compose/.env exec postgres sh -c \
-     'PGPASSWORD="$IOT_PG_RO_PASSWORD" psql -h 127.0.0.1 -U product_ro -d iot_product'
-   ```
+2. 用 `product_ro` 只读账号连接 `iot_product`，在 psql 中通过 `-v tenant_id="$tenant_id"` 传入获授权的租户。`mq_outbox` 不启用 RLS，按租户限定查询，结合记录 ID 在受控环境核对脱敏日志。
 
    ```sql
-   SELECT id, subject, tenant_id, attempts, last_error, created_at, dead_at, octet_length(payload) AS bytes
+   SELECT id, subject, attempts, created_at, dead_at, octet_length(payload) AS bytes
    FROM mq_outbox
-   WHERE published_at IS NULL AND dead_at IS NOT NULL
-   ORDER BY created_at;
+   WHERE tenant_id = :'tenant_id'::uuid AND published_at IS NULL AND dead_at IS NOT NULL
+   ORDER BY dead_at, id LIMIT 100;
    ```
 
 ## 6. 处置
@@ -92,14 +87,19 @@ flowchart TD
 
 ### 6.2 修复
 
-- 修复根因后把记录放回发布队列（等价于 `pkg/mq/outbox.Requeue`：清除 `dead_at`、`next_attempt_at`，`attempts` 归零），以 `product_app` 账号执行并记录执行人、时间与记录 ID：
+1. 修复根因并确认发布链路可用。按 [iotctl 手册第 14 节](../../iotctl.md#14-恢复已隔离的-outbox-事件) 配置 `product_app` 到 `iot_product` 的专用连接和口令文件。作业系统提供已审批的租户、事件 ID 和操作人。先运行预览。
 
-  ```sql
-  UPDATE mq_outbox SET dead_at = NULL, next_attempt_at = NULL, attempts = 0
-  WHERE published_at IS NULL AND dead_at IS NOT NULL AND id = ANY('{<记录 ID>}'::uuid[]);
-  ```
+   ```bash
+   iotctl outbox requeue --service product --tenant-id "$tenant_id" --id "$mid"
+   ```
 
-- 事件以记录 ID 作 `Nats-Msg-Id`，消费端幂等，重复放回不会重复生效。根因无法修复时，经服务负责人批准后删除该记录，并在处置记录中写明 subject、记录 ID、业务影响与补偿；删除不可恢复。
+2. 确认 `matched`、事件 ID 和隔离时间属于此次处置范围，再执行并留存 JSON。`requeued` 只表示放回数量。
+
+   ```bash
+   iotctl outbox requeue --service product --tenant-id "$tenant_id" --id "$mid" --execute --operator "$operator"
+   ```
+
+3. 核对目标事件的 `published_at`、`iot_mq_outbox_dead_records`、`iot_mq_outbox_relayed_total` 和消费端按原 mid 处理的结果。记录仍隔离或事件无效时保留原行，升级给服务负责人评估补偿。禁止手工更新或删除隔离记录。
 
 ### 6.3 回滚
 
@@ -110,7 +110,7 @@ flowchart TD
 | 阶段 | 对象 | 触发条件 | 时限 |
 |---|---|---|---|
 | 1 | 值班工程师 | 告警触发 | 30 分钟内确认 |
-| 2 | product 服务负责人 | 需要放回或删除记录 | 接到通知后 30 分钟内响应 |
+| 2 | product 服务负责人 | 需要放回记录或评估事件补偿 | 接到通知后 30 分钟内响应 |
 
 ## 8. 事后
 

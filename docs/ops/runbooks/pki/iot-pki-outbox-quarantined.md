@@ -40,7 +40,20 @@ max by (instance) (iot_mq_outbox_dead_records{svc="pki"})
 
 ## 6. 处置
 
-修复根因后按原 ID 预览并恢复选定记录，保留 mid 和消费者幂等语义。禁止复制消息重新发布。涉及吊销的记录同时通知安全值班核查实际证书状态。
+修复根因后按 [iotctl 手册第 14 节](../../iotctl.md#14-恢复已隔离的-outbox-事件) 配置 `pki_app` 到 `iot_pki` 的专用连接和口令文件。核对已获授权的租户与原始事件 ID，先执行只读预览。
+
+```bash
+iotctl outbox requeue --service pki --tenant-id "$tenant_id" --id "$mid"
+```
+
+确认预览仅命中目标行，再按相同范围执行并留存作业记录。已发布、仍在重试或不属于该租户的行不会被重置。
+
+```bash
+iotctl outbox requeue --service pki --tenant-id "$tenant_id" --id "$mid" \
+  --execute --operator "$operator"
+```
+
+重投保留 mid 和原始载荷，发布由 pki 的 relay 完成。禁止复制消息重新发布。涉及吊销的记录同时通知安全值班核查实际证书状态。
 
 执行涉及发布和证书状态的变更前，遵守[回滚约束](README.md#发布与回滚)。
 

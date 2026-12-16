@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/outboxops"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/pginit"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
@@ -42,6 +43,8 @@ type Config struct {
 	KMS crypto.KMSConfig `koanf:"kms"`
 	// PG 为 pg init 的管理连接和角色凭据（PG-04）。
 	PG pginit.Config `koanf:"pg"`
+	// Outbox 仅供隔离事件恢复使用，必须是对应服务的受限 app 账号。
+	Outbox outboxops.Config `koanf:"outbox"`
 	// TDengine 为 TDengine 管理连接（root 账号，TD-52），用于 tdengine 子命令。
 	TDengine tdx.Config `koanf:"tdengine"`
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；

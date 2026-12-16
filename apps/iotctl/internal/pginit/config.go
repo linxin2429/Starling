@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/linxin2429/Starling/apps/iotctl/internal/pgconn"
 	"github.com/linxin2429/Starling/pkg/db"
 )
 
@@ -92,36 +93,7 @@ func (c Config) validate(service string, strict bool) (*url.URL, error) {
 }
 
 func parseURL(dsn string, strict bool) (*url.URL, error) {
-	u, err := url.Parse(dsn)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" ||
-		u.User.Username() == "" || u.Path != "/postgres" || u.RawPath != "" || u.Fragment != "" {
-		return nil, errors.New("pg: dsn 应为 postgres://管理账号@主机:端口/postgres 并显式指定 sslmode")
-	}
-	params, err := url.ParseQuery(u.RawQuery)
-	if _, ok := u.User.Password(); ok || err != nil {
-		return nil, errors.New("pg: dsn 禁止内嵌口令或使用非法查询参数")
-	}
-	if err := validateTLS(params, strict); err != nil {
-		return nil, err
-	}
-	return u, nil
-}
-
-func validateTLS(params url.Values, strict bool) error {
-	for k, v := range params {
-		switch k {
-		case "sslmode", "sslrootcert", "sslkey", "sslcert":
-			if len(v) != 1 {
-				return errors.New("pg: dsn 禁止重复的 TLS 参数")
-			}
-		default:
-			return errors.New("pg: dsn 只允许 TLS 参数")
-		}
-	}
-	if params.Get("sslmode") == "" || strict && params.Get("sslmode") != "verify-full" {
-		return errors.New("pg: dsn 必须指定 sslmode，预发布与生产要求 verify-full")
-	}
-	return nil
+	return pgconn.ParseURL(dsn, "postgres", strict)
 }
 
 func (c Config) connection(u url.URL, name string) db.Config {

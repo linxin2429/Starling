@@ -17,21 +17,13 @@ func (a *app) pgCommand() *cobra.Command {
 		Use: "init --service <服务名>", Short: "幂等准备一个服务的数据库、登录角色与默认权限",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.loadConfig(cmd)
+			env := a.deps.Environ()
+			cfg, err := a.loadConfigFrom(cmd, env)
 			if err != nil {
 				return err
 			}
 			if err := cfg.PG.ValidateFiles(func(key string) bool {
-				prefix := config.EnvPrefix + "PG__"
-				env := a.deps.Environ()
-				for _, kv := range env {
-					name, _, _ := strings.Cut(kv, "=")
-					normal := strings.ReplaceAll(strings.ToUpper(name), ".", "__")
-					if normal == prefix+strings.TrimSuffix(key, "_FILE") {
-						return false
-					}
-				}
-				return lookupEnv(env, prefix+key) != ""
+				return secretFileSet(env, "PG", key)
 			}); err != nil {
 				return err
 			}
@@ -46,4 +38,24 @@ func (a *app) pgCommand() *cobra.Command {
 	initCmd.Flags().StringVar(&service, "service", "", "拥有 PostgreSQL 库的服务名（一次只处理一个）")
 	pg.AddCommand(initCmd)
 	return pg
+}
+
+// secretFileSet 拒绝同名明文输入，包含配置加载器接受的点分隔和大小写变体。
+func secretFileSet(env []string, section, key string) bool {
+	prefix := config.EnvPrefix + section + "__"
+	found := false
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		normal := strings.ReplaceAll(strings.ToUpper(name), ".", "__")
+		switch normal {
+		case prefix + strings.TrimSuffix(key, "_FILE"):
+			return false
+		case prefix + key:
+			if found || name != normal || value == "" {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }

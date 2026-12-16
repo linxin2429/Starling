@@ -5,9 +5,9 @@
 | 代码 | `apps/iotctl`（独立模块，依赖 `pkg`、`api`） |
 | 镜像 | `starling/iotctl:<版本>`（`make docker SVC=iotctl`，见 [容器镜像](container-images.md)） |
 | 配置 | `--config`（默认 `/etc/iot/iotctl.yaml`，可选）+ `IOT_IOTCTL_` 环境变量 + `*_FILE` secret 文件；示例 `configs/iotctl/dev.yaml` |
-| 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；[NATS 规范](../standards/messaging-nats.md) MQ-07、MQ-11；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0035](../0035-iam-deploy-observability-integration.md) |
+| 关联 | 设计文档 §2；[安全编码规范](../standards/security.md) SEC-20～SEC-24、SEC-40；[TDengine 规范](../standards/database-tdengine.md) TD-06～TD-09；[NATS 规范](../standards/messaging-nats.md) MQ-07、MQ-11、MQ-42；改动记录 [0018](../0018-docker-build-and-iotctl.md)、[0035](../0035-iam-deploy-observability-integration.md) |
 
-iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，PostgreSQL 分库、TDengine 库与 NATS JetStream 资源的初始化，种子数据，部署后健康检查，以及把数据库迁移透传给各服务。
+iotctl 负责平台的一次性与周期性运维动作：KEK、JWT 签名密钥、平台 CA 的初始化与轮换，PostgreSQL 分库、TDengine 库与 NATS JetStream 资源的初始化，种子数据，部署后健康检查，隔离事件恢复，以及把数据库迁移透传给各服务。
 
 ## 1. 命令总览
 
@@ -21,6 +21,8 @@ flowchart LR
   PG --> PGS["PostgreSQL 主库<br/>分库、角色、默认权限"]
   CLI --> TD["tdengine<br/>init · status"]
   CLI --> NATS["nats<br/>init · status"]
+  CLI --> OUTBOX["outbox requeue"]
+  OUTBOX --> SVCDB["服务库 mq_outbox<br/>预览或恢复隔离记录"]
   CLI --> SEED["seed<br/>list · run"]
   CLI --> HC["health"]
   CLI --> MIG["migrate &lt;svc|all&gt; …"]
@@ -43,6 +45,7 @@ flowchart LR
 | `pg init --service 服务名` | 准备单个服务的 PostgreSQL 库、角色与默认权限 | `pg`（直连主库） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS 与分区 EVENTS stream 和选主租约 bucket | `nats`（iotctl 账号） |
+| `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
 | `health` | 探测服务与依赖 | `health` |
 | `migrate` | 透传服务的 `migrate` 子命令 | `migrate` |
@@ -407,3 +410,37 @@ iotctl pg init --service pki
 - 管理口令必须提供。只在新建角色时要求对应口令，存量角色保留口令。仅 `pki` 使用 `IMPORTER_PASSWORD_FILE`。该角色只能连接并使用 schema，导入所需的列权限由 PKI 迁移显式授予。若集群已有 `iot_monitor`，同时授予目标库连接权。
 - 核对已有角色属性、库与 `public` 的所有者后执行授权，按 PG-42 设置超时。新对象的默认权限按迁移角色生效，已有对象的权限由迁移单独审查。完成后使用服务自身的 `migrate up`，业务连接按 PG-05 走 PgBouncer。
 - 角色准备、建库与授权分步完成。失败时保留既有对象，缺失口令先补文件再重跑。所有权、角色属性或角色成员关系冲突先核实归属，命令拒绝接管。新库在撤销 PUBLIC 权限前将连接数限制为零。若进程此时中断，先由 DBA 核实建库记录和原有维护状态，收回 PUBLIC 的全部数据库权限，确认可以开放后再恢复连接限制并重跑。已暂停连接的库不会自动开放。
+
+## 14. 恢复已隔离的 outbox 事件
+
+当 `iot_mq_outbox_dead_records` 大于零时，先按服务手册确定受影响租户和事件 ID（mid），修复 stream、权限、大小限制或发布代码等根因。仅授权值班人员可在受控作业中操作。命令只处理 `dead_at IS NOT NULL AND published_at IS NULL` 的记录。消费失败进入 DLQ 的消息按 [MQ-60](../standards/messaging-nats.md) 另行处置。
+
+### 14.1 连接与选取范围
+
+- 每次只选 `iam`、`product`、`device` 或 `pki` 中的一个服务。用独立配置 `outbox.dsn` 或 `IOT_IOTCTL_OUTBOX__DSN`，连接该服务可写主库 `iot_<服务>`，账号限定为 `<服务>_app`。运行环境按 [PG-03、PG-05](../standards/database-postgresql.md) 使用 PgBouncer 事务池。命令在同一事务中复核数据库、实际登录身份和权限，拒绝超级用户、`BYPASSRLS`、建库、建角色、复制、建 schema 或公共 schema 内建对象权限、其他角色成员及 outbox 表所有者。
+- 单独挂载 app 口令文件，只允许 `IOT_IOTCTL_OUTBOX__PASSWORD_FILE`。不要传明文口令、`pg init` 的管理凭据或 NATS 凭据。PostgreSQL URL 的查询参数仅允许 `sslmode`、`sslrootcert`、`sslcert` 和 `sslkey`。必须显式提供 `sslmode`，预发布和生产要求 [verify-full](https://www.postgresql.org/docs/17/libpq-ssl.html) 校验服务端证书链与主机名。
+- `mq_outbox` 是 PG-21 基础设施表，不启用 RLS。`--tenant-id` 只选择指定 UUIDv7 租户。平台租户的审计记录用 `--tenant-id 00000000-0000-7000-8000-000000000001`。仅当记录的 `tenant_id IS NULL` 时用 `--platform`。两者互斥且必须选一个。
+- 重复 `--id` 选取多个不同的标准 UUIDv7。漏填、空值、重复 ID 和逗号拼接均拒绝。显式 `--all` 仅覆盖本次选择的租户或空租户范围，不与 `--id` 组合。一次最多 1000 条，超限整批拒绝，用只读查询按 ID 分批核对。
+
+### 14.2 预览、执行与验收
+
+以下为预发布示例。作业系统提供已审批的 `tenant_id`、`mid` 和操作人标识 `operator`。先运行只读预览，确认输出的服务、租户、ID、次数和隔离时间。
+
+```bash
+export IOT_IOTCTL_ENV=staging
+export IOT_IOTCTL_OUTBOX__DSN='postgres://device_app@pgbouncer:6432/iot_device?sslmode=verify-full&sslrootcert=/run/secrets/pg_ca.crt'
+export IOT_IOTCTL_OUTBOX__PASSWORD_FILE=/run/secrets/device_app
+iotctl outbox requeue --service device --tenant-id "$tenant_id" --id "$mid"
+```
+
+确认范围和根因修复后再执行。`--operator` 为 1 至 64 位英文字母、数字、点、下划线或短横线，以字母或数字开头。它是操作者声明，认证、授权和留档由受控作业系统负责。
+
+```bash
+iotctl outbox requeue --service device --tenant-id "$tenant_id" --id "$mid" \
+  --execute --operator "$operator"
+```
+
+- 预览与执行是独立事务。执行时重新匹配当前隔离记录，按 ID 顺序[锁定候选行](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)。`--all` 可能包含预览后新隔离的事件，需固定清单时逐个列出 `--id`。不匹配、已恢复或已发布的 ID 会跳过，零匹配返回成功且写入数为零。
+- 仅向 `pkg/mq/outbox.Requeue` 传入本事务锁定的非空 ID 集合。清除 `dead_at` 和 `next_attempt_at`，归零 `attempts`，保留原事件、ID 与失败摘要。更新数与锁定数不一致则回滚。数据库操作限时 30 秒，服务端超时也适用。
+- 将作业身份、审批单、预览与执行 JSON 留在受限的变更记录中。`time` 为 UTC，`matched` 为命中数，`requeued` 为放回数，`records` 为放回前元数据。核对实际 ID 集合，不导出载荷、消息头、失败原文或凭据。命令失败先核对授权与库中状态，特别是提交断连或结果输出失败时，不盲目重试。
+- 放回后由服务 relay 发布。核对 `published_at`、隔离数、发布指标和下游处理结果。`ce-id` 与 `Nats-Msg-Id` 保持原 mid。[JetStream 去重](https://docs.nats.io/learn/jetstream/publishing) 有时间窗口，消费端仍按 [MQ-33](../standards/messaging-nats.md) 幂等。已发布的事件不能撤回。再次隔离时停止重投并升级给服务负责人，保留原行，评估补偿。
