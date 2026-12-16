@@ -333,9 +333,11 @@ flowchart LR
 
 iam 的数据不经 iotctl 写入：平台租户与超级管理员由 `iam bootstrap` 创建，演示租户与用户由 `iam seed demo --password-file` 写入（`env=prod` 时拒绝执行）。调用 iam 内部接口需要内部主体令牌，iotctl 不持有任何内部令牌私钥，因此不提供 iam 的种子步骤。产品与设备种子由 `make seed` 调用独立脚本，经 apigw 以演示用户执行，详见[本地环境](local-environment.md)。
 
+下面两条命令只核对注册表和执行计划。当前版本预期返回空清单。要在本地全栈创建演示用户、产品与设备，执行 `make up` 后再运行 `make seed`。
+
 ```bash
 iotctl seed list
-iotctl seed run --only demo-devices --dry-run
+iotctl seed run --dry-run
 ```
 
 ## 9. 健康检查

@@ -22,7 +22,15 @@
   labels:
     severity: warning
     service: infra
-# critical 一条：阈值 0.95，其余相同
+
+- alert: IotInfraValkeyMemoryHigh
+  expr: |
+    max by (instance) (redis_memory_used_bytes)
+      / max by (instance) (redis_memory_max_bytes > 0) > 0.95
+  for: 5m
+  labels:
+    severity: critical
+    service: infra
 ```
 
 ## 2. 含义

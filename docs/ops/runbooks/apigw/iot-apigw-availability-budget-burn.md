@@ -28,7 +28,21 @@
   labels:
     severity: critical
     service: apigw
-# warning 一条：1d/2h 超过 3 倍或 3d/6h 超过 1 倍，其余相同
+
+- alert: IotApigwAvailabilityBudgetBurn
+  expr: |
+    (
+      service:apigw_api_errors:ratio_rate1d > (3 * 0.001)
+        and service:apigw_api_errors:ratio_rate2h > (3 * 0.001)
+    )
+    or
+    (
+      service:apigw_api_errors:ratio_rate3d > (1 * 0.001)
+        and service:apigw_api_errors:ratio_rate6h > (1 * 0.001)
+    )
+  labels:
+    severity: warning
+    service: apigw
 ```
 
 记录规则 `service:apigw_api_errors:ratio_rate<窗口>` 为 `iot_http_requests_total{service="apigw", server="api"}` 中 `code=~"5.."` 的比例。

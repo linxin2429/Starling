@@ -296,7 +296,7 @@ sequenceDiagram
 
   | job | 内容 | PR 上额外执行 |
   |---|---|---|
-  | lint | `make lint check-generated`（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
+  | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
   | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
   | integration | `make test-integration`，上传覆盖率产物 `coverage-integration` | — |
@@ -304,6 +304,7 @@ sequenceDiagram
   | security | trivy 文件系统扫描（HIGH / CRITICAL 阻断）；`make security`（govulncheck、gitleaks、go-licenses） | — |
   | build | `make build` | — |
 
+- [P1 全栈验收](../ops/p1-e2e.md)由独立的 [p1-e2e.yml](../../.github/workflows/p1-e2e.yml) 在托管运行器按夜间计划或手动运行。它核对实际运行清单并拒绝跳过，未接入 PR 必需检查。
 - 工作流约定：汇总 job `ci-ok` 把 `skipped` 视为通过（cover-diff 只在 PR 上运行）；开发工具由本地复合 action `.github/actions/setup-tools` 按工具模块、自研工具源码、工具安装脚本、Makefile 与 go.work 的哈希缓存 `.cache/tools/bin`，只需单个工具的步骤（`make lint-commits`、`make cover-diff`）由 make 单独编译该工具；默认只读权限（`contents: read`），需要更多权限的 job 单独声明；PR 上新的推送会取消同一 PR 的旧运行；第三方 action 按 commit SHA 固定（[依赖管理规范](dependency-management.md) DEP-45）；修改工作流后执行 `make lint-ci`（actionlint）。
 - 规模：建议单个 PR 不超过约 400 行有效改动（不含生成代码），过大时拆分。
 
@@ -385,7 +386,7 @@ flowchart LR
   N --> R["gh release create<br/>预发布版本自动标记"]
 ```
 
-镜像构建、推送与镜像签名在镜像构建脚本落地后补入该工作流。
+[镜像构建脚本](../../scripts/docker-build.sh)已经支持本地构建。发布镜像、签名与推送需在仓库所有者确定镜像仓库和凭据后接入发布工作流。
 
 ## 10. 推送约定
 

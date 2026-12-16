@@ -78,6 +78,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
 | `make ci` | lint + docs-lint + test + test-scripts + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
+| `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
 | `make iotctl` | 只构建 `bin/iotctl` | 可用 |

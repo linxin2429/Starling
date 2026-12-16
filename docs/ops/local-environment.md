@@ -26,7 +26,7 @@ make up          # 生成 .env（首次）与 secret 文件、密钥对 → 构�
 make smoke       # 冒烟验证：账号权限、存储、追踪 / 日志 / 指标 / 告警链路
 make verify-obs  # 示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联验证（第 9 节）
 make seed        # TDengine 库与种子步骤（iotctl），再写入 iam 演示租户 demo（iam seed demo）与 product 演示产品「演示水泵」，再创建两台演示设备
-make e2e         # e2e 用例：依赖与服务就绪（含 iam、device、product、apigw 的 /readyz）+ 示例服务 REST + 经 apigw 的 iam、product、device REST 与安全用例（需先 make seed）
+make e2e         # e2e 用例：依赖与服务就绪（含 iam、device、product、pki、apigw 的 /readyz）+ 示例服务 REST + 经 apigw 的 iam、product、device、pki REST 与安全用例（需先 make seed）
 make ps          # 查看状态
 make logs S=nats # 跟踪某个服务的日志（S 可写多个，省略则跟踪全部）
 make down        # 停止并删除容器，保留数据卷

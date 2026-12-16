@@ -1,15 +1,17 @@
 # Starling
 
-Starling 是面向百万级在线设备的 IoT 云平台**后端**，采用 Go 微服务架构，覆盖多协议设备接入、物模型、设备管理、时序数据、指令与 Jobs、规则与告警、OTA、资产、边缘和视频等能力。本仓库不含前端，但 API 完整，可直接对接控制台。名字取自椋鸟（starling）：成千上万只椋鸟各自只响应身边少数同伴，就能汇成整齐的鸟群，正如海量设备经事件驱动形成协调一致的整体。
+Starling 是用 Go 构建的 IoT 云平台后端。当前可通过 REST 管理租户、账号、产品、物模型、设备和设备证书。控制台等前端应用可以对接 apigw。设备接入、遥测和规则引擎的实施顺序见[路线图](#当前阶段)。
 
-- **代码组织**：多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
-- **Go 版本**：1.27（全仓 `go 1.27.5`；本机版本较低时 `GOTOOLCHAIN=auto` 自动下载，ADR-0024）
-- **容量基线**：100 万设备连接、峰值 10 万 msg/s，可水平扩展到千万级
-- **当前阶段**：P0 工程基座与技术验证已完成总验收（[0019](docs/0019-p0-acceptance.md)），待仓库所有者确认遗留事项后进入 P1
+- **代码组织** 采用多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
+- **Go 版本** 为 1.27.5，低版本可用 `GOTOOLCHAIN=auto` 自动下载，见 [0079](docs/0079-go-security-patch.md)
+- **设计容量目标** 为 100 万设备连接、峰值 10 万 msg/s，扩展目标为千万级连接
+- **P1 身份与模型** 已完成本地验收。[0093](docs/0093-p1-completion-handoff.md) 汇总五个服务的验证结果、待评审项和 P2 接手范围。
 
 > 仓库级工作约定见 [AGENTS.md](AGENTS.md)。它同时适用于人类贡献者和 AI 编码代理，优先级高于 `docs/standards/` 和其他文档。
 
 ## 架构总览
+
+下图展示总体设计。当前可运行的服务为 iam、apigw、product、device、pki。
 
 ```mermaid
 flowchart TB
@@ -88,7 +90,7 @@ flowchart TB
 - **零信任**：每个服务自行鉴权，数据库开启 RLS 兜底。
 - **可观测性内建**：指标、追踪、日志随服务一起交付。
 
-## 核心能力
+## 规划与已实现的能力
 
 - **设备接入**：MQTT 3.1.1 / 5.0（TCP / TLS / WS / WSS）、CoAP / DTLS、LwM2M、HTTP、泛化 TCP / UDP；一机一密、一型一密、X.509、子设备代理认证；类 Alink JSON 协议。
 - **产品与设备**：品类与模板、版本化物模型（TSL）、设备生命周期、标签与分组、检索 DSL、拓扑、设备影子、远程配置、设备证书（PKI）。
@@ -119,15 +121,15 @@ Starling/
 ├── pkg/                 [模块] 基础设施共享库（app / conf / log / errorx / db / mq / authn / crypto / egress …）
 ├── protocol/            [模块] 设备协议轻量库（alink / topic / tsl / dsl …），禁止引入重型依赖
 ├── sdk/device-go/       [模块] Go 设备 SDK
-├── services/<svc>/      [模块] 19 个微服务，每个一个模块（规划中，自 P1 起逐个落地）
+├── services/<svc>/      [模块] 按服务分模块，P1 已有 iam / apigw / product / device / pki
 │   ├── cmd/<svc>/       main 入口（serve / migrate / version 子命令）
 │   ├── server/ conf/    公开：装配入口与配置结构（供 allinone 复用）
 │   └── internal/        service（传输层）/ biz（领域层）/ data（数据层，含 migrations）
 ├── apps/<app>/          [模块] iotctl（运维命令行，已落地）/ edge-agent / simulator / allinone（规划中）
 ├── test/                [模块] e2e / integration / load / interop / chaos / spike
-├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / protoc-gen-go-errors
-├── deploy/              docker 统一镜像构建、compose 本地全栈、组件与可观测性配置（helm 规划中）
-├── configs/             配置样例（规划中）
+├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / errcodes / migrationlint / protoc-gen-go-errors
+├── deploy/              docker 统一镜像构建、compose 本地全栈、Helm 服务模板、组件与可观测性配置
+├── configs/             五个服务的本地配置
 ├── docs/                总体设计、开发规范、ADR、模板、改动记录
 ├── scripts/             文档校验、改动记录、提交信息检查与工具安装脚本
 ├── .github/             GitHub Actions 工作流（ci / release）、Dependabot、PR / Issue 模板、CODEOWNERS
@@ -147,7 +149,7 @@ Starling/
 | Node.js | ≥ 20 | `npx` 运行 markdownlint-cli2；没有 Docker 时 Mermaid 校验回退到 npx mermaid-cli |
 | git、GNU make、bash | bash ≥ 4 | Makefile 与 `scripts/` 脚本 |
 
-完整说明见[贡献指南](CONTRIBUTING.md)。
+全栈脚本和测试结果核对需要 jq。验证部署模板另需 Helm 4.3.3。完整说明见[贡献指南](CONTRIBUTING.md)。
 
 ### 初始化
 
@@ -158,6 +160,20 @@ make hooks   # 安装 lefthook 提交钩子
 make help    # 查看全部 make 目标
 ```
 
+### 本地验收
+
+在开发机独立的 Compose 项目中运行。首次启动会生成本地配置和密钥，后续启动保留已生成的材料。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
+
+```bash
+make up UP_TIMEOUT=600
+make seed
+make smoke
+make verify-obs
+make e2e E2E_FLAGS='-p 1 -timeout 15m'
+```
+
+默认网关在 `http://127.0.0.1:18082/docs/` 提供 Swagger UI。全量测试包含创建和停用测试租户、导入设备、签发和吊销测试证书等写操作。[全栈验收手册](docs/ops/p1-e2e.md) 给出了重复执行种子和排除跳过用例的复现方法。结束后可用 `make down` 停止本地服务并保留数据卷。
+
 ### 现在可用的命令
 
 | 命令 | 作用 |
@@ -165,24 +181,24 @@ make help    # 查看全部 make 目标
 | `make fmt` | gofumpt + goimports 格式化 |
 | `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查 + [Squawk、Hadolint](docs/ops/deployment-lint.md) |
 | `make test` | 单元测试（`-race -shuffle=on`，逐模块）并输出覆盖率 |
+| `make test-integration` | 使用真实容器依赖验证数据库、队列及服务交互，输出集成覆盖率 |
+| `make lint-helm` | 校验[服务及迁移模板](deploy/helm/starling/README.md)与 Go 配置装配 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，biz ≥ 70% |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
-| `make ci` | 本地等价 CI 门禁（lint、docs-lint、test、cover-check、cover-diff、secrets），**提交前必跑** |
+| `make ci` | 本地提交门禁（lint、docs-lint、test、test-scripts、cover-check、cover-diff、secrets），**提交前必跑** |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
-| `make up` / `make smoke` / `make down` | 构建示例服务镜像并启动本地全栈（infra + observability + demo），等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`docker-demo`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
+| `make up` / `make smoke` / `make down` | 构建五个业务服务和示例服务镜像并启动本地全栈（infra + observability + demo），等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`docker-demo`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
 | `make verify-obs` | 可观测性关联验证：示例服务 obsdemo 的指标 exemplar → Tempo 追踪 → Loki 日志，以及 Grafana 数据源关联配置（需先 `make up`） |
-| `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（目前为 `iotctl`）/ 只构建 `bin/iotctl` |
+| `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（五个服务与 `iotctl`）/ 只构建 `bin/iotctl` |
 | `make docker` | 构建镜像（`SVC=iotctl` / `SVC=obsdemo` 只构建单个；多阶段、distroless nonroot、最小上下文，见 [容器镜像](docs/ops/container-images.md)） |
-| `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
-| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`；需先 `make up`），当前为 compose 依赖健康冒烟用例与示例服务 REST 用例 |
+| `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并写入演示租户、用户、产品与设备（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
+| `make e2e` | 经 apigw 运行身份、模型、导入、证书和权限用例，同时验证内部服务边界与可观测性示例（需先执行 `make up` 和 `make seed`） |
 
 `make generate`（含 `proto`、`gogen`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make gogen` 在各模块执行 `go generate`（mock 等），`make check-generated` 检查生成代码与 proto 一致。PostgreSQL 数据访问使用手写的 GORM 模型（ADR-0029），没有 SQL 代码生成步骤。
-
-`services/` 下的服务尚未落地：`make build` 目前只产出 `iotctl`，`make docker` 产出 `iotctl` 与 P0 示例服务 `obsdemo`（`test/cmd/obsdemo`，不属于发布物）；种子步骤与 e2e 业务场景随 P1 起的服务逐步补充。
 
 ## 文档导航
 
@@ -197,25 +213,20 @@ make help    # 查看全部 make 目标
 | [贡献指南](CONTRIBUTING.md) | 环境要求、贡献流程、常用命令 |
 | [安全策略](SECURITY.md) | 漏洞报告方式与安全实践 |
 | [变更日志](CHANGELOG.md) | Keep a Changelog 格式的版本变更 |
-
-规划中的文档目录：`docs/design/`（服务设计）、`docs/protocol/`（设备接入协议）、`docs/api/`（API 参考，计划由 proto 自动生成）、`docs/ops/`（部署、运维、runbook）、`docs/security/`（威胁建模、合规映射、许可证清单）。
+| [服务设计](docs/design/) | 五个服务和消息总线的设计、时序、容量假设及后续工作 |
+| [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
+| [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |
+| [运维手册](docs/ops/) | 本地环境、[iotctl](docs/ops/iotctl.md)、告警与处置 |
+| [第三方许可证](docs/security/third-party-licenses.md) | 依赖清单、镜像摘要与分发核对方法 |
 
 ## 当前阶段
 
-**P0 工程基座 + 技术验证：已完成总验收**（2026-11-08，[0019 P0 总验收](docs/0019-p0-acceptance.md)）。当前进度以 `docs/` 下编号最大的改动记录为准。
+| 阶段 | 已交付内容 | 验收与交接 |
+|---|---|---|
+| P0 工程基座与技术验证 | 多模块、共享库、CI、Compose、协议规范与四项技术验证 | [0019](docs/0019-p0-acceptance.md)、[0021](docs/0021-p0-completion-handoff.md) |
+| P1 身份与模型 | 登录、授权与数据隔离，AK/SK，物模型发布和兼容性检查，设备导入，证书签发与吊销 | [0093](docs/0093-p1-completion-handoff.md) |
 
-| 改动记录 | 内容 |
-|---|---|
-| 0001～0005 | 仓库初始化与开发规范、pkg 核心库、API 契约与 RPC 基础、项目交接、worktree 与临时文件约定 |
-| 0006 | 本地全栈 compose 环境（依赖组件、可观测性栈、冒烟验证） |
-| 0007～0011 | pkg 基础库：db / cache / pagination、tdx、mq（outbox / inbox）/ leader、crypto / authn、authz / egress / ratelimit |
-| 0012、0013 | CI 流水线与协作模板、质量门禁加固 |
-| 0014 | 设备接入协议规范 v1 |
-| 0008、0015～0017 | 四项技术验证（ADR-0019～0022）：TDengine STMT2（与 pkg/tdx 同一记录）、LwM2M 与 Leshan 互通、GB28181 点播、mochi 延迟 PUBACK 与跨节点踢线 |
-| 0018 | 统一镜像构建与运维命令行 iotctl |
-| 0019 | P0 总验收：可观测性示例服务 obsdemo、`make verify-obs`、验收报告 |
-
-**P0 验收标准**（设计文档 §10）：`make ci` 全绿；依赖全部 healthy；示例服务的指标、追踪、日志能在 Grafana 中关联跳转；四份技术验证报告写入 ADR——均已满足，逐项证据见 0019 的验收报告。进入 P1 前需要仓库所有者确认的事项（LICENSE、安全邮箱、ADR-0019～0023 的接受等）同样列在 0019 中。
+P2 将接入 MQTT、处理与存储遥测数据，并验证命令链路、设备 SDK 和模拟器。连接数和吞吐目标需在对应阶段实测。
 
 ```mermaid
 gantt
@@ -225,7 +236,7 @@ gantt
   section 基座
   P0 工程基座与技术验证 :done, p0, 2026-11-07, 2d
   section 核心链路
-  P1 身份与模型 :p1, after p0, 28d
+  P1 身份与模型 :done, p1, 2026-11-08, 2026-12-17
   P2 核心数据链路 :p2, after p1, 42d
   P3 规则 / 告警 / 通知 :p3, after p2, 28d
   P4 设备运维能力 :p4, after p3, 42d
@@ -252,5 +263,5 @@ gantt
 ## 许可证
 
 - 项目自身的许可证**待定**：仓库暂无 LICENSE 文件，确定之前不得对外分发。
-- 依赖中的 AGPL 组件（TDengine、Grafana、Loki、Tempo）均以独立服务形式部署、不修改源码，并将登记在许可证清单（`docs/security/`，规划中）。
+- TDengine、Grafana、Loki、Tempo 以独立服务部署。AGPL、GPL 组件及内嵌资源的来源和分发材料已登记在[第三方许可证清单](docs/security/third-party-licenses.md)。
 - Go 依赖的许可证由 `make license-check`（go-licenses，禁止 forbidden / restricted 类）检查；新增依赖须在改动记录中写明理由与许可证，见[依赖管理规范](docs/standards/dependency-management.md)。

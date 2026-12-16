@@ -673,7 +673,7 @@ erDiagram
 
 **分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池，只在 leader `partman.iam` 当选期间运行（当选即维护一次，之后每小时一次）；`iam migrate` 末尾也执行一次。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 与导出能力一起实现。
 
-**只追加**（SEC-120、T7）：迁移中对 `audit_log`、`login_log` 执行 `REVOKE UPDATE, DELETE, TRUNCATE … FROM <app_role>`，集成测试验证 `iam_app` 更新 / 删除被拒。已知缺口：partman 新建的分区经默认权限获得 DML，直接对分区表的 UPDATE 不受父表 REVOKE 约束（应用不直接访问分区），需要 `pkg/db.Partman` 增加分区创建后的权限钩子（登记为遗留 N-3）。
+**只追加**（SEC-120、T7）：迁移中对 `audit_log`、`login_log` 执行 `REVOKE UPDATE, DELETE, TRUNCATE … FROM <app_role>`，集成测试验证 `iam_app` 更新 / 删除被拒。[分区维护器](../../services/iam/internal/data/partman.go)为两张流水表传入 `db.PartitionGrant`，对新分区也撤销上述三项权限。相关授权钩子见 [0027](../0027-pkg-audit-and-partition-grants.md) 和 N-3。
 
 **角色名参数化**：平台策略与 GRANT / REVOKE 中的角色名随环境不同（测试库为随机名），以 goose Go 迁移实现，角色名取自迁移配置 `migrate.app_role`（默认 `iam_app`）与 `migrate.platform_role`（默认 `iam_platform`）。
 
@@ -843,7 +843,7 @@ proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），�
 - `pkg/authz.Authorizer` 加载角色时使用请求 ctx，而 grpcx 出站拦截器优先透传上游主体令牌（`pkg/grpcx/client.go` 的 `outgoing`），直接把 iam gRPC 客户端当作 `RoleProvider` 会以 USER 身份调用 internal 方法并被拒，authz 再把它映射为 `UNAVAILABLE`，导致全部业务请求 fail closed。因此其他服务一律经 `pkg/iamclient`（P-A1）调用 iam：客户端在调用前 `principal.WithToken(ctx, "")` 清除上游令牌，强制走 `authn.ServiceTokenSource`；单测覆盖「ctx 带用户令牌时仍以服务身份调用」。
 - 每个需要服务身份的组件持有**自己的**内部令牌私钥（独立 kid）；`PrincipalTokenVerifier` 按 kid 策略校验（P-A1，原遗留 N-4 前移）：每个 kid 登记允许的主体类型集合与服务名，P1 登记 apigw（USER / APP / SERVICE(apigw)）与各业务服务（只允许 `sub` 等于其登记服务名的 SERVICE）。业务服务被攻破不能伪造用户、平台管理员或其他服务。
 - **iam 专用受众**：iam 的 `principal_token.audience` 为 `iot-internal-iam`，其他服务保持 `iot-internal`。apigw 按路由的目标服务签发内部令牌，发往 iam 的（用户、应用与 apigw 自身服务令牌）一律 `aud = iot-internal-iam`；`pkg/iamclient` 用独立的 `ServiceTokenSource`（受众 `iot-internal-iam`）。grpcx 会把收到的原始内部令牌存入 ctx 并在出站时优先透传（`principal.WithToken` / `outgoing()`），因此每个业务服务都会拿到 apigw 签发的用户令牌（含 `padm=true` 与代租户令牌），但这些令牌的受众是 `iot-internal`，被攻破的服务把它们重放到 iam 会因受众不符被拒，不能借此调用 iam 的写接口或伪造 `x-iot-client-ip`。
-- **剩余风险**（如实登记，ADR-0027、Q4）：① 业务服务之间仍会透传、可重放 apigw 签发的用户令牌（受众同为 `iot-internal`），被攻破的服务可以在 60 秒内以该用户身份调用其他业务服务；② `pkg/authz` 默认非严格模式下，没有 Scopes 的 SERVICE 主体对任意权限码放行、`CheckTenant` 对无租户的服务主体视为平台级，被攻破的服务以自身服务身份即可跨租户访问其他业务服务。两者都不影响 iam（iam 使用专用受众与调用方白名单），由各服务启用 `WithStrictServiceScopes` 并配置按调用方的服务白名单、apigw 按目标服务签发受众来收敛，列为遗留 N-13（P1 各业务服务设计须落实）。
+- **剩余风险**（如实登记，ADR-0027、Q4）：① 业务服务之间仍会透传、可重放 apigw 签发的用户令牌（受众同为 `iot-internal`），被攻破的服务可以在 60 秒内以该用户身份调用其他业务服务；② `pkg/authz` 默认非严格模式下，没有 Scopes 的 SERVICE 主体对任意权限码放行、`CheckTenant` 对无租户的服务主体视为平台级，被攻破的服务以自身服务身份即可跨租户访问其他业务服务。iam 使用专用受众与调用方白名单。P1 的 product、device、pki 均已启用 `WithStrictServiceScopes` 和调用方白名单，避免服务主体按默认规则放行。业务服务间重放用户令牌的风险仍在，详见 N-13。
 - iam 对服务主体不采用 `authz` 的「无 Scopes 即放行」：iam 的 grpcx `Authorizer` 是一个包装器，USER / APP 主体委托给 `authz.Authorizer`，SERVICE 主体按 `internal.callers`（服务名 → 允许的权限码）判定，不在白名单内返回 `PERMISSION_DENIED` 并计数（`iot_iam_internal_calls_total{caller,method,result}`，`caller` 取登记的服务名，有界）。服务主体令牌不带租户，因此 iam 的对外方法一律不接受 SERVICE 主体（第 9.1 节）；`BatchGetUsers` 不再供服务调用，P3 告警等需要用户显示名时在 `InternalService` 增加只返回非 PII 字段的方法。
 - iotctl 不再持有内部令牌私钥：iam 的种子数据改由 `iam seed demo` 子命令直连库完成（第 4 节）。
 
@@ -1442,17 +1442,17 @@ flowchart LR
 |---|---|---|
 | N-1 | `pkg/audit`（脱敏、AuditRecord 构造、outbox 辅助）；失败操作审计的拦截器 | P-A2；拦截器 P4 |
 | N-2 | `pkg/iamclient`：RoleProvider、OrgExpander（+ 缓存）、权限 / AK 缓存失效广播订阅器、清除上游令牌、iam 专用受众的服务令牌 | P-A1 |
-| N-3 | `pkg/db.Partman` 分区创建后的权限钩子（REVOKE 应用账号的 UPDATE / DELETE） | P-A2 |
+| N-3 | `pkg/db.Partman` 分区创建后的权限钩子（撤销应用账号的 UPDATE、DELETE 和 TRUNCATE） | [0027](../0027-pkg-audit-and-partition-grants.md) 已提供钩子，iam 已接入 |
 | N-4 | `pkg/authn.PrincipalTokenVerifier` 按 kid 限定主体类型与服务名（原定 P4 前，现前移） | P-A1 |
 | N-5 | iotctl：NATS stream 初始化（L-22）；iam 种子改由 `iam seed demo`，iotctl 不持有内部私钥 | T7 |
 | N-6 | Sloth 生成工具链（引入后由规格生成 SLO 告警并删除 T7 手写的燃烧率告警） | P5（规格文件与手写告警在 T7） |
 | N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | **设计已覆盖（0037）**：apigw 设计第 5～9 节逐项落实（吊销表恢复改为 ADR-0031；AK 来源 IP 白名单移到签名校验之后，见 apigw 设计 D7）。**已完成（0039～0044）**：apigw T1～T4 实现，T6 经 `test/integration/apigw` 与 `test/e2e/iam_test.go` 验收 |
-| N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | **规范部分已完成（0025）**：`api-design.md` §2 摘录与仓库文件一致、API-121 写明默认主体类型、PG-15 改为 `app:<应用 ID>` 与 `system:<svc>`；代码部分（grpcx 默认值收紧、`annotations.proto` 注释、`pkg/principal` 的 `ID` 注释）在 P-A1 |
+| N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | **规范部分已完成（0025）**：`api-design.md` §2 摘录与仓库文件一致、API-121 写明默认主体类型、PG-15 改为 `app:<应用 ID>` 与 `system:<svc>`；代码部分（grpcx 默认值收紧、`annotations.proto` 注释、`pkg/principal` 的 `ID` 注释）随 [0026](../0026-pkg-identity-authz-hardening.md) 完成 |
 | N-9 | （已完成，T3）`InternalService.ListTenantStates` | T3（P1，0031） |
 | N-10 | 审计哈希链 / WORM 摘要（防篡改） | P4 |
 | N-11 | （已完成）SEC-41 条文已随 0024 修订 | — |
 | N-12 | （已完成，0025）规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | API-121 三种形态与 AGENTS.md §6 例外、API-113 与 Device 模板（0025）；0024 登记的自助方法偏差随之关闭 |
-| N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；其余由 P1 各业务服务设计（product、device、pki 起）落实 |
+| N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；product、device、pki 的 `server/wire.go` 与 `server/authorizer.go` 均已启用严格作用域与 `internal.callers` 校验。后续业务服务需沿用 |
 | N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
 | N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |

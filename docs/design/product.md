@@ -694,7 +694,7 @@ sequenceDiagram
   - **保留设备的处置**：保留下来的设备挂在已删除、路由已加墓碑的产品下，无法认证。告警（device 设计定义，runbook 归 device）的处置是：运维核对这些设备后经 device 的删除接口删除（device 必须允许删除墓碑产品下的设备）；产品不能恢复（`productKey` 不复用，路由墓碑不可撤销），需要继续使用的设备只能在新产品下重新创建。P4 删除 saga 等待「设备全部删除」时设超时：超时仍有设备时挂起并告警，不无限等待，运维删除保留设备后恢复执行（P-N-11 的输入）。
   - **核实删除**：`dom.product.>` 只由 product 发布，但 data-api 为 DLQ 重放持有 `dom.>` 的发布权（MQ-65 补充）。墓碑与清理不可逆，device 在写墓碑之前先绕过缓存调用 `ResolveProductConfig`（按租户与产品 ID），只有返回 `PRODUCT_NOT_FOUND` 才执行；产品仍存在时不处理、转入 DLQ 并告警。删除很少发生，这次额外调用的成本可以忽略。
 - `DROP STABLE prop_{pid}` 不在 P1：P4 删除 saga 在设备全部删除后由 data 执行（TD-60）；P1 删除产品不影响 TDengine 中已写入的数据。
-- 过渡（D13）：仓库中尚无 device 服务时 `DeviceCounter` 恒为 0；device T2（0064）交付计数接口，T3（0065）交付 `device-dom-product` 消费者，T8（0075）在部署 device 的同一提交中把 `DeviceCounter` 替换为真实客户端（附录 A P-N-1、P-N-2）；device 在 T8 对用户开放建设备时三者都已合入，部署时先升级 product、再开放 device 的建设备接口（第 18 节）。
+- [0075](../0075-device-deploy-observability-e2e.md) 已将 `DeviceCounter` 切换到 device 的真实计数接口（0064），与 `device-dom-product` 消费者（0065）共同保护删除流程。计数不可用时拒绝删除。部署时先升级 product，再开放 device 的建设备接口（D13、第 18 节、P-N-1 与 P-N-2）。
 
 ### 6.6 查看密钥
 
@@ -1362,7 +1362,7 @@ flowchart LR
 | P-N-4 | `protocol/topic.MatchFilter` 与 ACL fuzz（TEST-33） | connector 前置任务（P2） |
 | P-N-5 | data：durable `data-dom-tsl` 按 `StorageSchema` 幂等建表加列，`columns` 为空时不建表、首次非空时再建（验收项）；schema 管理器只把 `StorageColumn` 转为 `tdx.Column`，不自行映射（TD-17）；writer 补偿回源 `ResolveStorageSchema`（不缓存，按超级表 singleflight）；DDL 审计记录 `first_version`（TD-31）；`prop_ext.value` 按 `ExtProperty.encoding` 编解码，`prop_ext` 主键能区分同一报文中的多个属性（Q9，验收项）；Q10 | data（P2） |
 | P-N-6 | 抽取 service / data 的列表、过滤、字段掩码、etag、分页辅助为公共包（product 与 iam 各有一份）：device 设计开工前评估；结论为抽取时，作为独立的 pkg 任务在 device T1 之前实施，iam、product 改用后删除各自的实现 | 结论：抽取（[device 设计](device.md) D20）；已由前置任务 P-D2（0059）完成：`pkg/listing`、`pkg/db` 列表辅助、`pkg/pagination.Pager`、`pkg/aip`，iam、product 已改用并删除各自的实现 |
-| P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | P1：device 的第一个前置任务 P-D1（0058，[device 设计](device.md) D21），在 P-D2 之前串行实施 |
+| P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | [0058](../0058-iam-use-pkg-authz-dekstore.md) 已完成，见 [device 设计](device.md) D21 |
 | P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | P-N-9 | 评估 Alink 原格式物模型的导入（字段映射与不支持项清单） | P6（云云对接适配前） |
 | P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批） |

@@ -123,13 +123,14 @@ flowchart LR
 - [ ] 遗留问题已登记到对应的改动记录，并在下一阶段的计划中有归属
 - [ ] 验收通过后按 Conventional Commits 本地提交
 
-## 7. 当前阶段（P0）的适用说明
+## 7. P1 起的适用说明
 
-P0 正在建设工程基座与共享库，部分条目所依赖的组件尚未落地：
+修改级、共享库级与阶段级要求继续适用。自 P1 的五个业务服务起，逐服务按第 5 节核验，区分应用模板验证与生产环境演练。
 
-| 条目 | P0 中的处理 |
+| 条目 | 验证入口 |
 |---|---|
-| 修改级、共享库级 | 全部适用 |
-| 服务级的 Helm、看板、告警、SLO、e2e | 待 `deploy/`、compose 与首批服务（P1 起）落地后适用；P0 的示例服务只要求指标、追踪、日志可以在 Grafana 中关联跳转 |
-| Squawk、Hadolint | P1 起由 [`make lint-sql` 和 `make lint-docker`](../ops/deployment-lint.md) 检查（查询的 `SELECT *` 禁令改由 GORM `QueryFields`、评审与 data 层集成测试保证，ADR-0029）；变更行覆盖率（`make cover-diff`）、api-linter（`make lint-proto`）与生成代码漂移检查（`make check-generated`）已启用，CI 见 `.github/workflows/ci.yml`（0012） |
-| 权限注解 | 已由 `pkg/grpcx` 在运行时强制（未声明即拒绝）；错误码目录 `docs/api/error-codes.md` 由 `make proto` 生成，`make lint-proto` 校验 reason 唯一与文档一致 |
+| 服务级部署与运维 | [工作负载模板](../../deploy/helm/starling/README.md)用 `make lint-helm` 验证运行与迁移配置。按[本地全栈手册](../ops/local-environment.md)核对看板、告警、SLO 以及指标、追踪、日志的关联。生产依赖、HA、压测及恢复演练见总体设计 P5 |
+| e2e | [全栈验收](../ops/p1-e2e.md)覆盖种子重入、冒烟与实际业务，并对照测试清单排除跳过。`obsdemo` 用于交叉验证遥测，另按服务核对业务场景 |
+| 迁移与镜像 | [Squawk 与 Hadolint](../ops/deployment-lint.md)由 `make lint-sql` 和 `make lint-docker` 执行。已有迁移按 PG-52 只前滚，存量告警单列评审。查询的 `SELECT *` 禁令通过 GORM `QueryFields`、评审与 data 层集成测试检查（ADR-0029） |
+| 契约与覆盖率 | `make lint-proto` 包含 api-linter 和错误码校验，`make check-generated` 检查生成漂移。`make cover-diff` 对指定基线合并单测与集成覆盖率 |
+| 权限注解 | `pkg/grpcx` 运行时对未声明的请求拒绝放行，TEST-48 核验主体、权限与租户边界。错误码由 `make proto` 生成到 [API 目录](../api/error-codes.md) |

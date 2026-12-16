@@ -28,7 +28,21 @@
   labels:
     severity: critical
     service: apigw
-# warning 一条：1d/2h 超过 3 倍或 3d/6h 超过 1 倍，其余相同
+
+- alert: IotApigwLatencyBudgetBurn
+  expr: |
+    (
+      service:apigw_api_slow:ratio_rate1d > (3 * 0.01)
+        and service:apigw_api_slow:ratio_rate2h > (3 * 0.01)
+    )
+    or
+    (
+      service:apigw_api_slow:ratio_rate3d > (1 * 0.01)
+        and service:apigw_api_slow:ratio_rate6h > (1 * 0.01)
+    )
+  labels:
+    severity: warning
+    service: apigw
 ```
 
 记录规则 `service:apigw_api_slow:ratio_rate<窗口>` = 1 − `le="1"` 桶 ÷ 总数（`iot_http_request_duration_seconds{service="apigw", server="api"}`）。apigw 的耗时 histogram 不按路由区分（`route` 固定为 `*`，apigw 设计附录 A G-N-6），按 RPC 的耗时看各后端的 `grpc_server_handling_seconds`，按路由的慢请求看访问日志。
