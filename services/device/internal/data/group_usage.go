@@ -23,8 +23,8 @@ func (r *UsageRepo) AddGroups(ctx context.Context, tenantID uuid.UUID, n, limit 
 		return err
 	}
 	var ids []uuid.UUID
-	err = tx.Raw(`UPDATE device_tenant_usage SET group_count = group_count + ?, updated_at = ?, updated_by = ?
-WHERE tenant_id = ? AND group_count + ? <= ? RETURNING id`, n, r.d.now(), biz.CreatedBy(ctx), tenantID, n, limit).
+	err = tx.Raw(usageUpdateSQL("group_count", "group_count + ?")+`, updated_at = ?, updated_by = ?
+WHERE tenant_id = ? AND group_count + ? <= ? RETURNING id`, n, n, r.d.now(), biz.CreatedBy(ctx), tenantID, n, limit).
 		Scan(&ids).Error
 	if err != nil {
 		return wrap("增加租户分组数", err)
@@ -43,8 +43,8 @@ func (r *UsageRepo) RemoveGroups(ctx context.Context, tenantID uuid.UUID, n int)
 		return err
 	}
 	var ids []uuid.UUID
-	err = tx.Raw(`UPDATE device_tenant_usage SET group_count = group_count - ?, updated_at = ?, updated_by = ?
-WHERE tenant_id = ? AND group_count >= ? RETURNING id`, n, r.d.now(), biz.CreatedBy(ctx), tenantID, n).
+	err = tx.Raw(usageUpdateSQL("group_count", "group_count - ?")+`, updated_at = ?, updated_by = ?
+WHERE tenant_id = ? AND group_count >= ? RETURNING id`, n, n, r.d.now(), biz.CreatedBy(ctx), tenantID, n).
 		Scan(&ids).Error
 	if err != nil {
 		return wrap("减少租户分组数", err)

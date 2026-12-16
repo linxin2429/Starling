@@ -18,8 +18,8 @@ var _ biz.TaskUsageRepo = (*UsageRepo)(nil)
 
 // AddActiveTask 实现 biz.TaskUsageRepo。
 func (r *UsageRepo) AddActiveTask(ctx context.Context, tenantID uuid.UUID, limit int) error {
-	return r.increase(ctx, tenantID, biz.QuotaActiveTasksPerTenant, `UPDATE device_tenant_usage
-SET active_task_count = active_task_count + 1, updated_at = ?, updated_by = ?
+	return r.increase(ctx, tenantID, biz.QuotaActiveTasksPerTenant,
+		usageUpdateSQL("active_task_count", "active_task_count + 1")+`, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND active_task_count + 1 <= ? RETURNING id`, limit)
 }
 
@@ -39,10 +39,10 @@ func (r *UsageRepo) increaseDaily(ctx context.Context, tenantID uuid.UUID, quota
 ) error {
 	d := day.UTC().Format(time.DateOnly)
 	dayCol, countCol := prefix+"_day", prefix+"_count"
-	sql := `UPDATE device_tenant_usage SET ` + countCol + ` = CASE WHEN ` + dayCol + ` = ?::date THEN ` + countCol +
-		` + 1 ELSE 1 END, ` + dayCol + ` = ?::date, updated_at = ?, updated_by = ?
+	next := "CASE WHEN " + dayCol + " = ?::date THEN " + countCol + " + 1 ELSE 1 END"
+	sql := usageUpdateSQL(countCol, next) + `, ` + dayCol + ` = ?::date, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND (` + dayCol + ` IS DISTINCT FROM ?::date OR ` + countCol + ` < ?) RETURNING id`
-	return r.increaseWith(ctx, tenantID, quota, sql, d, d, r.d.now(), biz.CreatedBy(ctx), tenantID, d, limit)
+	return r.increaseWith(ctx, tenantID, quota, sql, d, d, d, r.d.now(), biz.CreatedBy(ctx), tenantID, d, limit)
 }
 
 // increase 执行「updated_at, updated_by, tenant_id, limit」顺序参数的条件增加。
@@ -73,7 +73,7 @@ func (r *UsageRepo) increaseWith(ctx context.Context, tenantID uuid.UUID, quota,
 // removeActiveTask 在终态事务 tx 内把活动任务数 − 1（终态钩子）；用量行缺失或已为 0 时返回 INTERNAL（与任务表不一致）。
 func (r *UsageRepo) removeActiveTask(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID) error {
 	var ids []uuid.UUID
-	err := tx.WithContext(ctx).Raw(`UPDATE device_tenant_usage SET active_task_count = active_task_count - 1,
+	err := tx.WithContext(ctx).Raw(usageUpdateSQL("active_task_count", "active_task_count - 1")+`,
 updated_at = ?, updated_by = ? WHERE tenant_id = ? AND active_task_count >= 1 RETURNING id`,
 		r.d.now(), "system:"+biz.ServiceName, tenantID).Scan(&ids).Error
 	if err != nil {

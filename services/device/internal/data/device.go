@@ -255,7 +255,8 @@ m.group_id = g.id WHERE m.tenant_id = ? AND m.device_id = ? AND g.deleted_at IS 
 		err = tx.Exec(`WITH removed AS (
   DELETE FROM device_group_member WHERE tenant_id = ? AND device_id = ? RETURNING group_id
 ), counted AS (SELECT group_id, count(*) AS n FROM removed GROUP BY group_id)
-UPDATE device_group g SET member_count = g.member_count - counted.n FROM counted
+UPDATE device_group g SET member_count = g.member_count - counted.n, member_count_v2 = g.member_count - counted.n
+FROM counted
 WHERE g.tenant_id = ? AND g.id = counted.group_id AND g.id = ANY(?)`,
 			tenantID, id, tenantID, db.Array(groups)).Error
 		if err != nil {

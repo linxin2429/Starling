@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,16 +43,21 @@ func TestGoMigrationsInvalidRoles(t *testing.T) {
 	}
 }
 
-// TestVersionSegment 校验迁移文件都在 device 各任务的版本段内（2026120701～2026120706，设计第 19 节），
-// T1 的 SQL 迁移与 Go 迁移都在 T1 版本段（20261207010000～20261207019999）且版本号互不重复。
+// TestVersionSegment 保留 T1 至 T6 的预留版本段，T8 后的增量按完整文件名逐项登记（设计第 19 节）。
+// 所有 SQL 版本号都必须是合法的 UTC 时间，且不能与其他 SQL 或 Go 迁移重复。
 func TestVersionSegment(t *testing.T) {
 	t.Parallel()
 	files, err := fs.Glob(FS, "*.sql")
 	require.NoError(t, err)
-	require.NotEmpty(t, files)
+	const expandCounts = "20261216182500_expand_device_counts.sql"
+	require.Contains(t, files, expandCounts)
 	seen := map[string]bool{}
 	for _, f := range files {
-		assert.True(t, f[:10] >= "2026120701" && f[:10] <= "2026120706" && f[14] == '_', f)
+		require.Greater(t, len(f), 14, f)
+		_, err := time.ParseInLocation("20060102150405", f[:14], time.UTC)
+		require.NoError(t, err, f)
+		reserved := f[:10] >= "2026120701" && f[:10] <= "2026120706" && f[14] == '_'
+		assert.True(t, reserved || f == expandCounts, f)
 		assert.False(t, seen[f[:14]], "版本号重复：%s", f)
 		seen[f[:14]] = true
 	}

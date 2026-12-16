@@ -1076,6 +1076,20 @@ erDiagram
 - `tags` 的条数与键值长度由应用校验，数据库只保证类型（对象）。`tags` 不建索引：`@>` 与 `?` 不是 LEAKPROOF，应用账号在 FORCE RLS 下不能以它们走 GIN（第 5.5.2 节表后说明），平台不为内置函数加 LEAKPROOF（ADR-0038、PG-77、PG-17 的例外），DSL 的 `tags.<key>` 条件在 `tenant_id` 打头的索引范围内过滤（第 8.6 节）。T1 建立的 `idx_device_tags` 由迁移 `20261207020100_drop_device_tags_index.sql` 删除（改动记录 0073）。
 - 迁移版本段见第 19 节；角色名参数化的 GRANT、`tenant_data_key` 与 `device_task` 的平台策略（只有 SELECT，第 8.3 节）以 goose Go 迁移实现（同 product）。GRANT 撤销应用账号对 `device`、`device_product_state` 的 `DELETE` 与 `TRUNCATE`：设备行只软删除，由 P4 删除 saga 清理（D-N-5，届时以新迁移授予）；产品墓碑不可撤销（第 7.3 节）。
 
+#### 8.2.1 计数与行号的兼容扩展
+
+上图和表清单列出当前版本的读取列。[0096](../0096-device-expand-counts.md) 按 PG-16、PG-51 在三张表各保留原列，并为下列七项增加同名加 `_v2` 后缀的可空 `bigint` 列。扩展列没有默认值。迁移用 `CHECK … NOT VALID` 检查新增或更新行的数值下界，允许旧实例插入空值，不扫描历史数据。设备的 `key_version` 依 PG-63 保持 `integer`。
+
+| 表 | 扩展的原列 | 新实例的写入方式 |
+|---|---|---|
+| `device_tenant_usage` | `device_count`、`group_count`、`active_task_count`、`upload_count`、`export_count` | 建行初始化五项为零。每次条件更新以原列和 UTC 计数日计算变更值，在同一条语句内同步五项扩展值，包括任务终态回收。下界为 0 |
+| `device_group` | `member_count` | 建组和软删除时置零。成员增删和设备删除按实际变化数调整，修改分组信息时从原列同步。下界为 0 |
+| `device_import_row` | `row_number` | 批量创建暂存行时同时写入两列，推进状态时同步原行号。下界为 1，不含 CSV 表头 |
+
+发布前先执行 `device migrate up`。滚动期间旧实例可能只写原列，因此扩展列非空也可能过期。所有读取、配额判断、排序和唯一性约束继续使用原列。按现有配置上限，设备数最多 1000 万、分组数 10 万、每组成员 100 万、活动任务 100、每日上传和导出各 1 万、导入行号 10 万。此阶段不提高上限。回滚应用时保留数据库扩展。
+
+旧实例全部退出后，先按 PG-56 评审平台任务的最小权限与审计。现有平台角色没有这三张表的跨租户写权限。按租户分批幂等修复空值和差异，每批最多 5000 行，保留断点并复核并发写入。待差异为零、下界约束已验证、必填约束和导入行号的新索引就绪后，下一发布才可切读。停止旧写与删除旧列分版本进行，按 PG-54 保留回滚窗口。
+
 ### 8.3 平台任务（PG-28）
 
 | 平台任务 | 账号与方式 | 审计 |
@@ -1867,6 +1881,7 @@ flowchart LR
 - **消费者与指标的接缝**：T1 的 `register_consumers.go`、`register_task.go` 桩不创建 consumer（避免桩处理函数丢消息或把消息送进 DLQ），ConsumerSpec 与处理函数由 T3、T5 写定（经 `wireCtx.mq` 构造 `mq.Consumer`）；多个任务共用的业务指标（配额拒绝、查询超时、查询并发拒绝）与调用方白名单鉴权器的计数 `iot_device_internal_calls_total`（拒绝序列按 `Series()` 预置）由 T1 的 `metrics.go` 定义并预置，后续任务只调用；其余业务指标由各任务在自己的 `internal/data/metrics_<domain>.go` 中用 `metrics.go` 的注册与预置辅助定义并预置（`preinit` 接受每个标签的取值、预置其笛卡尔积，多标签计数器同样适用；T6 为 `metrics_internal.go`）。
 - **装配的接缝**：`wireCtx` 由 T1 一次给全第 16 节列出的依赖（业务池、查询池、内部池与平台池的 Transactor，envelope、对象存储客户端、NATS 连接、部门展开器、限流器、按租户的查询并发、clock、idgen 等），T2～T6 只在自己的 `register_*.go` 中取用，不修改 `wire.go` 与 `infra.go`。
 - **全部表结构与 GORM 模型归 T1**：后续任务需要补充时按版本段新增迁移（T1 `20261207010000`～`20261207019999`，T2 `2026120702xxxx`，T3 `2026120703xxxx`，T4 `2026120704xxxx`，T5 `2026120705xxxx`，T6 `2026120706xxxx`），不修改已合入的迁移；模型只追加字段或方法，不改已有字段。
+- **T8 后的增量迁移**遵循 PG-48，使用任务对应的 UTC 时间并在 `TestVersionSegment` 按完整文件名登记。T1 至 T6 的专用段保持原有范围。0096 新增 `20261216182500_expand_device_counts.sql`，迁移与应用的发布顺序见第 8.2.1 节。
 - **接口与 mock 按子领域分文件**：T1 的 `biz/ports.go` 只放共享端口；各任务在 `biz/<domain>_ports.go` 定义自己的端口，mockgen 指令写在该文件中，生成 `mock/mock_<domain>.go`（`make gogen` 后无差异），不另建 `generate.go`。分组的文件统一以 `group` 打头（`group*.go`、`convert_group.go`、`register_group*.go`），与 T2 的 `device.go`、`device_*.go` 不重叠；内部接口的端口按方法分文件（T2 `internal_count_ports.go`，T6 `internal_{auth,targets,identity}_ports.go`）。
 - **前置任务之间**：`.golangci.yml` 的 biz 禁止清单与 LAY-22 只由 P-D2 修改（一次加入四个包）；P-D4 与 P-D5 都可能修改 `pkg/go.mod`，后合入的一方先合入前者再整理依赖。
 - **跨子领域的复用**：DSL 编译器（含 `group` 字段）与建设备的仓储方法归 T2，T4、T5、T6 直接使用（需要时只追加方法）；数据范围 SQL 归 T1。

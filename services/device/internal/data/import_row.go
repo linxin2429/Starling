@@ -15,7 +15,7 @@ import (
 // 导入暂存行（设计第 6.8、8.2 节，device_import_row）：首步批量写入，之后按 (tenant_id, task_id, status, row_number) 读取
 // pending 行并按行推进状态，任务进入终态时由终态钩子删除。另提供导入步骤配额判定使用的保存点。
 
-// importRowInsertBatch 是一条多行 INSERT 的行数（19 列，约 1.9 万个参数，低于 PostgreSQL 的 65535 上限）。
+// importRowInsertBatch 是一条多行 INSERT 的行数（20 列，2 万个参数，低于 PostgreSQL 的 65535 上限）。
 const importRowInsertBatch = 1000
 
 // importRowCreator 是暂存行的 created_by / updated_by（由任务执行者写入）。
@@ -59,7 +59,8 @@ func importRowToModel(tenantID, taskID uuid.UUID, row *biz.ImportRow) (importRow
 	}
 	m := importRowModel{
 		TenantID: tenantID, TaskID: taskID, RowNumber: int32(row.RowNumber), //nolint:gosec // 行数不超过 import.max_rows
-		DeviceName: row.DeviceName, DisplayName: row.Settings.DisplayName, Tags: tags, Status: string(row.Status),
+		RowNumberV2: new(int64(row.RowNumber)),
+		DeviceName:  row.DeviceName, DisplayName: row.Settings.DisplayName, Tags: tags, Status: string(row.Status),
 		Reason: optional(row.Reason), Detail: optional(row.Detail), DeviceID: uuidPtr(row.DeviceID),
 		CreatedBy: importRowCreator, UpdatedBy: importRowCreator,
 	}
@@ -142,8 +143,9 @@ func (r *ImportRowRepo) MarkCreated(ctx context.Context, tenantID uuid.UUID, cre
 	for rowID, deviceID := range created {
 		rowIDs, deviceIDs = append(rowIDs, rowID), append(deviceIDs, deviceID)
 	}
-	res := tx.Exec(`UPDATE device_import_row r SET status = 'created', device_id = v.device_id, updated_at = ?,
-updated_by = ? FROM unnest(?::uuid[], ?::uuid[]) AS v(id, device_id) WHERE r.tenant_id = ? AND r.id = v.id`,
+	res := tx.Exec(`UPDATE device_import_row r SET row_number_v2 = r.row_number, status = 'created',
+device_id = v.device_id, updated_at = ?, updated_by = ? FROM unnest(?::uuid[], ?::uuid[]) AS v(id, device_id)
+WHERE r.tenant_id = ? AND r.id = v.id`,
 		storedNow(r.d), importRowCreator, db.Array(rowIDs), db.Array(deviceIDs), tenantID)
 	return checkRows("回填导入行", res, len(created))
 }
@@ -155,9 +157,9 @@ func (r *ImportRowRepo) MarkFailed(ctx context.Context, tenantID uuid.UUID, rowI
 	if err != nil {
 		return err
 	}
-	res := tx.Exec(`UPDATE device_import_row SET status = 'failed', reason = ?, detail = ?, updated_at = ?,
-updated_by = ? WHERE tenant_id = ? AND id = ANY(?)`, reason, optional(detail), storedNow(r.d), importRowCreator,
-		tenantID, db.Array(rowIDs))
+	res := tx.Exec(`UPDATE device_import_row SET row_number_v2 = row_number, status = 'failed', reason = ?, detail = ?,
+updated_at = ?, updated_by = ? WHERE tenant_id = ? AND id = ANY(?)`,
+		reason, optional(detail), storedNow(r.d), importRowCreator, tenantID, db.Array(rowIDs))
 	return checkRows("标记导入行失败", res, len(rowIDs))
 }
 
@@ -179,9 +181,9 @@ func (r *ImportRowRepo) FailPending(ctx context.Context, tenantID, taskID uuid.U
 	if err != nil {
 		return 0, err
 	}
-	res := tx.Exec(`UPDATE device_import_row SET status = 'failed', reason = ?, detail = ?, updated_at = ?,
-updated_by = ? WHERE tenant_id = ? AND task_id = ? AND status = 'pending'`, reason, optional(detail), storedNow(r.d),
-		importRowCreator, tenantID, taskID)
+	res := tx.Exec(`UPDATE device_import_row SET row_number_v2 = row_number, status = 'failed', reason = ?, detail = ?,
+updated_at = ?, updated_by = ? WHERE tenant_id = ? AND task_id = ? AND status = 'pending'`,
+		reason, optional(detail), storedNow(r.d), importRowCreator, tenantID, taskID)
 	if res.Error != nil {
 		return 0, wrap("标记未处理的导入行", res.Error)
 	}

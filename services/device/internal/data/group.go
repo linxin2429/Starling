@@ -151,7 +151,8 @@ func (r *GroupRepo) InsertGroup(ctx context.Context, g *biz.DeviceGroup) (*biz.D
 	row.CreatedAt, row.UpdatedAt, row.MemberCount = now, now, 0
 	var ids []uuid.UUID
 	err = tx.Raw(`INSERT INTO device_group (id, tenant_id, display_name, description, type, filter, member_count,
-revision, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+member_count_v2, revision, created_at, updated_at, created_by, updated_by)
+VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
 ON CONFLICT (tenant_id, display_name) WHERE deleted_at IS NULL DO NOTHING RETURNING id`,
 		row.ID, row.TenantID, row.DisplayName, row.Description, row.Type, row.Filter, row.Revision, row.CreatedAt,
 		row.UpdatedAt, row.CreatedBy, row.UpdatedBy).Scan(&ids).Error
@@ -172,6 +173,7 @@ func (r *GroupRepo) UpdateGroup(ctx context.Context, g *biz.DeviceGroup) (*biz.D
 	}
 	out, err := r.update(ctx, g.TenantID, g.ID, map[string]any{
 		"display_name": row.DisplayName, "description": row.Description, "filter": row.Filter,
+		"member_count_v2": gorm.Expr("member_count"),
 	}, "更新分组")
 	if db.IsUniqueViolation(err, constraintGroupDisplayName) {
 		return nil, biz.ErrDeviceGroupNameDuplicated.WithMetadata("display_name", g.DisplayName)
@@ -222,7 +224,9 @@ func (r *GroupRepo) DeleteGroup(ctx context.Context, tenantID, id uuid.UUID) (*b
 			break
 		}
 	}
-	return r.update(ctx, tenantID, id, map[string]any{"deleted_at": r.d.now(), "member_count": 0}, "删除分组")
+	return r.update(ctx, tenantID, id, map[string]any{
+		"deleted_at": r.d.now(), "member_count": 0, "member_count_v2": 0,
+	}, "删除分组")
 }
 
 // DeviceOwners 实现 biz.GroupRepo（加锁时按 id 排序 FOR KEY SHARE；READ COMMITTED 下等到删除设备的事务提交后按最新的行
@@ -282,8 +286,9 @@ ON CONFLICT (tenant_id, group_id, device_id) DO NOTHING RETURNING device_id`,
 		return nil, count, err
 	}
 	var counts []int64
-	err = tx.Raw(`UPDATE device_group SET member_count = member_count + ? WHERE tenant_id = ? AND id = ?
-AND member_count + ? <= ? RETURNING member_count`, len(added), tenantID, groupID, len(added), limit).
+	err = tx.Raw(`UPDATE device_group SET member_count = member_count + ?, member_count_v2 = member_count + ?
+WHERE tenant_id = ? AND id = ? AND member_count + ? <= ? RETURNING member_count`,
+		len(added), len(added), tenantID, groupID, len(added), limit).
 		Scan(&counts).Error
 	if err != nil {
 		return nil, 0, wrap("增加分组成员数", err)
@@ -313,8 +318,9 @@ RETURNING device_id`, tenantID, groupID, db.Array(deviceIDs)).Scan(&removed).Err
 		return nil, count, err
 	}
 	var counts []int64
-	err = tx.Raw(`UPDATE device_group SET member_count = member_count - ? WHERE tenant_id = ? AND id = ?
-AND member_count >= ? RETURNING member_count`, len(removed), tenantID, groupID, len(removed)).Scan(&counts).Error
+	err = tx.Raw(`UPDATE device_group SET member_count = member_count - ?, member_count_v2 = member_count - ?
+WHERE tenant_id = ? AND id = ? AND member_count >= ? RETURNING member_count`,
+		len(removed), len(removed), tenantID, groupID, len(removed)).Scan(&counts).Error
 	if err != nil {
 		return nil, 0, wrap("减少分组成员数", err)
 	}

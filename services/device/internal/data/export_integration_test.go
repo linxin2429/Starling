@@ -54,9 +54,9 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 		}, func() any { return &productStateModel{} }, productStateColumns},
 		{"device_group", &groupModel{
 			ID: id(), TenantID: tenant, DisplayName: "动态分组", Description: "说明", Type: "dynamic",
-			Filter: str(`state = STATE_ONLINE`), MemberCount: 0, Revision: 2, DeletedAt: &later, CreatedAt: now,
+			Filter: str(`state = STATE_ONLINE`), MemberCountV2: new(int64), Revision: 2, DeletedAt: &later, CreatedAt: now,
 			UpdatedAt: later, CreatedBy: "user:u1", UpdatedBy: "user:u2",
-		}, func() any { return &groupModel{} }, slices.Concat(groupColumns, []string{"deleted_at"})},
+		}, func() any { return &groupModel{} }, slices.Concat(groupColumns, []string{"deleted_at", "member_count_v2"})},
 		{"device_group_member", &groupMemberModel{
 			ID: id(), TenantID: tenant, GroupID: id(), DeviceID: id(), CreatedAt: now, UpdatedAt: later,
 			CreatedBy: "user:u1", UpdatedBy: "user:u1",
@@ -64,7 +64,8 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 		{"device_tenant_usage", &usageModel{
 			ID: id(), TenantID: tenant, DeviceCount: 10, GroupCount: 2, ActiveTaskCount: 1, UploadDay: &day,
 			UploadCount: 3, ExportDay: &day, ExportCount: 4, CreatedAt: now, UpdatedAt: later, CreatedBy: "user:u1",
-			UpdatedBy: "user:u1",
+			UpdatedBy: "user:u1", DeviceCountV2: new(int64(10)), GroupCountV2: new(int64(2)),
+			ActiveTaskCountV2: new(int64(1)), UploadCountV2: new(int64(3)), ExportCountV2: new(int64(4)),
 		}, func() any { return &usageModel{} }, usageColumns},
 		{"device_task", &taskModel{
 			ID: id(), TenantID: tenant, Kind: "import", State: "running", PendingState: str("failed"),
@@ -73,11 +74,12 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 			ProgressTime: later, CreatedAt: now, UpdatedAt: later, CreatedBy: "user:u1", UpdatedBy: "system:device",
 		}, func() any { return &taskModel{} }, taskColumns},
 		{"device_import_row", &importRowModel{
-			ID: id(), TenantID: tenant, TaskID: id(), RowNumber: 7, DeviceName: "dev-0007", DisplayName: "七号",
+			ID: id(), TenantID: tenant, TaskID: id(), RowNumber: 7, RowNumberV2: new(int64(7)),
+			DeviceName: "dev-0007", DisplayName: "七号",
 			Tags: `{"line": "a"}`, Longitude: f64(1), Latitude: f64(2), Altitude: f64(3), CoordinateSystem: str("wgs84"),
 			Status: "created", Reason: nil, Detail: str("ok"), DeviceID: ref(id()), CreatedAt: now, UpdatedAt: later,
 			CreatedBy: "system:device", UpdatedBy: "system:device",
-		}, func() any { return &importRowModel{} }, importRowColumns},
+		}, func() any { return &importRowModel{} }, slices.Concat(importRowColumns, []string{"row_number_v2"})},
 		// 受 CHECK 约束互斥的可空列由第二个样例覆盖：终态任务的 end_time（终态才有结束时间）、无效行的 reason
 		{"device_task", &taskModel{
 			ID: id(), TenantID: tenant, Kind: "export", State: "failed", ProgressPercent: 100, Step: 5, Attempt: 1,
@@ -89,7 +91,7 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 			ID: id(), TenantID: tenant, TaskID: id(), RowNumber: 8, DeviceName: "bad name", Tags: `{}`,
 			Status: "invalid", Reason: str("DEVICE_NAME_INVALID"), Detail: str("device_name"), CreatedAt: now,
 			UpdatedAt: later, CreatedBy: "system:device", UpdatedBy: "system:device",
-		}, func() any { return &importRowModel{} }, importRowColumns},
+		}, func() any { return &importRowModel{} }, slices.Concat(importRowColumns, []string{"row_number_v2"})},
 	}
 }
 

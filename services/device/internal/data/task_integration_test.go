@@ -165,6 +165,7 @@ func TestTaskUsage(t *testing.T) {
 	for range 2 {
 		require.NoError(t, add(func(ctx context.Context) error { return e.usage.AddImportUpload(ctx, tenant, day1, 2) }))
 	}
+	checkUsage(t, e.admin, tenant, []int64{0, 0, 0, 2, 0})
 	err := add(func(ctx context.Context) error { return e.usage.AddImportUpload(ctx, tenant, day1, 2) })
 	assert.ErrorIs(t, err, biz.ErrQuotaExceeded)
 	var xe *errorx.Error
@@ -178,6 +179,10 @@ func TestTaskUsage(t *testing.T) {
 	err = add(func(ctx context.Context) error { return e.usage.AddExportTask(ctx, tenant, day1, 1) })
 	require.ErrorAs(t, err, &xe)
 	assert.Equal(t, biz.QuotaExportTasksPerTenantPerDay, xe.Metadata()["quota"])
+	checkUsage(t, e.admin, tenant, []int64{0, 0, 0, 1, 1})
+	require.NoError(t, add(func(ctx context.Context) error {
+		return e.usage.AddExportTask(ctx, tenant, day1.AddDate(0, 0, 1), 1)
+	}), "导出跨日恢复配额")
 
 	// 活动任务数：并发占用不超额
 	results := make(chan error, 8)
@@ -196,6 +201,7 @@ func TestTaskUsage(t *testing.T) {
 	}
 	assert.Equal(t, 5, ok)
 	assert.Equal(t, 5, e.count(t, `SELECT active_task_count FROM device_tenant_usage WHERE tenant_id = $1`, tenant))
+	checkUsage(t, e.admin, tenant, []int64{0, 0, 5, 1, 1})
 }
 
 func TestImportRowsAndSavepoint(t *testing.T) {
@@ -217,6 +223,10 @@ func TestImportRowsAndSavepoint(t *testing.T) {
 	require.NoError(t, e.tx.InTx(ctx, tenant, func(ctx context.Context) error {
 		return e.rows.InsertRows(ctx, tenant, taskID, rows)
 	}))
+	// 模拟待处理行由旧实例写入。读取仍使用原行号，三种状态推进都要同步扩展列。
+	_, err := e.admin.Exec(ctx, `UPDATE device_import_row SET row_number_v2 = NULL
+WHERE tenant_id = $1 AND task_id = $2 AND status = 'pending'`, tenant, taskID)
+	require.NoError(t, err)
 	var pending []biz.ImportRow
 	require.NoError(t, e.tx.InReadOnly(ctx, tenant, func(ctx context.Context) error {
 		var err error
@@ -273,7 +283,9 @@ func TestImportRowsAndSavepoint(t *testing.T) {
 	assert.Equal(t, biz.ImportRowCreated, got[3].Status)
 	assert.Equal(t, dev.ID, got[3].DeviceID)
 	assert.Equal(t, biz.RowReasonNotProcessed, got[4].Reason)
-	err := e.tx.InTx(ctx, tenant, func(ctx context.Context) error {
+	require.Equal(t, len(rows), e.count(t, `SELECT count(*) FROM device_import_row
+WHERE tenant_id = $1 AND task_id = $2 AND row_number_v2 = row_number`, tenant, taskID))
+	err = e.tx.InTx(ctx, tenant, func(ctx context.Context) error {
 		return e.rows.MarkFailed(ctx, tenant, []uuid.UUID{idgen.New()}, biz.RowReasonQuota, "")
 	})
 	assert.Error(t, err, "行数与预期不符时回滚")
@@ -373,6 +385,7 @@ WHERE tenant_id = $1`, tenant) // old 已在别处结束
 	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM device_import_row WHERE task_id = $1`, stuck.ID), "暂存行被删除")
 	assert.Equal(t, 1, e.count(t, `SELECT active_task_count FROM device_tenant_usage WHERE tenant_id = $1`, tenant),
 		"活动任务数恢复（只剩未结束的 fresh）")
+	checkUsage(t, e.admin, tenant, []int64{0, 0, 1, 0, 0})
 
 	// 平台账号只能只读列出：不能改写任务表
 	err = e.db.Platform.InTx(db.AsPlatform(t.Context()), func(ctx context.Context) error {

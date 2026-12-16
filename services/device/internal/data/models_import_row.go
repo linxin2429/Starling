@@ -8,7 +8,7 @@ import (
 
 // 导入暂存行的模型（表结构见迁移 20261207010700_create_device_import_row.sql）。tags 是 jsonb，以 string 读写。
 
-// importRowColumns 是 device_import_row 的全部列。
+// importRowColumns 是读取导入行的列，不含扩展阶段只写的 row_number_v2。
 var importRowColumns = []string{
 	"id", "tenant_id", "task_id", "row_number", "device_name", "display_name", "tags", "longitude", "latitude",
 	"altitude", "coordinate_system", "status", "reason", "detail", "device_id", "created_at", "updated_at",
@@ -21,6 +21,7 @@ type importRowModel struct {
 	TenantID         uuid.UUID  `gorm:"column:tenant_id"`
 	TaskID           uuid.UUID  `gorm:"column:task_id"`
 	RowNumber        int32      `gorm:"column:row_number"`
+	RowNumberV2      *int64     `gorm:"column:row_number_v2"`
 	DeviceName       string     `gorm:"column:device_name"`
 	DisplayName      string     `gorm:"column:display_name"`
 	Tags             string     `gorm:"column:tags"`

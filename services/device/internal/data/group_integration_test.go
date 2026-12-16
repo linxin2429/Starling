@@ -144,11 +144,14 @@ func deleteGroupTx(groups *data.GroupRepo, usage *data.UsageRepo, tenant, id uui
 	}
 }
 
-// counts 返回分组的 member_count 与成员行数。
+// counts 核对分组两列计数一致，返回原列计数与成员行数。
 func (e *groupEnv) counts(t *testing.T, group uuid.UUID) (memberCount, rows int) {
 	t.Helper()
-	require.NoError(t, e.admin.QueryRow(t.Context(), `SELECT member_count, (SELECT count(*) FROM device_group_member m
-WHERE m.group_id = g.id) FROM device_group g WHERE id = $1`, group).Scan(&memberCount, &rows))
+	var expanded int64
+	require.NoError(t, e.admin.QueryRow(t.Context(), `SELECT member_count, member_count_v2,
+(SELECT count(*) FROM device_group_member m WHERE m.group_id = g.id) FROM device_group g WHERE id = $1`,
+		group).Scan(&memberCount, &expanded, &rows))
+	require.EqualValues(t, memberCount, expanded)
 	return memberCount, rows
 }
 
@@ -363,6 +366,9 @@ func TestGroupMembers(t *testing.T) {
 	}))
 	assert.Equal(t, []uuid.UUID{ids[0]}, removed)
 	assert.Equal(t, int64(2), count)
+	memberCount, rows = e.counts(t, g.ID)
+	assert.Equal(t, 2, memberCount)
+	assert.Equal(t, 2, rows)
 	require.NoError(t, e.tx.InTx(ctx, e.tenant, func(ctx context.Context) error {
 		removed, count, err = e.groups.RemoveMembers(ctx, e.tenant, g.ID, []uuid.UUID{ids[0]})
 		return err
@@ -409,10 +415,12 @@ func TestUsageGroups(t *testing.T) {
 	}
 	assert.Equal(t, errorx.ReasonInternal, errorx.ReasonOf(remove(1)), "用量行缺失")
 	require.NoError(t, add(2, 2))
+	checkUsage(t, e.admin, e.tenant, []int64{0, 2, 0, 0, 0})
 	err := add(1, 2)
 	assert.Equal(t, errorx.ReasonQuotaExceeded, errorx.ReasonOf(err))
 	assert.Equal(t, biz.QuotaDeviceGroupsPerTenant, quotaOf(err))
 	require.NoError(t, remove(2))
+	checkUsage(t, e.admin, e.tenant, []int64{0, 0, 0, 0, 0})
 	assert.Equal(t, errorx.ReasonInternal, errorx.ReasonOf(remove(1)), "分组数不足")
 	require.NoError(t, add(1, 2))
 }

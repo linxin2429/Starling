@@ -359,12 +359,14 @@ func TestUsageDevices(t *testing.T) {
 	run := func(fn func(ctx context.Context) error) error { return e.tx.InTx(t.Context(), tenant, fn) }
 	require.NoError(t, run(func(ctx context.Context) error { return e.usage.AddDevices(ctx, tenant, 3, 5) }))
 	require.NoError(t, run(func(ctx context.Context) error { return e.usage.AddDevices(ctx, tenant, 2, 5) }), "恰好到上限")
+	checkUsage(t, e.admin, tenant, []int64{5, 0, 0, 0, 0})
 	err := run(func(ctx context.Context) error { return e.usage.AddDevices(ctx, tenant, 1, 5) })
 	assert.Equal(t, errorx.ReasonQuotaExceeded, errorx.ReasonOf(err))
 	var xe *errorx.Error
 	require.ErrorAs(t, err, &xe)
 	assert.Equal(t, biz.QuotaDevicesPerTenant, xe.Metadata()["quota"])
 	require.NoError(t, run(func(ctx context.Context) error { return e.usage.RemoveDevices(ctx, tenant, 5) }))
+	checkUsage(t, e.admin, tenant, []int64{0, 0, 0, 0, 0})
 	err = run(func(ctx context.Context) error { return e.usage.RemoveDevices(ctx, tenant, 1) })
 	assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(err), "减到负数说明与设备表不一致")
 	err = e.tx.InTx(t.Context(), idgen.New(), func(ctx context.Context) error {

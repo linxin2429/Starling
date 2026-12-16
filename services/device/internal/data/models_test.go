@@ -37,11 +37,11 @@ func TestModelColumns(t *testing.T) {
 		{"device", deviceModel{}, deviceInsertColumns, []string{"deleted_at"}},
 		{"device_connectivity", connectivityModel{}, connectivityColumns, nil},
 		{"device_product_state", productStateModel{}, productStateColumns, nil},
-		{"device_group", groupModel{}, groupColumns, []string{"deleted_at"}},
+		{"device_group", groupModel{}, groupColumns, []string{"deleted_at", "member_count_v2"}},
 		{"device_group_member", groupMemberModel{}, groupMemberColumns, nil},
 		{"device_tenant_usage", usageModel{}, usageColumns, nil},
 		{"device_task", taskModel{}, taskColumns, nil},
-		{"device_import_row", importRowModel{}, importRowColumns, nil},
+		{"device_import_row", importRowModel{}, importRowColumns, []string{"row_number_v2"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.table+"_"+strings.Join(tt.excluded, "_"), func(t *testing.T) {
