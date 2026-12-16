@@ -162,11 +162,11 @@ func (r *CategoryRepo) InsertCategory(ctx context.Context, c *biz.Category) (*bi
 	now, by := storedNow(r.d), biz.CreatedBy(ctx)
 	row := categoryModel{
 		ID: r.d.ids.New(), Code: c.Code, DisplayName: c.DisplayName, Description: c.Description,
-		ParentID: uuidPtr(c.ParentID), SortOrder: c.SortOrder, Revision: 1, CreatedAt: now, UpdatedAt: now,
-		CreatedBy: by, UpdatedBy: by,
+		ParentID: uuidPtr(c.ParentID), SortOrder: c.SortOrder, SortOrderV2: new(int64(c.SortOrder)),
+		Revision: 1, CreatedAt: now, UpdatedAt: now, CreatedBy: by, UpdatedBy: by,
 	}
 	row.ThingModel, row.ThingModelSHA256 = templateColumns(c.Template)
-	err = tx.Select(categoryColumns).Create(&row).Error
+	err = tx.Select(categoryInsertColumns).Create(&row).Error
 	if db.IsUniqueViolation(err, constraintCategoryCode) {
 		return nil, biz.ErrCategoryCodeDuplicated.WithMetadata("code", c.Code)
 	}
@@ -186,7 +186,8 @@ func (r *CategoryRepo) UpdateCategory(ctx context.Context, c *biz.Category) (*bi
 	var row categoryModel
 	res := tx.Model(&row).Clauses(returning(categoryColumns...)).
 		Where("id = ? AND deleted_at IS NULL", c.ID).Updates(map[string]any{
-		"display_name": c.DisplayName, "description": c.Description, "sort_order": c.SortOrder,
+		"display_name": c.DisplayName, "description": c.Description,
+		"sort_order": c.SortOrder, "sort_order_v2": int64(c.SortOrder),
 		"thing_model": tmpl, "thing_model_sha256": sha, "revision": gorm.Expr("revision + 1"),
 		"updated_at": r.d.now(), "updated_by": biz.CreatedBy(ctx),
 	})
@@ -207,7 +208,8 @@ func (r *CategoryRepo) SoftDeleteCategory(ctx context.Context, id uuid.UUID) err
 	}
 	now := r.d.now()
 	res := tx.Model(&categoryModel{}).Where("id = ? AND deleted_at IS NULL", id).Updates(map[string]any{
-		"deleted_at": now, "revision": gorm.Expr("revision + 1"), "updated_at": now, "updated_by": biz.CreatedBy(ctx),
+		"deleted_at": now, "sort_order_v2": gorm.Expr("sort_order"), "revision": gorm.Expr("revision + 1"),
+		"updated_at": now, "updated_by": biz.CreatedBy(ctx),
 	})
 	if res.Error != nil {
 		return wrap("删除品类", res.Error)

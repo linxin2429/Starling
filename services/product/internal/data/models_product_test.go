@@ -33,12 +33,14 @@ func TestModelColumns(t *testing.T) {
 		columns  []string
 		excluded []string
 	}{
-		{"product_category", categoryModel{}, categoryColumns, []string{"deleted_at"}},
+		{"product_category", categoryModel{}, categoryColumns, []string{"deleted_at", "sort_order_v2"}},
+		{"product_category", categoryModel{}, categoryInsertColumns, []string{"deleted_at"}},
 		{"product", productModel{}, productColumns, []string{"secret_cipher", "key_version", "deleted_at"}},
 		{"product", productModel{}, productInsertColumns, []string{"deleted_at"}},
 		{"product_key_route", routeModel{}, routeColumns, nil},
 		{"product_tsl_draft", draftModel{}, draftColumns, nil},
-		{"product_tsl_version", versionModel{}, versionColumns, nil},
+		{"product_tsl_version", versionModel{}, versionColumns, []string{"row_bytes_v2", "column_count_v2"}},
+		{"product_tsl_version", versionModel{}, versionInsertColumns, nil},
 		{"product_tsl_ledger", ledgerModel{}, ledgerColumns, nil},
 		{"product_topic_class", topicClassModel{}, topicClassColumns, nil},
 		{"product_tenant_usage", usageModel{}, usageColumns, nil},

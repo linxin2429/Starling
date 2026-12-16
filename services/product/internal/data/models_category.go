@@ -15,6 +15,9 @@ var categoryColumns = []string{
 	"revision", "created_at", "updated_at", "created_by", "updated_by",
 }
 
+// 扩展期只在写入时带上新列，排序、读取与 RETURNING 仍使用原列。
+var categoryInsertColumns = append([]string{"sort_order_v2"}, categoryColumns...)
+
 // categoryListColumns 是列表读取的列：不含标准模板（ListCategories 的结果不返回模板）。
 var categoryListColumns = []string{
 	"id", "code", "display_name", "description", "parent_id", "sort_order", "revision", "created_at", "updated_at",
@@ -29,6 +32,7 @@ type categoryModel struct {
 	Description string     `gorm:"column:description"`
 	ParentID    *uuid.UUID `gorm:"column:parent_id"`
 	SortOrder   int32      `gorm:"column:sort_order"`
+	SortOrderV2 *int64     `gorm:"column:sort_order_v2"`
 	// ThingModel 为标准模板的规范 TSL 字节；nil 表示没有标准模板。
 	ThingModel       *string    `gorm:"column:thing_model"`
 	ThingModelSHA256 *string    `gorm:"column:thing_model_sha256"`

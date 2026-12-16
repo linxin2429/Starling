@@ -144,11 +144,13 @@ func (r *ThingModelRepo) SaveLedger(ctx context.Context, tenantID, productID uui
 	if err != nil {
 		return fmt.Errorf("编码物模型发布台账: %w", err)
 	}
+	rowBytes, columns := l.RowBytes(), 1+len(l.Columns())+tsl.TagColumns
 	res := tx.Model(&ledgerModel{}).
 		Where("tenant_id = ? AND product_id = ? AND version = ?", tenantID, productID, l.Version()-1).
 		Updates(map[string]any{
-			"version": l.Version(), "ledger": string(raw), "row_bytes": l.RowBytes(),
-			"column_count": 1 + len(l.Columns()) + tsl.TagColumns, "revision": gorm.Expr("revision + 1"),
+			"version": l.Version(), "ledger": string(raw), "revision": gorm.Expr("revision + 1"),
+			"row_bytes": rowBytes, "row_bytes_v2": int64(rowBytes),
+			"column_count": columns, "column_count_v2": int64(columns),
 			"updated_at": r.d.now(), "updated_by": biz.CreatedBy(ctx),
 		})
 	if res.Error != nil {
@@ -261,7 +263,8 @@ func (r *ThingModelRepo) InsertVersion(ctx context.Context, v *biz.ThingModelVer
 		ColumnCount: clampInt32(v.ColumnCount), ChargedBytes: v.ChargedBytes, CreatedAt: now, UpdatedAt: now,
 		CreatedBy: by, UpdatedBy: by,
 	}
-	err = tx.Select(versionColumns).Create(&row).Error
+	row.RowBytesV2, row.ColumnCountV2 = new(int64(row.RowBytes)), new(int64(row.ColumnCount))
+	err = tx.Select(versionInsertColumns).Create(&row).Error
 	if db.IsUniqueViolation(err, constraintVersionNumber) {
 		// 版本号唯一约束是 D6 加锁顺序之外的兜底：同一产品的版本号已被占用，按并发修改返回 CONFLICT
 		return nil, biz.ErrConflict.WithMetadata("version", strconv.FormatInt(v.Version, 10))

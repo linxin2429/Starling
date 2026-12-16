@@ -27,12 +27,13 @@ func NewUsageRepo(d *Data, m *Metrics) *UsageRepo { return &UsageRepo{d: d, metr
 func (r *UsageRepo) ensure(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID) error {
 	now, by := r.d.now(), biz.CreatedBy(ctx)
 	err := tx.Exec(`INSERT INTO product_tenant_usage (`+columnList(usageColumns)+`)
-VALUES (?, ?, 0, 0, ?, ?, ?, ?) ON CONFLICT (tenant_id) DO NOTHING`,
+VALUES (?, ?, 0, 0, 0, ?, ?, ?, ?) ON CONFLICT (tenant_id) DO NOTHING`,
 		r.d.ids.New(), tenantID, now, now, by, by).Error
 	return wrap("创建租户用量", err)
 }
 
-// AddProduct 实现 biz.UsageRepo。
+// AddProduct 实现 biz.UsageRepo。扩展期间旧实例只写 product_count，
+// 数量增减与配额条件都以更新前的原列为准，避免叠加旧实例留下的差异。
 func (r *UsageRepo) AddProduct(ctx context.Context, tenantID uuid.UUID, tslBytes int64, quota biz.Quota) error {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
@@ -42,7 +43,8 @@ func (r *UsageRepo) AddProduct(ctx context.Context, tenantID uuid.UUID, tslBytes
 		return err
 	}
 	var ids []uuid.UUID
-	err = tx.Raw(`UPDATE product_tenant_usage SET product_count = product_count + 1, updated_at = ?, updated_by = ?
+	err = tx.Raw(`UPDATE product_tenant_usage
+SET product_count = product_count + 1, product_count_v2 = product_count + 1, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND product_count < ? RETURNING id`,
 		r.d.now(), biz.CreatedBy(ctx), tenantID, quota.ProductsPerTenant).Scan(&ids).Error
 	if err != nil {
@@ -57,7 +59,8 @@ WHERE tenant_id = ? AND product_count < ? RETURNING id`,
 // addBytes 在不超过 limit 的条件下增加 tsl_bytes，并记录增加后的用量比例。
 func (r *UsageRepo) addBytes(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID, delta, limit int64) error {
 	var total []int64
-	err := tx.Raw(`UPDATE product_tenant_usage SET tsl_bytes = tsl_bytes + ?, updated_at = ?, updated_by = ?
+	err := tx.Raw(`UPDATE product_tenant_usage
+SET tsl_bytes = tsl_bytes + ?, product_count_v2 = product_count, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND tsl_bytes + ? <= ? RETURNING tsl_bytes`,
 		delta, r.d.now(), biz.CreatedBy(ctx), tenantID, delta, limit).Scan(&total).Error
 	if err != nil {
@@ -82,7 +85,8 @@ func (r *UsageRepo) RemoveProduct(ctx context.Context, tenantID uuid.UUID) error
 		return err
 	}
 	var ids []uuid.UUID
-	err = tx.Raw(`UPDATE product_tenant_usage SET product_count = product_count - 1, updated_at = ?, updated_by = ?
+	err = tx.Raw(`UPDATE product_tenant_usage
+SET product_count = product_count - 1, product_count_v2 = product_count - 1, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND product_count > 0 RETURNING id`, r.d.now(), biz.CreatedBy(ctx), tenantID).Scan(&ids).Error
 	if err != nil {
 		return wrap("减少租户产品数", err)
@@ -108,7 +112,8 @@ func (r *UsageRepo) AdjustTSLBytes(ctx context.Context, tenantID uuid.UUID, delt
 		return r.addBytes(ctx, tx, tenantID, delta, limit)
 	case delta < 0:
 		var ids []uuid.UUID
-		err = tx.Raw(`UPDATE product_tenant_usage SET tsl_bytes = tsl_bytes + ?, updated_at = ?, updated_by = ?
+		err = tx.Raw(`UPDATE product_tenant_usage
+SET tsl_bytes = tsl_bytes + ?, product_count_v2 = product_count, updated_at = ?, updated_by = ?
 WHERE tenant_id = ? AND tsl_bytes + ? >= 0 RETURNING id`, delta, r.d.now(), biz.CreatedBy(ctx), tenantID, delta).
 			Scan(&ids).Error
 		if err != nil {

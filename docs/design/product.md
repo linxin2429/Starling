@@ -787,6 +787,8 @@ erDiagram
     uuid id PK "平台级表，无 tenant_id"
     text code UK "全平台唯一"
     uuid parent_id "可空，两级"
+    integer sort_order
+    bigint sort_order_v2 "扩展期可空"
     text thing_model "标准模板（规范 TSL 字节），可空"
     timestamptz deleted_at "可空"
   }
@@ -827,6 +829,10 @@ erDiagram
     text content "规范 TSL JSON 字节"
     text content_sha256
     bigint charged_bytes "计入 tsl_bytes 的字节"
+    integer row_bytes
+    integer column_count
+    bigint row_bytes_v2 "扩展期可空"
+    bigint column_count_v2 "扩展期可空"
   }
   product_tsl_ledger {
     uuid id PK
@@ -834,6 +840,10 @@ erDiagram
     uuid product_id UK
     bigint version
     jsonb ledger "累积要素与存储列"
+    integer row_bytes
+    integer column_count
+    bigint row_bytes_v2 "扩展期可空"
+    bigint column_count_v2 "扩展期可空"
   }
   product_topic_class {
     uuid id PK
@@ -847,6 +857,7 @@ erDiagram
     uuid id PK
     uuid tenant_id UK
     integer product_count "未删除的产品数"
+    bigint product_count_v2 "扩展期可空"
     bigint tsl_bytes "物模型存储计费字节（D14）"
   }
 ```
@@ -857,14 +868,14 @@ erDiagram
 
 | 表 | 级别 | 主要列（除公共列） | 约束与索引 | 预计规模 |
 |---|---|---|---|---|
-| `product_category` | **平台级**（无 RLS、无 `tenant_id`） | `code text`（`^[a-z][a-z0-9_]{1,63}$`）、`display_name`、`description`、`parent_id uuid`（可空=顶级）、`sort_order integer`、`thing_model text`（可空；规范 TSL JSON 字节，≤ 512 KiB，应用校验）、`thing_model_sha256 text`（可空）、`revision`、`deleted_at`（可空） | `uk_product_category_code`（含已删除行，编码不复用）；`idx_product_category_parent_id_sort_order`（`WHERE deleted_at IS NULL`） | ≤ 500 |
+| `product_category` | **平台级**（无 RLS、无 `tenant_id`） | `code text`（`^[a-z][a-z0-9_]{1,63}$`）、`display_name`、`description`、`parent_id uuid`（可空=顶级）、`sort_order integer`、`sort_order_v2 bigint`（可空）、`thing_model text`（可空；规范 TSL JSON 字节，≤ 512 KiB，应用校验）、`thing_model_sha256 text`（可空）、`revision`、`deleted_at`（可空） | `uk_product_category_code`（含已删除行，编码不复用）；`idx_product_category_parent_id_sort_order`（`WHERE deleted_at IS NULL`） | ≤ 500 |
 | `product_key_route` | **平台级路由表**（ADR-0034；无 `tenant_id` 列，启用只约束写入的 RLS，第 8.3 节） | `product_key text`（`^[A-Za-z0-9]{8,32}$`）、`owner_tenant_id uuid`、`product_id uuid`、`deleted_at`（可空=有效；非空为墓碑） | `uk_product_key_route_product_key`；`uk_product_key_route_product_id`；`idx_product_key_route_owner_tenant_id` | = 产品总数（含已删除） |
 | `product` | 租户 | `product_key text`、`display_name`（≤ 64）、`description`（≤ 256）、`category_id uuid`（可空）、`node_type`（`direct`/`gateway`/`sub_device`/`edge`/`video`）、`data_format`（`alink_json`/`raw`）、`state`（`developing`/`published`）、`access_config jsonb`（`AccessConfig` 的 protojson，已填默认值）、`runtime_config jsonb`（同上）、`secret_cipher bytea`、`key_version integer`、`thing_model_version bigint NOT NULL DEFAULT 0`、`publish_time timestamptz`（可空）、`revision`、`deleted_at`（可空） | `uk_product_product_key`（全局，含已删除行）；`idx_product_tenant_id_created_at`（`WHERE deleted_at IS NULL`；`display_name` 前缀过滤在每租户 ≤ 1000 行内完成，不单独建索引，PG-35）；`idx_product_tenant_id_category_id`（同上） | 未删除的产品：每租户 ≤ 1000；含软删除未清理的行：每租户 ≤ 物模型存储配额 ÷ 4 KiB（默认 262144，D14） |
 | `product_tsl_draft` | 租户 | `product_id`、`content text`（规范 TSL JSON 字节，≤ 512 KiB，第 5.5 节）、`content_sha256 text`、`base_version bigint`、`revision` | `uk_product_tsl_draft_tenant_id_product_id` | = 产品行数 |
-| `product_tsl_version` | 租户（只插入） | `product_id`、`version bigint`、`content text`、`content_sha256`、`description`（≤ 256）、`row_bytes integer`、`column_count integer`、`charged_bytes bigint`（计入 `tsl_bytes` 的字节：文档 + 事件存储 schema，P4 saga 据此退还） | `uk_product_tsl_version_tenant_id_product_id_version`（列表按版本降序也用它） | 每产品 ≤ 500 |
-| `product_tsl_ledger` | 租户 | `product_id`、`version bigint`、`ledger jsonb`（`tsl.Ledger`，≤ 2 MiB，由发布规则 `ledger_size_exceeded` 保证）、`row_bytes integer`、`column_count integer`、`revision` | `uk_product_tsl_ledger_tenant_id_product_id` | = 产品数 |
+| `product_tsl_version` | 租户（只插入） | `product_id`、`version bigint`、`content text`、`content_sha256`、`description`（≤ 256）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`charged_bytes bigint`（计入 `tsl_bytes` 的字节：文档 + 事件存储 schema，P4 saga 据此退还） | `uk_product_tsl_version_tenant_id_product_id_version`（列表按版本降序也用它） | 每产品 ≤ 500 |
+| `product_tsl_ledger` | 租户 | `product_id`、`version bigint`、`ledger jsonb`（`tsl.Ledger`，≤ 2 MiB，由发布规则 `ledger_size_exceeded` 保证）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`revision` | `uk_product_tsl_ledger_tenant_id_product_id` | = 产品数 |
 | `product_topic_class` | 租户 | `product_id`、`path text`（≤ 150）、`access`（`pub`/`sub`/`all`）、`description`、`revision` | `uk_product_topic_class_tenant_id_product_id_path` | 每产品 ≤ 50 |
-| `product_tenant_usage` | 租户 | `product_count integer`（未删除的产品数）、`tsl_bytes bigint`（物模型存储计费字节，口径见 D14，含软删除且未清理的产品）；`CHECK (product_count >= 0 AND tsl_bytes >= 0)` | `uk_product_tenant_usage_tenant_id` | 每租户 1 行 |
+| `product_tenant_usage` | 租户 | `product_count integer`（未删除的产品数）、`product_count_v2 bigint`（可空）、`tsl_bytes bigint`（物模型存储计费字节，口径见 D14，含软删除且未清理的产品）；`CHECK (product_count >= 0 AND tsl_bytes >= 0)` | `uk_product_tenant_usage_tenant_id` | 每租户 1 行 |
 | `tenant_data_key` | 租户（+ 平台策略） | `version`、`wrapped bytea`、`kek_version`（`pkg/crypto.DEKStore` 的 PG 实现，P-C2 抽取） | 与 iam 相同：`uk_tenant_data_key_tenant_id_version`、`idx_tenant_data_key_kek_version`、平台策略 `rls_tenant_data_key_platform` | 每租户数行 |
 | `mq_outbox` / `mq_inbox` | 基础设施（PG-21） | `pkg/mq/outbox.SchemaUp` | — | — |
 
@@ -874,6 +885,13 @@ erDiagram
 - `thing_model_version`、`revision` 与 `state` 是 `ProductConfig` 的组成部分，读取 `ProductConfig` 只需产品行与 Topic 类（一次主键查询 + 一次范围查询，在同一个 REPEATABLE READ 只读事务中，第 6.3 节）。
 - `access_config` / `runtime_config` 的回读用 protojson `DiscardUnknown` 并补齐默认值（第 5.2 节）。
 - 迁移版本段见第 19 节；角色名参数化的 GRANT 与 `tenant_data_key` 平台策略以 goose Go 迁移实现（同 iam 第 8.2 节）。
+
+**计数与排序列的兼容扩展**（[0095](../0095-product-expand-counts.md)，[PG-16](../standards/database-postgresql.md#4-表结构与字段类型)、[PG-51 至 PG-56](../standards/database-postgresql.md#8-迁移)）
+
+- 应用发布前先执行 `20261216182603_expand_product_counts.sql`。六个 `bigint` 列均可空且无默认值。排序范围和非负约束先以 `NOT VALID` 添加，新写入受约束，迁移不扫描全表或回填数据。
+- 混合版本期间以原列为准。新实例在同一条语句中双写品类排序、物模型版本及台账的行长和列数、租户未删除产品数。产品增减基于更新前的 `product_count` 同时计算两列，配额判断、品类排序与分页、版本读取仍走原列，台账仍从 `ledger` 解析。旧实例单写时新列可能为空或落后，回滚应用保留扩展列。外部类型与业务上限不变。
+- 全新库也先执行原品类种子与模板迁移，十个种子品类的 `sort_order_v2` 初始为空。新版更新品类时同步排序值，未修改的种子随历史数据处理。物模型历史版本只读，应用不更新已发布版本。
+- 所有旧写入者退出后，再按 PG-56 安排可审计、幂等、支持断点续跑的独立平台任务，每批最多 5000 行，补齐空值并修正与原列不一致的值。任务须先落实受限的列级授权和租户访问策略，尤其不能放开应用对历史版本的更新权限。核对六列无差异、验证约束并备妥品类排序索引后，N+1 版本才能切读并继续双写，N+2 版本停写旧列，之后再迁移清理。
 
 **P1 内置品类**（编码含已删除行永不复用，因此在此确定）：品类树由 T1 迁移种子写入，不带模板；标准模板由 T3 以新迁移写入对应品类的 `thing_model`（每个模板只含该品类的通用属性，不超过 20 个；T3 的单测对每个种子模板执行 `tsl.Parse` + `Validate`，再以空台账、默认阈值执行 `Ledger.Plan` 且要求没有错误级问题（第 5.3 节「检查位置」），并断言 `Marshal` 结果与种子字节相同）。模板之后可由平台运维经 `UpdateCategory` 修改，`CreateCategory` / `UpdateCategory` 写入模板时做同样的校验。
 
@@ -1315,7 +1333,7 @@ flowchart LR
 并行约束：
 
 - `cmd/product/main.go`、`conf`（连同 conf 测试比对的 `configs/product.yaml` 与 `.env.example` 的 product 段）、`server/{server,infra,wire,authorizer,components}.go` 只在 T1 修改；T1 为每个子领域提供 `register_<domain>.go` 桩（返回 UNIMPLEMENTED），T2～T5 只替换自己的文件，因此每个任务合并后二进制里就是真实实现，可各自完成模块内的装配集成验证。唯一的共享文件是 `server/server_integration_test.go`：其中全部 RPC 的鉴权矩阵测试以 `implemented()` 区分桩与真实实现（桩须返回 UNIMPLEMENTED，真实实现须返回业务结果），T2～T5 替换桩时在 `implemented()` 中只追加本任务的服务前缀，不改其他内容。
-- **全部表结构迁移归 T1**：后续任务需要补充（如 T3 的标准模板种子）时按版本段新增文件（T1 `20261206010000`～`20261206019999`，T2 `2026120602xxxx`，T3 `2026120603xxxx`，T4 `2026120604xxxx`，T5 `2026120605xxxx`），不修改已合入的迁移。
+- **全部表结构迁移归 T1**：后续任务需要补充（如 T3 的标准模板种子）时按版本段新增文件（T1 `20261206010000`～`20261206019999`，T2 `2026120602xxxx`，T3 `2026120603xxxx`，T4 `2026120604xxxx`，T5 `2026120605xxxx`），不修改已合入的迁移。初始并行任务之后按 PG-48 使用 UTC 时间戳，`TestVersionSegment` 逐项登记新增文件名。本次扩展使用 `20261216182603_expand_product_counts.sql`。
 - **接口与 mock 按子领域分文件**：T1 的 `biz/ports.go` 只放共享端口；各任务在 `biz/<domain>_ports.go` 定义自己的仓储，mockgen 按文件生成 `mock/mock_<domain>.go`。
 - T2 与 T3、T4 的接缝：全部 GORM 模型（`models_{category,product,thing_model,topic_class,usage}.go`）与「创建 / 复制时初始化草稿、台账与 Topic 类」的仓储方法（`data/product_init.go`）由 T2 创建，T3、T4 只负责之后的编辑与发布，使用 T2 的模型（需要时只追加字段或方法，不改已有字段）；`CategoryService` 的模板读写需要 proto ↔ `tsl.Model` 转换，转换器与审计摘要因此归 T2，T3 直接使用；规范 JSON 的生成与品类模板的结构校验用 `protocol/tsl`，因此 T2 依赖 P-C1。
 - 标准模板种子归 T3：T1 的品类树种子不带模板，T1 因此不依赖 P-C1；T3 写入模板时以 `protocol/tsl` 校验。

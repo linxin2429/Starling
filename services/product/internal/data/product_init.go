@@ -58,8 +58,9 @@ func (r *ProductInitRepo) insertEmptyLedger(ctx context.Context, tenantID, produ
 	now, by := r.d.now(), biz.CreatedBy(ctx)
 	row := ledgerModel{
 		ID: r.d.ids.New(), TenantID: tenantID, ProductID: productID, Ledger: string(raw),
-		RowBytes: emptyLedgerRowBytes, ColumnCount: emptyLedgerColumns, Revision: 1, CreatedAt: now, UpdatedAt: now,
-		CreatedBy: by, UpdatedBy: by,
+		RowBytes: emptyLedgerRowBytes, ColumnCount: emptyLedgerColumns,
+		RowBytesV2: new(int64(emptyLedgerRowBytes)), ColumnCountV2: new(int64(emptyLedgerColumns)),
+		Revision: 1, CreatedAt: now, UpdatedAt: now, CreatedBy: by, UpdatedBy: by,
 	}
 	if err := tx.Select(ledgerColumns).Create(&row).Error; err != nil {
 		return wrap("创建物模型台账", err)
