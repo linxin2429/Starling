@@ -340,6 +340,15 @@ func TestDeviceCreateRules(t *testing.T) {
 	req := func(name string) *devicev1.CreateDeviceRequest {
 		return &devicev1.CreateDeviceRequest{Device: &devicev1.Device{Product: "products/" + direct.String(), DeviceName: name}}
 	}
+	foreignReq := req("batch-01")
+	foreignReq.Device.Product = "products/" + foreign.String()
+	_, err = e.devices.BatchCreateDevices(ctx, &devicev1.BatchCreateDevicesRequest{
+		Requests: []*devicev1.CreateDeviceRequest{foreignReq},
+	})
+	code, reason, _ := errInfo(err)
+	assert.Equal(t, errorx.CodeNotFound, code)
+	assert.Equal(t, "DEVICE_PRODUCT_NOT_FOUND", reason)
+	assert.Len(t, e.outbox(t, tenant), before)
 	_, err = e.devices.BatchCreateDevices(ctx, &devicev1.BatchCreateDevicesRequest{
 		Requests: []*devicev1.CreateDeviceRequest{req("batch-01"), req("dev-race"), req("batch-02")},
 	})
@@ -569,6 +578,24 @@ func TestDeviceDataScopeMatrix(t *testing.T) {
 		})
 		d.ref = resp.GetDevice().GetName()
 	}
+	t.Run("有全部数据范围但只可读分组", func(t *testing.T) {
+		reader := e.as(t, &principal.Principal{
+			Type: principal.TypeUser, ID: idgen.NewString(), TenantID: tenant.String(),
+			Roles: []string{"group_reader"}, DataScope: principal.ScopeAll,
+		})
+		groups := devicev1.NewDeviceGroupServiceClient(e.conn)
+		_, err := groups.ListDeviceGroups(reader, &devicev1.ListDeviceGroupsRequest{})
+		require.NoError(t, err)
+		got, err := e.devices.GetDevice(reader, &devicev1.GetDeviceRequest{Name: devices[0].ref})
+		code, _, _ := errInfo(err)
+		assert.Equal(t, errorx.CodePermissionDenied, code)
+		assert.Nil(t, got)
+		list, err := e.devices.ListDevices(reader, &devicev1.ListDevicesRequest{})
+		code, _, _ = errInfo(err)
+		assert.Equal(t, errorx.CodePermissionDenied, code)
+		assert.Nil(t, list)
+	})
+
 	// dept 是调用方自己范围内的部门：越权更新尝试把设备移到这里
 	users := []struct {
 		name    string

@@ -324,7 +324,11 @@ func TestImportTaskUploadRules(t *testing.T) {
 	tenant := idgen.New()
 	product := e.putProduct(tenant, "a1B2c3D4e5F", productv1.NodeType_NODE_TYPE_DIRECT)
 	edge := e.putProduct(tenant, "b2C3d4E5f6G", productv1.NodeType_NODE_TYPE_EDGE)
-	alice := e.user(t, tenant, "", principal.ScopeAll)
+	other := idgen.New()
+	foreign := e.putProduct(other, "c3D4e5F6g7H", productv1.NodeType_NODE_TYPE_DIRECT)
+	aliceID := idgen.NewString()
+	alice := e.user(t, tenant, aliceID, principal.ScopeAll)
+	stranger := e.user(t, other, aliceID, principal.ScopeAll)
 	bob := e.user(t, tenant, "", principal.ScopeAll)
 
 	_, err := e.imports.GenerateDeviceImportUploadUrl(alice, &devicev1.GenerateDeviceImportUploadUrlRequest{
@@ -343,15 +347,21 @@ func TestImportTaskUploadRules(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"others_upload":  create(bob, product, uploadID),
+		"foreign_upload": create(stranger, foreign, uploadID),
 		"missing_upload": create(alice, product, idgen.New().String()),
 	} {
 		_, reason, md := errInfo(err)
 		assert.Equal(t, biz.ErrDeviceImportFileInvalid.Reason(), reason, name)
 		assert.Equal(t, biz.FileRuleUploadNotFound, md["rule"], name)
 	}
+	code, reason, _ := errInfo(create(alice, foreign, uploadID))
+	assert.Equal(t, errorx.CodeNotFound, code)
+	assert.Equal(t, biz.ErrDeviceProductNotFound.Reason(), reason)
 	assert.Equal(t, biz.ErrDeviceProductNotFound.Reason(), reasonOfErr(create(alice, idgen.New(), uploadID)))
 	assert.Equal(t, biz.ErrDeviceNodeTypeUnsupported.Reason(), reasonOfErr(create(alice, edge, uploadID)))
-	assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM device_task WHERE tenant_id = $1`, tenant), "被拒时不建任务")
+	for _, tid := range []uuid.UUID{tenant, other} {
+		assert.Equal(t, 0, e.count(t, `SELECT count(*) FROM device_task WHERE tenant_id = $1`, tid), "被拒时不建任务")
+	}
 
 	task := e.startImport(t, alice, product, []byte("name,deviceName\r\nx,dev-0001\r\n"))
 	done := e.waitImport(t, alice, task.GetName())

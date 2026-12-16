@@ -89,7 +89,11 @@ func TestRegisterMenuService(t *testing.T) {
 	// 鉴权：匿名、缺权限码、应用与服务主体都被拒绝。
 	_, err = menus.ListMenus(context.Background(), &iamv1.ListMenusRequest{})
 	assert.Equal(t, errorx.CodeUnauthenticated, roleITCode(err))
-	_, err = menus.ListMenus(roleITToken(t, e, principal.TypeUser, tenant, "no_menu"), &iamv1.ListMenusRequest{})
+	noMenu := roleITToken(t, e, principal.TypeUser, tenant, "no_menu")
+	_, err = menus.ListMenus(noMenu, &iamv1.ListMenusRequest{})
+	assert.Equal(t, errorx.CodePermissionDenied, roleITCode(err))
+	denied, err := menus.GetMenu(noMenu, &iamv1.GetMenuRequest{Name: m.GetName()})
+	assert.Nil(t, denied)
 	assert.Equal(t, errorx.CodePermissionDenied, roleITCode(err))
 	_, err = menus.GetMenu(roleITToken(t, e, principal.TypeApp, tenant, "menu_reader"),
 		&iamv1.GetMenuRequest{Name: "menus/system"})

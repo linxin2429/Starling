@@ -372,6 +372,19 @@ func appITMatrix(t *testing.T, e *testEnv) {
 	basic := newAppITEnv(t, e, "basic")
 	other := newAppITEnv(t, e, "standard")
 	target := fresh(t, x.lowRole)
+	otherAdmin := other.caller(t, "app-other", other.d1, principal.ScopeAll, nil, biz.TemplateTenantAdmin)
+	_, err = x.apps.CreateApp(otherAdmin, &iamv1.CreateAppRequest{App: &iamv1.App{
+		DisplayName: "外租户负责人", Owner: x.owner, Roles: []string{other.lowRole},
+	}})
+	roleITAssertErr(t, err, biz.ErrUserNotFound, nil)
+	_, err = x.apps.CreateApp(otherAdmin, &iamv1.CreateAppRequest{App: &iamv1.App{
+		DisplayName: "外租户角色", Owner: other.owner, Roles: []string{x.lowRole},
+	}})
+	roleITAssertErr(t, err, biz.ErrRoleNotFound, nil)
+	foreignList, err := x.apps.ListApps(otherAdmin, &iamv1.ListAppsRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, foreignList.GetApps())
+	assert.Zero(t, foreignList.GetTotalSize())
 	denied := []struct {
 		who    string
 		ctx    context.Context
@@ -402,8 +415,7 @@ func appITMatrix(t *testing.T, e *testEnv) {
 		})), reason: "FEATURE_NOT_ENABLED"},
 		{who: "basic 套餐的系统管理员", ctx: basic.caller(t, "app-basic", basic.d1, principal.ScopeAll, nil,
 			biz.TemplateTenantAdmin), reason: "FEATURE_NOT_ENABLED"},
-		{who: "其他租户的系统管理员", ctx: other.caller(t, "app-other", other.d1, principal.ScopeAll, nil,
-			biz.TemplateTenantAdmin), byID: true, reason: "APP_NOT_FOUND"},
+		{who: "其他租户的系统管理员", ctx: otherAdmin, byID: true, reason: "APP_NOT_FOUND"},
 	}
 	for _, d := range denied {
 		for _, r := range rpcs {

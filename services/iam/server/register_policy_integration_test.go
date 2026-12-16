@@ -96,6 +96,7 @@ func TestSecurityPolicyService(t *testing.T) {
 	fx := newUserITFixture(e, normal)
 	fx.templateRole(t, "tenant_security_admin")
 	fx.templateRole(t, "tenant_admin")
+	fx.role(t, "user_reader", "iam:user:read")
 
 	secAdmin := roleITToken(t, e, principal.TypeUser, normal, "tenant_security_admin")
 	sysAdmin := roleITToken(t, e, principal.TypeUser, normal, "tenant_admin")
@@ -132,6 +133,13 @@ func TestSecurityPolicyService(t *testing.T) {
 		assert.Equal(t, normal.String(), recs[0].GetTenantId())
 		assert.Equal(t, normal.String(), recs[0].GetActorTenantId())
 		assert.Equal(t, "iam.iot/SecurityPolicy", recs[0].GetResourceType())
+	})
+
+	t.Run("只有用户读取权限不能查看安全策略", func(t *testing.T) {
+		reader := roleITToken(t, e, principal.TypeUser, normal, "user_reader")
+		got, err := client.GetSecurityPolicy(reader, get)
+		assert.Equal(t, errorx.CodePermissionDenied, userITCode(err))
+		assert.Nil(t, got)
 	})
 
 	t.Run("普通租户系统管理员只读", func(t *testing.T) {

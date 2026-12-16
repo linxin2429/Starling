@@ -516,16 +516,27 @@ func TestRegisterUserService(t *testing.T) {
 
 	t.Run("跨租户 BOLA", func(t *testing.T) {
 		// 另一租户的平台超级管理员（豁免可管理性判定）按 ID 访问本租户用户：每个按 ID 的方法都返回 USER_NOT_FOUND。
-		padm := withToken(e.apigw.token(t, &principal.Principal{
-			Type: principal.TypeUser, ID: uuid.NewString(), TenantID: other.String(), PlatformAdmin: true,
-			HomeTenantID: biz.PlatformTenantID.String(),
-		}))
+		padm := roleITPadm(t, e, other)
 		for _, rpc := range rpcs {
 			if !rpc.byID {
 				continue
 			}
 			assert.Equal(t, "USER_NOT_FOUND", userITReason(rpc.call(padm)), rpc.name)
 		}
+		// 创建时关联的角色和部门也按目标租户解析，批量请求不得留下合法项。
+		_, err := client.CreateUser(padm, &iamv1.CreateUserRequest{User: &iamv1.User{
+			Username: "foreign-role", Roles: []string{"roles/" + ops.String()},
+		}})
+		roleITAssertErr(t, err, biz.ErrRoleNotFound, nil)
+		_, err = client.BatchCreateUsers(padm, &iamv1.BatchCreateUsersRequest{Requests: []*iamv1.CreateUserRequest{
+			{User: &iamv1.User{Username: "local-user"}},
+			{User: &iamv1.User{Username: "foreign-dept", Department: "departments/" + dept.String()}},
+		}})
+		roleITAssertErr(t, err, biz.ErrDepartmentNotFound, nil)
+		list, err := client.ListUsers(padm, &iamv1.ListUsersRequest{})
+		require.NoError(t, err)
+		assert.Empty(t, list.GetUsers())
+		assert.Zero(t, list.GetTotalSize())
 		batch, err := client.BatchGetUsers(padm, &iamv1.BatchGetUsersRequest{Names: []string{name}})
 		require.NoError(t, err)
 		assert.Empty(t, batch.GetUsers())

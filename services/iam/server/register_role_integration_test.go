@@ -165,8 +165,8 @@ func TestRegisterRoleService(t *testing.T) {
 	assert.Equal(t, []string{"departments/" + dept.String()}, created.GetCustomDepartments())
 	assert.Equal(t, pv, roleITPermVersion(t, e, tenant))
 
-	// 越权与校验：未覆盖的权限、保留编码、重复编码、不存在的部门。
-	missingDept := uuid.NewString()
+	// 越权与校验：未覆盖的权限、保留编码、重复编码、另一租户的真实部门。
+	foreignDept := roleITInsertDepartment(t, e, other, "外部部门").String()
 	cases := []struct {
 		role *iamv1.Role
 		want error
@@ -189,9 +189,9 @@ func TestRegisterRoleService(t *testing.T) {
 		{
 			role: &iamv1.Role{
 				Code: "x_dept", DisplayName: "x", DataScope: iamv1.DataScope_DATA_SCOPE_CUSTOM,
-				CustomDepartments: []string{"departments/" + missingDept},
+				CustomDepartments: []string{"departments/" + foreignDept},
 			},
-			want: biz.ErrDepartmentNotFound, md: map[string]string{"department_id": missingDept},
+			want: biz.ErrDepartmentNotFound, md: map[string]string{"department_id": foreignDept},
 		},
 	}
 	for _, c := range cases {
@@ -265,6 +265,13 @@ func TestRegisterRoleService(t *testing.T) {
 	// 鉴权：匿名、缺权限码、应用写入、服务主体都被拒绝。
 	_, err = client.GetRole(context.Background(), &iamv1.GetRoleRequest{Name: name})
 	assert.Equal(t, errorx.CodeUnauthenticated, roleITCode(err))
+	ops := roleITToken(t, e, principal.TypeUser, tenant, "ops")
+	deniedRole, err := client.GetRole(ops, &iamv1.GetRoleRequest{Name: name})
+	assert.Equal(t, errorx.CodePermissionDenied, roleITCode(err))
+	assert.Nil(t, deniedRole)
+	deniedRoles, err := client.ListRoles(ops, &iamv1.ListRolesRequest{})
+	assert.Equal(t, errorx.CodePermissionDenied, roleITCode(err))
+	assert.Nil(t, deniedRoles)
 	_, err = client.CreateRole(reader, &iamv1.CreateRoleRequest{Role: &iamv1.Role{
 		Code: "x_reader", DisplayName: "x", DataScope: iamv1.DataScope_DATA_SCOPE_SELF,
 	}})

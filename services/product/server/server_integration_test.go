@@ -112,8 +112,9 @@ type fakeIAM struct {
 
 // rolePermissions 是替身 iam 的角色 → 权限。
 var rolePermissions = map[string][]string{
-	"product_admin": {"product:*:*"},
-	"viewer":        {"product:product:read"},
+	"product_admin":   {"product:*:*"},
+	"viewer":          {"product:product:read"},
+	"category_reader": {"product:category:read"},
 }
 
 // ResolveRolePermissions 实现 iamv1.InternalServiceServer。

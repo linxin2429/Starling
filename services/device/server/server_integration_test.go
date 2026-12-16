@@ -161,6 +161,7 @@ type fakeIAM struct {
 var rolePermissions = map[string][]string{
 	"device_admin": {"device:*:*"},
 	"viewer":       {"device:device:read"},
+	"group_reader": {"device:deviceGroup:read"},
 }
 
 // ResolveRolePermissions 实现 iamv1.InternalServiceServer。

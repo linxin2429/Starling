@@ -102,6 +102,13 @@ func TestCategoryAndProductFlow(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Nil(t, category.GetThingModel().GetProperties()[1].GetDataType().GetIntegerSpecs(), "空约束规范化为未设置")
+	_, err = f.categories.UpdateCategory(owner, &productv1.UpdateCategoryRequest{
+		Category:   &productv1.Category{Name: category.GetName(), DisplayName: "改名"},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"display_name"}},
+	})
+	assert.Equal(t, errorx.CodePermissionDenied, codeOf(err), "非平台租户更新品类被拒")
+	_, err = f.categories.DeleteCategory(owner, &productv1.DeleteCategoryRequest{Name: category.GetName()})
+	assert.Equal(t, errorx.CodePermissionDenied, codeOf(err), "非平台租户删除品类被拒")
 	got, err := f.categories.GetCategory(owner, &productv1.GetCategoryRequest{Name: category.GetName()})
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(category, got))
@@ -195,10 +202,6 @@ created_by, updated_by) VALUES ($1, $2, $3, 'telemetry/up', 'pub', 's', 's')`, i
 	assert.Equal(t, 1, classes)
 	assert.True(t, copied.GetRuntime().GetDebugEnabled(), "复制运行配置")
 
-	// BOLA：他租户读不到
-	_, err = f.products.GetProduct(f.user(t, idgen.New()), &productv1.GetProductRequest{Name: product.GetName()})
-	assert.Equal(t, errorx.CodeNotFound, codeOf(err))
-
 	f.checkDeletionGuard(owner, t, tenant, copied, copiedID)
 
 	// 删除：路由写墓碑，产品数 − 1，tsl_bytes 保留到 P4 清理
@@ -244,6 +247,86 @@ created_by, updated_by) VALUES ($1, $2, $3, 'telemetry/up', 'pub', 's', 's')`, i
 	var auditTenant string
 	f.scalar(t, &auditTenant, "SELECT tenant_id::text FROM mq_outbox WHERE subject = 'audit.product.category.created'")
 	assert.Equal(t, biz.PlatformTenantID.String(), auditTenant, "品类审计记在平台租户名下")
+}
+
+// TestProductPermissionMatrix 在同一真实产品上区分缺少读取权限与跨租户访问，核对拒绝前后的状态。
+func TestProductPermissionMatrix(t *testing.T) {
+	f := newFlowEnv(t)
+	tenant := idgen.New()
+	owner, stranger := f.user(t, tenant), f.user(t, idgen.New())
+	created, err := f.products.CreateProduct(owner, &productv1.CreateProductRequest{Product: &productv1.Product{
+		DisplayName: "泵站水泵", NodeType: productv1.NodeType_NODE_TYPE_DIRECT, Category: seedWaterPump,
+	}})
+	require.NoError(t, err)
+	name := created.GetName()
+	// 先发布物模型，使发布产品的前置条件成立。
+	tms := productv1.NewThingModelServiceClient(f.conn)
+	_, err = tms.PublishThingModelDraft(owner, &productv1.PublishThingModelDraftRequest{Name: name + "/thingModelDraft"})
+	require.NoError(t, err)
+	get := &productv1.GetProductRequest{Name: name}
+	product, err := f.products.GetProduct(owner, get)
+	require.NoError(t, err)
+
+	reader := f.as(t, &principal.Principal{
+		Type: principal.TypeUser, ID: idgen.NewString(), TenantID: tenant.String(), Roles: []string{"category_reader"},
+	})
+	_, err = f.categories.GetCategory(reader, &productv1.GetCategoryRequest{Name: seedWaterPump})
+	require.NoError(t, err)
+	got, err := f.products.GetProduct(reader, get)
+	assert.Equal(t, errorx.CodePermissionDenied, codeOf(err))
+	assert.Nil(t, got)
+	list, err := f.products.ListProducts(reader, &productv1.ListProductsRequest{})
+	assert.Equal(t, errorx.CodePermissionDenied, codeOf(err))
+	assert.Nil(t, list)
+
+	// 他租户管理员有产品全部权限。列表为空，按名称读写统一隐藏目标，不能复制到调用者的租户。
+	list, err = f.products.ListProducts(stranger, &productv1.ListProductsRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, list.GetProducts())
+	assert.Zero(t, list.GetTotalSize())
+	type state struct {
+		revision             int64
+		status, secretDigest string
+		products, outbox     int
+	}
+	snapshot := func() state {
+		t.Helper()
+		var s state
+		require.NoError(t, f.admin.QueryRow(t.Context(), `SELECT revision, state, encode(sha256(secret_cipher), 'hex'),
+(SELECT count(*) FROM product), (SELECT count(*) FROM mq_outbox)
+FROM product WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenant, name[len("products/"):]).
+			Scan(&s.revision, &s.status, &s.secretDigest, &s.products, &s.outbox))
+		return s
+	}
+	hidden := func(resp proto.Message, err error) {
+		t.Helper()
+		require.Equal(t, errorx.CodeNotFound, codeOf(err))
+		assert.Equal(t, "PRODUCT_NOT_FOUND", reasonOf(err))
+		assert.Nil(t, resp)
+	}
+
+	before := snapshot()
+	hidden(f.products.GetProduct(stranger, get))
+	hidden(f.products.UpdateProduct(stranger, &productv1.UpdateProductRequest{
+		Product:    &productv1.Product{Name: name, DisplayName: "改名", Etag: product.GetEtag()},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"display_name"}},
+	}))
+	hidden(f.products.CopyProduct(stranger, &productv1.CopyProductRequest{Name: name, DisplayName: "副本"}))
+	hidden(f.products.RevealProductSecret(stranger, &productv1.RevealProductSecretRequest{Name: name}))
+	hidden(f.products.ResetProductSecret(stranger, &productv1.ResetProductSecretRequest{Name: name}))
+	hidden(f.products.DeleteProduct(stranger, &productv1.DeleteProductRequest{Name: name, Etag: product.GetEtag()}))
+	publish := &productv1.PublishProductRequest{Name: name, Etag: product.GetEtag()}
+	hidden(f.products.PublishProduct(stranger, publish))
+	assert.Equal(t, before, snapshot())
+
+	published, err := f.products.PublishProduct(owner, publish)
+	require.NoError(t, err)
+	before = snapshot()
+	unpublish := &productv1.UnpublishProductRequest{Name: name, Etag: published.GetEtag()}
+	hidden(f.products.UnpublishProduct(stranger, unpublish))
+	assert.Equal(t, before, snapshot())
+	_, err = f.products.UnpublishProduct(owner, unpublish)
+	require.NoError(t, err)
 }
 
 // checkDeletionGuard 在同一产品上验证两种拒绝都未写入，并核对到达 device 的请求。

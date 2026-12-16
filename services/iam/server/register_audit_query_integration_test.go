@@ -119,6 +119,11 @@ func TestAuditQueryWiring(t *testing.T) {
 	listAudit := c.ListAuditLogs
 	// 各主体的令牌（在外层测试中签发）。
 	auditor := roleITToken(t, e, principal.TypeUser, tenant, "tenant_auditor")
+	// 用真实登录生成的资源名验证详情鉴权，避免不存在的目标掩盖跨租户问题。
+	ownLogins, err := c.ListLoginLogs(auditor, &iamv1.ListLoginLogsRequest{Filter: "user = users/" + uid.String()})
+	require.NoError(t, err)
+	require.Len(t, ownLogins.GetLoginLogs(), 2)
+	login := &iamv1.GetLoginLogRequest{Name: ownLogins.GetLoginLogs()[1].GetName()}
 	padm := roleITPadm(t, e, tenant)
 	padmOther := roleITPadm(t, e, other)
 	otherAuditor := roleITToken(t, e, principal.TypeUser, other, "tenant_auditor")
@@ -158,6 +163,13 @@ func TestAuditQueryWiring(t *testing.T) {
 			assert.Equal(t, tc.audit, auditQITCode(err), "%s GetAuditLog: %v", tc.name, err)
 			_, err = c.ListLoginLogs(tc.ctx, &iamv1.ListLoginLogsRequest{})
 			assert.Equal(t, tc.login, auditQITCode(err), "%s ListLoginLogs: %v", tc.name, err)
+			got, err := c.GetLoginLog(tc.ctx, login)
+			assert.Equal(t, tc.login, auditQITCode(err), "%s GetLoginLog: %v", tc.name, err)
+			if tc.login == errorx.CodeOK {
+				assert.Equal(t, login.GetName(), got.GetName(), tc.name)
+			} else {
+				assert.Nil(t, got, tc.name)
+			}
 		}
 	})
 
@@ -182,6 +194,9 @@ func TestAuditQueryWiring(t *testing.T) {
 		logins, err := c.ListLoginLogs(otherAuditor, &iamv1.ListLoginLogsRequest{})
 		require.NoError(t, err)
 		assert.Empty(t, logins.GetLoginLogs())
+		got, err := c.GetLoginLog(otherAuditor, login)
+		assert.Equal(t, errorx.CodeNotFound, auditQITCode(err))
+		assert.Nil(t, got)
 	})
 
 	t.Run("平台审计员按 tenant 过滤副本", func(t *testing.T) {
@@ -270,10 +285,7 @@ func TestAuditQueryWiring(t *testing.T) {
 	})
 
 	t.Run("登录日志", func(t *testing.T) {
-		resp, err := c.ListLoginLogs(auditor, &iamv1.ListLoginLogsRequest{Filter: "user = users/" + uid.String()})
-		require.NoError(t, err)
-		require.Len(t, resp.GetLoginLogs(), 2)
-		failed, ok := resp.GetLoginLogs()[0], resp.GetLoginLogs()[1]
+		failed, ok := ownLogins.GetLoginLogs()[0], ownLogins.GetLoginLogs()[1]
 		assert.Equal(t, iamv1.LoginLog_RESULT_FAILED, failed.GetResult())
 		assert.Equal(t, "bad_credentials", failed.GetFailureReason())
 		assert.Equal(t, iamv1.LoginLog_RESULT_SUCCEEDED, ok.GetResult())
@@ -286,7 +298,7 @@ func TestAuditQueryWiring(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, ok.GetSession(), got.GetSession())
 
-		resp, err = c.ListLoginLogs(auditor, &iamv1.ListLoginLogsRequest{
+		resp, err := c.ListLoginLogs(auditor, &iamv1.ListLoginLogsRequest{
 			PageSize: 1, Filter: `username = "ALICE" result = FAILED event = EVENT_LOGIN`,
 		})
 		require.NoError(t, err)

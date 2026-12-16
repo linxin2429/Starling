@@ -213,11 +213,12 @@ func TestDepartmentServiceIntegration(t *testing.T) {
 	userReader := deptUserCtx(t, e, tenant, principal.ScopeAll, nil, "user_reader")
 	_, err = client.GetDepartment(userReader, &iamv1.GetDepartmentRequest{Name: rd.GetName()})
 	assert.Equal(t, errorx.CodePermissionDenied, deptCode(err))
+	deniedList, err := client.ListDepartments(userReader, &iamv1.ListDepartmentsRequest{})
+	assert.Equal(t, errorx.CodePermissionDenied, deptCode(err))
+	assert.Nil(t, deniedList)
 	reader := deptUserCtx(t, e, tenant, principal.ScopeAll, nil, "dept_reader")
 	_, err = client.GetDepartment(reader, &iamv1.GetDepartmentRequest{Name: rd.GetName()})
 	require.NoError(t, err)
-	_, err = client.DeleteDepartment(reader, &iamv1.DeleteDepartmentRequest{Name: mv.GetName()})
-	assert.Equal(t, errorx.CodePermissionDenied, deptCode(err))
 	app := withToken(e.apigw.token(t, &principal.Principal{
 		Type: principal.TypeApp, ID: uuid.NewString(), TenantID: tenant.String(), Roles: []string{"dept_admin"},
 		Scopes: []string{"iam:department:*"}, DataScope: principal.ScopeAll,
@@ -232,7 +233,7 @@ func TestDepartmentServiceIntegration(t *testing.T) {
 	assert.Equal(t, errorx.CodePermissionDenied, deptCode(err))
 	_, err = client.ListDepartments(gw, &iamv1.ListDepartmentsRequest{})
 	assert.Equal(t, errorx.CodePermissionDenied, deptCode(err))
-	for name, ctx := range map[string]context.Context{"app": app, "service": gw} {
+	for name, ctx := range map[string]context.Context{"reader": reader, "app": app, "service": gw} {
 		_, err = client.CreateDepartment(ctx, &iamv1.CreateDepartmentRequest{Department: &iamv1.Department{DisplayName: "x"}})
 		assert.Equal(t, errorx.CodePermissionDenied, deptCode(err), name)
 		_, err = client.UpdateDepartment(ctx, &iamv1.UpdateDepartmentRequest{
@@ -248,6 +249,11 @@ func TestDepartmentServiceIntegration(t *testing.T) {
 
 	// BOLA：另一租户与数据范围外的部门一律 NOT_FOUND。
 	stranger := deptUserCtx(t, e, other, principal.ScopeAll, nil, "dept_admin")
+	_, err = client.CreateDepartment(stranger, &iamv1.CreateDepartmentRequest{
+		Department: &iamv1.Department{Parent: root.GetName(), DisplayName: "跨租户子部门"},
+	})
+	assert.Equal(t, errorx.CodeNotFound, deptCode(err))
+	assert.Equal(t, "DEPARTMENT_NOT_FOUND", deptReason(err))
 	_, err = client.GetDepartment(stranger, &iamv1.GetDepartmentRequest{Name: rd.GetName()})
 	assert.Equal(t, "DEPARTMENT_NOT_FOUND", deptReason(err))
 	_, err = client.UpdateDepartment(stranger, &iamv1.UpdateDepartmentRequest{
