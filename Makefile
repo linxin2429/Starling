@@ -263,7 +263,11 @@ vuln: tools ## 漏洞扫描（govulncheck，逐模块；VULN_DB=<地址> 指定�
 
 .PHONY: license-check
 license-check: tools ## 依赖许可证检查
-	@for d in $(MODULE_DIRS); do (cd $$d && go-licenses check ./... \
+	@# -trimpath 编译的 go-licenses 可能拿不到 GOROOT，把所有绝对路径都当成标准库。先检查一项已知依赖。
+	@root=$$($(GO) env GOROOT); test -n "$$root"; export GOROOT="$$root"; \
+	(cd pkg && go-licenses report github.com/google/uuid) | grep -Eq '^github[.]com/google/uuid,[^,]+,BSD-3-Clause$$' || \
+		{ echo "✗ go-licenses 无法识别已知依赖 github.com/google/uuid，请检查 GOROOT 与工具版本"; exit 1; }; \
+	for d in $(MODULE_DIRS); do echo ">> go-licenses $${d#$(ROOT)/}"; (cd $$d && go-licenses check ./... \
 		--disallowed_types=forbidden,restricted --ignore $(MODULE_ROOT)); done
 
 .PHONY: security

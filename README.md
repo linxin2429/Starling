@@ -3,7 +3,7 @@
 Starling 是面向百万级在线设备的 IoT 云平台**后端**，采用 Go 微服务架构，覆盖多协议设备接入、物模型、设备管理、时序数据、指令与 Jobs、规则与告警、OTA、资产、边缘和视频等能力。本仓库不含前端，但 API 完整，可直接对接控制台。名字取自椋鸟（starling）：成千上万只椋鸟各自只响应身边少数同伴，就能汇成整齐的鸟群，正如海量设备经事件驱动形成协调一致的整体。
 
 - **代码组织**：多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
-- **Go 版本**：1.27（全仓 `go 1.27.3`；本机版本较低时 `GOTOOLCHAIN=auto` 自动下载，ADR-0024）
+- **Go 版本**：1.27（全仓 `go 1.27.5`；本机版本较低时 `GOTOOLCHAIN=auto` 自动下载，ADR-0024）
 - **容量基线**：100 万设备连接、峰值 10 万 msg/s，可水平扩展到千万级
 - **当前阶段**：P0 工程基座与技术验证已完成总验收（[0019](docs/0019-p0-acceptance.md)），待仓库所有者确认遗留事项后进入 P1
 
@@ -142,7 +142,7 @@ Starling/
 
 | 依赖 | 版本 | 用途 |
 |---|---|---|
-| Go | 本机 ≥ 1.21 即可 | `GOTOOLCHAIN=auto`（默认）时按 `go.work` 自动下载 go1.27.3；国内网络设置 `GOPROXY=https://goproxy.cn,direct` |
+| Go | 本机 ≥ 1.21 即可 | `GOTOOLCHAIN=auto`（默认）时按 `go.work` 自动下载 go1.27.5；国内网络设置 `GOPROXY=https://goproxy.cn,direct` |
 | Docker | 含 Compose v2 | Mermaid 渲染校验、testcontainers 集成测试、本地全栈 |
 | Node.js | ≥ 20 | `npx` 运行 markdownlint-cli2；没有 Docker 时 Mermaid 校验回退到 npx mermaid-cli |
 | git、GNU make、bash | bash ≥ 4 | Makefile 与 `scripts/` 脚本 |
@@ -152,7 +152,7 @@ Starling/
 ### 初始化
 
 ```bash
-go version   # 在仓库根目录执行，首次会按 go.work 自动下载 go1.27.3
+go version   # 在仓库根目录执行，首次会按 go.work 自动下载 go1.27.5
 make tools   # 编译全部开发工具到 .cache/tools/bin
 make hooks   # 安装 lefthook 提交钩子
 make help    # 查看全部 make 目标

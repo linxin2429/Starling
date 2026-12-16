@@ -59,7 +59,7 @@ flowchart TD
 | 有条件允许 | MPL-2.0 等文件级 copyleft | 只能不加修改地作为库使用；修改其文件须按许可证公开 |
 | 禁止作为库依赖 | GPL、LGPL、AGPL、SSPL、BSL（Business Source License）、Commons Clause、无许可证或无法识别的许可证 | 不得链接进二进制；确有需要的组件只能以独立服务形式部署、不修改源码，并写 ADR、登记许可证清单 |
 
-- `make license-check` 对每个模块执行 `go-licenses check --disallowed_types=forbidden,restricted`：AGPL 等被分类为 forbidden，GPL、LGPL 等被分类为 restricted，命中即失败。SSPL、BSL 这类许可证可能无法被自动识别，评审时必须人工确认。
+- `make license-check` 显式传入当前工具链的 `GOROOT`，先用已知依赖 `github.com/google/uuid` 校验扫描器确实识别到 BSD-3-Clause，避免裁剪编译路径后误判全部源码为标准库。随后对每个模块执行 `go-licenses check --disallowed_types=forbidden,restricted`：AGPL 等被分类为 forbidden，GPL、LGPL 等被分类为 restricted，命中即失败。SSPL、BSL 这类许可证可能无法被自动识别，评审时必须人工确认。
 - 已按此策略做出的选择（供参考）：Redis 改为 RSAL/SSPL 后选用 Valkey（[ADR-0017](../adr/0017-valkey-instead-of-redis.md)）；密钥服务用 OpenBao 而非改为 BSL 的 Vault；对象存储统一走 S3 协议，开发与生产都用自托管的 SeaweedFS（Apache-2.0，[ADR-0013](../adr/0013-s3-compatible-object-storage.md)、[ADR-0037](../adr/0037-self-hosted-object-storage.md)）；TDengine、Grafana、Loki、Tempo 等 AGPL 组件只以独立服务形式使用（[ADR-0005](../adr/0005-tdengine-time-series-storage.md)、[ADR-0011](../adr/0011-observability-standard-stack.md)）。
 
 ## 4. 禁用与替代清单

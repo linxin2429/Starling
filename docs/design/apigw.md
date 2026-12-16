@@ -1033,7 +1033,7 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 
 ```text
 services/apigw/
-├── go.mod                         go 1.27.3，不写 toolchain；replace api、pkg
+├── go.mod                         go 1.27.5，不写 toolchain；replace api、pkg
 ├── cmd/apigw/main.go              cli.Execute：serve / version / probe，以及 Commands: server.Commands()（revocation reset-epoch；Migrate 为 nil）
 ├── conf/conf.go, conf_test.go     Config、DefaultConfig、Validate、SecretPolicy、DevSecretFingerprints、LoadConfig
 ├── server/                        公开：装配（供 allinone 复用）

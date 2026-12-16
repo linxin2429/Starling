@@ -1289,7 +1289,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 
 ```text
 services/iam/
-├── go.mod                         `go 1.27.3`、不写 toolchain 行（ADR-0024）；replace api、pkg（及 protocol，若引用）
+├── go.mod                         `go 1.27.5`、不写 toolchain 行（ADR-0024）；replace api、pkg（及 protocol，若引用）
 ├── cmd/iam/main.go                cli.Execute：serve / migrate / version / probe（pkg 内置，L-11）/ bootstrap / seed / user / dek（T1 写定后不再改动）
 ├── server/                        公开：装配（供 allinone 复用）
 │   ├── server.go                  Serve、Migrate、Register

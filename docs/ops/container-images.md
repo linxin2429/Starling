@@ -14,7 +14,7 @@ flowchart TB
   B --> C["定位目标：services/&lt;名称&gt;、apps/&lt;名称&gt;（入口 cmd/&lt;名称&gt;）<br/>或 test/cmd/&lt;名称&gt;（向上查找所属模块 test）"]
   C --> D["解析 go.mod 的本地 replace（递归）<br/>apps/iotctl → pkg → api"]
   D --> E["tar 打包：Dockerfile + 闭包内模块中 git ls-files 列出的文件<br/>（已跟踪 + 未被忽略，不含 *_test.go）"]
-  E --> F["build 阶段（golang:1.27.3-alpine3.24）<br/>GOWORK=off · CGO_ENABLED=0 · -trimpath<br/>交叉编译 TARGETOS/TARGETARCH"]
+  E --> F["build 阶段（golang:1.27.5-alpine3.24）<br/>GOWORK=off · CGO_ENABLED=0 · -trimpath<br/>交叉编译 TARGETOS/TARGETARCH"]
   F --> G["运行阶段（distroless static-debian13:nonroot）<br/>/usr/local/bin/app · USER 65532:65532"]
   G --> H["校验：--read-only --cap-drop ALL<br/>运行 version，检查运行用户"]
 ```
@@ -32,7 +32,7 @@ flowchart TB
 
   | 阶段 | 镜像 |
   |---|---|
-  | build | `golang:1.27.3-alpine3.24@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18` |
+  | build | `golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868` |
   | 运行 | `gcr.io/distroless/static-debian13:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329` |
 
 - **缓存**：Go 模块与编译缓存使用 BuildKit cache mount，重复构建只编译变更的包。

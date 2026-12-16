@@ -14,7 +14,7 @@
 #   可在只读根文件系统、丢弃全部 capabilities 下运行。
 # 基础镜像按 tag + digest 固定（DEP-40），由 Dependabot 每周检查升级。
 
-ARG GO_IMAGE=golang:1.27.3-alpine3.24@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18
+ARG GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build

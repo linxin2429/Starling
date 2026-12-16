@@ -1600,7 +1600,7 @@ internal-latency 的 100ms 是告警口径，比 G8 的设计目标（P99 < 20ms
 
 ```text
 services/device/
-├── go.mod                         go 1.27.3、不写 toolchain 行；replace api、pkg、protocol
+├── go.mod                         go 1.27.5、不写 toolchain 行；replace api、pkg、protocol
 ├── cmd/device/main.go             cli.Execute：serve / migrate / version / probe（T1 写定后不再改动）
 ├── server/                        公开：装配（供 allinone 复用）
 │   ├── server.go                  Serve、Migrate、New、Register、Handle

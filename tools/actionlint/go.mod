@@ -1,6 +1,6 @@
 module github.com/linxin2429/Starling/tools/actionlint
 
-go 1.27.3
+go 1.27.5
 
 tool github.com/rhysd/actionlint/cmd/actionlint
 
