@@ -5,7 +5,7 @@ Starling 是用 Go 构建的 IoT 云平台后端。当前可通过 REST 管理�
 - **代码组织** 采用多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
 - **Go 版本** 为 1.27.5，低版本可用 `GOTOOLCHAIN=auto` 自动下载，见 [0079](docs/0079-go-security-patch.md)
 - **设计容量目标** 为 100 万设备连接、峰值 10 万 msg/s，扩展目标为千万级连接
-- **P1 身份与模型** 已完成本地验收。[0093](docs/0093-p1-completion-handoff.md) 汇总五个服务的验证结果、待评审项和 P2 接手范围。
+- **P1 身份与模型** 已完成本地验收。[0093](docs/0093-p1-completion-handoff.md) 汇总五个服务的验收、待评审项和 P2 接手范围。[0097](docs/0097-p1-schema-compatibility-acceptance.md) 记录数据库滚动升级与全栈复测。已有环境须先核对[计数列升级顺序](docs/ops/p1-counts-upgrade.md)。
 
 > 仓库级工作约定见 [AGENTS.md](AGENTS.md)。它同时适用于人类贡献者和 AI 编码代理，优先级高于 `docs/standards/` 和其他文档。
 

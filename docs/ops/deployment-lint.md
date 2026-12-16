@@ -25,16 +25,16 @@
 
 在 `435472f` 的 21 份迁移中，11 份包含 24 项 `prefer-bigint-over-int` 和 1 项 `prefer-bigint-over-smallint`。PG-52 禁止重写已合入的迁移。[历史清单](../../tools/cmd/migrationlint/history.go)只记录这批发现，逐一核对完整文件 SHA-256、路径、规则、行和起止列。每次都会输出原始告警与评审依据。重复、缺失、内容或范围变化均阻断。新文件不加入此清单。
 
-下表的设计文档用于解释列的语义。设计中的整数类型仍需与 [PG-16 的计数、序号要求](../standards/database-postgresql.md#L85)核对。发现需要扩宽的字段时，通过新增前滚迁移处理，原始历史告警仍可追溯。
+[PG-16](../standards/database-postgresql.md#L85) 要求计数与序号使用 `bigint`。其中 15 个字段已增加可空列并开始双写，兼容期继续读取原列。升级、回退与切读条件见[计数列滚动升级手册](p1-counts-upgrade.md)。旧迁移不变，25 条历史发现仍会逐项报告，表中依据供数据模型评审。
 
-| 范围 | 项数 | 待评审依据 |
+| 范围 | 项数 | 当前处理与评审依据 |
 |---|---:|---|
 | device、product、iam 的密钥版本及 PII 密钥版本 | 4 | [PG-63](../standards/database-postgresql.md#10-敏感数据) 明确采用 `integer`，包括按字段区分的版本 |
-| iam 的目录版本、租户 DEK 和 KEK 版本 | 3 | [IAM 租户设置与密钥版本](../design/iam.md#82-postgresql-表清单) |
-| iam 的部门排序、深度和登录失败计数 | 3 | [部门与用户表](../design/iam.md#82-postgresql-表清单) 规定深度为 1 至 10，计数和排序值另核对 PG-16 |
-| iam 的限流速率与突发额度 | 2 | [应用限流字段](../design/iam.md#82-postgresql-表清单) |
-| product 的分类排序、物模型版本与台账预算、租户用量 | 6 | [产品表设计](../design/product.md#82-postgresql-表清单) 和[物模型预算上限](../design/product.md#53-物模型规则) |
-| device 的分组成员、租户用量和导入行号 | 7 | [设备表设计](../design/device.md#82-postgresql-表清单) |
+| iam 的目录版本、租户 DEK 和 KEK 版本 | 3 | [IAM 租户设置与密钥版本](../design/iam.md#82-postgresql-表清单)保留原列宽度。目录版本超出有符号 32 位范围时[拒绝写入](../0094-iam-expand-counts.md)，DEK 和 KEK 版本与密钥存储类型一并评审 |
+| iam 的部门排序、深度和登录失败计数 | 3 | [部门与用户表](../design/iam.md#82-postgresql-表清单) 规定深度为 1 至 10，另 2 项[已扩展](../0094-iam-expand-counts.md) |
+| iam 的限流速率与突发额度 | 2 | [应用限流契约](../../api/proto/iot/iam/v1/app_service.proto)为 int32，应用配置上限分别为每秒 10000 次与突发 20000 次 |
+| product 的分类排序、物模型版本与台账预算、租户用量 | 6 | [产品表设计](../design/product.md#82-postgresql-表清单) 和[物模型预算上限](../design/product.md#53-物模型规则)，6 项[已扩展](../0095-product-expand-counts.md) |
+| device 的分组成员、租户用量和导入行号 | 7 | [设备表设计](../design/device.md#82-postgresql-表清单)，7 项[已扩展](../0096-device-expand-counts.md) |
 
 ## Dockerfile
 
