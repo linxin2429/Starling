@@ -287,7 +287,7 @@ sequenceDiagram
 
 **core subject**
 
-- `iot.down.{node}`：下行请求-应答。回执取值：WRITTEN / NOT_SUBSCRIBED / NO_SESSION / RATE_LIMITED。
+- `iot.down.{node}`：下行请求-应答。回执取值：WRITTEN / NOT_SUBSCRIBED / NO_SESSION / RATE_LIMITED / EXPIRED / ERROR。
 - `iot.node.{node}.ctl`：节点控制。
 - `iot.rpc.reply.{mid}`：同步调用的应答。
 - `rt.{tenant}.>`：实时推送。
@@ -298,7 +298,7 @@ sequenceDiagram
 - NAK 带指数退避，超过 MaxDeliver 后进 DLQ。
 - 提供 inbox 去重，以及优雅 drain。
 
-TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢失。
+TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「MaxBytes ÷ 峰值入流速率」与 MaxAge 24 小时中的较小者（ADR-0019 约定 11、TD-04、TD-36）：写满后背压传到 processor 和设备侧，超过 MaxAge 的未消费消息由流删除、无法补写。维护窗口必须明显短于有效缓冲时长。
 
 ### 5.5 存储设计
 
@@ -344,12 +344,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
   - 写入时若遇到 schema 不一致，用 singleflight 同步执行 DDL 后重试。
 
 - **写入**（经 `pkg/tdx`，实测结论见 ADR-0019）：
-  - `ws/unified` STMT2 参数绑定，按表攒批；单节点实测每批 1000 行、并发 8 约 200 万行/秒。
+  - `ws/unified` STMT2 参数绑定，按表攒批；常规遥测下每批每张子表约 1 行，单节点实测约 36～53 万行/秒（约为峰值 10 万行/秒的 4 倍），每表多行时可达约 200 万行/秒。
   - 同批次内同一设备同一 ts 的多条记录先合并再写。
-  - 只写实际上报的属性列，按列集合分批，不用 NULL 填充缺失属性：同一 ts 的后续写入只覆盖列出的列、未列出的列保留，绑定 NULL 会把已有值覆盖为 NULL。
-  - 每批设置超时（默认 10s），写入前按库 KEEP 过滤过旧数据（混入一行过期数据会使整批被拒绝）；超时与连接类失败结果不确定，NAK 后重试，由覆盖写保证幂等。
-  - 全部成功后才 ack JetStream。
-  - 连接配置多个 taosAdapter 端点，实现故障切换；taosAdapter 配置存活探针以摘除假死实例。
+  - 只写实际上报的属性列，列按固定顺序列出，按列集合分批，不用 NULL 或合成值填充缺失属性：同一 ts 的后续写入只覆盖列出的列、未列出的列保留，绑定 NULL 会把已有值覆盖为 NULL。
+  - 每批设置超时（默认 10s），消费者的处理超时与 AckWait 按 TD-36 设置；写入前按库 KEEP（留 1 天余量）过滤过旧数据（混入一行过期数据会使整批被拒绝）；服务端拒绝整批时按消息二分拆批，非法消息转入 DLQ；超时与连接类失败结果不确定，NAK 后重试，由覆盖写保证同一消息重投幂等。
+  - 全部成功后才 ack JetStream。TDengine 整体不可用时，`data-writer-tdengine` 熔断并暂停拉取，消息在 EVENTS 中缓冲，恢复后补写；EVENTS 容量按可容忍的宕机时长规划（TD-36）。
+  - 已确认数据的持久性由 `REPLICA 3` 跨故障域保证（`WAL_LEVEL 2`，`WAL_FSYNC_PERIOD` 默认 3000ms）；多数副本同时掉电时可能丢失最近一个 fsync 周期内已确认的数据，单副本环境不提供掉电零丢失（TD-08、ADR-0019 约定 7）。
+  - 连接配置多个 taosAdapter 端点，实现故障切换；taosAdapter 配置存活探针以摘除假死实例。data-api 使用专用 taosAdapter，NetworkPolicy 限定其只能访问该实例。
 
 - **查询**（data-api）：
   - **原始数据**：按 ts 游标分页。
@@ -362,12 +363,12 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 
 - **租户隔离**：
   - 由应用层强制：data 服务是唯一访问方，所有查询都带 `tenant_id` 标签条件，并按库路由。
-  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，读写边界由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则补偿（`database-tdengine.md` TD-52、TD-55）。
+  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，读写边界由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则补偿，并由 NetworkPolicy 限定 data-api 只能访问专用实例（`database-tdengine.md` TD-52、TD-54、TD-55）。
 
 - **安全补偿**（这些能力在开源版中缺失）：
   - 传输加密：服务网格 mTLS。
   - 静态加密：磁盘加密（LUKS 或云盘加密）。
-  - IP 白名单：NetworkPolicy，只放行 data 服务。
+  - IP 白名单：NetworkPolicy，只放行 data 服务与 `iotctl` Job；data-writer 与 `iotctl` Job 只能访问写入用的 taosAdapter，data-api 只能访问其专用 taosAdapter（TD-54）。
   - 按库授权：代码路径隔离 + data-api 专用 taosAdapter 拒绝 DDL 与写入语句。
   - 审计：在应用层完成。
 
@@ -375,7 +376,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 
 | key 模式 | 写入方 | 内容 |
 |---|---|---|
-| `iot:sess:*`、`iot:node:*` | connector | 会话、节点 |
+| `iot:sess:*`、`iot:node:*` | connector | 会话、节点；吊销水位与代标记和会话键位于同一 slot，前缀由 connector 设计确定（ADR-0035） |
 | `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW；丢失时按设备子表用 `LAST(列)` 从 TDengine 回填（不用 `LAST_ROW`，见 ADR-0019） |
 | `iot:cq:*` | command | 离线指令队列 |
 | `iot:rs:*` | rule | 规则状态 |
@@ -402,7 +403,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用（24h），数据不会丢�
 
 1. **上线**：
    1. 认证：本地缓存 + singleflight + 负缓存；超出准入限速时回 CONNACK 0x9F。
-   2. Valkey 用 INCR 生成 epoch，再用 Lua CAS 写入会话。
+   2. Valkey 中以 Lua 脚本生成 epoch（取「计数加一」与 Valkey `TIME` 微秒值中的较大值，Valkey 数据丢失后仍单调，ADR-0020 落地约定 4），再用 Lua CAS 写入会话，同一脚本按认证上下文的 `device_id` 比较吊销水位，低于水位即拒绝（ADR-0035）；Valkey 不可用时拒绝上线（CONNACK 0x88）。
    3. 向旧节点发踢线指令。
    4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 按 epoch 合并状态事件后落库（逐条条件 UPSERT，是否改为批量写入由 P2 压测决定，`docs/design/device.md` D-N-16）。
 2. **上报**：见 §1 时序图。
@@ -449,10 +450,10 @@ sequenceDiagram
   - mochi fork 到 `third_party/mochi-mqtt`（基于 v2.7.9），补丁只修复入站 / 出站报文标识符共用 inflight 表、发送配额耗尽时暂存的下行延迟写出后被删出 inflight 等问题，范围见 ADR-0020。
 - **会话语义**：会话不跨节点保持（clean start）。离线下发统一走 command 队列，并写入文档。
 - **会话登记与接管**（ADR-0020 实测）：
-  - CONNECT 时依次：INCR 生成 epoch → 本地登记（待定状态）→ Lua CAS 写入注册表 → 踢掉旧会话（本节点直接断开；跨节点经 `iot.node.{node}.ctl` 请求-应答，超时不阻塞上线）→ CONNACK。
-  - Lua CAS 失败（并发上线中较旧的连接）时回 CONNACK 0x88（3.1.1 为 0x03）。
+  - CONNECT 时依次：生成 epoch（Lua，取计数加一与时间下限中的较大值）→ 本地登记（待定状态）→ Lua CAS 写入注册表 → 踢掉旧会话（本节点直接断开；跨节点经 `iot.node.{node}.ctl` 请求-应答，超时不阻塞上线）→ CONNACK。
+  - Lua CAS 失败（并发上线中较旧的连接），或 Valkey 不可用（生成 epoch、CAS 出错）时，回 CONNACK 0x88（3.1.1 为 0x03）。
   - mochi 内部客户端 ID 改写为连接级唯一的 `{clientId}#{epoch}`，同一 ClientId 的接管只由注册表决定，不使用 mochi 的本地会话接管。
-  - CONNACK 之后复核注册表；周期对账兜底踢线指令丢失，以及 mochi 未回调 OnDisconnect 的连接；断开时用 Lua CAS 只删除自己的 epoch。
+  - CONNACK 之后复核注册表；周期对账兜底踢线指令丢失，以及 mochi 未回调 OnDisconnect 的连接；断开时用 Lua CAS 只删除自己的 epoch。对账读取出错时跳过本轮；条目 epoch 大于本连接时断开；条目缺失或 epoch 小于本连接时（不论条目属于哪个节点），在同一段 Lua 中核对 epoch 计数器，计数器大于本连接 epoch（已被更新的会话取代）才断开，否则用本连接的会话覆盖该条目；对账引起的断开按节点分批限速（ADR-0020 落地约定 4）。
   - 已被取代、尚未断开的旧连接：上行不提交也不确认（设备在新连接上重发），下行扇出与新订阅由 ACL 读检查拒绝；踢线指令到达之前旧连接已提交的上行保留（信封带 epoch，只用于排障）。
 - **下行回执**：OnQosPublish 记录报文标识符，OnQosComplete 产生「已送达」回执（需区分入站 QoS1 的完成）；connector 自行限制单设备下行在途数不超过设备的 Receive Maximum（超出回执 `RATE_LIMITED`），不依赖 mochi 的发送配额（mochi 暂存的下行会在配额恢复后写出并删出 inflight，确认被忽略）；回 `RATE_LIMITED` / `ERROR` 的下行保证不会被写出。
 - **防重连风暴**：
@@ -471,7 +472,7 @@ sequenceDiagram
   - QoS1 采用批量异步提交：OnPublish 钩子异步发布到 UPLINK，收到 PubAck 后按接收顺序写出 PUBACK，单连接在途上限 256；QoS2 在钩子内同步等待 PubAck。不采用「不等 PubAck 即回 PUBACK」。
   - 提交超时内以同一 `Nats-Msg-Id` 重试；仍失败时 MQTT 5 回 PUBACK / PUBREC 0x83，MQTT 3.1.1 断开，设备在应用层重发（协议规范 4.8 节）。不采用「不回 PUBACK、等设备重发」：clean start 下协议层不会重发。
 - **至少一次 + 幂等**：
-  - mid 作为 `Nats-Msg-Id`：JetStream 去重吸收接入节点自身的重试（PubAck 丢失）；设备重发得到新的 mid，由 processor 按（设备、报文 id、摘要）去重（协议规范 4.9 节）。
+  - mid 作为 `Nats-Msg-Id`：JetStream 去重吸收接入节点自身的重试（PubAck 丢失）；设备重发得到新的 mid，由 processor 以（deviceId、method、报文 id、摘要）为键在 10 分钟窗口内尽力去重（协议规范 4.9 节）。
   - 消费端用 inbox 去重；API 使用 `Idempotency-Key`。
   - TDengine 按 (ts) 或 (ts, mid) 覆盖写入。
   - 外部 sink 带 `X-Iot-Message-Id`。
@@ -1053,10 +1054,10 @@ Starling/
 | 设备接入 | connector 用 LoadBalancer + PROXY protocol（1883/8883/8083/8084、UDP 5683/5684、泛化端口） |
 | 视频 | video 的 SIP 走源 IP 亲和；ZLM 用 hostNetwork |
 | 弹性与可用性 | HPA（CPU，以及 KEDA 依据 NATS 积压扩缩）、PDB、反亲和、拓扑分布；优先级：connector / processor 最高 |
-| 网络 | NetworkPolicy：TDengine 只放行 data；出站工作负载另行受限 |
+| 网络 | NetworkPolicy：TDengine 只放行 data 与 `iotctl` Job，data-writer 与 `iotctl` Job 只能访问写入用的 taosAdapter，data-api 只能访问其专用 taosAdapter；出站工作负载另行受限 |
 | 密钥与配置 | ExternalSecrets |
 | 监控与迁移 | ServiceMonitor / PodMonitor；迁移用 Helm hook Job |
-| 依赖组件 | 示例 values 覆盖 CloudNativePG、NATS 官方 Chart、TDengine（StatefulSet 3+ dnode + taosAdapter Deployment）、Valkey、kube-prometheus-stack + Thanos、Loki、Tempo、OpenTelemetry Operator / Collector |
+| 依赖组件 | 示例 values 覆盖 CloudNativePG、NATS 官方 Chart、TDengine（StatefulSet 3+ dnode + 写入用与 data-api 专用两组 taosAdapter Deployment）、Valkey、kube-prometheus-stack + Thanos、Loki、Tempo、OpenTelemetry Operator / Collector |
 
 **容量规划**（百万级初始估算，需以压测校准）
 
@@ -1082,7 +1083,7 @@ Starling/
 **发布与运维**
 
 - 发布：迁移先行（expand/contract），滚动升级，按服务灰度，配套回滚手册。
-- TDengine 升级：若版本要求整集群停机，在维护窗口执行，期间由 NATS 缓冲最多 24 小时的写入。
+- TDengine 升级：若版本要求整集群停机，在维护窗口执行，期间由 EVENTS 缓冲写入；维护窗口必须明显短于有效缓冲时长（「MaxBytes ÷ 峰值入流速率」与 MaxAge 24 小时中的较小者，ADR-0019 约定 11、TD-04、TD-36）。
 - SLO：平台 SLO + 错误预算告警。
 
 ---
@@ -1139,7 +1140,7 @@ Starling/
 
 **混沌**
 
-- 手段：用 toxiproxy 注入延迟与分区；分别 kill connector、processor、NATS 单节点、TDengine 单个 dnode（三副本应无感）、Valkey 主节点。
+- 手段：用 toxiproxy 注入延迟与分区；分别 kill connector、processor、NATS 单节点、TDengine 单个 dnode（三副本应无感；单独 kill dnode、taosAdapter 保持运行，定位 ADR-0019 记录的单批停顿来源）、Valkey 主节点。
 - 验证：至少一次语义成立、无幽灵在线、可自动恢复。
 
 **安全**
@@ -1157,9 +1158,9 @@ Starling/
 
 | 风险 | 对策 |
 |---|---|
-| mochi 上游停滞，延迟 PUBACK 未经验证 | P0 先验证；适配层隔离；版本固定为 v2.7.9；必要时 fork 到 `third_party/` 并 replace；做 paho 互通测试与压测 |
+| mochi 上游停滞（v2.7.9 的 inflight 缺陷没有可用的上游修复） | 按 ADR-0020 fork 到 `third_party/mochi-mqtt`，只打最小补丁并为 `packets` 解码器补 fuzz 测试；适配层隔离；每月人工比对上游 `main` 与 `release/2.8.0` 并分诊，安全修复按 SEC-91 时限移植，补丁向上游提 PR；做 paho 互通测试与三副本压测 |
 | TDengine 开源版缺少传输/静态加密、审计、IP 白名单 | mesh mTLS、磁盘加密、NetworkPolicy、应用层审计；如有合规硬性要求，可评估企业版 |
-| TDengine 部分版本升级需全集群停机 | 选在维护窗口；NATS 缓冲 24 小时写入；每次升级前先读发布说明，演练回滚 |
+| TDengine 部分版本升级需全集群停机 | 选在维护窗口，窗口明显短于 EVENTS 有效缓冲时长（MaxBytes ÷ 峰值入流速率与 MaxAge 24 小时取小，TD-04、TD-36）；每次升级前先读发布说明，演练回滚 |
 | TDengine 行长、列数上限 | 物模型发布时校验行长预算；超长属性写入扩展表 |
 | TDengine 流计算成熟度 | 降采样默认用应用层任务；流计算单独验证后再作可选优化 |
 | 子表数量大（约 500 万） | VGROUPS 规划；监控 mnode/vnode 指标；租户按档位分库 |

@@ -47,8 +47,10 @@ type InternalServiceClient interface {
 	// 再在该租户的事务内读取设备。设备不存在、已删除、产品不存在或产品已删除（device 中有墓碑）一律返回 DEVICE_NOT_FOUND
 	//（metadata product_key、device_name；connector 映射为与签名错误相同的原因码，避免枚举设备，并可做不超过 30 秒的负缓存）；
 	// 禁用的设备照常返回（disabled = true），由 connector 在签名通过后拒绝。密钥解密失败返回 UNAVAILABLE。
-	// 调用方必须经 pkg/deviceclient 在进程内缓存结果，收到 dom.device.device.changed（core 订阅广播）时按 revision 失效，
-	// 不得在热路径上无缓存地同步调用（LAY-43）。调用方白名单：只允许 connector（device 的配置校验强制）。
+	// 调用方必须经 pkg/deviceclient 在进程内缓存结果（有界 LRU），收到 dom.device.device.changed（core 订阅广播）时按
+	// (device_id, revision) 失效，不得在热路径上无缓存地同步调用（LAY-43）。调用方白名单：只允许 connector（device 的配置校验强制）。
+	// 明文只在 connector 进程内存中保存，不落盘、不写日志；这是验签所需的服务间解析，不属于 SEC-25 的「查看密钥」，以按调用方
+	// 计数与告警代替逐次审计（ADR-0035 约定 6）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的认证上下文。 --)
@@ -148,8 +150,10 @@ type InternalServiceServer interface {
 	// 再在该租户的事务内读取设备。设备不存在、已删除、产品不存在或产品已删除（device 中有墓碑）一律返回 DEVICE_NOT_FOUND
 	//（metadata product_key、device_name；connector 映射为与签名错误相同的原因码，避免枚举设备，并可做不超过 30 秒的负缓存）；
 	// 禁用的设备照常返回（disabled = true），由 connector 在签名通过后拒绝。密钥解密失败返回 UNAVAILABLE。
-	// 调用方必须经 pkg/deviceclient 在进程内缓存结果，收到 dom.device.device.changed（core 订阅广播）时按 revision 失效，
-	// 不得在热路径上无缓存地同步调用（LAY-43）。调用方白名单：只允许 connector（device 的配置校验强制）。
+	// 调用方必须经 pkg/deviceclient 在进程内缓存结果（有界 LRU），收到 dom.device.device.changed（core 订阅广播）时按
+	// (device_id, revision) 失效，不得在热路径上无缓存地同步调用（LAY-43）。调用方白名单：只允许 connector（device 的配置校验强制）。
+	// 明文只在 connector 进程内存中保存，不落盘、不写日志；这是验签所需的服务间解析，不属于 SEC-25 的「查看密钥」，以按调用方
+	// 计数与告警代替逐次审计（ADR-0035 约定 6）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的认证上下文。 --)

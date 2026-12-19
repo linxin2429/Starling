@@ -121,7 +121,11 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
 
 ## 8. fork 与 vendor
 
-- **DEP-50 必须**：需要修补上游库时（例如 mochi-mqtt 上游停滞时），fork 到 `third_party/<名称>`，保留原许可证与版权声明，在其中的 README 记录基线版本与全部补丁；通过 `replace` 指向该目录，并写改动记录（必要时写 ADR）。
+- **DEP-50 必须**：需要修补上游库时（例如 mochi-mqtt 上游停滞时），fork 到 `third_party/<名称>`，保留原许可证与版权声明，在其中的 README 记录基线版本与全部补丁；通过 `replace` 指向该目录，并写改动记录（必要时写 ADR）。fork 与工作区的关系如下（mochi-mqtt 的具体约定见 ADR-0020）：
+  - fork 保留上游的 `go.mod`（上游模块路径与 `go` 指令），不加入 `go.work`。AGENTS.md §3.1 的工作区模块规则（模块路径、`go` 版本一致、依赖矩阵）以及逐模块执行的 lint、单元测试与覆盖率门禁都不适用于 fork。
+  - go.mod 中 require 了被 fork 库的每个模块，都带同一条指向 `third_party/<名称>` 的 `replace`（DEP-25），使工作区模式与 `GOWORK=off` 下的 tidy 和镜像构建都解析到 fork。archcheck 须校验这些模块都带这条 `replace`。
+  - fork 自带的测试与 fuzz 测试须由 `make test-third-party` 以 `-race` 运行，该目标纳入 `make ci` 与 CI 的 test 作业。
+  - 上述 archcheck 校验与 `make test-third-party` 在 P2 建立 mochi fork 时随 fork 一并实现（ADR-0020 落地约定 6）。
 - **DEP-51 推荐**：修补同时尝试回馈上游；上游合并后移除 fork。
 - **DEP-52 禁止**：提交 `vendor/` 目录。
 

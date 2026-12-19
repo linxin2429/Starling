@@ -52,6 +52,8 @@ sequenceDiagram
 - **SEC-23 必须**：密文列命名 `<字段>_cipher`（`bytea`），同时保存 `key_version`；轮换时新数据使用新版本，旧数据通过 `iotctl` 的重加密任务批量迁移。
 - **SEC-24 必须**：CA 私钥只由 pki 服务持有和使用，私钥不出服务；其他服务需要签发时调用 pki 的 API。
 - **SEC-25 必须**：设备密钥、AK secret 只在创建或重置时返回一次明文；之后的「查看密钥」操作需要单独的权限码并记录审计。
+  - 验签所需的服务间解析接口（iam `ResolveAccessKey` 把 SK 交给 apigw，iam 设计 Q11；device `ResolveDeviceAuthContext` 把 `deviceSecret` 交给 connector，ADR-0035）不属于「查看密钥」，可以不逐次审计，但必须同时满足：单独的权限码；调用方白名单只含负责验签的服务，并由配置校验强制；只接受 SERVICE 主体；按调用方与结果计数，对被拒绝的调用与读取突增告警；结果只在调用方进程内存中缓存，有数量上限与过期时间，不落盘、不写 Valkey、不写日志。
+  - 两个接口的告警：device 为 `IotDeviceInternalCallsDenied`（拒绝）与 `IotDeviceAuthContextBurst`（读取突增）；iam 目前只有 `IotIamAccessKeyResolveDenied`（拒绝），`ResolveAccessKey` 的读取突增告警登记为 iam 设计附录 A N-17，在 P2 补齐。
 
 ## 4. 密码学
 
@@ -95,6 +97,8 @@ sequenceDiagram
   | Valkey | key 中带租户；按服务配置 ACL 与 key 前缀 |
   | S3 | key 前缀 `{tenantId}/`；下载与上传使用预签名 URL，有效期尽量短 |
   | 缓存 | 进程内缓存的 key 必须包含租户 |
+
+  - 例外：认证前还不知道租户的路径，可以按能唯一且永久确定租户的路由键缓存：键中决定租户的部分（如 `productKey`）全平台唯一且永不复用，键中可不含租户，但缓存值必须带 `tenant_id`，命中后的处理按该租户进行。当前有两处：按 `productKey` 的产品配置缓存（ADR-0033）与按 `(productKey, deviceName)` 的设备认证上下文缓存（ADR-0035）；`productKey` 的唯一性由 `product_key_route` 保证（ADR-0034）。Valkey 中的吊销水位键仍带租户段。
 
 - **SEC-56 必须**：每个对外 API 都纳入越权矩阵测试（跨租户、跨数据范围、低权限角色），见 [测试规范](testing.md)。
 

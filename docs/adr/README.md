@@ -28,8 +28,8 @@
 | ADR-0016 | [规则与告警统一运行时](0016-unified-rule-engine-runtime.md) | 已接受 | 2026-11-07 | — |
 | ADR-0017 | [选用 Valkey 替代 Redis](0017-valkey-instead-of-redis.md) | 已接受 | 2026-11-07 | — |
 | ADR-0018 | [grpc-gateway 与 Google AIP](0018-grpc-gateway-and-google-aip.md) | 已接受 | 2026-11-07 | — |
-| ADR-0019 | [TDengine STMT2 技术验证④：写入、schema 演进与故障切换的实测结论](0019-tdengine-stmt2-verification.md) | 提议 | 2026-11-08 | — |
-| ADR-0020 | [mochi-mqtt 在 JetStream 确认后回 PUBACK、平台自建会话接管与下行回执（技术验证①结论）](0020-mochi-jetstream-puback-verification.md) | 提议 | 2026-11-08 | — |
+| ADR-0019 | [TDengine STMT2 技术验证④：写入、schema 演进与故障切换的实测结论](0019-tdengine-stmt2-verification.md) | 已接受 | 2026-12-19 | — |
+| ADR-0020 | [mochi-mqtt 在 JetStream 确认后回 PUBACK、平台自建会话接管与下行回执（技术验证①结论）](0020-mochi-jetstream-puback-verification.md) | 已接受 | 2026-12-19 | 部分取代 ADR-0007（落地约定第 3 条中「上线时用 INCR 生成 epoch」） |
 | ADR-0021 | [LwM2M 服务端基于 go-coap v3 + pion/dtls v3 自研（技术验证②结论）](0021-lwm2m-go-coap-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
@@ -42,15 +42,15 @@
 | ADR-0030 | [项目命名为 Starling，Go 模块路径改为 `github.com/linxin2429/Starling/<目录>`](0030-project-name-starling.md) | 已接受 | 2026-11-30 | 部分取代 ADR-0002（落地约定第 2 条的模块路径） |
 | ADR-0031 | [apigw 的吊销表以「纪元 + 强制刷新」恢复、租户封禁表以「同步标记 + 全量重建」恢复，两个 durable 以 DeliverNew 创建](0031-apigw-state-loss-detection-and-recovery.md) | 提议 | 2026-12-05 | 部分取代 ADR-0026（落地约定 4 末项的 `DeliverByStartTime` 重放重建；落地约定 6 中 apigw 订阅 `dom.iam.permission.changed`） |
 | ADR-0032 | [代租户读操作由 apigw 审计：apigw 作为审计生产方，读审计以「同步发布并确认、失败即拒绝」代替 outbox](0032-apigw-delegation-read-audit.md) | 提议 | 2026-12-05 | 部分取代 ADR-0028（审计只由业务事务经 outbox 写入：增加 apigw 代租户读审计的例外） |
-| ADR-0033 | [下游以 product 的内部只读接口为权威来源并在进程内缓存，`dom.product.product.changed` 以 core 订阅广播失效各副本缓存，物模型发布事件携带累积存储 schema](0033-product-config-distribution-and-cache-invalidation.md) | 提议 | 2026-12-06 | — |
-| ADR-0034 | [全平台唯一的设备侧业务键（productKey）由服务库中的平台级路由表保证唯一并定位租户，路由表由租户接口在业务事务内写入](0034-global-business-key-routing-table.md) | 提议 | 2026-12-06 | — |
-| ADR-0035 | [connector 经 device 内部接口取得设备认证上下文（含明文密钥）并在进程内缓存，`dom.device.device.changed` 以 core 广播失效各副本缓存，踢线由 connector 消费 `dom.device.device.access_revoked` 执行](0035-device-auth-context-distribution-and-revocation.md) | 提议 | 2026-12-07 | — |
+| ADR-0033 | [下游以 product 的内部只读接口为权威来源并在进程内缓存，`dom.product.product.changed` 以 core 订阅广播失效各副本缓存，物模型发布事件携带累积存储 schema](0033-product-config-distribution-and-cache-invalidation.md) | 已接受 | 2026-12-19 | — |
+| ADR-0034 | [全平台唯一的设备侧业务键（productKey）由服务库中的平台级路由表保证唯一并定位租户，路由表由租户接口在业务事务内写入](0034-global-business-key-routing-table.md) | 已接受 | 2026-12-19 | — |
+| ADR-0035 | [connector 经 device 内部接口取得设备认证上下文（含明文密钥）并在进程内缓存，`dom.device.device.changed` 以 core 广播失效各副本缓存，踢线由 connector 消费 `dom.device.device.access_revoked` 执行](0035-device-auth-context-distribution-and-revocation.md) | 已接受 | 2026-12-19 | — |
 | ADR-0036 | [服务内长任务以「服务库任务表 + TASKS 流分步消息」实现，检查点与下一步消息经 outbox 同事务提交，公共框架为 `pkg/lro`，结果文件放在 `iot-exports` 并经写审计的专用方法签发短期预签名 URL 下载](0036-long-running-task-framework.md) | 提议 | 2026-12-07 | — |
 | ADR-0037 | [对象存储只使用同一部署环境内自托管的 SeaweedFS 集群](0037-self-hosted-object-storage.md) | 已接受 | 2026-12-12 | 部分取代 ADR-0013（生产可用公有云对象存储或 Ceph RGW 的选项） |
 | ADR-0038 | [行级安全表上不为内置函数加 LEAKPROOF，依赖非 LEAKPROOF 运算符的索引改写查询形式或不建](0038-no-leakproof-on-builtin-functions-under-rls.md) | 已接受 | 2026-12-12 | — |
 | ADR-0039 | [设备证书绑定不可变设备 ID，按指纹核验并发布签名吊销列表](0039-pki-device-certificate-binding.md) | 提议 | 2026-12-16 | — |
 
-下一个可用编号：**0039**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0040**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
@@ -101,7 +101,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前为 0039）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前最大编号为 0039，下一个为 0040）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。

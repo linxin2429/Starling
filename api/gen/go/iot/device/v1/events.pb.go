@@ -210,7 +210,8 @@ func (DeviceDeletedPayload_Cause) EnumDescriptor() ([]byte, []int) {
 // 记录已观测的 (device_id, revision)：device_id 相同时只提升 revision，丢弃本地缓存中 revision 小于它的认证上下文；device_id
 // 不同（同名设备删除后重建）时视为另一台设备，直接失效该键的条目并以新值替换已观测值，不比较 revision、不计回退告警。
 // CHANGE_CREATED 无论 revision 大小都清除该键的负缓存。下次使用时经 InternalService.ResolveDeviceAuthContext 回源。
-// 重复、乱序与丢失都安全：丢失由缓存 TTL 兜底，吊销类变化另由 dom.device.device.access_revoked 与 connector 的吊销水位保证。
+// 重复、乱序与丢失都安全：丢失由缓存 TTL 兜底，吊销类变化另由 dom.device.device.access_revoked、connector 的吊销水位与
+// 在线会话按 TTL 的主动复核保证（ADR-0035 约定 4）。
 type DeviceChangedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 设备 ID。
@@ -312,11 +313,11 @@ func (x *DeviceChangedPayload) GetCredentialRevision() int64 {
 
 // DeviceAccessRevokedPayload 对应 dom.device.device.access_revoked（iot.device.device.access_revoked.v1）：设备的已建立连接
 // 需要断开（禁用、重置密钥、删除）。connector（P2）以 durable connector-dom-device 消费：先把本事件的 revision 作为该设备
-// （按 device_id 存键）的吊销水位写入 connector 的 Valkey，再查会话注册表经 iot.node.{node}.ctl 让所在节点断开（不防抖，
-// 设备协议 §11.7）；会话建立时读到的设备 revision 不小于本事件的 revision 时不踢（该会话已基于新状态认证，避免重投误踢合法的
-// 重连）。新会话建立时所用认证上下文的 revision 小于水位即被拒绝并绕过缓存回源；回源得到的权威 revision 仍小于水位时以权威
-// 结果为准并下调水位、计数告警（伪造的事件或权威库回退不会让设备永久无法上线）。各副本缓存是否收到 device.changed 不影响吊销
-// （ADR-0035 约定 4）。重复执行无副作用。
+// （按 device_id 存键）的吊销水位写入 connector 的 Valkey 并确认持久化，再查会话注册表让所在节点断开（不防抖，设备协议
+// §11.7）。只断开 device_id 与本事件相同、且建立时读到的设备 revision 小于本事件 revision 的会话（同名设备重建后的新会话、
+// 已基于新状态认证的会话都不踢）。任何路径建立新会话时，所用认证上下文的 revision 小于水位即被拒绝并绕过缓存回源；回源得到的
+// 权威 revision 仍小于水位时以权威结果为准并下调水位、计数告警（伪造的事件或权威库回退不会让设备永久无法上线）。各副本缓存
+// 是否收到 device.changed 不影响吊销（ADR-0035 约定 4）。重复执行无副作用。
 type DeviceAccessRevokedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 设备 ID。

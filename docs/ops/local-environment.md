@@ -240,7 +240,7 @@ sequenceDiagram
 | `IOT` | `device` | `IOT_NATS_DEVICE_PASSWORD` | 独立授权，发布 `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`。按流授权四类消费者，以及 `outbox.device`、`task-cleanup.device` 两把租约和 iam、product 广播 |
 | `IOT` | `data-api` | `make env` 随机生成 `data/secrets/nats-data-api.env` | 供 DLQ 查看与重放，禁止四个 core 广播和任务步骤。P1 仅预建账号，用 nats-box 验证权限 |
 | `IOT` | `pki` | `make env` 随机生成 `data/secrets/pki/nats.env` | `PKI_PERMISSIONS` 只发布吊销与审计、操作 `outbox.pki` / `expiry.pki` 租约、校验流并订阅 IAM 权限广播 |
-| `IOT` | `push`、`connector`、`processor`、`data`、`command`、`scheduler`、`script`、`rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 拒绝破坏性流管理、产品、证书与设备专属发布、状态事件、device 与 pki 租约和四类 durable 操作。各服务接入时切换独立口令与最小授权 |
+| `IOT` | `push`、`connector`、`processor`、`data`、`command`、`scheduler`、`script`、`rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 拒绝破坏性流管理、产品、证书与设备专属发布、状态事件、device 与 pki 租约和四类 durable 操作。各服务接入时切换独立口令与最小授权；connector 在部署 `connector-dom-device` 之前切换，届时共用授权同时拒绝该 durable 的消费者 API 与 ack，以及 `iot.node.*.ctl` 的发布与订阅（ADR-0035） |
 
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 10GB）；SYS 与 IOT 的 subject 空间互相隔离。
 - stream 与 leader 租约 bucket 不在服务端配置中：定义的唯一来源是 `pkg/mq`（DOMAIN、AUDIT、DLQ、TASKS、EVENTS_0 至 EVENTS_7）与 `pkg/leader`（`iot_leader`），由 demo profile 的一次性服务 `nats-init`（iotctl 镜像，以 `iotctl` 用户执行 `iotctl nats init`）在 iam 启动前幂等创建（MQ-11）。服务只校验，不建流；检查现状用 `iotctl nats status`。P1 的 12 个业务流每副本共用 8 GiB 预算，每个 EVENTS 分区上限为 512 MiB。分配与存量流升级见 [iotctl 第 7 节](iotctl.md#7-nats-jetstream-初始化) 和[容量设计](../design/jetstream.md)。
@@ -426,11 +426,11 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
    | 部署单元 | 追加的 publish | 追加的 subscribe | 拉取的 durable |
    |---|---|---|---|
-   | connector-* | `iot.up.*`、`iot.trace.*` | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（allow_responses） | — |
-   | processor | `iot.evt.>`、`iot.trace.*`、`iot.rpc.reply.*`、`iot.down.*` | — | `processor-uplink`（UPLINK） |
-   | data-writer | — | — | `data-writer-tdengine`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE） |
+   | connector-* | `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`（跨节点接管踢线与吊销踢线，节点控制只授予 connector） | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（只订阅本节点，allow_responses）、`dom.device.device.changed`、`dom.product.product.changed` | `connector-dom-device`、`connector-dom-pki`（DOMAIN） |
+   | processor | `iot.evt.>`、`iot.trace.*`、`iot.rpc.reply.*`、`iot.down.*` | `dom.product.product.changed` | `processor-uplink`（UPLINK） |
+   | data-writer | — | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE） |
    | data-api | `iot.up.*`（报文重放）、DLQ 重放目标 subject | — | 只读 DLQ：`$JS.API.STREAM.MSG.GET.DLQ` |
-   | command | `iot.down.*`、`iot.node.*.ctl` | `iot.rpc.reply.*` | `command-reply`（EVENTS） |
+   | command | `iot.down.*` | `iot.rpc.reply.*`、`dom.product.product.changed` | `command-reply`（EVENTS） |
    | device | `task.device.>`、`dom.device.>`、`audit.device.>`、`dlq.device.>` | `dom.iam.permission.changed`、`dom.product.product.changed` | `device-status`（各 EVENTS 分区）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS） |
    | rule-eval | `sink.>`、`sub.>` | — | `rule-eval`（EVENTS） |
    | rule-sink | — | — | `rule-sink-<分组>`（SINK_<分组>） |
@@ -465,6 +465,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
      subscribe: {
        allow: [
          "_INBOX.>",
+         "dom.product.product.changed",
          "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.UPLINK_0.processor-uplink"
        ]
      }

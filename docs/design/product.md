@@ -5,10 +5,10 @@
 | 服务 | `services/product`（部署单元：1 个，`product serve`；一次性子命令 `migrate`；没有运维子命令） |
 | 负责人 | product 设计者（P1） |
 | 评审人 | 仓库所有者 + 架构组 |
-| 状态 | **待评审**（第 1、2 轮评审意见已处理，见第 21 节；ADR-0033、ADR-0034 为「提议」，第 20 节开放问题待评审与所有者决定） |
+| 状态 | **待评审**（第 1、2 轮评审意见已处理，见第 21 节；ADR-0033、ADR-0034 已接受，第 20 节开放问题待评审与所有者决定） |
 | 日期 | 2026-12-06 |
 | 实施阶段 | P1；第 3 节列出后移到 P2、P4、P6、P8、P9 的部分 |
-| 关联 ADR | [ADR-0033 下游读取产品配置与缓存失效广播](../adr/0033-product-config-distribution-and-cache-invalidation.md)（新增，提议）；[ADR-0034 全平台唯一业务键的平台级路由表](../adr/0034-global-business-key-routing-table.md)（新增，提议）；依据：ADR-0005（TDengine）、ADR-0006（PG 分库与 RLS）、ADR-0012（脚本只在 script-runner 执行）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0019（STMT2 与在线加列实测）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）（索引见 [ADR 索引](../adr/README.md)） |
+| 关联 ADR | [ADR-0033 下游读取产品配置与缓存失效广播](../adr/0033-product-config-distribution-and-cache-invalidation.md)（已接受）；[ADR-0034 全平台唯一业务键的平台级路由表](../adr/0034-global-business-key-routing-table.md)（已接受）；依据：ADR-0005（TDengine）、ADR-0006（PG 分库与 RLS）、ADR-0012（脚本只在 script-runner 执行）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0019（STMT2 与在线加列实测）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0046 P1 product 设计与契约](../0046-product-design-and-contracts.md)；实现：0047（P-C1）、0048（P-C2）、0049（T1）、0050（T2）、0051（T3）、0052（T4）、0053（T5）、0054（T6）、0055（T7），见第 19 节 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.1、§5.3、§5.5、§6「product」、§10 P1；[设备协议](../protocol/device-protocol-v1.md) §2、§3.3、§4.4～§4.10、§5、§9、§10.2、§10.3、§11；[iam 设计](iam.md) §8.4、§9.2、§9.5、附录 A N-13；[apigw 设计](apigw.md) §8.2、附录 A G-N-1、G-N-6 |
 
@@ -34,7 +34,7 @@
 | G3 | 产品配置：节点类型、数据格式、认证方式、动态注册与 JITP 开关、令牌有效期、口令最大有效期，以及全部运行配置（心跳、离线防抖、校验模式、迟到阈值、设备日志、调试、数字 ID 兼容、布尔按整数、离线队列策略）；跨字段规则；已发布锁定接入配置 | 每条跨字段规则一个用例；已发布产品修改接入配置返回 `PRODUCT_PUBLISHED_IMMUTABLE`；`ProductConfig` 中所有配置项已填充默认值 |
 | G4 | 物模型：草稿、发布、版本历史、回溯、导入导出；结构校验（含列名互不相同、取值最坏编码长度）、兼容性检查（以发布台账为准）、行长、列数与累积台账预算检查 | P1 验收 e2e「物模型发布、兼容性与行长预算检查」：发布成功、改类型被拒（`PRODUCT_TSL_INCOMPATIBLE`）、超预算被拒（`PRODUCT_TSL_BUDGET_EXCEEDED`）、收紧项（含删除已发布的要素）需确认；预算结果与 `pkg/tdx.CheckBudget` 的对照测试一致；任意两条不同路径的列名不相等（fuzz 断言）；1000 个属性的物模型发布 P99 < 1s |
 | G5 | Topic 类：增删改查，路径与实例化长度校验，每产品 ≤ 50 个 | 协议 §3.3 的每条规则一个用例；`protocol/topic` 有 fuzz 测试 |
-| G6 | 下游契约：`InternalService`（配置、物模型、存储 schema、动态注册签名）、`dom.product.product.changed` 广播、`dom.product.tsl.published` 携带累积存储 schema、`dom.product.product.deleted`；`pkg/productclient` | 内部接口 P99 < 20ms（不含物模型文档 > 100 KiB 的情形；T5 以基准测试测量并记入改动记录，P5 压测确认；SLO 告警阈值见第 15 节）；每类写操作在同一事务内写出事件（outbox 断言）；`productclient` 的广播失效、在途回源不回填旧值、权威 revision 回退后自愈、重连后标记待复核并限速回源（不清除已观测 revision）、负缓存（含与 `CHANGE_CREATED` 的竞态）用例通过 |
+| G6 | 下游契约：`InternalService`（配置、物模型、存储 schema、动态注册签名）、`dom.product.product.changed` 广播、`dom.product.tsl.published` 携带累积存储 schema、`dom.product.product.deleted`；`pkg/productclient` | 内部接口 P99 < 20ms（不含物模型文档 > 100 KiB 的情形；T5 以基准测试测量并记入改动记录，P5 压测确认；SLO 告警阈值见第 15 节）；每类写操作在同一事务内写出事件（outbox 断言）；`productclient` 的广播失效、在途回源不回填旧值、回源期间到达更大广播不误判为回退（一次读取最多回源 3 次）、权威 revision 回退后自愈、订阅确认与重连后标记待复核并限速回源（不清除已观测 revision）、负缓存（含与 `CHANGE_CREATED` 的竞态）用例通过 |
 | G7 | 安全与多租户：全部租户表 RLS；BOLA 统一 `*_NOT_FOUND`；全部变更审计；服务主体按调用方白名单（N-13） | 越权矩阵覆盖全部对外 RPC × 主体类型（USER / APP / SERVICE）× 有无权限码 × 他租户资源；未登记的服务主体调用内部接口被拒并计数 |
 | G8 | 接入与运维：apigw 后端登记（G-N-1）与 HTTP 指标方案（G-N-6）；iam 菜单与角色模板登记；指标、追踪、日志、看板、告警、SLO、runbook；compose 部署与 e2e | `make up` 后经 apigw 走通 e2e；`iot-product` 看板与告警规则测试通过 |
 
@@ -120,8 +120,8 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | D8 | 兼容性以**发布台账**（全部已发布版本的累积要素与存储列）为准，不只比较上一版本：已发布的标识符不能改类型、不能改存储位置、不能改要素种类与大小写；删除即废弃（列保留并继续占用预算，标识符只能以原类型恢复）。删除最新已发布版本中的要素（模块、属性、事件、服务、参数、struct 字段）与收紧取值约束（缩小范围、删除枚举项、缩短文本或数组上限、读写改只读、改事件级别或服务调用方式）都是收紧项，发布须 `acknowledge_warnings = true`：严格校验模式下设备继续上报已删除的属性会使整条报文被拒（协议 §5.1），比删除枚举项的影响更大；其余变化兼容 | 总体设计 §5.3；TD-30；第 5.4 节 |
 | D9 | 行长预算口径与 `pkg/tdx.CheckBudget` 完全一致：`8（ts）+ Σ 累积列字节数 < 40960`；`1 + 累积列数 + 3（标签）≤ 4096`；累积列含已废弃列，VARCHAR 取历史最大宽度。`protocol` 不能依赖 `pkg`，常量与映射在 `protocol/tsl` 中保留一份，由 product 的 data 层对照测试（golden）保证两边结果相同；TD-50 文字随本设计改为「含 ts」 | TD-49、TD-50；AGENTS.md §3.1 |
 | D10 | text 的存储位置在属性**首次发布时确定并固定**：`max_length` 不超过扩展阈值（服务配置 `tsl.text_ext_threshold`，默认 1024 字节，范围 64～4096）存 `VARCHAR(max_length)` 列，否则写入 `prop_ext`；array 一律写入 `prop_ext`；含超阈值 text 字段的 struct 整体写入 `prop_ext`，其余 struct 展开为列。台账为每个按列存储的 text（含 struct 字段）记录首次发布时的阈值作为它的列宽上限，之后加长只与这个记录值比较，因此修改阈值只影响之后首次发布的属性。text 的最大长度上限取协议的 10 KiB（10240 字节），不取 `tdx.MaxVarcharLen`（列宽受阈值约束，不会接近 16 KiB）。**取值上限在定义期保证**：`prop_ext` 单值不超过 16 KiB、`event.params` 不超过 16000 字节、服务输入与输出参数各不超过 16000 字节（`cmd_log` 归档，附录 A P-N-17），按类型约束计算的最坏编码长度超过上限的定义被拒（第 5.3 节 `value_size_exceeded`），因此满足类型约束的取值一定放得下，运行时超限的取值必然先违反类型约束（6102 / 6103 / 6106 / 6108）；`prop_ext` 中的 text 取值存原始 UTF-8 而不是 JSON 字符串（TD-17），使 10 KiB 的 text 属性不受转义膨胀影响 | TD-17、TD-51；协议 §4.7；L-51 |
-| D11 | 下游以 `InternalService` 为权威来源并在进程内缓存（按 `productKey` / 产品 ID，记录 `revision`；物模型按版本缓存）；任何改变下游可见配置的写操作递增 `revision` 并在同一事务内发布 `dom.product.product.changed`。各副本 core 订阅后记录每个产品已观测到的最大 `revision`：缓存条目小于它即失效，回源结果小于它不写入缓存（在途回源不回填旧值），重新回源一次仍小于它时以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警，不出现无法自愈的不可用）；内部接口只读主库；NATS 重连与 slow consumer 时把全部条目标记为待复核、在 TTL 内继续使用并限速回源（不整体清空，避免全局回源风暴；已观测 revision 保留）；TTL 5 分钟（± 10% 抖动）兜底（MQ-19 第三项受控例外） | ADR-0033；LAY-43 |
-| D12 | `dom.product.tsl.published` 携带**累积存储 schema**（列名、类型、宽度、首次版本、是否废弃，`prop_ext` 属性清单及每个属性取值的编码，累积行长），不携带物模型全文；processor / command 经 `ResolveThingModel` 取规范化文档，data-writer 补偿经 `ResolveStorageSchema` 回源。累积列为空时 data 不建 `prop_{pid}`，累积列首次非空时再建（TDengine 超级表至少需要一个数据列）；累积量由发布预算限定（第 5.4 节），单个事件大小有界；事件总量由发布频率上限与「事件存储 schema 字节计入租户物模型存储配额」限定（D14） | ADR-0033；TD-27、TD-28；`pkg/tdx` schema 校验 |
+| D11 | 下游以 `InternalService` 为权威来源并在进程内缓存（按 `productKey` / 产品 ID，记录 `revision`；物模型按版本缓存）；任何改变下游可见配置的写操作递增 `revision` 并在同一事务内发布 `dom.product.product.changed`。各副本 core 订阅后按 `productKey` 与产品 ID 两种键记录已观测到的最大 `revision`：缓存条目小于它即失效；回源结果小于它时不写入缓存并重新回源（在途回源不回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警，不出现无法自愈的不可用）；回源期间到达更大的广播属于正常竞态，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存；processor 遇到不存在的标识符、connector 自定义 Topic ACL 未命中时按键限速复核（第 6.3 节）；内部接口只读主库；订阅确认、NATS 重连与 slow consumer 时把全部条目标记为待复核，在 TTL 内继续使用并限速回源（不整体清空，避免全局回源风暴；已观测 revision 保留）；TTL 5 分钟（± 10% 抖动）兜底（MQ-19 第三项受控例外） | ADR-0033；LAY-43 |
+| D12 | `dom.product.tsl.published` 携带**累积存储 schema**（列名、类型、宽度、首次版本、是否废弃，`prop_ext` 属性清单及每个属性取值的编码，累积行长），不携带物模型全文；processor / command 经 `ResolveThingModel` 取规范化文档；data-writer 各副本在进程内缓存存储 schema，版本落后、出现未知属性或写入补偿时经 `ResolveStorageSchema` 回源（ADR-0033 约定 7）。累积列为空时 data 不建 `prop_{pid}`，累积列首次非空时再建（TDengine 超级表至少需要一个数据列）；累积量由发布预算限定（第 5.4 节），单个事件大小有界；事件总量由发布频率上限与「事件存储 schema 字节计入租户物模型存储配额」限定（D14） | ADR-0033；TD-27、TD-28；`pkg/tdx` schema 校验 |
 | D13 | 删除产品要求「开发中」且「无设备」：删除前经 device 的内部接口取该产品的设备数（device P1 交付契约，附录 A P-N-1）。计数客户端以 product 的服务身份调用：用同一组 `service_token.keys` 另建受众为 `iot-internal` 的服务令牌源（`authn.NewServiceTokenSource`），出站前清除上游主体令牌（与 `pkg/iamclient` 的 `asService` 相同），使请求以 SERVICE(product) 到达 device，用户令牌不被转发；删除为软删除（`deleted_at`）+ 路由墓碑 + 同事务发布 `product.deleted` 与 `product.changed`；device 消费 `product.deleted`，在本库写入产品墓碑并清理删除前竞态窗口内创建的设备，建设备的事务按墓碑串行化判定，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节、P-N-2）；`DROP STABLE prop_{pid}` 由 P4 删除 saga 执行。过渡：仓库中尚无 device 服务时，`DeviceCounter` 的实现为「平台中不存在设备」；device T2（0064）交付计数接口，T8（0075）在部署 device 的同一提交中把它替换为 device 内部接口客户端（device 不可达时 `UNAVAILABLE`，不放行），部署时先升级 product 再开放建设备（第 18 节，[device 设计](device.md) 第 18、19 节）；device 的清理只删除竞态窗口内创建的设备，更早的设备只告警，计数被绕过时也不会误删存量设备 | TD-60；第 6.5 节 |
 | D14 | 配额与限流。**配额**：每租户产品数（`quota.products_per_tenant`，默认 1000，只计未删除的产品）与每租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）记在租户用量表 `product_tenant_usage`，按 PG-46 用条件 UPDATE 原子增减（没有返回行即超额）。`tsl_bytes` 的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节（发布事件的总量因此受配额约束）；每个产品（含软删除未清理的）固定 4 KiB（覆盖产品行、路由行、台账等，使「反复建产品再删除」受配额约束）；软删除产品的字节在 P4 saga 清理时才退还。每产品已发布版本 500 个（发布事务内 `SELECT product … FOR UPDATE` 后以 `thing_model_version` 判定）、Topic 类 50 个（协议常量，创建事务内锁产品行后计数）；物模型要素数量为结构上限（第 5.3 节）。超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。**限流**：解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算，发布）按租户在每个副本内用 `pkg/ratelimit.Local` 令牌桶限流（`ratelimit.tsl_compute`，默认每副本每租户 2 次/秒、突发 10），发布另有频率上限（`ratelimit.tsl_publish`，默认每副本每租户 10 次/分钟）；限流在事务之前判定，超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，无副作用，API-82）。按副本计数，平台总量为「副本数 × 每副本限额」。按套餐区分的配额随 P4 配额体系（P-N-16） | 协议 §3.3；PG-46；设计 §10 P4；第 12 节「单租户滥用」 |
 | D15 | 产品**不受部门数据范围约束**：产品是租户内共享的模型定义（设备按部门归属，在 device 中受数据范围约束），按租户隔离（RLS + 显式 `tenant_id` 条件），访问由权限码控制；他租户资源统一 `*_NOT_FOUND` | iam §8.4（数据范围契约只约束「受数据范围约束的资源」）；SEC-52 |
@@ -595,16 +595,22 @@ sequenceDiagram
   participant N as NATS（core 订阅）
   P->>P: 按 productKey 查进程内缓存
   alt 未命中、已过 TTL 或 revision 小于已观测值
-    P->>P: 记下回源开始时的复核代数
+    P->>P: 记下回源开始时的复核代数与已观测 revision（start）
     P->>S: ResolveProductConfig(product_key)（singleflight 合并）
     S->>S: 主库：TenantOptional 事务读 product_key_route，REPEATABLE READ 只读事务读产品与 Topic 类（同一快照）
     S-->>P: ProductConfig（revision、thing_model_version）
-    alt 结果 revision 小于已观测值
-      P->>S: 不写缓存，重新回源一次
-      opt 仍小于已观测值（权威库回退或伪造广播）
+    alt 结果 revision 小于当前已观测值
+      loop 不写缓存，重新回源（一次读取最多回源 3 次）
+        P->>S: ResolveProductConfig(product_key)
+        S-->>P: ProductConfig
+      end
+      opt 重新回源的结果仍小于 start（权威库回退或伪造广播）
         P->>P: 以权威结果为准：重置该键的已观测值并写入缓存，计数告警
       end
-    else 期间发生过重连（复核代数已变）
+      opt 第 3 次结果仍被回源期间到达的新广播超过（连续写入）
+        P->>P: 返回结果，不写缓存
+      end
+    else 期间发生过订阅确认、重连或 slow consumer（复核代数已变）
       P->>P: 写入缓存并标记待复核
     else 其他
       P->>P: 写入缓存（TTL 5 分钟 ± 10% 抖动）
@@ -614,13 +620,14 @@ sequenceDiagram
   end
   N-->>P: dom.product.product.changed（product_key、revision、change）
   P->>P: 把已观测 revision 提升到事件值并记下 change，删除 revision 更小的条目
-  Note over P,N: NATS 重连或 slow consumer：Handler.Reset 只把复核代数加 1、全部条目标记待复核（不清除已观测 revision），TTL 内继续使用并限速后台回源
+  Note over P,N: 订阅经服务器确认、NATS 重连或 slow consumer：Handler.Reset 只把复核代数加 1、全部条目标记待复核（不清除已观测 revision），TTL 内继续使用并限速后台回源
 ```
 
 - **已观测 revision**：按 `productKey` 与产品 ID 记录收到过的最大 `revision` 及其 `change`（有界 LRU，容量不小于缓存容量）。广播只提升、不降低它；广播先于在途回源到达、或到达时缓存中还没有条目，都由它拦住旧值回填。
-- **权威 revision 回退**：内部接口只读主库，正常情况下「重新回源一次」就能拿到不小于已观测值的结果。仍然更小只有两种可能：权威库的 revision 回退（异步复制下主库切换丢失了 relay 已发出事件的事务、PITR 恢复），或伪造 / 误发的超大 revision。此时以权威结果为准，把该键的已观测值重置为结果的 revision 并写入缓存，计数 `iot_productclient_revision_regressions_total` 并告警；不返回 `UNAVAILABLE`，避免出现只能靠该产品再次写入、LRU 淘汰或进程重启才能恢复的不可用。
-- **重连与 slow consumer**：不整体清空（全部副本同时清空会在同一时刻按活跃产品回源，见第 12 节），而是把条目标记为待复核：TTL 内继续使用旧值（与「广播丢失由 TTL 兜底」的正确性边界相同），后台按每副本限速（`productclient` 选项，默认 50 次/秒）逐个回源刷新；复核代数使重连之前开始的回源结果不被当作新鲜值。`productclient` 的 `Handler.Reset` 只递增复核代数并标记条目，**不清除**已观测 revision：这与 iam 的 `PermissionHandler.Reset`（调用 `Authorizer.Purge`，连同已观测租户版本一起清空）不同，实现时不能照搬。
-- **负缓存**：产品不存在时 `ResolveProductConfig` 返回 `PRODUCT_NOT_FOUND`（不带 revision），调用方负缓存不超过 30 秒，`CHANGE_CREATED` 到达时清除。回源得到 `PRODUCT_NOT_FOUND` 时，若该键已有已观测记录且最近一次 `change` 不是 `CHANGE_DELETED`（创建广播先于这次回源完成到达），不写负缓存，只把本次结果返回给调用方，避免新建的产品在 30 秒内被判为不存在。
+- **权威 revision 回退**：每次回源前记下该键当时的已观测值（start）。内部接口只读主库，回源开始前已观测到的 revision 必然已提交，正常情况下重新回源就能拿到不小于 start 的结果。重新回源的结果仍小于 start 只有两种可能：权威库的 revision 回退（异步复制下主库切换丢失了 relay 已发出事件的事务、PITR 恢复），或伪造 / 误发的超大 revision。此时以权威结果为准，把该键的已观测值重置为结果的 revision 并写入缓存，计数 `iot_productclient_revision_regressions_total` 并告警；不返回 `UNAVAILABLE`，避免出现只能靠该产品再次写入、LRU 淘汰或进程重启才能恢复的不可用。结果不小于 start、只是被回源期间到达的新广播超过时，属于连续写入下的正常竞态，继续重新回源；一次读取最多回源 3 次（首次加 2 次重新回源），第 3 次仍被超过时把结果返回给调用方但不写缓存，下一次读取再回源（`TestCacheBroadcastDuringRetry`）。
+- **订阅确认、重连与 slow consumer**：不整体清空（全部副本同时清空会在同一时刻按活跃产品回源，见第 12 节），而是把条目标记为待复核：TTL 内继续使用旧值（与「广播丢失由 TTL 兜底」的正确性边界相同），后台按每副本限速（`productclient` 选项，默认 50 次/秒）逐个回源刷新；复核代数使重连之前开始的回源结果不被当作新鲜值。`productclient` 的 `Handler.Reset` 只递增复核代数并标记条目，**不清除**已观测 revision：这与 iam 的 `PermissionHandler.Reset`（调用 `Authorizer.Purge`，连同已观测租户版本一起清空）不同，实现时不能照搬。
+- **负缓存**：产品不存在时 `ResolveProductConfig` 返回 `PRODUCT_NOT_FOUND`（不带 revision），调用方负缓存不超过 30 秒，变化类别不是 `CHANGE_DELETED` 的广播到达时清除。回源得到 `PRODUCT_NOT_FOUND` 时先删除该键已缓存的配置；若该键已有已观测记录且最近一次 `change` 不是 `CHANGE_DELETED`（创建广播先于这次回源完成到达），不写负缓存，只把本次结果返回给调用方，避免新建的产品在 30 秒内被判为不存在。
+- **按失败触发的复核**（P2）：core 订阅至多一次投递，广播可能在没有重连与 slow consumer 信号时丢失。processor 遇到物模型中不存在的标识符（6101、6105、6107；宽松模式下被丢弃的未知属性同样触发）、connector 的自定义 Topic ACL 未命中时，按每副本每个 `productKey` 每 10 秒最多 1 次绕过缓存回源该键（沿用 singleflight 与已观测 revision 的判定，不清除其他条目与已观测值）；`revision` 或 `thing_model_version` 变大时按新配置重新判定当前消息，否则维持原判定。复核次数与「复核后配置确有更新」的次数分别计数，后者用于发现广播的静默丢失。取值与参数错误（6102、6103、6106、6108 等）不触发（ADR-0033 约定 2）。
 - **读取一致性**：`ResolveProductConfig` 在 REPEATABLE READ 只读事务（`db.WithIsolation(db.RepeatableRead)`）中读产品行与 Topic 类，返回的 `revision` 与 Topic 类来自同一快照；READ COMMITTED 下两条语句各取快照，可能得到「新 revision 配旧 Topic 类」，使过期的 ACL 被当作最新值缓存到 TTL 结束。
 
 ### 6.4 动态注册签名校验（契约，运行链路 P4）
@@ -879,7 +886,7 @@ erDiagram
 | `tenant_data_key` | 租户（+ 平台策略） | `version`、`wrapped bytea`、`kek_version`（`pkg/crypto.DEKStore` 的 PG 实现，P-C2 抽取） | 与 iam 相同：`uk_tenant_data_key_tenant_id_version`、`idx_tenant_data_key_kek_version`、平台策略 `rls_tenant_data_key_platform` | 每租户数行 |
 | `mq_outbox` / `mq_inbox` | 基础设施（PG-21） | `pkg/mq/outbox.SchemaUp` | — | — |
 
-- 软删除的产品保留产品行、路由行、草稿、版本、台账与 Topic 类（P4 的删除 saga 负责清理与归档）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在 saga 清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
+- 软删除的产品保留产品行、路由行、草稿、版本、台账与 Topic 类；P4 的删除 saga 清理草稿、版本、台账与 Topic 类（P-N-11），路由墓碑行永久保留（ADR-0034 约定 2）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在 saga 清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
 - 用量表按 PG-46 原子计数：首次使用时 `INSERT … ON CONFLICT (tenant_id) DO NOTHING` 建行；增加时产品数与字节数**各用一条**条件 UPDATE（先 `UPDATE … SET product_count = product_count + 1 WHERE tenant_id = $1 AND product_count < $limit RETURNING …`，再 `tsl_bytes`，条件为 `tsl_bytes + $delta <= $limit`），哪一条没有返回行就以哪一项返回 `QUOTA_EXCEEDED`（metadata `quota`），使错误、`iot_product_quota_rejections_total{quota}` 与告警能区分超的是哪一项；与业务写入同一事务，按 D6 放在事务的最后。配额调低后已有用量不受影响，只拒绝新增。
 - 产品的 `product_key` 使用全局唯一索引而不是部分唯一索引：键永不复用（D1）。
 - `thing_model_version`、`revision` 与 `state` 是 `ProductConfig` 的组成部分，读取 `ProductConfig` 只需产品行与 Topic 类（一次主键查询 + 一次范围查询，在同一个 REPEATABLE READ 只读事务中，第 6.3 节）。
@@ -952,9 +959,9 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 
 | RPC | 调用方白名单（`internal.callers`） | 超时 | 缓存要求 | 说明 |
 |---|---|---|---|---|
-| `ResolveProductConfig(product_key \| 租户 + 产品 ID)` | connector、processor、device、command、data | 1s | 按 `productKey` / 产品 ID，记录 `revision` 与已观测 revision；广播失效；权威 revision 回退时以权威结果为准；重连标记待复核并限速回源；TTL 5 分钟 ± 10%；不存在时负缓存 ≤ 30 秒（第 6.3 节） | 已填充默认值；含 Topic 类（与 `revision` 同一快照）；已删除视为不存在 |
+| `ResolveProductConfig(product_key \| 租户 + 产品 ID)` | connector、processor、device、command、data | 1s | 按 `productKey` / 产品 ID，记录 `revision` 与已观测 revision；广播失效；回源前记下已观测值（start），回源期间到达更大广播时重新回源，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存；重新回源的结果仍小于 start 时以权威结果为准；订阅确认、重连与 slow consumer 时标记待复核并限速回源；processor 遇到不存在的标识符、connector 自定义 Topic ACL 未命中时按键限速复核（每副本每个 `productKey` 每 10 秒最多 1 次，P2）；TTL 5 分钟 ± 10%；不存在时负缓存 ≤ 30 秒（第 6.3 节） | 已填充默认值；含 Topic 类（与 `revision` 同一快照）；已删除视为不存在 |
 | `ResolveThingModel(租户 + 产品 ID, version)` | processor、command、data | 2s | 按（产品, 版本）缓存，版本不可变，只按容量淘汰 | `version=0` 取最新；未发布 `PRODUCT_TSL_NOT_PUBLISHED`（6100）；版本不存在 `PRODUCT_TSL_VERSION_NOT_FOUND`；原样返回存储的规范字节（核对摘要），调用方用 `ParseCanonical` 读取（第 5.5 节） |
-| `ResolveStorageSchema(租户 + 产品 ID)` | data | 1s | 不缓存：只在补偿路径上调用，每次 `ErrSchemaMismatch` 都回源，同一超级表的并发回源 singleflight 合并 | 与最近一次 `tsl.published` 的载荷相同 |
+| `ResolveStorageSchema(租户 + 产品 ID)` | data | 1s | data-writer 各副本按（租户, 产品）在进程内缓存，以 `StorageSchema.version` 标识（同一版本不可变，不设 TTL，只按容量淘汰）；最新已发布版本大于缓存版本、出现缓存 schema 中没有的属性（每副本每产品每 10 秒最多 1 次）时回源；补偿路径（`ErrSchemaMismatch`）不读缓存、强制回源；同一产品或超级表的并发回源用 singleflight 合并（ADR-0033 约定 7） | 与最近一次 `tsl.published` 的载荷相同 |
 | `VerifyProductSignature(product_key, device_name, et, nonce, signature)` | device | 1s | 不缓存 | 密钥不出 product；待签名串由 product 拼接；注册限速、`et` 窗口与 nonce 去重由调用方先完成（第 6.4 节） |
 
 调用身份：调用方以自身服务身份调用（ADR-0027）；服务主体令牌不带租户，因此 product 的对外方法一律不接受 SERVICE 主体，内部方法的租户由请求参数或路由表给出，product 只在该租户的事务内读取。内部方法只读主库（`db` 连接，不经只读副本 `product_ro`）：调用方按 `revision` 判断新旧，副本延迟会返回比已广播的值更旧的结果。
@@ -1111,6 +1118,7 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | `ResolveProductConfig` | 稳态 < 1000/s | 2 万产品 × 15 个缓存副本 ÷ 5 分钟 TTL（± 10% 抖动，避免同时写入的条目同时到期）；广播失效后的回源只针对变化的产品 | 待 P5 |
 | NATS 重连 | 全部下游副本同时重连时，回源量 = 副本数 × 每副本限速（15 × 50/s = 750/s），持续到各副本的待复核条目刷新完（活跃产品 ÷ 50/s） | 重连不清空缓存，条目标记待复核、TTL 内继续使用、后台限速刷新（第 6.3 节）；若整体清空则瞬时为「活跃产品 × 副本数」（最坏约 30 万次） | P5 压测项 |
 | `ResolveThingModel` | < 10/s | 按版本缓存，只在新版本发布与副本冷启动时回源 | — |
+| `ResolveStorageSchema` | 稳态 < 10/s | data-writer 按版本缓存，只在新版本发布（每个 writer 副本每次发布回源一次）、副本冷启动、出现未知属性（每副本每产品每 10 秒最多 1 次）与写入补偿时回源（ADR-0033 约定 7） | 待 P5 |
 | 冷启动尖峰 | 单个 processor 副本启动后 1 分钟内回源其活跃产品（≤ 2 万次） | singleflight 合并；每次是一次主键查询 + 一次范围查询 | 待 P5 |
 | 内部接口延迟 | 目标 P99 < 20ms（G6） | 主键 + 范围查询，单次 < 5ms | T5 基准测试记录；P5 压测 |
 | 发布物模型 | 1000 个属性的文档解析 + 规划约 50ms；事务 < 200ms | 纯计算 + 4 行写入 | T3 基准测试 |
@@ -1130,8 +1138,8 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | iam 不可用 | 鉴权加载角色失败 | `iot_authz_*` | authz 缓存（5 分钟）吸收短时故障；超时后 fail closed（`UNAVAILABLE`），内部接口不依赖 iam（服务主体按本地白名单判定） |
 | KMS 不可用 | 新建 / 复制 / 重置 / 查看密钥与签名校验失败（DEK 未缓存时） | Envelope 错误率 | 已解密的 DEK 缓存 5 分钟；超时返回 `UNAVAILABLE`；其他接口不受影响 |
 | device 不可达 | 删除产品失败 | gRPC 客户端指标 | `UNAVAILABLE`，不放行（D13） |
-| 广播丢失 / 乱序 / 重复 | 下游缓存延迟失效 | `iot_mq_connection_events_total`、`iot_productclient_broadcast_*`（订阅方） | 按已观测 `revision` 比较；重连后标记待复核并限速刷新；TTL 兜底 |
-| 权威库 revision 回退：异步复制下主库切换丢失了 relay 已发出事件的事务；对 `iot_product` 做 PITR 恢复；伪造或误发的超大 revision | 下游已观测 revision 大于权威值，回源结果都「旧于」已观测值 | `iot_productclient_revision_regressions_total`（订阅方）及其告警 | 重新回源一次仍更小时以权威结果为准、重置该键的已观测值并写入缓存（第 6.3 节），不出现持续的 `UNAVAILABLE`；内部接口只读主库，副本延迟不会触发；PITR 或切换后按 runbook 核对最近的写操作（丢失的事务需要用户重做，其事件可能已被下游处理） |
+| 广播丢失 / 乱序 / 重复 | 下游缓存延迟失效 | `iot_mq_connection_events_total`、`iot_productclient_broadcast_*`（订阅方） | 按已观测 `revision` 比较；订阅确认与重连后标记待复核并限速刷新；静默丢失中放宽方向的变化由按失败触发的复核及时生效（P2）；TTL 兜底 |
+| 权威库 revision 回退：异步复制下主库切换丢失了 relay 已发出事件的事务；对 `iot_product` 做 PITR 恢复；伪造或误发的超大 revision | 下游已观测 revision 大于权威值，回源结果都「旧于」已观测值 | `iot_productclient_revision_regressions_total`（订阅方）及其告警 | 只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准、重置该键的已观测值并写入缓存（第 6.3 节），不出现持续的 `UNAVAILABLE`；回源期间到达更大广播的正常竞态不计为回退；内部接口只读主库，副本延迟不会触发；PITR 或切换后按 runbook 核对最近的写操作（丢失的事务需要用户重做，其事件可能已被下游处理） |
 | NATS 滚动重启（下游全部副本同时重连） | 回源量短时上升 | `IotProductInternalLatencyBudgetBurn` | 每副本限速回源，总量有界（第 12 节）；条目在 TTL 内继续可用，不出现大面积 503 |
 | `tsl.published` 进入 data 的 DLQ（P2） | 超级表未建 / 未加列 | data 的告警 | data-writer 补偿路径回源 `ResolveStorageSchema`；DLQ 重放 |
 | 实例被杀 / 滚动升级 | 在途请求 | — | `pkg/app` 摘流 → 等在途 → drain；outbox leader 由其他副本接管 |
@@ -1267,7 +1275,7 @@ services/product/
 
 - biz 不引用 `pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/iamclient`、`pkg/productclient`、`pkg/aip`、`api/gen`（depguard，`.golangci.yml`，完整清单见 LAY-22）；可以引用 `protocol/tsl`、`protocol/topic`、`pkg/listing`、`pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/principal`。
 - 物模型的 proto ↔ `tsl.Model` 转换与 `ThingModelAuditSummary` 的生成在 service 层（`convert_thing_model.go`，T2 交付，品类模板与物模型共用），往返一致性有单测与 fuzz；`tsl.Ledger` → `StorageSchema` 的转换在 `convert_storage_schema.go`（T3）。
-- `pkg/productclient`（T5）：`Client`（`InternalService` 客户端，以本服务身份调用）、`Cache`（按 `productKey` / 产品 ID 缓存配置，按（产品, 版本）缓存物模型文档；singleflight、负缓存（与 `CHANGE_CREATED` 的竞态判定）、TTL 抖动、已观测 revision 与 `change` 的有界 LRU、权威 revision 回退时以权威结果为准、复核代数与限速后台刷新，第 6.3 节）、`Broadcast`（基于 `pkg/mq/broadcast` 的订阅组件，组件名 `product-broadcast`，处理 `dom.product.product.changed`：提升已观测 revision 并失效，`revision` 未变大返回 `broadcast.ErrIgnored`；`Handler.Reset` 只递增复核代数并标记待复核，不清除已观测 revision）。`pkg` 不能依赖 `protocol`，因此缓存的是规范文档字符串，由调用方用 `tsl.ParseCanonical` 与 P2 的校验器编译，并以版本为键缓存校验器。
+- `pkg/productclient`（T5）：`Client`（`InternalService` 客户端，以本服务身份调用）、`Cache`（按 `productKey` / 产品 ID 缓存配置，按（产品, 版本）缓存物模型文档；singleflight、负缓存（与 `CHANGE_CREATED` 的竞态判定）、TTL 抖动、已观测 revision 与 `change` 的有界 LRU、回源期间到达更大广播时重新回源（一次读取最多 3 次）、权威 revision 回退时以权威结果为准、复核代数与限速后台刷新、按失败触发的按键限速复核（P2 随 connector、processor 的前置任务交付），第 6.3 节）、`Broadcast`（基于 `pkg/mq/broadcast` 的订阅组件，组件名 `product-broadcast`，处理 `dom.product.product.changed`：提升已观测 revision 并失效，`revision` 未变大返回 `broadcast.ErrIgnored`；`Handler.Reset` 只递增复核代数并标记待复核，不清除已观测 revision）。`pkg` 不能依赖 `protocol`，因此缓存的是规范文档字符串，由调用方用 `tsl.ParseCanonical` 与 P2 的校验器编译，并以版本为键缓存校验器。
 
 ## 17. 测试策略
 
@@ -1278,10 +1286,10 @@ services/product/
 | service 单测 | `errors_test.go`；update_mask 白名单（含 `runtime.*` 叶子与恢复默认值；`access.dynamic_registration` 整体替换）；**省略掩码只带 `runtime` 单个叶子时兄弟字段不变**、只带 `access` 子集的已发布产品更新只比较提供的叶子；**只带单个字段的 PATCH 通过 protovalidate**（每个 Update 方法一例）；proto ↔ `tsl.Model` 往返；AIP-160 过滤（附 fuzz）；**每个 RPC 的鉴权结果**（未声明 / 内部 / 权限码 / 主体类型 / 未登记服务）；`audit: true` 方法成功调用恰好一条审计 | 变更行 ≥ 80% |
 | 预算对照测试 | data 层 `budget_golden_test.go`：`protocol/tsl` 与 `pkg/tdx.CheckBudget` 对同一组模型的结论与字节数一致（D9） | `make test` |
 | 模块内装配集成测试 | `server/*_integration_test.go`：testcontainers 起 PG / NATS，真实执行 `Migrate` 与 `Serve`，走一遍 `/readyz` 与各服务的 gRPC 调用 | `make test-integration` + `make cover-diff` |
-| data 集成测试 | 迁移在空库成功；全部表 / 列有 COMMENT；平台级表清单与 RLS（租户表全部开启；`product_category` 不开启；`product_key_route` 只有写入策略）；**每张租户表的 RLS 隔离**与「省略 tenant 条件仍隔离」（TEST-49）；唯一约束翻译（`productKey`、品类编码、Topic 类 path、版本号）；乐观锁；路由表与产品同事务回滚；路由表的写入策略与列级 GRANT（他租户不能插入或更新，`product_app` 不能删除、不能改键与所属租户）；`productKey` 冲突换键（注入固定键）；草稿、版本与品类模板读出的字节与写入的相同且摘要等于 `content_sha256`；配置 jsonb 含未知字段或缺少字段的行可以读出并补齐默认值；用量表两条条件更新分别命中时的 `quota`；outbox 记录与 `revision`；`ResolveProductConfig` 的 REPEATABLE READ 读取 | `make test-integration` |
+| data 集成测试 | 迁移在空库成功；全部表 / 列有 COMMENT；平台级表清单与 RLS（租户表全部开启；`product_category` 不开启；`product_key_route` 只有写入策略）；**每张租户表的 RLS 隔离**与「省略 tenant 条件仍隔离」（TEST-49）；唯一约束翻译（`productKey`、品类编码、Topic 类 path、版本号）；乐观锁；路由表与产品同事务回滚；路由表的写入策略与列级 GRANT（他租户不能插入或更新；所属租户只能写一次墓碑，不能清除或改写；`product_app` 不能删除、不能 TRUNCATE、不能改键、产品 ID 与所属租户）；`productKey` 冲突换键（注入固定键）；草稿、版本与品类模板读出的字节与写入的相同且摘要等于 `content_sha256`；配置 jsonb 含未知字段或缺少字段的行可以读出并补齐默认值；用量表两条条件更新分别命中时的 `quota`；outbox 记录与 `revision`；`ResolveProductConfig` 的 REPEATABLE READ 读取 | `make test-integration` |
 | 并发用例 | 并发创建 1000 个产品无重复 `productKey`；同一产品并发发布只产生连续版本号（一方 `CONFLICT` 或顺序成功）；产品数与物模型存储配额边界并发写入不超额；Topic 类配额边界（第 50 个）并发创建不超额；删除与 Topic 类创建交错；同一产品的发布与草稿更新交错（不出现 40P01 死锁）；`ResolveProductConfig` 与 Topic 类变更交错时返回的 `revision` 不会配上旧的 Topic 类 | 同上 |
 | 安全用例 | 越权矩阵（G7）；他租户的产品 / 版本 / Topic 类 BOLA；跨产品的子资源名；应用主体重置 / 查看密钥被拒；`Product` 的任何响应都不含密钥；非平台租户写品类被拒；未登记服务调用内部接口被拒；`VerifyProductSignature` 对不存在产品与错误签名返回一致 | — |
-| `pkg/productclient` 单测 | 广播失效；广播先于在途回源到达、广播先于首次回源到达时都不回填旧值；权威 revision 回退（两次回源都小于已观测值）后以权威结果为准、计数并恢复可用；重连后条目标记待复核、TTL 内仍可用、后台刷新不超过限速，且已观测 revision 仍然拦住旧值回填；TTL 抖动；负缓存与 `CHANGE_CREATED`（含广播先于 `NOT_FOUND` 回源完成到达时不写负缓存）；singleflight | `pkg/` ≥ 80% |
+| `pkg/productclient` 单测 | 广播按 `productKey` 与产品 ID 两种键失效；广播先于在途回源到达、广播先于首次回源到达时都不回填旧值；回源期间到达更大的广播不误判为回退，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存（`TestCacheBroadcastDuringRetry`）；权威 revision 回退（重新回源的结果仍小于 start）后以权威结果为准、计数并恢复可用；回源得到 `PRODUCT_NOT_FOUND` 时删除已缓存条目；订阅确认与重连后条目标记待复核、TTL 内仍可用、后台刷新不超过限速，且已观测 revision 仍然拦住旧值回填；TTL 过期与抖动；负缓存与 `CHANGE_CREATED`（含广播先于 `NOT_FOUND` 回源完成到达时不写负缓存）；singleflight。按失败触发的复核（P2）：受限速约束；复核得到更大的 `revision` 后当前消息按新配置判定；复核得到相同 `revision` 时维持原判定，限速窗口内不重复回源 | `pkg/` ≥ 80% |
 | 事件大小 | T3：`tsltest` 的最坏台账转为 `StorageSchema`，装入 `TslPublishedPayload` 与 `DomainEvent` 后 `proto.Marshal`，断言小于 512 KiB（第 10 节） | `make test` |
 | 事件样例 | `api/testdata/events/` 的 `iot.product.*` 三种 ce-type（本设计 0046 已提交），`api/events_sample_test.go` 逐个解码（TEST-37） | `make test` |
 | 服务级集成场景 | `test/integration/product`（T7）：进程内启动 product + PG / NATS，内部令牌经 gRPC 走通建产品 → 编辑物模型 → 发布 → 内部接口读取 → 广播收到 | 场景验收 |
@@ -1351,8 +1359,8 @@ flowchart LR
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
 |---|---|---|---|---|
-| Q1 | 平台级路由表由租户接口写入，与 PG-27「只允许平台级接口写入」冲突 | 按 ADR-0034 为路由表增加受控例外（列集合固定、只在业务事务内写入、断言租户）；PG-27 已加说明 | 待所有者决定（ADR-0034） | 仓库所有者 |
-| Q2 | MQ-19 新增第三项受控例外 `dom.product.product.changed` | 按 ADR-0033 采纳；只用于失效进程内缓存，TTL 与重连后的复核兜底 | 待所有者决定（ADR-0033） | 仓库所有者 |
+| Q1 | 平台级路由表由租户接口写入，与 PG-27「只允许平台级接口写入」冲突 | 按 ADR-0034 为路由表增加受控例外（列集合固定、只在业务事务内写入、断言租户）；PG-27 已加说明 | 已决定：采用 ADR-0034（2026-12-19 接受） | 仓库所有者 |
+| Q2 | MQ-19 新增第三项受控例外 `dom.product.product.changed` | 按 ADR-0033 采纳；只用于失效进程内缓存，TTL 与重连后的复核兜底 | 已决定（ADR-0033 已接受） | 仓库所有者 |
 | Q3 | 「存储档位」归属 | 租户级（iam、TD-10），product 不设字段；总体设计 §6 已改 | 待评审 | product 设计者 |
 | Q4 | 物模型文档上限 512 KiB、发布台账上限 2 MiB，都超过 PG-17 推荐的单值 64KB | 接受：文档的 text 列与台账的 jsonb 列都经 TOAST 压缩，文档只在编辑、发布与回源时读取（下游按版本缓存），台账只在发布与试算时读取；常见文档与台账 < 64KB；两者的上限都由规则强制（文档由解析器，台账由 `ledger_size_exceeded`）；登记为对 PG-17「推荐」项的偏差 | 待评审 | product 设计者 |
 | Q5 | 对外写方法允许 APP 主体（与 iam「写方法只允许 USER」不同） | 建议采纳：产品与物模型是集成场景的常见自动化对象；密钥操作与平台品类只允许 USER | 待评审 | 仓库所有者 |
@@ -1378,7 +1386,7 @@ flowchart LR
 | P-N-2 | device 消费 `dom.product.product.deleted`（durable `device-dom-product`）：先绕过缓存调用 `ResolveProductConfig`（租户 + 产品 ID）确认返回 `PRODUCT_NOT_FOUND`，产品仍存在时不处理、转入 DLQ 并告警；确认后在本库按产品维护状态行，清理事务以 `FOR UPDATE` 写墓碑后删除该产品下创建时间晚于「`ce-time` 减 5 分钟」的设备（更早的只告警，runbook 写明核对后经删除接口删除，device 必须允许删除墓碑产品下的设备）；建设备事务以 `FOR SHARE` 读取该行并拒绝已有墓碑的产品，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节）；device 自身的产品配置缓存接入 `pkg/productclient`。验收：并发「建设备 / 处理删除事件」后没有挂在已删除产品下的设备；早于窗口的设备不被删除；对仍存在的产品伪造的删除事件不产生墓碑 | device T3（0065），[device 设计](device.md) 第 6.5 节 |
 | P-N-3 | `protocol/tsl` 运行时校验器：按第 5.6 节的职责与要求确定 API 并实现（逐数据点、6101～6108、struct 与参数对象按第 5.3 节判定、规范化取值满足最坏长度）与 fuzz；processor 侧的包装识别、6100、6109、`dropped` 格式；`prop_ext` 单值 ≤ 16 KiB、事件参数 ≤ 16000 字节的运行时防御校验（L-51） | processor 前置任务（P2） |
 | P-N-4 | `protocol/topic.MatchFilter` 与 ACL fuzz（TEST-33） | connector 前置任务（P2） |
-| P-N-5 | data：durable `data-dom-tsl` 按 `StorageSchema` 幂等建表加列，`columns` 为空时不建表、首次非空时再建（验收项）；schema 管理器只把 `StorageColumn` 转为 `tdx.Column`，不自行映射（TD-17）；writer 补偿回源 `ResolveStorageSchema`（不缓存，按超级表 singleflight）；DDL 审计记录 `first_version`（TD-31）；`prop_ext.value` 按 `ExtProperty.encoding` 编解码，`prop_ext` 主键能区分同一报文中的多个属性（Q9，验收项）；Q10 | data（P2） |
+| P-N-5 | data：durable `data-dom-tsl` 按 `StorageSchema` 幂等建表加列，`columns` 为空时不建表、首次非空时再建（验收项）；schema 管理器只把 `StorageColumn` 转为 `tdx.Column`，不自行映射（TD-17）；writer 各副本按 ADR-0033 约定 7 在进程内缓存存储 schema（最新已发布版本变大、出现未知属性时限速回源；补偿路径不读缓存，强制回源 `ResolveStorageSchema`，按超级表 singleflight）；DDL 审计记录 `first_version`（TD-31）；`prop_ext.value` 按 `ExtProperty.encoding` 编解码，`prop_ext` 主键能区分同一报文中的多个属性（Q9，验收项）；Q10 | data（P2） |
 | P-N-6 | 抽取 service / data 的列表、过滤、字段掩码、etag、分页辅助为公共包（product 与 iam 各有一份）：device 设计开工前评估；结论为抽取时，作为独立的 pkg 任务在 device T1 之前实施，iam、product 改用后删除各自的实现 | 结论：抽取（[device 设计](device.md) D20）；已由前置任务 P-D2（0059）完成：`pkg/listing`、`pkg/db` 列表辅助、`pkg/pagination.Pager`、`pkg/aip`，iam、product 已改用并删除各自的实现 |
 | P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | [0058](../0058-iam-use-pkg-authz-dekstore.md) 已完成，见 [device 设计](device.md) D21 |
 | P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |

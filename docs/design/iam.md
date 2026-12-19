@@ -1189,7 +1189,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | S 伪装 | 撞库 / 暴力破解（含 Valkey 故障、锁标记丢失期间的口令预言机）；伪造访问令牌；伪造内部主体令牌（业务服务被攻破后冒充用户 / 平台管理员）；被攻破的服务重放 grpcx 透传给它的用户 / `padm` 令牌调用 iam；伪造 refresh token；伪造 `X-Forwarded-For` 或集群内直连 iam 伪造 `x-iot-client-ip` 绕过登录白名单 | 双维度限流 + 锁定 + 验证码 + 库内兜底计数，库内锁定期内响应与口令错误一致；EdDSA 签名与 kid、JWKS；内部令牌每签发方独立 kid 且绑定主体类型 / 服务名，60 秒寿命，iam 专用受众 `iot-internal-iam`（ADR-0027）；refresh MAC（定长输入）+ 服务端代数；apigw 按可信代理自右向左还原 IP，iam 只信任 apigw 令牌伴随的客户端信息，不可信来源不参与白名单判定 |
 | T 篡改 | 篡改令牌声明；伪造或篡改审计（冒充其他服务、写入他租户、借 `actor_tenant_id` 写入第三个租户、回填历史分区）；伪造 `dom.iam.*` 广播；篡改 AK 所在租户段 | 签名校验；NATS 发布授权（`audit.{svc}.>`、`dom.iam.>` 归属唯一，data-api 重放为登记的例外且不能发布 core 广播）+ iam-audit 校验 ID / source / 租户 / 操作者租户 / 时间；广播跳变上限；审计只追加（REVOKE）+ 主键幂等（表 owner 与 DBA 仍可改，见「已知缺口」）；AK 解析出的租户只用于定位，记录不匹配即 `ACCESS_KEY_NOT_FOUND` |
 | R 抵赖 | 否认执行过授权变更或代租户操作 | 全部变更审计（前后值、请求 ID、追踪 ID、会话 ID、代操作租户），平台人员的跨租户操作在被操作租户与平台租户各存一份，保留 ≥ 180 天；P4 加哈希链 |
-| I 信息泄露 | 用户 / 租户编码枚举；SK / 口令进入日志或事件；任意服务主体经 `ResolveAccessKey` 批量换取 SK；跨租户读取；PII 暴露 | 统一错误与恒定耗时、对称的锁定与计数；`sensitivity` 注解驱动脱敏，`log.Secret`；`ResolveAccessKey` 只放行 apigw（白名单 + biz 复核 + 按调用方计数告警；中长期评估 iam 侧验签或用 apigw 公钥加密下发，见 Q11）；RLS + BOLA；PII 加密存储、默认掩码返回 |
+| I 信息泄露 | 用户 / 租户编码枚举；SK / 口令进入日志或事件；任意服务主体经 `ResolveAccessKey` 批量换取 SK；跨租户读取；PII 暴露 | 统一错误与恒定耗时、对称的锁定与计数；`sensitivity` 注解驱动脱敏，`log.Secret`；`ResolveAccessKey` 只放行 apigw（白名单 + biz 复核 + 按调用方计数告警，拒绝告警为 `IotIamAccessKeyResolveDenied`，读取突增告警见 N-17；中长期评估 iam 侧验签或用 apigw 公钥加密下发，见 Q11）；RLS + BOLA；PII 加密存储、默认掩码返回 |
 | D 拒绝服务 | argon2id 耗尽内存；验证码 / 登录洪泛；匿名恶意锁定管理员；超大列表；审计洪泛；伪造超大 perm_version 使租户令牌持续失效 | 并发信号量 + 限流（未知来源最严）；锁定自动到期（≤ 4 小时）且过验证码阈值后只计验证码正确的尝试，break-glass 解锁子命令；分页上限 500、skip ≤ 10000、日志查询强制时间范围；审计消费背压（MaxAckPending）；广播发布授权 + 跳变上限 |
 | E 权限提升 | 租户管理员给自己授予平台权限、超出自身的权限或更宽的数据范围；系统管理员重置 / 禁用安全管理员或审计管理员；低权限的应用管理员为高权限应用签发或轮换密钥、放宽其白名单；AK 泄露后经应用主体管理凭据与角色；经 `ChangeExpiredPassword` 绕过登录闸门；refresh 重放劫持会话；普通租户调用平台接口 | 可授予性（权限 + 数据范围）与目标可管理性（用户与应用）；`ChangeExpiredPassword` 复用登录完整流水线；写方法只接受用户主体；平台专用权限不可授予普通租户；`TenantService` 校验平台租户；重放即吊销会话族；`platform_super_admin` 不能经任何 API 分配，只由 bootstrap 产生 |
 
@@ -1219,7 +1219,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
 - 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
 - 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
-- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制与告警。
+- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4；connector 只踢 `device_id` 相同且 `revision` 更小的会话，不踢同名重建后的新设备）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制与告警。
 
 ## 15. 监控告警
 
@@ -1431,7 +1431,7 @@ flowchart LR
 | Q8 | `principal_types` 为空时代码允许 SERVICE，与 proto 注释、API-121 不一致 | iam 已对全部非匿名方法显式声明，不受默认值影响。API-121 已修订（0025）：为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP——单纯收紧为 USER + APP 会让未声明主体类型的 internal 方法（`iot.testing.v1.EchoService.InternalEcho`）无人可调；已扫描现有 proto，只有该测试服务依赖默认值。代码收紧与 proto 注释同步在 P-A1 | **已定** | 仓库所有者 |
 | Q9 | 菜单目录集中在 iam，其他服务增加权限码时需要同时修改 iam 目录 | P1 接受（其他服务新增权限码时以单独小提交修改 iam 目录并递增 `catalog_version`）；P4 评估服务启动时注册目录 | **已定** | 仓库所有者 |
 | Q10 | 改动记录与 ADR 编号 | 本设计为 0024，设计收尾为 0025；实现任务 0026～0028、0030～0035（第 19 节，由原定 0025～0033 顺延；0029 为数据访问改用 GORM）；ADR 0025～0028（ADR-0029 为 GORM 选型） | **已定** | 协调方 |
-| Q11 | `ResolveAccessKey` 以明文把 SK 交给 apigw | P1 按当前方案（只放行 apigw、mTLS、60 秒缓存、按调用方告警），登记为已知风险；中长期二选一：iam 提供 `VerifySignature`（SK 不出 iam），或用 apigw 公钥加密 SK 下发 | **已定（已知风险）** | 仓库所有者 |
+| Q11 | `ResolveAccessKey` 以明文把 SK 交给 apigw | P1 按当前方案（只放行 apigw、mTLS、60 秒缓存、按调用方告警；拒绝告警已有，读取突增告警见 N-17），登记为已知风险；中长期二选一：iam 提供 `VerifySignature`（SK 不出 iam），或用 apigw 公钥加密 SK 下发 | **已定（已知风险）** | 仓库所有者 |
 | Q12 | P1 租户内无法自助开通安全 / 审计管理员 | P1 三员账号由平台超级管理员代租户开通（`padm` 豁免目标可管理性，第 9.4 节）；租户内自助开通与互斥绑定校验放 P4 | **已定** | 仓库所有者 |
 
 ## 21. 评审记录
@@ -1464,3 +1464,4 @@ flowchart LR
 | N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
 | N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |
+| N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | P2。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |

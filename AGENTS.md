@@ -13,7 +13,7 @@
 | 项目 | 说明 |
 |---|---|
 | 名称 | Starling：IoT 云平台后端（Go 微服务），仓库 `https://github.com/linxin2429/Starling`（ADR-0030） |
-| 代码组织 | **多模块工作区**（`go.work`）。每个组件都是独立的 Go module，模块路径为 `github.com/linxin2429/Starling/<目录>` |
+| 代码组织 | **多模块工作区**（`go.work`）。每个组件都是独立的 Go module，模块路径为 `github.com/linxin2429/Starling/<目录>`（`third_party/` 下的 fork 除外，见 §3.1） |
 | Go 版本 | 1.27（全仓 `go 1.27.5`，不写 toolchain 行；本机版本较低时 GOTOOLCHAIN=auto 自动下载，ADR-0024） |
 | 目标 | 功能完备、可生产运行、符合大公司开发规范的 IoT 云平台**后端**（不含前端） |
 | 架构 | 19 个微服务 + `edge-agent` / `simulator` / `iotctl` / `allinone`。服务间用 gRPC；北向 REST 由 `apigw` 转码 |
@@ -108,6 +108,7 @@ services/<svc>/             [模块] 19 个微服务，每个一个模块：
 apps/<app>/                 [模块] edge-agent / simulator / iotctl / allinone
 test/                       [模块] e2e / integration / load / interop / chaos / spike
 tools/                      [独立模块，不加入工作区] 第三方开发工具 + 自研工具（archcheck / covercheck / diffcover / protoc-gen-go-errors）
+third_party/                上游库的 fork（保留上游 go.mod，不加入 go.work，经 replace 引用；P2 建立 mochi fork 时创建，ADR-0020/DEP-50）
 deploy/                     docker / compose / helm / 组件配置 / 可观测性配置
 configs/  docs/  scripts/
 ```
@@ -136,6 +137,7 @@ configs/  docs/  scripts/
   3. 在 archcheck 依赖矩阵和本表中登记；
   4. 运行 `make tidy`。
 - 依赖整理用 `make tidy`：逐个模块执行 `GOWORK=off go mod tidy`，再运行 `go work sync`。不要在仓库根目录执行 `./...`，因为根目录不是模块。
+- `third_party/` 下的 fork 不是工作区模块：保留上游的模块路径和 `go` 指令，不加入 `go.work`，不受模块路径、版本一致性和依赖矩阵约束，也不在逐模块的 lint、单测和覆盖率门禁之内。require 该上游库的每个模块都要带同一条指向 fork 目录的 `replace`，archcheck 须校验这条 `replace`；fork 自带的测试由 `make test-third-party` 运行并纳入 `make ci`。这项 archcheck 校验与 `make test-third-party` 在 P2 建立 mochi fork 时随 fork 一并实现，详见 ADR-0020 落地约定 6。
 
 ---
 

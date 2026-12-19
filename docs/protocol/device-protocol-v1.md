@@ -86,7 +86,7 @@ flowchart LR
 | `deviceName` | `^[A-Za-z0-9_@:-]{4,64}$` | 产品内唯一；**不含** `.`、`/`、`+`、`#`、`$` 和空白，保证可以安全拼入 Topic 与 ClientId |
 | ClientId / Username | `{pk}.{dn}` | 两者都**必须**严格等于 `{pk}.{dn}`，大小写敏感 |
 | 物模型标识符（属性、事件、服务） | `^[A-Za-z_][A-Za-z0-9_]{0,63}$` | 自定义模块中的标识符写作 `{module}:{identifier}`。产品定义物模型时另受更严的规则约束（字母开头、不含连续下划线、不以下划线结尾、同一作用域内不区分大小写唯一且模块标识符与默认模块的属性、事件、服务标识符共享作用域、struct 字段不得命名为 `value` 或 `time`、带模块前缀的完整标识符不超过 64 字节，见 `docs/design/product.md` §4 D7、§5.3），设备侧按本列字符集解析即可 |
-| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成，落库前信封加密（SEC-04）。`deviceSecret` 在创建（含批量创建）或重置时返回一次明文，之后可经「查看密钥」获取（单独权限码，每次写审计，只允许用户主体，SEC-25，`docs/design/device.md` §6.3）；`productSecret` 创建时不返回明文，经「重置」（响应返回新值）或「查看密钥」（单独权限码，每次写审计，只允许用户主体）获取（`docs/design/product.md` §6.6） |
+| `deviceSecret` / `productSecret` | 32 位 `[A-Za-z0-9]` | 由平台用 `crypto/rand` 生成，落库前信封加密（SEC-04）。`deviceSecret` 在创建（含批量创建）或重置时返回一次明文，之后可经「查看密钥」获取（单独权限码，每次写审计，只允许用户主体，SEC-25，`docs/design/device.md` §6.3），平台内部经认证上下文接口把明文交给接入层（connector）的进程内存，用于校验签名与派生 PSK，不落盘（ADR-0035）；`productSecret` 创建时不返回明文，经「重置」（响应返回新值）或「查看密钥」（单独权限码，每次写审计，只允许用户主体）获取（`docs/design/product.md` §6.6） |
 
 接入层在认证前**必须**先按上表校验 ClientId 与 Username 的格式，不合法直接拒绝（2.10 节），防止 Topic 注入。
 
@@ -161,7 +161,7 @@ sequenceDiagram
   C->>DV: 查询认证上下文（本地缓存 + singleflight + 负缓存）
   DV-->>C: 密钥、设备状态、租户与产品 ID
   C->>C: 校验 et 窗口与 HMAC 签名
-  C->>V: INCR epoch，Lua CAS 写入会话
+  C->>V: 生成 epoch，Lua CAS 写入会话
   V-->>C: 旧会话所在节点（如有）
   opt 存在旧会话
     C->>C: 经 iot.node.{node}.ctl 踢掉旧连接（0x8E）
@@ -374,7 +374,7 @@ HTTP 与 CoAP 是无连接的请求模型，设备先用签名换取短期令牌
 - 令牌对设备是不透明字符串（不超过 256 字节），设备**不得**解析其内容。
 - 默认有效期 24 小时，产品可配置为 1 小时～7 天；平台在响应中给出 `expiresIn`（秒）。
 - 设备应在过期前 10% 时间内主动续期；收到 401 时重新换取令牌后重试一次。
-- 设备禁用或重置密钥后，已签发的令牌立即失效。
+- 设备禁用、重置密钥或删除后，已签发的令牌立即失效；之后重新启用设备，原令牌也不会恢复有效。平台接入层的状态丢失后，已签发的令牌也可能失效（返回 401 / 4.01），设备按下文重新换取。
 
 HTTP 换取令牌：
 
@@ -405,9 +405,18 @@ sequenceDiagram
   D->>H: POST /auth（签名）
   H->>DV: 查询认证上下文
   DV-->>H: 密钥与设备状态
-  H->>H: 校验签名，签发令牌
-  H->>V: 写入会话（INCR epoch）
-  H-->>D: code=200，token 与 expiresIn
+  H->>H: 校验签名
+  H->>V: 生成 epoch
+  H->>V: 写入会话并比较吊销水位（同一段 Lua）
+  alt 低于吊销水位
+    V-->>H: 拒绝写入
+    H->>DV: 绕过缓存回源，按最新上下文重新认证
+    H-->>D: 设备已禁用、凭证已变或已删除时 401 或 403，不签发令牌
+  else 写入成功
+    V-->>H: 当前代号
+    H->>H: 签发令牌（绑定签发 revision 与代号）
+    H-->>D: code=200，token 与 expiresIn
+  end
   D->>H: POST /topic/sys/{pk}/{dn}/thing/property/post（携带令牌）
   H->>H: 校验令牌与 ACL
   H-->>D: code=200（已持久化）
@@ -441,7 +450,7 @@ sequenceDiagram
 | 遗嘱 Topic 无发布权限（11.3 节） | 0x87 | 0x05 | — | 不重试，修正遗嘱 Topic |
 | 准入限速（按 IP、租户、单设备） | 0x9F | 0x03 | 429 / 4.29 | 退避重试 |
 | 租户连接数配额已满、租户停用 | 0x97 | 0x03 | 429 / 4.29 | 长退避 |
-| 认证依赖不可用、节点摘流中 | 0x88 或 0x89 | 0x03 | 503 / 5.03 | 退避重试 |
+| 认证依赖或会话注册表不可用、节点摘流中 | 0x88 或 0x89 | 0x03 | 503 / 5.03 | 退避重试 |
 | 同一设备的并发连接中较旧的连接（会话注册表中已有更大的 epoch，11.7 节） | 0x88 | 0x03 | — | 退避重试；频繁出现时检查是否有重复设备 |
 
 认证失败的原因只记录在平台的连接日志（`conn_log`）中。设备不存在（含已删除）与签名错误返回相同的原因码；设备状态（禁用等）与节点类型只在签名校验通过后才检查和返回，避免枚举设备。
@@ -482,7 +491,7 @@ sequenceDiagram
 | 文件上传 | `S/thing/file/upload/request` | 上行 | `thing.file.upload.request` | `S/thing/file/upload/request_reply` | 7.5 |
 | 文件分片下载 | `S/thing/file/download` | 上行 | `thing.file.download` | `S/thing/file/download_reply`（二进制） | 8.5 |
 | 证书轮换 | `S/thing/cert/renew` | 上行 | `thing.cert.renew` | `S/thing/cert/renew_reply` | 7.6 |
-| 生命周期通知 | `S/thing/disable`、`S/thing/enable`、`S/thing/delete` | 下行 | `thing.disable` / `thing.enable` / `thing.delete` | — | 9.8 |
+| 生命周期通知 | `S/thing/disable`、`S/thing/enable`、`S/thing/credential_reset`、`S/thing/delete` | 下行 | `thing.disable` / `thing.enable` / `thing.credential_reset` / `thing.delete` | — | 9.8 |
 | OTA 版本上报 | `/ota/device/inform/{pk}/{dn}` | 上行 | `ota.device.inform` | — | 8.1 |
 | OTA 升级通知 | `/ota/device/upgrade/{pk}/{dn}` | 下行 | `ota.device.upgrade` | — | 8.2 |
 | OTA 进度上报 | `/ota/device/progress/{pk}/{dn}` | 上行 | `ota.device.progress` | — | 8.3 |
@@ -543,7 +552,7 @@ connector 在 SUBSCRIBE 与 PUBLISH 时逐条做 ACL 检查，规则只依据认
 - `/ext/register/{subPk}/{subDn}/…`：子设备动态注册走网关的 `thing/sub/register`（9.3 节）。
 - `/ext/session/{subPk}/{subDn}/…`：子设备不能再挂载子设备。
 
-拓扑关系删除或子设备被禁用后，网关连接上已建立的该子设备订阅不会被主动移除，但下行投递前会再次检查子设备是否已由本连接登录（9.5 节），因此不会再收到该子设备的报文。
+拓扑关系删除或子设备被禁用后，网关连接上已建立的该子设备订阅不会被主动移除，但下行投递前会再次检查子设备是否已由本连接登录（9.5 节），因此不会再收到该子设备的报文；生命周期通知（9.8 节）除外。
 
 **通配与拒绝行为**
 
@@ -553,7 +562,7 @@ connector 在 SUBSCRIBE 与 PUBLISH 时逐条做 ACL 检查，规则只依据认
 - 发布被拒绝（mochi `processPublish` 的实际行为）：QoS0 静默丢弃；QoS1/2 在 MQTT 5 下回 PUBACK / PUBREC 原因码 0x87，在 MQTT 3.1.1 下断开连接（无法表达否定确认）。
 - 每次拒绝都记录连接日志并计入指标；同一连接 60 秒内被拒绝超过 100 次时平台断开连接（MQTT 5 原因码 0x87），视为异常设备。
 - 不支持 retained 消息：设备发布的 retain 标志被忽略（按 retain=0 处理），平台从不下发 retained 消息。
-- **上行不在 broker 内路由**：设备（含网关代理子设备）发布的任何报文，包括系统 Topic 与自定义 Topic，都只进入平台上行链路（`UplinkEnvelope`），**不会**在 broker 内投递给任何 MQTT 订阅者，包括发布者自己。因此订阅 `/sys/{pk}/{dn}/#` 的设备不会收到自己上行的回显，设备之间也无法经 broker 直接通信（10.2 节）。设备收到的全部报文都由平台经 `DownlinkMessage` 发布。实现上，connector 的 mochi `OnPublish` 钩子在上行提交成功后返回 `packets.CodeSuccessIgnore`：mochi 照常回 PUBACK，但跳过 `publishToSubscribers`。
+- **上行不在 broker 内路由**：设备（含网关代理子设备）发布的任何报文，包括系统 Topic 与自定义 Topic，都只进入平台上行链路（`UplinkEnvelope`），**不会**在 broker 内投递给任何 MQTT 订阅者，包括发布者自己。因此订阅 `/sys/{pk}/{dn}/#` 的设备不会收到自己上行的回显，设备之间也无法经 broker 直接通信（10.2 节）。设备收到的全部报文都由平台经 `DownlinkMessage` 发布。实现上，connector 的 mochi `OnPublish` 钩子不让上行进入 `publishToSubscribers`：QoS1 异步提交后返回 `packets.ErrRejectPacket`，收到 PubAck 后由 connector 写 PUBACK；QoS2 同步提交成功后返回 `packets.CodeSuccessIgnore`，由 mochi 回 PUBREC（4.8 节）。
 
 **推荐订阅清单**（直连设备）：
 
@@ -1736,7 +1745,7 @@ sequenceDiagram
   C->>DV: 查询子设备认证上下文与拓扑
   DV-->>C: 子设备密钥、状态、拓扑关系
   C->>C: 校验签名
-  C->>V: INCR 子设备 epoch，写入子设备会话
+  C->>V: 生成子设备 epoch，写入子设备会话
   C-->>G: combine/login_reply code=200
   C->>P: UPLINK（kind=SUB_LOGIN，gateway_id=网关）
   P->>P: 子设备 status 事件 ONLINE
@@ -1752,7 +1761,7 @@ sequenceDiagram
 
 - 子设备登录后，网关直接使用子设备自己的系统 Topic 收发消息，例如发布 `/sys/{subPk}/{subDn}/thing/property/post`、订阅 `/sys/{subPk}/{subDn}/thing/service/+`（服务 Topic 与 `_reply` 同级，订阅 `/sys/{subPk}/{subDn}/#` 更简单）。
 - 报文格式、应答、错误码与直连设备完全相同；上行信封的 `device_id` 为子设备，`gateway_id` 为网关。
-- 发往子设备的下行（`DownlinkMessage.gateway_id` 非空）投递到网关连接；子设备未登录时，按离线处理（进入离线队列或立即失败）。
+- 发往子设备的下行（`DownlinkMessage.gateway_id` 非空）投递到网关连接；子设备未登录时，按离线处理（进入离线队列或立即失败）；生命周期通知按 9.8 节投递，不要求子设备已登录。
 - 子设备的 OTA（`/ota/device/inform|progress|upgrade/{subPk}/{subDn}`）、影子、配置、Job 同样使用子设备自己的 Topic，由网关转交；允许的 Topic 以 3.4 节「网关代理子设备」表为准。子设备不使用 NTP、`/ext/register` 与 `/ext/session` Topic。
 
 ### 9.6 网关打包上报
@@ -1793,15 +1802,19 @@ sequenceDiagram
 | `session_taken_over` | 子设备在其他网关登录 |
 | `topo_removed` | 拓扑关系被删除 |
 | `disabled` | 子设备被禁用 |
+| `credential_reset` | 子设备密钥被重置（平台按 9.8 节通知网关） |
+| `deleted` | 子设备被删除 |
 
 `gateway_offline` 按子设备产品的离线防抖处理：网关在防抖期内重连并重新 `combine/login` 时（子设备 epoch 更大），不产出子设备的离线事件。其余原因立即判定离线（14.5 节）。
 
 ### 9.8 生命周期通知
 
-平台在子设备被禁用、启用或删除时通知其网关（直连设备禁用时直接踢线，见 11.7 节，不发送通知）：
+平台在子设备被禁用、启用、重置密钥或删除时通知其网关（直连设备被禁用、重置密钥或删除时直接踢线，见 11.7 节，不发送通知）：
 
-- 下行：`/sys/{subPk}/{subDn}/thing/disable`、`…/thing/enable`、`…/thing/delete`，`params` 为 `{}`，不需要应答。
+- 下行：`/sys/{subPk}/{subDn}/thing/disable`、`…/thing/enable`、`…/thing/credential_reset`、`…/thing/delete`，`params` 为 `{}`，不需要应答。
+- 投递目标是变更发生时与该子设备存在拓扑关系的网关连接，不要求子设备已登录：禁用、重置密钥、删除时平台先注销子设备会话（9.7 节），通知随后送达。网关须按 3.4 节订阅该子设备的下行 Topic。网关不在线时通知不补发。
 - 网关收到 `disable` 后**应**停止为该子设备上报，收到 `enable` 后可以重新执行 `combine/login`，收到 `delete` 后**应**删除本地的子设备配置与凭据。
+- 网关收到 `credential_reset` 后**应**丢弃该子设备的旧密钥，停止为它代理上报，取得新密钥后再执行 `combine/login`。平台不经本协议向网关下发新密钥，新密钥由用户在平台重置时获得（2.1 节）并交给网关。网关错过通知时，用旧密钥执行 `combine/login` 返回 6201，代理上报按 3.4 节被 ACL 拒绝（子设备未登录）。
 
 ## 10. 广播、自定义 Topic 与透传
 
@@ -1941,14 +1954,14 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   [*] --> 离线
-  离线 --> 在线: 认证成功（epoch 加 1）
+  离线 --> 在线: 认证成功（epoch 增大）
   在线 --> 防抖中: 断开或心跳超时
   防抖中 --> 在线: 防抖期内重新上线（更大的 epoch）
   防抖中 --> 离线: 防抖期满，产出离线事件
   在线 --> 离线: 禁用或删除（不防抖）
   在线 --> 在线: 会话被新连接接管（更大的 epoch）
   在线 --> 休眠: LwM2M 队列模式唤醒窗口结束（SLEEP，epoch 不变）
-  休眠 --> 在线: Update 或上行报文（唤醒，epoch 加 1）
+  休眠 --> 在线: Update 或上行报文（唤醒，epoch 增大）
   休眠 --> 离线: 超过 lifetime 未 Update
 ```
 
@@ -2002,7 +2015,7 @@ sequenceDiagram
 |---|---|---|
 | 单设备上行消息速率 | 30 条/秒，突发 60 | MQTT 5：QoS1 回 PUBACK 0x97、QoS2 回 PUBREC 0x97，报文不写入，设备按 4.8 节在应用层退避重发；QoS0 丢弃。MQTT 3.1.1：QoS1/2 断开连接（`reason=rate_limited`），设备退避重连后在应用层重发；QoS0 丢弃。HTTP / CoAP：429 / 4.29 |
 | 单设备上行字节速率 | 256 KB/秒 | 同上 |
-| 网关上行（含子设备代理） | 500 条/秒（QoS1 下受单连接同步提交的吞吐约束，见 4.8 节；网关应使用 `pack/post`、`batch/post` 合并上报） | 同上 |
+| 网关上行（含子设备代理） | 500 条/秒（QoS1 下受单连接在途上限 256 与 PubAck 往返的约束，见 4.8 节；网关应使用 `pack/post`、`batch/post` 合并上报） | 同上 |
 | 单设备下行速率 | 50 条/秒 | 超出的下行回执 `RATE_LIMITED`，由 command 延后重试 |
 | 单设备连接频率 | 每分钟 10 次 | CONNACK 0x9F（3.1.1 为 0x03），并在 60 秒内拒绝该设备的连接 |
 | 来源 IP / 租户连接速率 | 按部署配置的令牌桶 | CONNACK 0x9F（3.1.1 为 0x03） |
@@ -2034,6 +2047,7 @@ sequenceDiagram
 | 节点摘流（滚动升级、缩容） | 0x8B | `node_drain` | 是 | 加随机抖动后重连，由负载均衡分配到其他节点 |
 | 节点宕机 | —（连接已断） | `node_down` | 是 | 退避重连 |
 
+- 设备被禁用、重置密钥或删除时：DTLS-PSK 会话与 LwM2M 注册由平台关闭 DTLS 会话并移除注册；网关子设备只注销子设备会话，网关连接保持，网关按 9.7、9.8 节处理。
 - 节点宕机时，leader 在节点租约过期后回收该节点的会话并补发离线信封（总体设计 §5.6）。
 - 摘流时 connector 分批断开连接（默认每秒不超过节点连接数的 1%），避免重连风暴。
 
@@ -2049,7 +2063,7 @@ sequenceDiagram
   participant D1 as 设备（旧连接）
   D2->>B: CONNECT
   B->>B: 认证
-  B->>V: INCR epoch，Lua CAS 写入新会话
+  B->>V: 生成 epoch，Lua CAS 写入新会话
   V-->>B: 旧会话在节点 A
   B->>A: iot.node.{node}.ctl 踢线（新 epoch）
   A->>D1: DISCONNECT 0x8E
@@ -2058,7 +2072,8 @@ sequenceDiagram
 ```
 
 - 旧会话在同一节点时直接断开，不经 NATS。踢线在写出新连接的 CONNACK 之前完成；踢线请求超时（默认 2 秒）不阻塞上线，由旧节点的周期对账兜底断开旧连接。
-- 同一设备的多个连接并发上线时，epoch 由 INCR 决定、写入由 Lua CAS 决定：写入失败的较旧连接收到 CONNACK 0x88（3.1.1 为 0x03，2.10 节）；写入成功但随后被更大 epoch 取代的连接收到 DISCONNECT 0x8E。最终只保留 epoch 最大的连接（ADR-0020 实测）。
+- 同一设备的多个连接并发上线时，epoch 由会话注册表中的 Lua 脚本生成（取计数加一与时间下限中的较大值，Valkey 数据丢失后仍单调，ADR-0020 落地约定 4）、写入由 Lua CAS 决定：写入失败的较旧连接收到 CONNACK 0x88（3.1.1 为 0x03，2.10 节）；写入成功但随后被更大 epoch 取代的连接收到 DISCONNECT 0x8E。最终只保留 epoch 最大的连接（ADR-0020 实测）。
+- 会话注册表不可用时平台拒绝上线：CONNACK 0x88（3.1.1 为 0x03），设备按 11.8 节退避重连；已建立的连接不受影响。
 - 旧连接被标记为已取代之后、断开之前，平台不确认它上面的 QoS1 / QoS2 上行（也不写入），也不再向它投递下行。设备**应**把这些未确认的报文在新连接上按 4.8 节重发。
 
 ### 11.8 重连与退避（设备侧要求）
@@ -2169,7 +2184,7 @@ LwM2M 设备在 connector-coap 中按产品的「LwM2M 映射」（product 服�
 - 映射关系：对象 / 实例 / 资源路径对应物模型属性或服务，等价 Topic 报文的属性附带 `lwm2m.path`。
 - **队列模式**（`b=UQ` 或 1.1 的 `Q` 参数）：设备每次通信后保持唤醒约 93 秒（`MAX_TRANSMIT_WAIT`），之后判定为「休眠」；超过 lifetime 未 Update 判定离线（`reason=lifetime_expired`）。
   - **进入休眠**：唤醒窗口结束时，connector 在会话注册表中把会话标记为休眠，并发送 `kind=SLEEP` 的上行信封（沿用当前 epoch）；processor 产出 `STATUS` 事件，`state=SLEEP`，不防抖。`UPLINK_KIND_SLEEP` 尚未进入 proto，登记在 14.6 节，在 connector-coap 落地时按兼容方式新增。
-  - **唤醒**：休眠中的设备发来 Update 或任意上行时，connector 在会话注册表中 INCR epoch，先发送 `kind=CONNECT` 的上行信封（新 epoch，`properties` 带 `lwm2m.wake=1`），再处理该请求；processor 产出 `STATUS` 事件，`state=ONLINE`。唤醒使用新 epoch，是因为同一 epoch 内的 ONLINE 与 SLEEP 事件无法按 epoch 排序（11.1 节）；迟到的旧 epoch 的 SLEEP 事件会被丢弃；同一 epoch 内的状态事件，消费者按 ONLINE < SLEEP < OFFLINE 的先后取最终状态。
+  - **唤醒**：休眠中的设备发来 Update 或任意上行时，connector 在会话注册表中生成新的 epoch（ADR-0020 落地约定 4），先发送 `kind=CONNECT` 的上行信封（新 epoch，`properties` 带 `lwm2m.wake=1`），再处理该请求；processor 产出 `STATUS` 事件，`state=ONLINE`。唤醒使用新 epoch，是因为同一 epoch 内的 ONLINE 与 SLEEP 事件无法按 epoch 排序（11.1 节）；迟到的旧 epoch 的 SLEEP 事件会被丢弃；同一 epoch 内的状态事件，消费者按 ONLINE < SLEEP < OFFLINE 的先后取最终状态。
   - **休眠期间的下行**：只在 command 的离线队列中排队（11.5 节），connector 不在本地暂存。command 看到设备处于休眠时直接入队；已推送到 connector 的下行回执 `NO_SESSION`，同样留在队列中。
   - **补发**：command 消费到唤醒产生的 `ONLINE` 事件后立即（补发延迟为 0）按入队顺序补发，必须在唤醒窗口内完成；窗口内未补发完的指令在下一次唤醒时继续。
 
@@ -2257,6 +2272,7 @@ sequenceDiagram
 | `UPLINK_KIND_SUB_LOGIN` | 子设备 `combine/login`（批量登录拆为多条） |
 | `UPLINK_KIND_SUB_LOGOUT` | 子设备下线（9.7 节全部原因） |
 | `UPLINK_KIND_SLEEP`（**待新增**，14.6 节） | LwM2M 队列模式唤醒窗口结束，设备进入休眠（13.3 节） |
+| `UPLINK_KIND_DELIVERED`（**待新增**，14.6 节） | 设备对 QoS1 / QoS2 下行回 PUBACK / PUBCOMP（「已送达」回执，ADR-0020 落地约定 5） |
 
 以下请求由 connector 在本地处理，**不**生成 `UplinkEnvelope`：动态注册连接（2.6.2 节）上的 CONNECT 与 `/ext/register/…/request`（注册连接不占用设备会话，注册结果由 connector 调用 device 服务得到）；HTTP `POST /v1/auth`、`POST /v1/register` 与 CoAP `POST /auth`（设备因此上线时另发一条 `CONNECT` 信封，上线条件见 11.1 节）。`combine/*` 请求本身也不生成 `PUBLISH` 信封，由 connector 同步处理后只发送 `SUB_LOGIN` / `SUB_LOGOUT` 信封（9.4 节）。
 
@@ -2280,7 +2296,7 @@ sequenceDiagram
 | `DOWNLINK_KIND_SERVICE_INVOKE` | `S/thing/service/{sid}` |
 | `DOWNLINK_KIND_CUSTOM` | 自定义 Topic、`/broadcast/{pk}/…` |
 | `DOWNLINK_KIND_RAW` | `S/thing/model/down_raw` |
-| `DOWNLINK_KIND_NOTIFY` | 影子 `control` / `delta`、`config/push`、`/ota/device/upgrade/…`、`job/notify`、`topo/change`、`thing/disable`、`thing/enable`、`thing/delete` |
+| `DOWNLINK_KIND_NOTIFY` | 影子 `control` / `delta`、`config/push`、`/ota/device/upgrade/…`、`job/notify`、`topo/change`、`thing/disable`、`thing/enable`、`thing/credential_reset`、`thing/delete` |
 
 **不经过 `DownlinkMessage` 的应答**：以下应答由 connector 在本地同步生成并直接写出到设备连接，不发布 `DownlinkMessage`，也没有 `DeliveryAck`：
 
@@ -2295,9 +2311,11 @@ sequenceDiagram
 | `WRITTEN` | 已写入设备连接（状态「已投递」） | QoS1 时设备随后回 PUBACK（状态「已送达」） |
 | `NOT_SUBSCRIBED` | 设备未订阅该 Topic | 设备未按 3.4 节订阅 |
 | `NO_SESSION` | 节点上没有该设备会话 | 设备已离线或已迁移到其他节点 |
-| `RATE_LIMITED` | 触发单设备下行限流 | 11.6 节 |
+| `RATE_LIMITED` | 触发单设备下行限流或下行在途数达到设备的 Receive Maximum；下行未写入设备连接 | 11.6 节；command 延后重试 |
 | `EXPIRED` | 已过 `expire_time` | 不投递 |
-| `ERROR` | 其他错误 | — |
+| `ERROR` | 其他错误；下行未写入设备连接，`detail` 给出原因 | command 按 `detail` 决定：发布失败、发送配额耗尽等暂时性原因可以重试；主题不在设备允许范围、请求无法解析等永久性原因不重试，指令直接失败 |
+
+回 `WRITTEN` 但没有产生「已送达」回执的下行可能已被设备收到，command 不能把它当作未投递而重试。
 
 ### 14.5 DeviceEvent
 
@@ -2347,12 +2365,14 @@ sequenceDiagram
 | `cert/renew` | `req.cert` | pki |
 | 自定义 Topic | `raw` | rule |
 
-除事件类型外，还有两项连接管理相关的契约缺口，在对应接入组件落地时补齐：
+除事件类型外，还有四项连接管理相关的契约缺口，在对应接入组件落地时补齐：
 
 | 缺口 | 规划 | 需要的组件 | 说明 |
 |---|---|---|---|
 | LwM2M 进入休眠没有信封类型 | `UplinkKind` 新增 `UPLINK_KIND_SLEEP`（兼容变更，追加枚举值），processor 产出 `STATUS` 事件 `state=SLEEP`（`CONNECTIVITY_STATE_SLEEP` 已存在） | connector-coap、processor | 13.3 节；唤醒复用 `UPLINK_KIND_CONNECT`（新 epoch，`lwm2m.wake=1`），不另增类型 |
 | HTTP 长轮询拉取离线队列 | command 新增内部 gRPC 接口（例如 `PullPendingDownlinks(device_id, max)`，名称与权限码在 command 落地时确定），按入队顺序原子地取出未过期指令并记为已投递 | command、connector-http | 13.1 节；HTTP 设备不依赖上线状态事件补发 |
+| 下行「已送达」回执没有信封类型 | `UplinkKind` 新增 `UPLINK_KIND_DELIVERED`（兼容变更），processor 转为指令状态事件（`DeviceEventType` 与 payload 一并定义），登记 ce-type（MQ-71） | connector-mqtt、processor、command | ADR-0020 落地约定 5；P2 契约冻结 |
+| 节点控制消息没有 proto | 定义 `iot.connector.v1.NodeControl`（踢线等节点控制），subject `iot.node.{node}.ctl` 已登记，补登记 ce-type | connector | ADR-0020 落地约定 5；原型用 `structpb.Struct` |
 
 **订阅就绪信号（有意不纳入契约）**：`UplinkKind` 只有 `PUBLISH`、`CONNECT`、`DISCONNECT`、`SUB_LOGIN`、`SUB_LOGOUT`，没有承载「设备已完成订阅」的类型。本规范**有意不**新增此类信号（例如 `UPLINK_KIND_SUBSCRIBE`）：MQTT 设备通常用 `/sys/{pk}/{dn}/#` 等通配订阅，判定「是否覆盖某个下行 Topic」需要在 connector 做订阅树匹配并为每次订阅产出信封，收益有限；HTTP、CoAP、LwM2M 也没有等价概念（HTTP 由长轮询拉取，LwM2M 由唤醒事件触发补发，见 11.5 节）。MQTT、CoAP 与子设备的离线补发与影子补发统一在上线状态事件之后固定延迟 5 秒开始（6.3 节、11.5 节），未订阅时由 `DeliveryAck` 的 `NOT_SUBSCRIBED` 回执驱动重试，影子另由设备主动 `get` 兜底。今后如需精确的订阅就绪信号，再新增 `UplinkKind` 枚举值（属于兼容变更），并通过改动记录更新本节与 6.3、11.5 节。
 

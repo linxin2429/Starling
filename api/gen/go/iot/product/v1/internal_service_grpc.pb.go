@@ -33,7 +33,7 @@ const (
 // 不声明 HTTP 映射，apigw 不得注册或转发。它是下游的权威来源（ADR-0033）：调用方必须经 pkg/productclient 在进程内缓存
 // ResolveProductConfig 与 ResolveThingModel 的结果，收到 dom.product.product.changed（core 订阅广播）时按 revision 失效，
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
-// 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 只在 data 的补偿路径上调用，不缓存。
+// 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 由 data-writer 按（租户, 产品）在进程内缓存（以 StorageSchema.version 标识，ADR-0033 约定 7）。
 // 调用身份：调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；product 对服务主体按配置的
 // 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
@@ -57,8 +57,9 @@ type InternalServiceClient interface {
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveThingModel(ctx context.Context, in *ResolveThingModelRequest, opts ...grpc.CallOption) (*ResolveThingModelResponse, error)
 	// ResolveStorageSchema 返回产品最新的累积存储 schema（与最近一次 dom.product.tsl.published 的载荷相同），
-	// 供 data-writer 在写入遇到 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
-	// 调用方不缓存结果：每次 schema 不一致都回源（同一超级表的并发回源用 singleflight 合并）。
+	// 供 data-writer 在写入路径上决定属性写入的列与编码、在 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
+	// data-writer 按（租户, 产品）在进程内缓存结果并以 version 标识；最新已发布版本变大、出现缓存中没有的属性（限速）时回源，
+	// schema 不一致的补偿路径不读缓存、强制回源（同一超级表的并发回源用 singleflight 合并；ADR-0033 约定 7）。
 	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND。调用方白名单：data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
@@ -133,7 +134,7 @@ func (c *internalServiceClient) VerifyProductSignature(ctx context.Context, in *
 // 不声明 HTTP 映射，apigw 不得注册或转发。它是下游的权威来源（ADR-0033）：调用方必须经 pkg/productclient 在进程内缓存
 // ResolveProductConfig 与 ResolveThingModel 的结果，收到 dom.product.product.changed（core 订阅广播）时按 revision 失效，
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
-// 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 只在 data 的补偿路径上调用，不缓存。
+// 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 由 data-writer 按（租户, 产品）在进程内缓存（以 StorageSchema.version 标识，ADR-0033 约定 7）。
 // 调用身份：调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；product 对服务主体按配置的
 // 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
@@ -157,8 +158,9 @@ type InternalServiceServer interface {
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveThingModel(context.Context, *ResolveThingModelRequest) (*ResolveThingModelResponse, error)
 	// ResolveStorageSchema 返回产品最新的累积存储 schema（与最近一次 dom.product.tsl.published 的载荷相同），
-	// 供 data-writer 在写入遇到 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
-	// 调用方不缓存结果：每次 schema 不一致都回源（同一超级表的并发回源用 singleflight 合并）。
+	// 供 data-writer 在写入路径上决定属性写入的列与编码、在 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
+	// data-writer 按（租户, 产品）在进程内缓存结果并以 version 标识；最新已发布版本变大、出现缓存中没有的属性（限速）时回源，
+	// schema 不一致的补偿路径不读缓存、强制回源（同一超级表的并发回源用 singleflight 合并；ADR-0033 约定 7）。
 	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND。调用方白名单：data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled

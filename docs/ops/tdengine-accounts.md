@@ -44,7 +44,7 @@ iotctl --config /etc/iot/iotctl.yaml tdengine accounts --check
 
 初始化先确认两个账号的配置，再检查既有账号的启用状态、非超级用户属性、`SYSINFO 0` 和实际登录。核对通过后逐个补建缺失账号，再使用各自的 Secret 独立登录。并发任务抢先创建账号时也会重新核验。退出码 0 表示两个账号都已通过核验。
 
-**TDengine 3.4.3.9 社区版不支持按库 `GRANT`**。普通账号具备超出业务预期的读写和 DDL 权限。分离凭据用于轮换与身份区分。只读访问还需按 TD-55 在应用代码和 data api 的独立 taosAdapter 上限制，详见 [ADR-0019](../adr/0019-tdengine-stmt2-verification.md)。
+**TDengine 3.4.3.9 社区版不支持按库 `GRANT`**。普通账号具备超出业务预期的读写和 DDL 权限。分离凭据用于轮换与身份区分。只读访问还需按 TD-55 在应用代码和 data api 的独立 taosAdapter 上限制，并由 NetworkPolicy 限定 data api 只能访问该实例（TD-54），详见 [ADR-0019](../adr/0019-tdengine-stmt2-verification.md)。
 
 ## 3. 故障与回滚
 

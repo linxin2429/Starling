@@ -105,8 +105,9 @@ func (ProductChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
 // （含产品创建、删除、物模型发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
 // command、data 等服务的每个副本以 core 订阅广播接收（MQ-19 受控例外，ADR-0033），记录该产品已观测到的最大 revision，
 // 丢弃本地缓存中 revision 小于它的条目，下次使用时经 InternalService 回源；回源结果的 revision 小于已观测值时不写入缓存
-// （防止在途回源回填旧值），重新回源一次后仍然更小时以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警）。
-// NATS 重连与 slow consumer 时把全部产品缓存标记为待复核并限速回源，缓存 TTL 兜底（设计文档第 6.3 节）。
+// 并重新回源（防止在途回源回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值
+// （权威库回退或伪造广播，计数告警）；回源期间到达更大的广播属于正常竞态，一次读取最多回源 3 次。订阅确认、NATS 重连与
+// slow consumer 时把全部产品缓存标记为待复核并限速回源，缓存 TTL 兜底（ADR-0033 约定 2、3，设计文档第 6.3 节）。
 // aggregate 为 product，aggregate_version 为产品 revision（单调递增）：消费者可以丢弃 revision 不大于本地缓存的事件。
 type ProductChangedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
