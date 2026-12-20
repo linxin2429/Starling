@@ -2,92 +2,208 @@ syntax = "proto3";
 
 package iot.event.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
-// UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构。
+// UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构（协议 §14.1，data-plane.md §7.2）。
+// subject 为 iot.up.{p}（mq.UplinkSubject），p = mq.Partition(device_id)，网关打包上报（pack/post、history/post）取网关 ID；
+// 在线调试注入使用 iot.up.{p}.sim（mq.UplinkSimSubject）。script-runner 池不可用时，processor 把信封原样转存到 SCRIPT_RETRY
+// 流的 iot.scriptretry.{pool}（模拟信封为 iot.scriptretry.{pool}.sim，mq.ScriptRetrySubject），头与消息体不变。
+// ce-type 为 iot.connector.uplink.received.v1，ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 receive_time，ce-tenant 为 tenant_id。
+// 发布方为 connector（只发布 iot.up.{p}）；在线调试注入由 device 发布到 iot.up.{p}.sim（simulated = true，node 与
+// connection_id 为空，epoch 为 0）；DLQ 重放由 data-api 发布回原 subject，ce-id 与消息体不变，Nats-Msg-Id 为 {mid}-r{n}。
+// 消费者为 processor-uplink，按 subject 决定模拟语义（.sim 上的信封一律按模拟处理，非 .sim 上 simulated = true 的信封丢弃），
+// 按派生 mid 确定、去重窗口与存储覆盖写保证重投幂等。
 message UplinkEnvelope {
-  // 内部消息 ID（UUIDv7），由接入层生成，作为全链路幂等键与 Nats-Msg-Id。
-  string mid = 1;
+  option (buf.validate.message).cel = {
+    id: "uplink_envelope.downlink_mid"
+    message: "kind 为 UPLINK_KIND_DELIVERED 时必须填写 downlink_mid，其他类别必须为空"
+    expression: "(this.kind == 6) == (this.downlink_mid != '')"
+  };
+
+  // 内部消息 ID（UUIDv7），由接入层（在线调试注入时为 device）生成一次，重试、重投、重放沿用；作为全链路幂等键、ce-id 与
+  // Nats-Msg-Id。
+  string mid = 1 [(buf.validate.field).string.uuid = true];
   // 信封类别。
-  UplinkKind kind = 2;
-  // 租户 ID。
-  string tenant_id = 3;
-  // 产品 ID。
-  string product_id = 4;
-  // 设备 ID。
-  string device_id = 5;
-  // 产品 Key。
-  string product_key = 6;
-  // 设备名称。
-  string device_name = 7;
-  // 经网关代理时为网关设备 ID。
-  string gateway_id = 8;
+  UplinkKind kind = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 租户 ID（与 ce-tenant 相同），取自认证上下文。
+  string tenant_id = 3 [(buf.validate.field).string.uuid = true];
+  // 产品 ID，取自认证上下文。
+  string product_id = 4 [(buf.validate.field).string.uuid = true];
+  // 设备 ID，取自认证上下文；网关代理子设备时为子设备 ID，网关打包上报时为网关 ID。经网关下发的指令类下行产生的
+  // DELIVERED（P4）为该下行的目标子设备，product_id、product_key、device_name 同样取子设备（data-plane.md §7.2）。
+  string device_id = 5 [(buf.validate.field).string.uuid = true];
+  // 产品 Key，取自认证上下文；网关代理时为子设备的产品 Key。
+  string product_key = 6 [(buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"];
+  // 设备名称，取自认证上下文；网关代理时为子设备名称。
+  string device_name = 7 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"];
+  // 经网关代理时（子设备报文、SUB_LOGIN、SUB_LOGOUT，以及经网关下发的指令类下行产生的 DELIVERED）为网关设备 ID，
+  // 其他情况为空。
+  string gateway_id = 8 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   // 接入协议。
-  Protocol protocol = 9;
-  // 接入节点 ID（下行回复与踢线按节点路由）。
-  string node = 10;
-  // 连接 ID（节点内唯一）。
-  string connection_id = 11;
-  // 会话 epoch：每次建连单调递增，用于上下线乱序判定。
-  int64 epoch = 12;
-  // 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。
-  string topic = 13;
-  // 原始报文。
-  bytes payload = 14;
-  // QoS 等级。
-  int32 qos = 15;
-  // 接入层接收时间。
-  google.protobuf.Timestamp receive_time = 16;
-  // 设备来源地址（经 PROXY protocol 还原的真实地址）。
-  string remote_addr = 17;
-  // 协议附加属性（如 MQTT5 用户属性）。
-  map<string, string> properties = 18;
-  // 为 true 表示在线调试注入的模拟消息。
+  Protocol protocol = 9 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 接入节点 ID（connector 节点实例 ID，下行回复与踢线按节点路由）；节点宕机回收产生的 DISCONNECT 为被回收节点；在线调试
+  // 注入为空。
+  string node = 10 [
+    (buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 连接 ID，节点内唯一；MQTT 为 mochi 客户端 ID {clientId}#{epoch}。在线调试注入为空。
+  string connection_id = 11 [(buf.validate.field).string.max_bytes = 128];
+  // 会话 epoch：每次建连单调递增，用于上下线乱序判定。CONNECT 为新会话 epoch，DISCONNECT 为断开会话的 epoch；在线调试
+  // 注入为 0。
+  int64 epoch = 12 [(buf.validate.field).int64.gte = 0];
+  // 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。PUBLISH 为原 Topic；DELIVERED 为被确认下行的 Topic；CONNECT、
+  // DISCONNECT 为空。
+  string topic = 13 [(buf.validate.field).string.max_bytes = 256];
+  // 原始报文，不做任何改写。CONNECT、DISCONNECT、DELIVERED 为空。
+  bytes payload = 14 [(buf.validate.field).bytes.max_len = 262144];
+  // QoS 等级。PUBLISH 为设备发布的 QoS；DELIVERED 为被确认下行的 QoS（平台下行只有 QoS1 产生回执，恒为 1）；CONNECT、
+  // DISCONNECT 为 0。
+  int32 qos = 15 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 2
+  }];
+  // 接入层接收时间（与 ce-time 相同）：PUBLISH 为收到报文，CONNECT 为写出 CONNACK，DISCONNECT 为断开发生（节点宕机回收
+  // 为节点索引中被回收节点的租约到期时间，离线防抖由此起算），DELIVERED 为收到 PUBACK。
+  google.protobuf.Timestamp receive_time = 16 [(buf.validate.field).required = true];
+  // 设备来源地址（经 PROXY protocol 还原的真实地址）；在线调试注入为空。
+  string remote_addr = 17 [(buf.validate.field).string.max_bytes = 64];
+  // 协议附加属性。键名只用小写字母、数字、.、_，不超过 64 字节。MQTT 使用 mqtt.version（3.1.1 / 5）、mqtt.will（遗嘱
+  // 转换的上行为 1）、mqtt.dup（DUP 为 1 时出现）、mqtt.content_type、mqtt.response_topic、mqtt.correlation_data（Base64）、
+  // mqtt.keepalive（CONNECT）、mqtt.user.{key}（协议 §14.1：设备用户属性名转小写，[a-z0-9._] 以外的字符替换为 _，超过
+  // 54 字节时截断到 54 字节使键不超过 64 字节，截断后重名保留先出现的，属性名为空时键为 mqtt.user.）；CONNECT 另带
+  // auth.method，取 secret / x509 / jitp / psk / token / sub。P6 的 http.*、coap.*、lwm2m.* 见协议 §14.1。
+  map<string, string> properties = 18 [(buf.validate.field).map = {
+    max_pairs: 32
+    keys: {
+      string: {pattern: "^[a-z0-9._]{1,64}$"}
+    }
+  }];
+  // 为 true 表示在线调试注入的模拟消息（只用于 PUBLISH，只出现在 iot.up.{p}.sim 上），设备上行恒为 false。
   bool simulated = 19;
-  // 下线原因（kind 为 DISCONNECT / SUB_LOGOUT 时有效），如 keepalive_timeout、kicked、node_down。
-  string reason = 20;
+  // 下线原因，kind 为 DISCONNECT 时取协议 §11.7 的原因（如 keepalive_timeout、session_taken_over、node_drain、node_down、
+  // uplink_unavailable），为 SUB_LOGOUT 时取协议 §9.7 的原因；其他类别为空。不超过 32 字节，与 ConnectivityChange.reason、
+  // ConnectionTrace.reason 以及 device 的 device_connectivity 约束一致。
+  string reason = 20 [
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // kind 为 DELIVERED 时为被确认下行的 DownlinkMessage.mid（UUID 标准形式），其他类别为空。
+  string downlink_mid = 21 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
-// DownlinkMessage 是发往接入节点的下行消息（NATS core 主题 iot.down.{node}）。
+// DownlinkMessage 是发往接入节点的下行消息（协议 §14.3，data-plane.md §7.3）。
+// subject 为 core 的 iot.down.{node}（mq.DownSubject），ce-type 为 iot.connector.downlink.requested.v1，ce-id 为 mid，ce-time
+// 为下行创建时间；core 消息没有 Nats-Msg-Id 去重，设备按报文 id 在 10 分钟内去重（协议 §4.9）。
+// 指令类（PROPERTY_SET / PROPERTY_GET / SERVICE_INVOKE / RAW / CUSTOM（不含广播）/ NOTIFY）由 command 以请求-应答发送并
+// 取得 DeliveryAck，QoS1 时设备的 PUBACK 产生 UPLINK_KIND_DELIVERED；SYSTEM_REPLY 由 processor 等平台服务只发布、不设
+// reply subject，接入节点不回执。广播（CUSTOM，device_id 为空，Topic 为 /broadcast/{pk}/…）由 command 以同一 mid 逐节点
+// 请求-应答，即使为 QoS1 也不产生 UPLINK_KIND_DELIVERED，只按 DeliveryAck.recipient_count 统计。
 message DownlinkMessage {
-  // 内部消息 ID（UUIDv7）。
-  string mid = 1;
+  option (buf.validate.message).cel = {
+    id: "downlink_message.broadcast"
+    message: "device_id 只在 CUSTOM 广播（Topic 以 /broadcast/ 开头）时为空"
+    expression: "this.device_id != '' || (this.kind == 5 && this.topic.startsWith('/broadcast/'))"
+  };
+
+  // 内部消息 ID（UUIDv7）。指令类为指令 mid，同时作为报文 id（数字 ID 兼容模式由 command 另行映射报文 id）；广播为广播 mid，
+  // 各节点相同；系统应答为新 UUIDv7。
+  string mid = 1 [(buf.validate.field).string.uuid = true];
   // 消息类别。
-  DownlinkKind kind = 2;
-  // 租户 ID。
-  string tenant_id = 3;
-  // 目标设备 ID。
-  string device_id = 4;
-  // 目标设备产品 Key。
-  string product_key = 5;
-  // 目标设备名称。
-  string device_name = 6;
-  // 子设备经网关下发时为网关设备 ID。
-  string gateway_id = 7;
-  // 目标连接 ID；为空表示投递给该设备当前的会话。
-  string connection_id = 8;
-  // 下行 Topic。
-  string topic = 9;
-  // 报文。
-  bytes payload = 10;
-  // QoS 等级。
-  int32 qos = 11;
-  // 过期时间，超过后不再投递。
-  google.protobuf.Timestamp expire_time = 12;
-  // 协议附加属性（如 MQTT5 响应主题、关联数据）。
-  map<string, string> properties = 13;
+  DownlinkKind kind = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 租户 ID（与 ce-tenant 相同）。
+  string tenant_id = 3 [(buf.validate.field).string.uuid = true];
+  // 目标设备 ID。广播（CUSTOM，Topic 为 /broadcast/{pk}/…）时为空，接入节点按本地订阅树向该产品在线且订阅匹配的连接扇出。
+  // 指令类与 NOTIFY 非空、gateway_id 为空时，接入节点只写给 tenant_id、device_id 都与本消息一致的当前会话；本节点该
+  // {pk}.{dn} 的会话属于其他设备（设备删除后同名重建）时回执 NO_SESSION。gateway_id 非空时例外：投递目标为本节点上
+  // tenant_id 一致、device_id 等于 gateway_id 的网关当前会话；指令类另要求该子设备当前经这条网关连接登录，否则回执
+  // NO_SESSION；NOTIFY 的生命周期通知（thing/disable、enable、credential_reset、delete）不要求子设备会话，只在网关没有
+  // 会话时回执 NO_SESSION（data-plane.md §7.3，协议 §9.5、§9.8）。
+  string device_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 目标设备产品 Key；广播时必填。
+  string product_key = 5 [(buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"];
+  // 目标设备名称；广播时为空。
+  string device_name = 6 [
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 子设备经网关下发时为网关设备 ID（指令类取子设备会话条目的网关 ID；NOTIFY 的生命周期通知由发送方按变更发生时的拓扑
+  // 关系取网关 ID，不依赖子设备会话；系统应答取原信封 gateway_id）；其他情况为空。
+  string gateway_id = 7 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 目标连接 ID。SYSTEM_REPLY 填原上行的 connection_id，连接已变化时不投递；指令类与广播为空。指令类为空时，投递给
+  // device_id、tenant_id 与本消息一致的当前会话，不一致回执 NO_SESSION；gateway_id 非空时按 device_id 注释中的例外投递到
+  // 网关会话。
+  string connection_id = 8 [(buf.validate.field).string.max_bytes = 128];
+  // 下行 Topic，即设备实际收到的 Topic。
+  string topic = 9 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 256
+  }];
+  // 报文，即设备实际收到的内容。
+  bytes payload = 10 [(buf.validate.field).bytes.max_len = 262144];
+  // QoS 等级：指令类默认 1；系统应答为 0；广播为 0 或 1。平台下行只用 QoS0 / 1，不发 QoS2 下行。
+  int32 qos = 11 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1
+  }];
+  // 过期时间，超过后不再投递，接入节点回 EXPIRED。指令类为指令有效期与发送时间加 30 s 中的较早者；系统应答为发送时间加
+  // 10 s；广播为发送时间加 30 s。MQTT 5 同时设置 Message Expiry Interval。
+  google.protobuf.Timestamp expire_time = 12 [(buf.validate.field).required = true];
+  // 协议附加属性，如 mqtt.response_topic、mqtt.correlation_data、mqtt.user.{key}；键名约定同 UplinkEnvelope.properties。
+  map<string, string> properties = 13 [(buf.validate.field).map = {
+    max_pairs: 32
+    keys: {
+      string: {pattern: "^[a-z0-9._]{1,64}$"}
+    }
+  }];
 }
 
-// DeliveryAck 是接入节点对下行消息的投递回执。
+// DeliveryAck 是接入节点对指令类下行消息的投递回执（协议 §14.4），发布到请求的 reply subject。
+// ce-type 为 iot.connector.downlink.acknowledged.v1，ce-id 为新 UUIDv7，ce-time 为处理时间；消费者为 command，无副作用。
+// RATE_LIMITED 与 ERROR 保证下行未写入设备连接；WRITTEN 之后没有「已送达」（UPLINK_KIND_DELIVERED）的下行可能已被设备
+// 收到，不得当作未投递而重试。广播不产生「已送达」，这一规则不适用于广播。请求超时或 no responders 时结果未知，command
+// 重新查会话后用同一 mid 重试一次。
 message DeliveryAck {
-  // 下行消息 ID。
-  string mid = 1;
+  // 下行消息 ID（DownlinkMessage.mid）。
+  string mid = 1 [(buf.validate.field).string.uuid = true];
   // 投递结果。
-  DeliveryResult result = 2;
-  // 结果说明。
-  string detail = 3;
-  // 处理节点 ID。
-  string node = 4;
+  DeliveryResult result = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 结果说明。ERROR 时为永久原因 topic_not_allowed、request_invalid，或暂时原因 send_quota_exhausted、publish_failed、
+  // node_draining；WRITTEN 时可为 qos0_or_downgraded、written_without_receipt，这两个取值表示该下行不会产生「已送达」，
+  // command 不再等待 DELIVERED；其他结果为空。
+  string detail = 3 [
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,63}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 处理节点 ID（connector 节点实例 ID）。
+  string node = 4 [(buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$"];
+  // 广播（device_id 为空的 CUSTOM）时为本节点实际写出的连接数，其他下行为 0。
+  int32 recipient_count = 5 [(buf.validate.field).int32.gte = 0];
 }
 
 // Protocol 是设备接入协议。
@@ -112,56 +228,64 @@ enum Protocol {
   PROTOCOL_CLOUD = 8;
 }
 
-// UplinkKind 是上行信封的类别。
+// UplinkKind 是上行信封的类别（协议 §14.2）。
 enum UplinkKind {
   // 未指定。
   UPLINK_KIND_UNSPECIFIED = 0;
-  // 设备发布的消息。
+  // 设备发布的消息（含遗嘱转换的上行，mqtt.will = 1，先于 DISCONNECT）。processor 按 Topic 产出 PROPERTY / EVENT / REPLY /
+  // RAW 事件。
   UPLINK_KIND_PUBLISH = 1;
-  // 设备建立连接（上线）。
+  // 设备建立连接（上线），在写出 CONNACK 后发送。processor 转为 STATUS（ONLINE）。
   UPLINK_KIND_CONNECT = 2;
-  // 设备断开连接（下线）。
+  // 设备断开连接（下线），含节点宕机回收（reason = node_down）。processor 立即或防抖后转为 STATUS（OFFLINE）。
   UPLINK_KIND_DISCONNECT = 3;
-  // 子设备经网关上线。
+  // 子设备经网关上线（P4）。
   UPLINK_KIND_SUB_LOGIN = 4;
-  // 子设备经网关下线。
+  // 子设备经网关下线（P4）。
   UPLINK_KIND_SUB_LOGOUT = 5;
+  // 设备对平台 QoS1 指令类下行回 PUBACK 的「已送达」回执（ADR-0020 约定 5）。downlink_mid 为被确认下行的 mid；topic 为
+  // 该下行的 Topic，payload 为空，qos 为 1；同一下行的重复确认与被取代的连接不产生；广播（device_id 为空的 CUSTOM）不产生。
+  // processor 一对一转为 DeviceEvent（DELIVERY）。
+  UPLINK_KIND_DELIVERED = 6;
 }
 
-// DownlinkKind 是下行消息的类别。
+// DownlinkKind 是下行消息的类别（协议 §14.3）。
 enum DownlinkKind {
   // 未指定。
   DOWNLINK_KIND_UNSPECIFIED = 0;
-  // 对设备请求的系统回复（如 post_reply、NTP 响应）。
+  // 平台服务对设备请求的系统应答：*_reply（不含 combine/*_reply，由 connector 本地应答）、NTP 应答（processor 直接下发，
+  // 不产出 DeviceEvent）、影子 reply、file/download_reply、up_raw_reply。只发布，无 DeliveryAck。
   DOWNLINK_KIND_SYSTEM_REPLY = 1;
-  // 属性设置。
+  // 属性设置（S/thing/property/set）。
   DOWNLINK_KIND_PROPERTY_SET = 2;
-  // 属性读取。
+  // 属性读取（S/thing/property/get）。
   DOWNLINK_KIND_PROPERTY_GET = 3;
-  // 服务调用。
+  // 服务调用（S/thing/service/{sid}）。
   DOWNLINK_KIND_SERVICE_INVOKE = 4;
-  // 自定义 Topic 消息。
+  // 自定义 Topic 消息（/{pk}/{dn}/user/{path}）与广播（/broadcast/{pk}/{path}，device_id 为空）。
   DOWNLINK_KIND_CUSTOM = 5;
-  // 透传数据。
+  // 透传数据（S/thing/model/down_raw）。
   DOWNLINK_KIND_RAW = 6;
-  // 平台通知（影子、配置、OTA、拓扑变更、生命周期等）。
+  // 平台通知（影子、配置、OTA、任务、拓扑变更、生命周期等）。
   DOWNLINK_KIND_NOTIFY = 7;
 }
 
-// DeliveryResult 是接入节点对下行消息的投递结果。
+// DeliveryResult 是接入节点对下行消息的投递结果（协议 §14.4）。
 enum DeliveryResult {
   // 未指定。
   DELIVERY_RESULT_UNSPECIFIED = 0;
-  // 已写入设备连接。
+  // 已写入设备连接，指令状态为「已投递」。QoS1 之后由 DELIVERED 信封确认「已送达」（广播除外）；没有「已送达」的下行可能
+  // 已被设备收到，command 不得当作未投递而重试。
   DELIVERY_RESULT_WRITTEN = 1;
-  // 设备未订阅该 Topic。
+  // 设备未订阅该 Topic，下行未写入。异步指令留在离线队列并按退避重试（data-plane.md §5.5）。
   DELIVERY_RESULT_NOT_SUBSCRIBED = 2;
-  // 节点上不存在该设备的会话。
+  // 节点上不存在该设备的会话（设备已离线或迁移到其他节点，或本节点该 deviceName 的会话属于其他 deviceId，即设备删除后
+  // 同名重建），下行未写入。异步指令进入离线队列，同步调用直接失败。
   DELIVERY_RESULT_NO_SESSION = 3;
-  // 触发设备下行限流。
+  // 触发单设备下行限流或在途数达到设备的 Receive Maximum，保证下行未写入。command 延后重试。
   DELIVERY_RESULT_RATE_LIMITED = 4;
-  // 消息已过期。
+  // 已过 expire_time，下行未写入，不投递。
   DELIVERY_RESULT_EXPIRED = 5;
-  // 其他错误。
+  // 其他错误，保证下行未写入，detail 给出原因。command 按 detail 决定：暂时原因可重试，永久原因不重试，指令直接失败。
   DELIVERY_RESULT_ERROR = 6;
 }

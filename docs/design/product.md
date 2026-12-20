@@ -963,6 +963,7 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `ResolveThingModel(租户 + 产品 ID, version)` | processor、command、data | 2s | 按（产品, 版本）缓存，版本不可变，只按容量淘汰 | `version=0` 取最新；未发布 `PRODUCT_TSL_NOT_PUBLISHED`（6100）；版本不存在 `PRODUCT_TSL_VERSION_NOT_FOUND`；原样返回存储的规范字节（核对摘要），调用方用 `ParseCanonical` 读取（第 5.5 节） |
 | `ResolveStorageSchema(租户 + 产品 ID)` | data | 1s | data-writer 各副本按（租户, 产品）在进程内缓存，以 `StorageSchema.version` 标识（同一版本不可变，不设 TTL，只按容量淘汰）；最新已发布版本大于缓存版本、出现缓存 schema 中没有的属性（每副本每产品每 10 秒最多 1 次）时回源；补偿路径（`ErrSchemaMismatch`）不读缓存、强制回源；同一产品或超级表的并发回源用 singleflight 合并（ADR-0033 约定 7） | 与最近一次 `tsl.published` 的载荷相同 |
 | `VerifyProductSignature(product_key, device_name, et, nonce, signature)` | device | 1s | 不缓存 | 密钥不出 product；待签名串由 product 拼接；注册限速、`et` 窗口与 nonce 去重由调用方先完成（第 6.4 节） |
+| `ResolveProductScript(租户 + 产品 ID, version)`（P2） | script | 1s | script-runner 按（租户, 产品, 版本）缓存编译结果，版本不可变，不需要失效通知 | 返回已发布的脚本源码与 `source_sha256`；产品不存在 `PRODUCT_NOT_FOUND`，版本不存在或未发布 `PRODUCT_SCRIPT_NOT_FOUND`（[P2 数据面共享契约](data-plane.md) §8.4，P-N-10） |
 
 调用身份：调用方以自身服务身份调用（ADR-0027）；服务主体令牌不带租户，因此 product 的对外方法一律不接受 SERVICE 主体，内部方法的租户由请求参数或路由表给出，product 只在该租户的事务内读取。内部方法只读主库（`db` 连接，不经只读副本 `product_ro`）：调用方按 `revision` 判断新旧，副本延迟会返回比已广播的值更旧的结果。
 
@@ -984,6 +985,7 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `thingModel` | `resolve`（内部） | SERVICE | 内部 |
 | `storageSchema` | `resolve`（内部） | SERVICE | 内部 |
 | `productSecret` | `verify`（内部） | SERVICE | 内部 |
+| `productScript` | `resolve`（内部，P2） | SERVICE | 内部 |
 
 应用主体可以管理产品与物模型（CI 中批量建模），但不能重置或查看 `productSecret`：应用凭据泄露不应扩大为一型一密产线的接管。
 
@@ -1092,7 +1094,7 @@ product 在 P1 没有 durable consumer。
 | `service_token.active` / `service_token.keys` | string / `map[string]{private_key}` | `productdev1`（本地，`make env` 随机生成） | product 的服务身份签名密钥，`private_key` 为 secret。同一组密钥建两个令牌源：调用 iam 用 `iamclient.NewTokenSource`（受众 `iot-internal-iam`）；调用 device 用 `authn.NewServiceTokenSource`（受众 `iot-internal`，device T8（0075）加入，D13） |
 | `iam` | `grpcx.ClientConfig` | `dns:///iam:9000` | iam 内部接口 |
 | `device` | `grpcx.ClientConfig` | `dns:///device:9000`（超时 1s，最多一次尝试，0075） | 删除产品前的设备计数（D13）；以 SERVICE(product) 调用，出站前清除上游主体令牌 |
-| `internal.callers` | `map[string][]string` | `connector: [product:productConfig:resolve]`；`processor: [product:productConfig:resolve, product:thingModel:resolve]`；`device: [product:productConfig:resolve, product:productSecret:verify]`；`command: [product:productConfig:resolve, product:thingModel:resolve]`；`data: [product:productConfig:resolve, product:thingModel:resolve, product:storageSchema:resolve]` | 服务主体的调用方白名单；只能出现内部方法的权限码，`product:productSecret:verify` 只能出现在 `device` 下（配置校验强制） |
+| `internal.callers` | `map[string][]string` | `connector: [product:productConfig:resolve]`；`processor: [product:productConfig:resolve, product:thingModel:resolve]`；`device: [product:productConfig:resolve, product:productSecret:verify]`；`command: [product:productConfig:resolve, product:thingModel:resolve]`；`data: [product:productConfig:resolve, product:thingModel:resolve, product:storageSchema:resolve]`；P2 增加 `script: [product:productScript:resolve]` | 服务主体的调用方白名单；只能出现内部方法的权限码，`product:productSecret:verify` 只能出现在 `device` 下（配置校验强制） |
 | `pagination.key` / `pagination.previous_key` | string | — | `secret:"min=32"` |
 | `tsl.text_ext_threshold` | int | 1024 | 64～4096；text 写入 `prop_ext` 的阈值（D10），只影响之后首次发布的属性（已发布属性的列宽上限记在台账中） |
 | `quota.products_per_tenant` | int | 1000 | 1～100000；只计未删除的产品 |
@@ -1366,7 +1368,7 @@ flowchart LR
 | Q5 | 对外写方法允许 APP 主体（与 iam「写方法只允许 USER」不同） | 建议采纳：产品与物模型是集成场景的常见自动化对象；密钥操作与平台品类只允许 USER | 待评审 | 仓库所有者 |
 | Q6 | 产品是否受部门数据范围约束 | 不受（D15）；设备受约束 | 待评审 | product 设计者 |
 | Q7 | 演示产品种子（L-26） | 建议 `make seed` 在 iam 种子之后经 apigw REST 以演示管理员创建（不新增 product 运维子命令：product 无法从租户编码解析租户 ID） | 已由 T7（0055）的 `deploy/compose/seed-product.sh` 落实 | T7 实现者 |
-| Q8 | `PropertyReport` 是否新增 `thing_model_version` | 建议新增（兼容），使 data-writer 能判断自己的 schema 缓存是否旧于上报所用的版本 | 待 P2 processor 设计 | processor 设计者 |
+| Q8 | `PropertyReport` 是否新增 `thing_model_version` | 新增（兼容，字段 3）：processor 填写校验所用的物模型版本，data-writer 据此判断 schema 缓存是否旧于上报所用的版本 | 已决定（[P2 数据面共享契约](data-plane.md) D11） | processor 设计者 |
 | Q9 | `prop_ext` 的列宽、编码与主键 | 建议 `prop_id VARCHAR(64)`（完整标识符 ≤ 64 字节，D7）、`value VARCHAR(16384)`。编码由 D10 与 TD-17 确定：text 取值存原始 UTF-8（≤ 10240 字节），struct / array 存规范化后的紧凑 JSON（最坏长度 ≤ 16 KiB 由定义期保证）；读写方按 `StorageSchema.ext_properties` 中每个属性的 `encoding` 编解码，不依赖物模型类型（已废弃的属性同样在其中）。主键：`prop_ext` 按 TD-24 为 `(ts, mid)`，同一报文中写入 `prop_ext` 的多个属性 ts 与 mid 都相同，后写的会覆盖先写的；主键第二列必须能区分属性，例如取「报文 mid + prop_id」派生的 32 位十六进制紧凑 ID（重投时派生结果相同，幂等不变），作为 data 设计的验收项（P-N-5）。`event.params` ≤ 16000 字节同样由定义期保证 | 待 P2 data 设计 | data 设计者 |
 | Q10 | TDengine 3.x 的实际容量上限（行长、VARCHAR、列数是否含标签） | 平台常量取保守值（48KB 行、40KB 预算、4096 列含标签）；P2 data 的 spike 实测，若官方上限更宽也不放宽平台预算 | 待 P2 | data 设计者 |
 
@@ -1391,7 +1393,7 @@ flowchart LR
 | P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | [0058](../0058-iam-use-pkg-authz-dekstore.md) 已完成，见 [device 设计](device.md) D21 |
 | P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | P-N-9 | 评估 Alink 原格式物模型的导入（字段映射与不支持项清单） | P6（云云对接适配前） |
-| P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批） |
+| P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批）。内部契约已在 [P2 数据面共享契约](data-plane.md) §8.4 冻结：`InternalService.ResolveProductScript`（调用方 script，权限码 `product:productScript:resolve`）、`ProductConfig.script_version`（最新已发布版本，0 表示没有；发布使产品 `revision` 增加并广播 `product.changed`）、`TopicClass.script_enabled`、错误 `PRODUCT_SCRIPT_NOT_FOUND`（NOT_FOUND）；脚本的存储、版本与北向管理（编辑、发布、调试运行经 script-runner `RunDraftScript`）由 product 的 P2 修订设计承接 |
 | P-N-11 | 删除产品 saga：设备全部删除后 data 执行 `DROP STABLE prop_{pid}`（TD-60），product 清理软删除产品的草稿、版本、台账与 Topic 类并退还 `tsl_bytes`（版本的 `charged_bytes` 与每产品 4 KiB）；等待「设备全部删除」设超时，超时仍有 device 保留的设备（第 6.5 节）时挂起并告警，运维删除后恢复，不无限等待 | P4 |
 | P-N-12 | 动态注册与 JITP 运行链路；协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，6602）在调用 `VerifyProductSignature` 之前执行（验收项）；注册量突增与重复注册告警；产品设备数配额 | P4；device 侧：动态注册见 [device 设计](device.md) 附录 A D-N-10，JITP 建设备见 D-N-20，产品设备数配额见 D-N-11 |
 | P-N-13 | LwM2M 映射、网络组件（TCP 拆包 / 插件）、云云对接适配 | P6 |
@@ -1399,3 +1401,4 @@ flowchart LR
 | P-N-15 | 边缘节点类型的点位映射（edge）、视频节点类型的联动（video）所需的产品配置 | P8 / P9 |
 | P-N-16 | 按套餐区分的产品数与物模型存储配额（替换部署级的 `quota.*` 默认值） | P4（配额体系） |
 | P-N-17 | command / data：`cmd_log` 的服务输入参数与输出参数各存一列 `VARCHAR(16000)`（定义期保证各自的最坏编码长度 ≤ 16000 字节，第 5.3 节），整行在 48KB 以内，状态推进重写整行（TD-25） | command、data（P2） |
+| P-N-18 | P2 前置项：connector、processor、command、data 接入 `pkg/productclient`（产品配置缓存、`dom.product.product.changed` 广播订阅与按失败触发的复核），按 ADR-0033「确认方式」的 P2 接入项验收：发布物模型、新增 Topic 类、修改运行配置后各副本在秒级按新配置处理；某个副本漏收广播时，新属性与新 Topic 类在一次按失败触发的复核后生效 | 各服务（P2）；客户端增强见 [P2 数据面共享契约](data-plane.md) §16.6（T2-6） |

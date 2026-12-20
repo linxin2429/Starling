@@ -510,6 +510,16 @@ sequenceDiagram
 
 `method` 的推导规则：`/sys/{pk}/{dn}/` 之后的路径把 `/` 换成 `.`；`/ota/device/{action}/{pk}/{dn}` 为 `ota.device.{action}`；`/ext/session/{pk}/{dn}/combine/{action}` 为 `combine.{action}`。影子 Topic 的 `method` 取报文内的动作名，不按路径推导。平台以 Topic 为准判定报文语义：报文携带的 `method` 与 Topic 推导结果不一致时返回 400。
 
+**分阶段实现时的拒绝行为**：P2 实现属性、事件、批量上报、属性设置与获取、服务调用、透传、自定义 Topic 与广播；影子、远程配置、NTP、标签、设备日志、文件、证书轮换、OTA、Job、网关子设备与历史补传在 P4 实现（[P2 数据面共享契约](../design/data-plane.md) §3.2、§7.1）。P4 的上行报文在 P2 照常经 ACL 与提交（设备收到 PUBACK），平台按下表应答：
+
+| 报文 | P2 的应答 |
+|---|---|
+| 能推导应答 Topic 的请求：`history/post`、`pack/post`、`shadow/update`（应答到 `S/shadow/get`，`method=reply`）、`config/get`、`deviceinfo/update`、`deviceinfo/delete`、`file/upload/request`、`file/download`、`cert/renew`、`topo/add`、`topo/delete`、`topo/get`、`sub/register`、`job/update`、`ota/firmware/get` | 对应应答 Topic 回 501（JSON） |
+| `S/thing/log/post` | 产品未开启「设备日志」回 412，开启回 501 |
+| `/ext/session/{pk}/{dn}/combine/*` | connector 直接回对应 `_reply` 501 |
+| NTP 请求、`/ota/device/inform`、`/ota/device/progress` | 不应答（计数后丢弃） |
+| 动态注册（2.6 节） | connector 拒绝注册方式的连接 |
+
 ### 3.3 自定义 Topic 类
 
 产品可以定义 Topic 类，平台按设备实例化：
@@ -609,10 +619,12 @@ connector 在 SUBSCRIBE 与 PUBLISH 时逐条做 ACL 检查，规则只依据认
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | string | 是 | 与请求的 `id` 相同 |
+| `id` | string | 是 | 与请求的 `id` 相同；平台无法取得请求 `id` 时为空字符串 `""`（见下文） |
 | `code` | integer | 是 | 结果码，200 为成功，其余见 4.4 节 |
 | `msg` | string | 否 | 结果说明，英文短句，便于排障；设备不得依赖其文本 |
 | `data` | object 或 array | 否 | 结果数据；无数据时为 `{}` |
+
+平台无法取得请求 `id` 时（报文 JSON 解析失败或缺少 `id`；透传 `up_raw` 解码失败或因租户侧整批错误无法执行脚本，10.3 节；透传解码输出中需要应答的元素都不带 `id`），平台应答的 `id` 填空字符串 `""`，不省略该字段，`data` 为 `{}`。设备 SDK 收到 `id` 为空的应答时，不与任何待确认的请求配对，只把 `code` 当作最近一次相关上行的错误通知。
 
 设备对平台下行请求的应答（`set_reply`、`get_reply`、`{sid}_reply`）使用相同结构。
 
@@ -712,6 +724,8 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `DEVICE_DISABLED` | 6901 |
 | `PRODUCT_TSL_NOT_PUBLISHED` | 6100 |
 | `PRODUCT_DYNAMIC_REGISTRATION_DISABLED` | 6600 |
+| `SCRIPT_NOT_FOUND`（脚本版本不存在或未发布） | 6800 |
+| `SCRIPT_COMPILE_FAILED`、`SCRIPT_CIRCUIT_OPEN`、`SCRIPT_TENANT_BUSY` | 6801 |
 | `UNIMPLEMENTED` | 501 |
 | `INTERNAL` | 500 |
 | `UNAVAILABLE` | 503 |
@@ -733,7 +747,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `DEADLINE_EXCEEDED`、`CANCELED` | 504 |
 | 其他 | 500 |
 
-物模型校验错误不经过 errorx：6101～6108 由 `protocol/tsl` 校验器直接产出；6100（物模型未发布）与 6109（时间戳不合法，需要接收时间，见 4.6 节）由 processor 判定（`docs/design/product.md` §5.6）。
+`SCRIPT_*` 为 script-runner 的整批错误（[P2 数据面共享契约](../design/data-plane.md) §8.3）；逐条执行结果不经过 errorx：超时为 6802，其他失败为 6801，由 `pkg/scriptclient` 映射。`SCRIPT_CIRCUIT_OPEN`（该租户脚本熔断打开）与 `SCRIPT_TENANT_BUSY`（租户并发配额已满）都按 6801 逐条应答，平台不重投；script-runner 自身不可用属平台故障，平台退避重投，不应答设备。物模型校验错误不经过 errorx：6101～6108 由 `protocol/tsl` 校验器直接产出；6100（物模型未发布）与 6109（时间戳不合法，需要接收时间，见 4.6 节）由 processor 判定（`docs/design/product.md` §5.6）。
 
 ### 4.6 时间戳与时区
 
@@ -745,7 +759,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 |---|---|
 | 未携带 `ts` 或属性 `time` | 使用接收时间 |
 | 超前接收时间超过 5 分钟 | 改用接收时间，事件标记 `event_time_corrected=true` |
-| 早于 2000-01-01 或无法解析 | 返回 6109，该数据点丢弃 |
+| 早于 2000-01-01 或无法解析 | 按数据点判定，错误码 6109：严格模式下整条报文返回 6109 且不写入；宽松模式下丢弃该数据点并列入 `data.dropped`（`property/post` 列标识符，`batch/post` 列 `{identifier}@{time}`），其余数据点照常写入，`code=200`。报文顶层 `ts` 无法解析时整条返回 6109 |
 | 实时 Topic（`property/post`、`event/{eid}/post`、`batch/post`、`pack/post`）落后接收时间超过产品配置的「迟到阈值」（默认 1 小时） | 照常写入，但标记 `backfill=true`，默认不触发实时规则 |
 | `history/post` | 一律标记 `backfill=true` |
 | 早于租户存储保留期 | 丢弃该数据点并计入指标，不影响同一报文中的其他数据点 |
@@ -803,9 +817,9 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 
 **下行**
 
-- 指令类（属性设置 / 获取、服务调用、通知、透传、自定义下行）默认 QoS1，设备回 PUBACK 即视为「已送达」。
+- 指令类（属性设置 / 获取、服务调用、通知、透传、自定义下行）默认 QoS1，设备回 PUBACK 即视为「已送达」；广播除外（10.1 节）。平台下行只使用 QoS0 / QoS1，不发送 QoS2 下行。
 - 系统应答（`*_reply`、NTP 响应、影子 `reply`）使用 QoS0；应答丢失时由设备按下述规则重发请求。
-- 实际投递 QoS 为 min（发布 QoS，订阅 QoS），设备**应**以 QoS1 订阅。
+- 实际投递 QoS 为 min（发布 QoS，订阅 QoS），设备**应**以 QoS1 订阅。设备以 QoS0 订阅时平台不跟踪「已送达」：无需应答的下行在写出时即视为成功，需要应答的下行仍按应答或超时结束。
 - 下行消息带过期时间（`DownlinkMessage.expire_time`），过期不再投递；MQTT 5 下同时设置 Message Expiry Interval。
 
 **应用层重发**（设备侧，设备 SDK 内置）
@@ -848,7 +862,7 @@ sequenceDiagram
 
 - **mid**：接入层为每条收到的上行（以及 CONNECT、DISCONNECT 等连接事件）生成一个 UUIDv7 作为 `mid`，写入 `UplinkEnvelope.mid` 与 `Nats-Msg-Id`；之后的重投、重放沿用同一个 `mid`，派生消息（批量拆分等）按 [NATS 消息规范](../standards/messaging-nats.md) MQ-28 确定性派生。平台内部的去重与存储覆盖都以 `mid` 为键。
 - **报文 id**：只用于配对。设备**必须**保证同一设备 24 小时内（包括重启前后）不复用 `id`，推荐「启动随机前缀 + 自增序号」或「毫秒时间戳 + 序号」。
-- **设备重发**：设备重发的报文是一条新的上行，会得到新的 `mid`。平台对设备重发做尽力去重：processor 以（deviceId、method、`id`、报文 SHA-256 摘要）为键在 10 分钟窗口内去重，命中时不重复处理，只重新发送应答（code 与首次相同）。属性数据另有存储层兜底：同一设备同一时间戳的属性覆盖写入（总体设计 §5.5）。
+- **设备重发**：设备重发的报文是一条新的上行，会得到新的 `mid`。平台对设备重发做尽力去重：processor 以（deviceId、method、`id`、报文 SHA-256 摘要）为键在 10 分钟窗口内去重，命中时不重复处理，只重新发送应答（code 与首次相同）。去重只适用于带 `id` 的系统 Topic 请求与应答（透传报文按解码后的 `method` 与 `id` 判定）；自定义 Topic 不去重。属性数据另有存储层兜底：同一设备同一时间戳的属性覆盖写入（总体设计 §5.5）。
 - **下行重发**：平台重发同一指令时使用相同的 `id`，设备**应**对 10 分钟内重复的下行 `id` 直接返回上次的应答结果而不重复执行（尤其是服务调用）。
 
 ### 4.10 数据类型编码与容错
@@ -893,7 +907,7 @@ sequenceDiagram
 
 - 属性值可以直接写值，也可以写成 `{"value": …, "time": …}` 为单个属性指定采样时间；未指定时使用 `ts`。判定规则：取值是 JSON 对象且含 `value` 键时按包装形式解析（只允许 `value` 与可选的 `time` 两个键，否则按 6102 处理）；其余按直接取值解析。物模型中 struct 的字段不得命名为 `value`、`time`（不区分大小写），因此 struct 属性的直接取值不会被误判为包装形式。
 - 模块属性写作 `{module}:{identifier}`。
-- 校验：严格模式下任何一个属性不合法，整条报文返回对应错误码（6101～6103）且不写入；宽松模式下丢弃不合法的属性，其余写入，应答 `code=200`，`data.dropped` 列出被丢弃的标识符。
+- 校验：严格模式下任何一个属性不合法（6101～6103，或属性 `time` 不合法 6109，4.6 节），整条报文返回对应错误码且不写入；宽松模式下丢弃不合法的属性，其余写入，应答 `code=200`，`data.dropped` 列出被丢弃的标识符。
 
 ```json
 {"id": "a3f1-1001", "code": 200, "msg": "success", "data": {"dropped": []}}
@@ -973,7 +987,7 @@ sequenceDiagram
 ```
 
 - `params` 为空数组表示获取全部可读属性。
-- 平台按物模型校验 `data`，校验通过的取值同时作为一次属性上报写入（事件时间取应答的接收时间）。
+- 应答 `code` 为 200 且 `data` 是对象时，平台按物模型逐个校验 `data` 中的取值，校验通过的取值同时作为一次属性上报写入；不合法的取值逐个丢弃（记入 `PropertyReport.dropped`），其余取值照常写入，与产品的严格或宽松校验模式无关；没有取值通过校验时不写入。该 Topic 不应答设备，校验错误不回给设备。`data` 中的属性一律按直接取值解析，不接受 5.1 节的 `{"value": …, "time": …}` 包装形式；事件时间与各属性的采样时间都取应答的接收时间，不读取应答中的 `ts` 或 `time`（14.5 节）。
 - 属性获取是同步语义：设备离线时直接失败，不进离线队列。时序与 5.5 节同步服务调用相同。
 
 ### 5.4 事件上报
@@ -1032,6 +1046,7 @@ sequenceDiagram
 | 异步 | 平台确认下发即返回；设备完成后再发应答 | 指令有效期，默认 24 小时，最大 7 天 | 进入离线队列，上线后补发 |
 
 - 同步调用的状态依次推进：已投递（接入节点 `DeliveryAck`）→ 已送达（设备 PUBACK）→ 已回复；超时先到则标记 TIMEOUT，之后到达的应答只记录、不再返回调用方。
+- 平台内部：processor 把应答转为 `reply` 事件发布到 EVENTS；command 记录结果后再发布 core `iot.rpc.reply.{mid}`，交给等待应答的 command 副本，调用方拿到结果时结果已持久化（[P2 数据面共享契约](../design/data-plane.md) §5.6）。设备可见的行为不变。
 - 设备**应**在同步服务中尽快应答；耗时操作应设计为异步服务，或先应答「已接受」再通过事件上报结果。
 - 设备收到不支持的服务时返回 501；参数不合法返回 460；执行失败可返回 10000～19999 的自定义码。
 
@@ -1047,7 +1062,7 @@ sequenceDiagram
   participant D as 设备
   participant P as processor
   A->>M: InvokeService（同步，超时 5s）
-  M->>S: Schedule（timeout，mid）
+  M->>S: ScheduleTimers（rrpc，key = mid）
   M->>C: iot.down.{node}（SERVICE_INVOKE）
   C->>D: PUBLISH thing/service/{sid}
   C-->>M: DeliveryAck WRITTEN
@@ -1055,12 +1070,14 @@ sequenceDiagram
   alt 设备在超时前应答
     D->>C: thing/service/{sid}_reply
     C->>P: UPLINK
-    P->>M: iot.rpc.reply.{mid} 与 reply 事件
-    M->>S: Cancel（mid）
+    P->>M: reply 事件（EVENTS，command-reply）
+    M->>M: 记录结果，发布 iot.rpc.reply.{mid}
+    M->>S: CancelTimers（rrpc，key = mid）
     M-->>A: 服务输出
   else 超时先到
-    S->>M: 超时触发
+    M->>M: 条件更新：未终结的指令置 TIMEOUT（应答已先记录时返回已记录的结果）
     M-->>A: TIMEOUT
+    S->>M: 定时器到期（TIMERS），只在等待方崩溃或未完成写入时兜底置 TIMEOUT
   end
 ```
 
@@ -1116,12 +1133,13 @@ sequenceDiagram
 ```
 
 - 每个数据点**必须**带 `time`。
-- processor 把报文拆分为多条标准化事件，派生 `mid` 按 MQ-28 确定性生成。
-- 校验与宽松模式规则同 5.1 节；应答 `data.dropped` 中以 `{identifier}@{time}` 列出被丢弃的数据点。
+- processor 把报文拆分为多条标准化事件，派生 `mid` 按 MQ-28 确定性生成：`properties` 按数据点的 `time` 分组，每组产出一条属性事件（含该时间的全部标识符），按该时间在报文中首次出现的顺序排列；`events` 的每个数据点产出一条事件，排在属性事件之后，按标识符出现顺序与数组下标排列。上例产出 3 条：`1731045600000` 的属性组（`temperature`、`humidity`）、`1731045660000` 的属性组、`highTemperature` 事件。
+- 时间判定按组：每条属性事件的事件时间取该组的 `time`（越界时改用接收时间），迟到标记与时间修正按该组时间逐组判定（4.6 节）；事件按自身 `time` 判定。
+- 校验与宽松模式规则同 5.1 节；应答 `data.dropped` 中以 `{identifier}@{time}` 列出被丢弃的数据点。宽松模式下全部数据点都被丢弃时不产出事件，应答仍为 200 并带 `data.dropped`。
 
 ### 5.7 历史补传
 
-设备或网关在断网恢复后补传缓存数据（edge-agent 的断网续传同样使用本 Topic）。
+设备或网关在断网恢复后补传缓存数据（edge-agent 的断网续传同样使用本 Topic）。平台在 P4 实现本节（`identity` 校验依赖拓扑）；P2 的应答见 3.2 节。
 
 - 上行：`/sys/{pk}/{dn}/thing/history/post`
 - 应答：`/sys/{pk}/{dn}/thing/history/post_reply`
@@ -1373,6 +1391,8 @@ sequenceDiagram
 - `attrKey` 满足 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`；以 `sys_` 开头的键为平台保留，设备不可写，返回 460。
 
 ### 7.4 设备日志上报
+
+平台在 P4 实现本节（data 同期增加日志存储）；P2 的应答见 3.2 节。
 
 - 上行：`/sys/{pk}/{dn}/thing/log/post` → `/sys/{pk}/{dn}/thing/log/post_reply`
 
@@ -1805,7 +1825,7 @@ sequenceDiagram
 | `credential_reset` | 子设备密钥被重置（平台按 9.8 节通知网关） |
 | `deleted` | 子设备被删除 |
 
-`gateway_offline` 按子设备产品的离线防抖处理：网关在防抖期内重连并重新 `combine/login` 时（子设备 epoch 更大），不产出子设备的离线事件。其余原因立即判定离线（14.5 节）。
+原因的取值约束同 11.7 节（小写字母、数字与下划线，不超过 32 字节）。`gateway_offline` 按子设备产品的离线防抖处理：网关在防抖期内重连并重新 `combine/login` 时（子设备 epoch 更大），不产出子设备的离线事件。其余原因立即判定离线（14.5 节）。
 
 ### 9.8 生命周期通知
 
@@ -1822,7 +1842,7 @@ sequenceDiagram
 
 - Topic：`/broadcast/{pk}/{path}`，`{path}` 为 1～5 级，每级 `^[A-Za-z0-9_-]{1,64}$`，总长（含层级间的 `/`）不超过 150 字节，保证整个 Topic 不超过 256 字节（3.1 节）；command 在发起广播时校验，超限返回 `INVALID_ARGUMENT`。
 - 由 command 的广播接口发起，投递给该产品下**当前在线且已订阅**匹配 Topic 的全部设备；离线设备不补发，设备不应答。
-- 报文内容由业务自定义，平台不校验；默认 QoS0，可选 QoS1。
+- 报文内容由业务自定义，平台不校验；默认 QoS0，可选 QoS1。QoS1 广播的 PUBACK 只完成 MQTT 流程，不作为「已送达」回执，平台只统计各接入节点写出的连接数。
 - 限速：每个产品默认每秒 1 次广播。
 
 **产品广播**
@@ -1876,7 +1896,8 @@ function protocolToRawData(json) { /* 返回字节数组 */ }
 
 - `rawDataToProtocol` 的输出按 `method` 分派，等同于设备在对应 Topic 上发送了该 JSON 报文（例如 `thing.property.post`、`thing.event.{eid}.post`、`thing.service.{sid}` 的应答），之后的校验、存储、应答完全相同。
 - 平台需要应答时，用 `protocolToRawData` 把应答编码后发往 `up_raw_reply`。
-- 执行限制（默认）：单次 50 ms、输出 256 KB；超时返回 6802，异常返回 6801，未配置脚本返回 6800。错误应答以 JSON 发往 `up_raw_reply`（无法经脚本编码）。
+- 执行限制（默认）：单次 50 ms、输出 256 KB；超时返回 6802，异常返回 6801，未配置脚本返回 6800。这些错误应答无法经脚本编码，以 JSON 发往 `up_raw_reply`，格式为 `{"id":"","code":6801,"msg":"…"}`：没有解码出的报文，`id` 按 4.2 节填空字符串；也无从判断 `sys.ack`，因此一律发送。
+- 平台已处理、但应答经脚本编码失败时，同样改用 JSON 应答，`code` 保留处理结果（例如 200），`id` 取解码输出中第一个带 `id` 的请求元素。
 - 非物模型类的 Topic（OTA、NTP、拓扑、影子等）在透传产品中仍使用 JSON。
 
 **透传上行与下行**
@@ -2039,14 +2060,17 @@ sequenceDiagram
 | 管理员踢线、密钥重置 | 0x98 | `kicked` / `credential_reset` | 否 | 退避重连（密钥重置后需用新密钥） |
 | 设备禁用或删除 | 0x98 | `disabled` / `deleted` | 否 | 长退避，之后认证将返回 0x87（禁用）或 0x86（已删除） |
 | 租户停用 | 0x98 | `tenant_suspended` | 否 | 长退避 |
+| 认证所用的设备证书被吊销（只断开以该证书认证的连接） | 0x98 | `certificate_revoked` | 否 | 更换证书后再重连；更换之前认证返回 0x87（2.10 节），按长退避处理 |
 | 持续超限 | 0x96 | `rate_limited` | 否 | 退避 ≥ 60 秒 |
 | MQTT 3.1.1 的 QoS1 / QoS2 上行被限流（4.8 节） | —（3.1.1 直接关闭） | `rate_limited` | 否 | 退避重连后在应用层重发未确认报文 |
-| MQTT 3.1.1 的 QoS1 / QoS2 上行无法写入 JetStream（4.8 节） | —（3.1.1 直接关闭） | `uplink_unavailable` | 是 | 退避重连后在应用层重发未确认报文 |
+| MQTT 3.1.1 的 QoS1 / QoS2 上行报文无法写入 JetStream（4.8 节；MQTT 5 以 PUBACK / PUBREC 0x83 表达，不断开） | —（3.1.1 直接关闭） | `uplink_unavailable` | 是 | 退避重连后在应用层重发未确认报文 |
+| 上线事件（`CONNECT` 信封）在提交时限内无法写入 JetStream（CONNACK 已写出） | 0x89（3.1.1 直接关闭） | `uplink_unavailable` | 是 | 退避重连（11.8 节，0x89 至少等待 30 秒） |
 | ACL 违规过多、协议错误、MQTT 3.1.1 的 QoS1 / QoS2 发布被 ACL 拒绝 | 0x87 / 0x82 | `protocol_error` | 是 | 修正固件 |
 | 报文过大 | 0x95 | `protocol_error` | 是 | 修正固件 |
 | 节点摘流（滚动升级、缩容） | 0x8B | `node_drain` | 是 | 加随机抖动后重连，由负载均衡分配到其他节点 |
 | 节点宕机 | —（连接已断） | `node_down` | 是 | 退避重连 |
 
+- `ConnectivityChange.reason` 只用小写字母、数字与下划线，不超过 32 字节；新增原因（含 9.7 节的子设备原因）须满足同一约束。
 - 设备被禁用、重置密钥或删除时：DTLS-PSK 会话与 LwM2M 注册由平台关闭 DTLS 会话并移除注册；网关子设备只注销子设备会话，网关连接保持，网关按 9.7、9.8 节处理。
 - 节点宕机时，leader 在节点租约过期后回收该节点的会话并补发离线信封（总体设计 §5.6）。
 - 摘流时 connector 分批断开连接（默认每秒不超过节点连接数的 1%），避免重连风暴。
@@ -2224,7 +2248,7 @@ sequenceDiagram
 
 ## 14. 与事件契约的对应关系
 
-本章对应 `api/proto/iot/event/v1/envelope.proto` 与 `device_event.proto` 的当前定义（改动记录 0003）。
+本章对应 `api/proto/iot/event/v1/envelope.proto` 与 `device_event.proto` 的当前定义（改动记录 0003，P2 的补充见 0100 与 [P2 数据面共享契约](../design/data-plane.md) §7）。
 
 ### 14.1 UplinkEnvelope
 
@@ -2234,7 +2258,7 @@ sequenceDiagram
 | `kind` | connector | 见 14.2 节 |
 | `tenant_id`、`product_id`、`device_id` | 认证上下文 | 由 `pk`、`dn` 解析，设备不可伪造 |
 | `product_key`、`device_name` | 认证上下文或 Topic | 网关代理时为子设备的 `pk`、`dn` |
-| `gateway_id` | 认证上下文 | 网关代理子设备（`/sys/{subPk}/{subDn}/…`、`SUB_LOGIN`、`SUB_LOGOUT`）时为网关的 deviceId；`pack/post`、`history/post` 由网关发布，`device_id` 为网关，子设备在报文中 |
+| `gateway_id` | 认证上下文 | 网关代理子设备（`/sys/{subPk}/{subDn}/…`、`SUB_LOGIN`、`SUB_LOGOUT`），以及经网关下发的指令类下行产生的 `DELIVERED`（`device_id` 为子设备）时为网关的 deviceId；`pack/post`、`history/post` 由网关发布，`device_id` 为网关，子设备在报文中 |
 | `protocol` | connector | `PROTOCOL_MQTT`、`PROTOCOL_HTTP`、`PROTOCOL_COAP`、`PROTOCOL_LWM2M`、`PROTOCOL_TCP`、`PROTOCOL_UDP`、`PROTOCOL_GB28181`、`PROTOCOL_CLOUD`。其中 `PROTOCOL_GB28181` 由 video 服务（video-sip，GB/T 28181 信令）使用，**不走本协议**，信令与上报格式见总体设计中 video 服务的视频信令设计，不适用本文的 Topic 与 JSON 报文 |
 | `node`、`connection_id` | connector | 下行回复与踢线按节点路由 |
 | `epoch` | 会话注册表 | 每次上线递增（11.1 节） |
@@ -2246,6 +2270,7 @@ sequenceDiagram
 | `properties` | 协议附加属性 | 键名约定见下表 |
 | `simulated` | 在线调试注入 | 设备上行恒为 false |
 | `reason` | 断开原因 | `kind` 为 `DISCONNECT` / `SUB_LOGOUT` 时取 11.7 节、9.7 节的原因 |
+| `downlink_mid` | connector | 只在 `DELIVERED` 信封中填写：被设备确认的下行 `DownlinkMessage.mid` |
 
 `properties` 键名约定（键名只用小写字母、数字、`.` 与 `_`）：
 
@@ -2255,7 +2280,8 @@ sequenceDiagram
 | `mqtt.will` | 遗嘱转换的上行为 `1` |
 | `mqtt.dup` | PUBLISH 的 DUP 标志为 `1` 时出现 |
 | `mqtt.content_type`、`mqtt.response_topic`、`mqtt.correlation_data` | MQTT 5 属性，`correlation_data` 为 Base64 |
-| `mqtt.user.{key}` | MQTT 5 用户属性 |
+| `mqtt.user.{key}` | MQTT 5 用户属性。`{key}` 由属性名按顺序映射：① 转小写；② `[a-z0-9._]` 以外的字符替换为 `_`（结果为纯 ASCII）；③ 超过 54 字节时截断到 54 字节，使 `mqtt.user.{key}` 不超过 64 字节；④ 截断后与先出现的键重名时保留先出现的属性。属性名为空时键为 `mqtt.user.` |
+| `mqtt.keepalive` | 上线信封中的 Keep Alive 秒数 |
 | `http.content_type` | HTTP 请求的 Content-Type |
 | `coap.content_format` | CoAP Content-Format |
 | `lwm2m.path`、`lwm2m.content_format` | LwM2M 资源路径与内容格式 |
@@ -2272,7 +2298,7 @@ sequenceDiagram
 | `UPLINK_KIND_SUB_LOGIN` | 子设备 `combine/login`（批量登录拆为多条） |
 | `UPLINK_KIND_SUB_LOGOUT` | 子设备下线（9.7 节全部原因） |
 | `UPLINK_KIND_SLEEP`（**待新增**，14.6 节） | LwM2M 队列模式唤醒窗口结束，设备进入休眠（13.3 节） |
-| `UPLINK_KIND_DELIVERED`（**待新增**，14.6 节） | 设备对 QoS1 / QoS2 下行回 PUBACK / PUBCOMP（「已送达」回执，ADR-0020 落地约定 5） |
+| `UPLINK_KIND_DELIVERED` | 设备对 QoS1 指令类下行回 PUBACK（「已送达」回执，ADR-0020 落地约定 5；平台不发送 QoS2 下行）；`downlink_mid` 为被确认的下行 mid，同一下行的重复 PUBACK、被取代连接上的确认与广播（10.1 节）的 PUBACK 不产生信封。processor 一对一转为 `DELIVERY` 事件（14.5 节） |
 
 以下请求由 connector 在本地处理，**不**生成 `UplinkEnvelope`：动态注册连接（2.6.2 节）上的 CONNECT 与 `/ext/register/…/request`（注册连接不占用设备会话，注册结果由 connector 调用 device 服务得到）；HTTP `POST /v1/auth`、`POST /v1/register` 与 CoAP `POST /auth`（设备因此上线时另发一条 `CONNECT` 信封，上线条件见 11.1 节）。`combine/*` 请求本身也不生成 `PUBLISH` 信封，由 connector 同步处理后只发送 `SUB_LOGIN` / `SUB_LOGOUT` 信封（9.4 节）。
 
@@ -2282,8 +2308,8 @@ sequenceDiagram
 |---|---|
 | `mid` | 指令或回复的内部 ID；指令类下行同时作为报文 `id`（4.3 节） |
 | `tenant_id`、`device_id`、`product_key`、`device_name` | 目标设备；广播时 `device_id` 为空 |
-| `gateway_id` | 子设备经网关下发时为网关 deviceId |
-| `connection_id` | 为空表示投递给设备当前会话；系统回复填写原上行的 `connection_id`，连接已变化时不投递 |
+| `gateway_id` | 子设备经网关下发时为网关 deviceId：指令类取子设备会话的网关；9.8 节的生命周期通知取变更发生时有拓扑关系的网关 |
+| `connection_id` | 为空表示投递给设备当前会话，接入节点只写给 `tenant_id`、`device_id` 都与消息一致的会话，不一致（设备删除后按同名重建）回执 `NO_SESSION`；`gateway_id` 非空时投递给 `deviceId` 等于 `gateway_id` 的网关当前会话，网关无会话回执 `NO_SESSION`，指令类另要求子设备当前经该网关连接登录（9.5 节），生命周期通知不要求子设备已登录（9.8 节）；系统回复填写原上行的 `connection_id`，连接已变化时不投递 |
 | `topic`、`payload`、`qos` | 设备实际收到的 Topic、报文与 QoS（4.8 节） |
 | `expire_time` | 过期不投递；MQTT 5 同时设置 Message Expiry Interval |
 | `properties` | `mqtt.response_topic`、`mqtt.correlation_data`、`mqtt.user.{key}` 等，键名同 14.1 节 |
@@ -2298,6 +2324,8 @@ sequenceDiagram
 | `DOWNLINK_KIND_RAW` | `S/thing/model/down_raw` |
 | `DOWNLINK_KIND_NOTIFY` | 影子 `control` / `delta`、`config/push`、`/ota/device/upgrade/…`、`job/notify`、`topo/change`、`thing/disable`、`thing/enable`、`thing/credential_reset`、`thing/delete` |
 
+`DOWNLINK_KIND_SYSTEM_REPLY` 只发布、不设 reply subject，接入节点不返回 `DeliveryAck`（系统应答为 QoS0，设备按 4.8 节重发）；其他类别以请求-应答取得 `DeliveryAck`。广播时 `device_id` 为空，由各接入节点按订阅扇出（10.1 节）。
+
 **不经过 `DownlinkMessage` 的应答**：以下应答由 connector 在本地同步生成并直接写出到设备连接，不发布 `DownlinkMessage`，也没有 `DeliveryAck`：
 
 - `/ext/session/{pk}/{dn}/combine/login_reply`、`logout_reply`、`batch_login_reply`、`batch_logout_reply`（9.4 节，connector 同步处理 `combine` 系列）；
@@ -2308,23 +2336,28 @@ sequenceDiagram
 
 | `DeliveryResult` | 含义 | 设备侧对应 |
 |---|---|---|
-| `WRITTEN` | 已写入设备连接（状态「已投递」） | QoS1 时设备随后回 PUBACK（状态「已送达」） |
+| `WRITTEN` | 已写入设备连接（状态「已投递」） | QoS1 时设备随后回 PUBACK（状态「已送达」）；广播的 PUBACK 不产生「已送达」 |
 | `NOT_SUBSCRIBED` | 设备未订阅该 Topic | 设备未按 3.4 节订阅 |
-| `NO_SESSION` | 节点上没有该设备会话 | 设备已离线或已迁移到其他节点 |
+| `NO_SESSION` | 节点上没有该设备会话 | 设备已离线或已迁移到其他节点，或本节点该 deviceName 的会话属于其他 deviceId（设备删除后同名重建） |
 | `RATE_LIMITED` | 触发单设备下行限流或下行在途数达到设备的 Receive Maximum；下行未写入设备连接 | 11.6 节；command 延后重试 |
 | `EXPIRED` | 已过 `expire_time` | 不投递 |
 | `ERROR` | 其他错误；下行未写入设备连接，`detail` 给出原因 | command 按 `detail` 决定：发布失败、发送配额耗尽等暂时性原因可以重试；主题不在设备允许范围、请求无法解析等永久性原因不重试，指令直接失败 |
 
 回 `WRITTEN` 但没有产生「已送达」回执的下行可能已被设备收到，command 不能把它当作未投递而重试。
 
+`DeliveryAck.recipient_count` 只用于广播：本节点写出的连接数。
+
 ### 14.5 DeviceEvent
 
 | 上行 | `DeviceEventType` | `payload` |
 |---|---|---|
-| `property/post`、`batch/post`、`history/post`、`pack/post`、`get_reply` 中的属性 | `PROPERTY` | `PropertyReport`（`points` 的 `property_id` 为标识符，模块属性为 `{module}:{identifier}`；`dropped` 为宽松模式丢弃的标识符） |
+| `property/post`、`batch/post`、`history/post`、`pack/post`、`get_reply` 中的属性 | `PROPERTY` | `PropertyReport`（`points` 的 `property_id` 为标识符，模块属性为 `{module}:{identifier}`；`dropped` 为宽松模式丢弃的标识符，`batch/post` 为 `{identifier}@{time}` 且整条报文的丢弃列表只放在第一条属性事件中，`get_reply` 不区分校验模式，为未通过校验的标识符；`get_reply` 只在应答 `code` 为 200 且至少有一个取值通过校验时产出，5.3 节；`thing_model_version` 为校验所用的物模型版本） |
 | `event/{eid}/post`、遗嘱事件 | `EVENT` | `EventReport`（`level` 取自物模型，`params_json` 为 `params.value`） |
 | `CONNECT`、`DISCONNECT`（防抖期满）、`SUB_LOGIN`、`SUB_LOGOUT`、`SLEEP` | `STATUS` | `ConnectivityChange`（`state` 见下表；`epoch`、`node`、`remote_addr`、`protocol` 取自信封；`reason` 取信封 `reason`，上线类为 `connect`） |
 | `set_reply`、`get_reply`、`{sid}_reply`、`down_raw_reply` | `REPLY` | `CommandReply`（`command_mid` 为下行 `id` 对应的 mid，数字 ID 兼容模式下为空，由 command 按 `device_message_id` 解析；`device_message_id` 为应答报文的 `id`；`method` 为对应下行请求的 `method`，如 `thing.service.reboot`，由应答 Topic 推导（去掉 `_reply` 后按 3.2 节规则），透传应答为 `rawDataToProtocol` 输出中的 `method`；`code`、`message`、`data_json` 取自应答的 `code`、`msg`、`data`） |
+| 自定义 Topic 上行（`/{pk}/{dn}/user/{path}`） | `RAW` | `RawMessage`（`topic`、`payload` 为原报文；Topic 类开启脚本时 `content_json` 为 `transformPayload` 的输出；`script_code` 为脚本结果码：0 未执行，200 成功，6800 / 6801 / 6802 失败，失败时 `content_json` 为空、`payload` 保留原文） |
+| `DELIVERED` 信封 | `DELIVERY` | `CommandDelivery`（`command_mid` 取信封 `downlink_mid`；`node`、`connection_id`、`epoch`、`qos` 取自信封） |
+| —（不来自设备上行） | `COMMAND` | `CommandRecord`：command 在指令状态变化时经 outbox 发布的指令流水（`command_mid`、`revision`、`state` 与输入输出），data-writer 写入 `cmd_log` |
 
 **`ConnectivityChange.state` 的取值**
 
@@ -2340,9 +2373,9 @@ sequenceDiagram
 
 | 字段 | 来源 |
 |---|---|
-| `mid` | 信封 `mid`；拆分出的多条事件（批量、打包、补传）按 MQ-28 确定性派生 |
+| `mid` | 一对一转换沿用信封 `mid`（防抖期满产出的 `OFFLINE` 沿用断开信封的 `mid`）。一条信封产出多条事件时，对该信封的全部事件按产出顺序统一编号 0、1、2…：透传解码输出数组的元素依次展开，批量、打包、补传拆出的各条按拆分顺序（`batch/post` 为按 `time` 分组的属性事件在前、逐个数据点的事件在后，5.6 节），`get_reply` 先 `REPLY` 后 `PROPERTY`，编号跨元素连续。第 0 条沿用信封 `mid`，第 i 条为 `pkg/idgen.Derive(信封 mid, i)`：保留信封 `mid` 的毫秒时间前缀与 UUIDv7 版本位，仍是合法 UUIDv7（MQ-28）。例如单独的 `get_reply`：`REPLY` 用信封 `mid`，`PROPERTY` 用 `Derive(mid, 1)`。`COMMAND` 的 `mid` 为 outbox 记录 ID |
 | `tenant_id`、`product_id`、`device_id`、`gateway_id` | 信封；`pack/post`、`history/post` 拆出的子设备事件取报文中子设备身份解析出的 ID，`gateway_id` 填网关 |
-| `event_time` | `PROPERTY`：报文 `ts`；各数据点的 `PropertyPoint.sample_time` 取属性 `time`（缺省为 `ts`）。`EVENT`：`params.time`（缺省为 `ts`）。`REPLY`：应答的 `ts`。以上缺省或越界时按 4.6 节改用 `receive_time`。`STATUS`：connector 观察到状态变化的时间，即对应信封的 `receive_time`（防抖期满产出的 `OFFLINE` 也取断开信封的时间，而不是防抖到期时间） |
+| `event_time` | `PROPERTY`：报文 `ts`；各数据点的 `PropertyPoint.sample_time` 取属性 `time`（缺省为 `ts`）。`batch/post` 拆出的 `PROPERTY` 例外：取该组的 `time`，`backfill` 与 `event_time_corrected` 按该组时间判定（5.6 节）。`EVENT`：`params.time`（缺省为 `ts`；`batch/post` 拆出的取该数据点的 `time`）。以上缺省或越界时按 4.6 节改用 `receive_time`。`get_reply` 派生的 `PROPERTY`（含 `down_raw_reply` 解码出的 `thing.property.get` 应答）：`event_time` 与全部 `sample_time` 都取信封 `receive_time`，不读取应答中的 `ts` 或取值里的 `time`，`event_time_corrected` 与 `backfill` 为 false（4.6 节的迟到判定只适用于实时 Topic，5.3 节）。`REPLY`：信封 `receive_time`（应答报文没有 `ts`，4.2 节）。`RAW`、`DELIVERY`：信封 `receive_time`。`COMMAND`：指令状态变化的时间。`STATUS`：connector 观察到状态变化的时间，即对应信封的 `receive_time`（防抖期满产出的 `OFFLINE` 也取断开信封的时间，而不是防抖到期时间） |
 | `receive_time` | 信封 `receive_time` |
 | `backfill` | 按 4.6 节判定；`STATUS`、`REPLY` 恒为 false |
 | `event_time_corrected` | 按 4.6 节改用接收时间时为 true |
@@ -2351,7 +2384,7 @@ sequenceDiagram
 
 ### 14.6 现有 proto 尚未覆盖的部分
 
-以下消息在总体设计 §5.4 的 EVENTS 主题类型（`ota`、`job`、`shadow`、`topo`、`raw`、`req.*` 等）中已有规划，但 `DeviceEventType` 与 `payload` 目前只有 PROPERTY、EVENT、STATUS、REPLY 四类。对应服务落地时按 [NATS 消息规范](../standards/messaging-nats.md) MQ-71 扩展 proto：
+`DeviceEventType` 与 `payload` 目前有 PROPERTY、EVENT、STATUS、REPLY，以及 P2 新增的 RAW（自定义 Topic 与透传原始报文）、DELIVERY（「已送达」回执）、COMMAND（指令流水）七类（14.5 节）。以下消息在总体设计 §5.4 的 EVENTS 主题类型（`ota`、`job`、`shadow`、`topo`、`req.*` 等）中已有规划，对应服务实现时按 [NATS 消息规范](../standards/messaging-nats.md) MQ-71 扩展 proto：
 
 | 消息 | 规划的事件类型 | 消费者 |
 |---|---|---|
@@ -2363,20 +2396,19 @@ sequenceDiagram
 | `log/post` | `req.log` | data |
 | `file/download` | `req.file` | ota、device |
 | `cert/renew` | `req.cert` | pki |
-| 自定义 Topic | `raw` | rule |
 
-除事件类型外，还有四项连接管理相关的契约缺口，在对应接入组件落地时补齐：
+除事件类型外，还有两项连接管理相关的契约缺口，在对应接入组件实现时补齐：
 
 | 缺口 | 规划 | 需要的组件 | 说明 |
 |---|---|---|---|
 | LwM2M 进入休眠没有信封类型 | `UplinkKind` 新增 `UPLINK_KIND_SLEEP`（兼容变更，追加枚举值），processor 产出 `STATUS` 事件 `state=SLEEP`（`CONNECTIVITY_STATE_SLEEP` 已存在） | connector-coap、processor | 13.3 节；唤醒复用 `UPLINK_KIND_CONNECT`（新 epoch，`lwm2m.wake=1`），不另增类型 |
 | HTTP 长轮询拉取离线队列 | command 新增内部 gRPC 接口（例如 `PullPendingDownlinks(device_id, max)`，名称与权限码在 command 落地时确定），按入队顺序原子地取出未过期指令并记为已投递 | command、connector-http | 13.1 节；HTTP 设备不依赖上线状态事件补发 |
-| 下行「已送达」回执没有信封类型 | `UplinkKind` 新增 `UPLINK_KIND_DELIVERED`（兼容变更），processor 转为指令状态事件（`DeviceEventType` 与 payload 一并定义），登记 ce-type（MQ-71） | connector-mqtt、processor、command | ADR-0020 落地约定 5；P2 契约冻结 |
-| 节点控制消息没有 proto | 定义 `iot.connector.v1.NodeControl`（踢线等节点控制），subject `iot.node.{node}.ctl` 已登记，补登记 ce-type | connector | ADR-0020 落地约定 5；原型用 `structpb.Struct` |
 
-**订阅就绪信号（有意不纳入契约）**：`UplinkKind` 只有 `PUBLISH`、`CONNECT`、`DISCONNECT`、`SUB_LOGIN`、`SUB_LOGOUT`，没有承载「设备已完成订阅」的类型。本规范**有意不**新增此类信号（例如 `UPLINK_KIND_SUBSCRIBE`）：MQTT 设备通常用 `/sys/{pk}/{dn}/#` 等通配订阅，判定「是否覆盖某个下行 Topic」需要在 connector 做订阅树匹配并为每次订阅产出信封，收益有限；HTTP、CoAP、LwM2M 也没有等价概念（HTTP 由长轮询拉取，LwM2M 由唤醒事件触发补发，见 11.5 节）。MQTT、CoAP 与子设备的离线补发与影子补发统一在上线状态事件之后固定延迟 5 秒开始（6.3 节、11.5 节），未订阅时由 `DeliveryAck` 的 `NOT_SUBSCRIBED` 回执驱动重试，影子另由设备主动 `get` 兜底。今后如需精确的订阅就绪信号，再新增 `UplinkKind` 枚举值（属于兼容变更），并通过改动记录更新本节与 6.3、11.5 节。
+P2 已补齐的契约：下行「已送达」回执为 `UPLINK_KIND_DELIVERED`（`downlink_mid`）→ `DELIVERY` 事件（`CommandDelivery`，ce-type `iot.device.command.delivered.v1`）；节点控制为 `iot.event.v1.NodeControl` / `NodeControlResult`（`node_control.proto`，subject `iot.node.{node}.ctl`，ce-type `iot.connector.node.control_requested.v1` / `iot.connector.node.control_completed.v1`），只在 connector 节点之间使用。
 
-此外还有三项约定需要在 proto 注释中补充：广播时 `DownlinkMessage.device_id` 为空并由接入节点按订阅扇出（10.1 节）；`UplinkEnvelope.properties` 的键名约定（14.1 节）；NTP 应答由 processor 直接经 `SYSTEM_REPLY` 下发、不产出 `DeviceEvent`。
+**订阅就绪信号（有意不纳入契约）**：`UplinkKind` 只有 `PUBLISH`、`CONNECT`、`DISCONNECT`、`SUB_LOGIN`、`SUB_LOGOUT`、`DELIVERED`，没有承载「设备已完成订阅」的类型。本规范**有意不**新增此类信号（例如 `UPLINK_KIND_SUBSCRIBE`）：MQTT 设备通常用 `/sys/{pk}/{dn}/#` 等通配订阅，判定「是否覆盖某个下行 Topic」需要在 connector 做订阅树匹配并为每次订阅产出信封，收益有限；HTTP、CoAP、LwM2M 也没有等价概念（HTTP 由长轮询拉取，LwM2M 由唤醒事件触发补发，见 11.5 节）。MQTT、CoAP 与子设备的离线补发与影子补发统一在上线状态事件之后固定延迟 5 秒开始（6.3 节、11.5 节），未订阅时由 `DeliveryAck` 的 `NOT_SUBSCRIBED` 回执驱动重试，影子另由设备主动 `get` 兜底。今后如需精确的订阅就绪信号，再新增 `UplinkKind` 枚举值（属于兼容变更），并通过改动记录更新本节与 6.3、11.5 节。
+
+以下约定已写入 proto 注释（`envelope.proto`）：广播时 `DownlinkMessage.device_id` 为空并由接入节点按订阅扇出（10.1 节）；`UplinkEnvelope.properties` 的键名约定（14.1 节）；NTP 应答由 processor 直接经 `SYSTEM_REPLY` 下发、不产出 `DeviceEvent`。
 
 ## 15. 与阿里云 Alink 的差异
 
@@ -2440,3 +2472,4 @@ sequenceDiagram
 |---|---|---|---|
 | 1.0 | 2026-11-08 | [0014](../0014-device-protocol-spec.md) | 首次发布 |
 | 1.0 | 2026-11-08 | [0017](../0017-spike-mochi-jetstream-puback.md) | 技术验证①（ADR-0020）：2.10 节补充并发连接中较旧连接的拒绝；4.8 节按实测改写 connector 实现要点与单连接吞吐（QoS1 批量异步提交）；11.7 节补充接管的竞态处理与被取代连接上的报文处理；附录 A 补充 Receive Maximum 与在途上限。不改变报文格式 |
+| 1.0 | 2026-12-19 | [0100](../0100-p2-data-plane-contracts.md) | P2 数据面共享契约。3.2 节：补充 P4 报文在 P2 的拒绝行为，即 P2 期间设备能看到的临时应答。4.2 节：平台无法取得请求 `id` 时应答的 `id` 为空字符串，设备 SDK 不据此配对请求。4.5 节：登记 `SCRIPT_*` 的映射。4.6、5.1 节：时间戳不合法（6109）改为按数据点判定，严格模式下整条报文拒绝且不写入，宽松模式下丢弃该数据点并列入 `data.dropped`，顶层 `ts` 无法解析时整条拒绝。4.8 节：平台不发送 QoS2 下行；设备以 QoS0 订阅时不跟踪「已送达」。4.9 节：自定义 Topic 不去重；透传报文按解码后的 `method` 与 `id` 去重。5.3 节：`get_reply` 的 `data` 按直接取值解析，不接受 `{"value","time"}` 包装，属性时间取应答的接收时间。5.5 节：同步调用应答改由 command 记录结果后发布（平台内部）。5.7、7.4 节：注明 P4 实现。10.1 节：QoS1 广播的 PUBACK 不算「已送达」。10.3 节：无法经脚本编码的错误应答格式为 `{"id":"","code":…}`，不受 `sys.ack` 影响。11.7 节：新增 `CONNECT` 信封无法提交时以 0x89 / `uplink_unavailable` 断开的规则、设备证书吊销时以 0x98 / `certificate_revoked` 断开以该证书认证的连接，以及原因的取值约束；9.7 节引用同一约束。14.1 节：MQTT 5 用户属性的键名映射（转小写、替换字符、截断到 54 字节、重名保留先出现的）。14.3、14.4 节：指令下行只写给设备 ID 一致的会话，同名重建时回 `NO_SESSION`。14.1～14.6 节：登记 `UPLINK_KIND_DELIVERED`（`downlink_mid`）、`DeliveryAck.recipient_count`、系统应答不回执、RAW / DELIVERY / COMMAND 事件、`PropertyReport.thing_model_version`、派生 mid 规则、`REPLY` 与 `get_reply` 派生 `PROPERTY` 的事件时间、`NodeControl`。以上调整在数据面首次实现（P2）之前完成，此前没有设备按旧语义接入，因此仍为 1.0，不升版本 |

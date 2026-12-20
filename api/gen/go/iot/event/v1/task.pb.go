@@ -7,8 +7,11 @@
 package eventv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
+	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -21,10 +24,75 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// TaskStep 是 TASKS 流上的任务步骤消息（ADR-0036），平台各服务的长任务（device 的导入导出，以后 iam 的用户导入、data 的导出与
-// 重放）共用。subject 为 task.<svc>.<kind>（mq.TaskSubject），ce-type 为 iot.<svc>.<kind>.step_scheduled.v1，Nats-Msg-Id 为
+// State 是任务状态，取值与各服务任务资源的 State 一一对应（API-72）。
+type TaskUpdate_State int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	TaskUpdate_STATE_UNSPECIFIED TaskUpdate_State = 0
+	// 排队中。
+	TaskUpdate_STATE_QUEUED TaskUpdate_State = 1
+	// 运行中（含收尾阶段）。
+	TaskUpdate_STATE_RUNNING TaskUpdate_State = 2
+	// 已完成。
+	TaskUpdate_STATE_SUCCEEDED TaskUpdate_State = 3
+	// 失败，原因见 error_reason。
+	TaskUpdate_STATE_FAILED TaskUpdate_State = 4
+	// 已取消。
+	TaskUpdate_STATE_CANCELED TaskUpdate_State = 5
+)
+
+// Enum value maps for TaskUpdate_State.
+var (
+	TaskUpdate_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		1: "STATE_QUEUED",
+		2: "STATE_RUNNING",
+		3: "STATE_SUCCEEDED",
+		4: "STATE_FAILED",
+		5: "STATE_CANCELED",
+	}
+	TaskUpdate_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_QUEUED":      1,
+		"STATE_RUNNING":     2,
+		"STATE_SUCCEEDED":   3,
+		"STATE_FAILED":      4,
+		"STATE_CANCELED":    5,
+	}
+)
+
+func (x TaskUpdate_State) Enum() *TaskUpdate_State {
+	p := new(TaskUpdate_State)
+	*p = x
+	return p
+}
+
+func (x TaskUpdate_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TaskUpdate_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_event_v1_task_proto_enumTypes[0].Descriptor()
+}
+
+func (TaskUpdate_State) Type() protoreflect.EnumType {
+	return &file_iot_event_v1_task_proto_enumTypes[0]
+}
+
+func (x TaskUpdate_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TaskUpdate_State.Descriptor instead.
+func (TaskUpdate_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_event_v1_task_proto_rawDescGZIP(), []int{1, 0}
+}
+
+// TaskStep 是 TASKS 流上的任务步骤消息（ADR-0036），平台各服务的长任务（device 的导入导出、data 的 DLQ 批量重放
+// task.data.dlq_replay，以后 iam 的用户导入、data 的导出）共用。subject 为 task.<svc>.<kind>（mq.TaskSubject），ce-type 为 iot.<svc>.<kind>.step_scheduled.v1，Nats-Msg-Id 为
 // outbox 记录 ID；由 pkg/lro 在创建任务或推进检查点的同一事务内经 outbox 写入。
-// 执行者（durable <svc>-task-<kind>）在事务内锁定任务行，任务状态不是排队或运行中、或任务行的 step 与消息不一致时直接 ack
+// 执行者（durable <svc>-task-<kind>，kind 中的下划线换成连字符，MQ-45；如 data-task-dlq-replay）在事务内锁定任务行，任务状态不是排队或运行中、或任务行的 step 与消息不一致时直接 ack
 // 跳过，因此重投与重复投递不会重复执行同一步。消息只携带定位信息，任务参数保存在服务库的任务表中。
 type TaskStep struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -98,16 +166,165 @@ func (x *TaskStep) GetStep() int64 {
 	return 0
 }
 
+// TaskUpdate 是长任务的实时状态推送（ADR-0036 约定 10，API-73）。任务状态或进度变化提交后，由 pkg/lro 经 core subject
+// rt.{tenant}.task（mq.RealtimeSubject）发布给 push，至多一次、不持久化，发布失败只计指标；客户端漏收时经任务的 Get 接口读取
+// 最新状态。ce-type 为 iot.<svc>.<kind>.task_updated.v1（如 iot.device.import.task_updated.v1），ce-id 为新的 UUIDv7，
+// ce-time 为状态变化时间，ce-tenant 为 tenant_id。
+// push 推送前做两层授权：功能级授权要求订阅用户持有该任务资源所属服务的任务 Get 权限码（如 device 导入导出任务、data 批量
+// 重放任务的读权限，码值由各服务设计登记，SEC-53）；对象级按 created_by 与订阅用户的数据范围过滤：数据范围为全部数据的用户
+// 可见租户内全部任务，其他用户只可见自己创建的任务。两者都满足才推送（data-plane.md §5.15）。
+// (-- api-linter: core::0123::resource-annotation=disabled
+//
+//	aip.dev/not-precedent: 这是事件消息，name 引用各服务的任务资源，本身不是资源。 --)
+type TaskUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 任务所属租户 ID（与 ce-tenant 相同）。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 任务资源名，如 deviceImportTasks/{id}、deviceExportTasks/{id}，{id} 为任务 ID（UUIDv7）。
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// 任务所属服务名，如 device；与 ce-type 的第二段相同。
+	Service string `protobuf:"bytes,3,opt,name=service,proto3" json:"service,omitempty"`
+	// 任务种类，与 TaskStep.kind 和 ce-type 的第三段相同，如 import、export。
+	Kind string `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
+	// 任务状态。
+	State TaskUpdate_State `protobuf:"varint,5,opt,name=state,proto3,enum=iot.event.v1.TaskUpdate_State" json:"state,omitempty"`
+	// 进度百分比，0～100；与任务资源的 progress_percent 相同。
+	ProgressPercent int32 `protobuf:"varint,6,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
+	// 任务创建者的主体标识（PG-15 格式 user:<ID> 或 app:<ID>），push 据此与用户数据范围过滤可见性。
+	// (-- api-linter: core::0140::prepositions=disabled
+	//     aip.dev/not-precedent: 沿用任务表的 PG-12 必备列 created_by，事件消费方按列名直接比对。 --)
+	CreatedBy string `protobuf:"bytes,7,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	// 本次状态或进度变化的时间（与 ce-time 相同）；同一任务的推送乱序到达时，客户端按此保留较新的一条。
+	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
+	// 失败原因的 errorx reason（ERR-01），只在 STATE_FAILED 时填写，其他状态为空。
+	ErrorReason   string `protobuf:"bytes,9,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TaskUpdate) Reset() {
+	*x = TaskUpdate{}
+	mi := &file_iot_event_v1_task_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskUpdate) ProtoMessage() {}
+
+func (x *TaskUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_task_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskUpdate.ProtoReflect.Descriptor instead.
+func (*TaskUpdate) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_task_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TaskUpdate) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TaskUpdate) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TaskUpdate) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+func (x *TaskUpdate) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TaskUpdate) GetState() TaskUpdate_State {
+	if x != nil {
+		return x.State
+	}
+	return TaskUpdate_STATE_UNSPECIFIED
+}
+
+func (x *TaskUpdate) GetProgressPercent() int32 {
+	if x != nil {
+		return x.ProgressPercent
+	}
+	return 0
+}
+
+func (x *TaskUpdate) GetCreatedBy() string {
+	if x != nil {
+		return x.CreatedBy
+	}
+	return ""
+}
+
+func (x *TaskUpdate) GetUpdateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdateTime
+	}
+	return nil
+}
+
+func (x *TaskUpdate) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
 var File_iot_event_v1_task_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_task_proto_rawDesc = "" +
 	"\n" +
-	"\x17iot/event/v1/task.proto\x12\fiot.event.v1\"h\n" +
+	"\x17iot/event/v1/task.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"h\n" +
 	"\bTaskStep\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04step\x18\x04 \x01(\x03R\x04stepB\xaf\x01\n" +
+	"\x04step\x18\x04 \x01(\x03R\x04step\"\xb3\x05\n" +
+	"\n" +
+	"TaskUpdate\x12%\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12A\n" +
+	"\x04name\x18\x02 \x01(\tB-\xbaH*r(2&^[a-z][A-Za-z0-9]{0,62}/[0-9a-f-]{36}$R\x04name\x128\n" +
+	"\aservice\x18\x03 \x01(\tB\x1e\xbaH\x1br\x192\x17^[a-z][a-z0-9_-]{0,31}$R\aservice\x121\n" +
+	"\x04kind\x18\x04 \x01(\tB\x1d\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{0,31}$R\x04kind\x12D\n" +
+	"\x05state\x18\x05 \x01(\x0e2\x1e.iot.event.v1.TaskUpdate.StateB\x0e\xe2A\x01\x03\xbaH\a\x82\x01\x04\x10\x01 \x00R\x05state\x124\n" +
+	"\x10progress_percent\x18\x06 \x01(\x05B\t\xbaH\x06\x1a\x04\x18d(\x00R\x0fprogressPercent\x12@\n" +
+	"\n" +
+	"created_by\x18\a \x01(\tB!\xbaH\x1er\x1c2\x1a^(user|app):[0-9a-f-]{36}$R\tcreatedBy\x12C\n" +
+	"\vupdate_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"updateTime\x12K\n" +
+	"\ferror_reason\x18\t \x01(\tB(\xbaH%r#2!^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$R\verrorReason\"~\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
+	"\fSTATE_QUEUED\x10\x01\x12\x11\n" +
+	"\rSTATE_RUNNING\x10\x02\x12\x13\n" +
+	"\x0fSTATE_SUCCEEDED\x10\x03\x12\x10\n" +
+	"\fSTATE_FAILED\x10\x04\x12\x12\n" +
+	"\x0eSTATE_CANCELED\x10\x05B\xaf\x01\n" +
 	"\x10com.iot.event.v1B\tTaskProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 
 var (
@@ -122,16 +339,22 @@ func file_iot_event_v1_task_proto_rawDescGZIP() []byte {
 	return file_iot_event_v1_task_proto_rawDescData
 }
 
-var file_iot_event_v1_task_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_iot_event_v1_task_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_event_v1_task_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_iot_event_v1_task_proto_goTypes = []any{
-	(*TaskStep)(nil), // 0: iot.event.v1.TaskStep
+	(TaskUpdate_State)(0),         // 0: iot.event.v1.TaskUpdate.State
+	(*TaskStep)(nil),              // 1: iot.event.v1.TaskStep
+	(*TaskUpdate)(nil),            // 2: iot.event.v1.TaskUpdate
+	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
 }
 var file_iot_event_v1_task_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	0, // 0: iot.event.v1.TaskUpdate.state:type_name -> iot.event.v1.TaskUpdate.State
+	3, // 1: iot.event.v1.TaskUpdate.update_time:type_name -> google.protobuf.Timestamp
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_iot_event_v1_task_proto_init() }
@@ -144,13 +367,14 @@ func file_iot_event_v1_task_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_event_v1_task_proto_rawDesc), len(file_iot_event_v1_task_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   1,
+			NumEnums:      1,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_iot_event_v1_task_proto_goTypes,
 		DependencyIndexes: file_iot_event_v1_task_proto_depIdxs,
+		EnumInfos:         file_iot_event_v1_task_proto_enumTypes,
 		MessageInfos:      file_iot_event_v1_task_proto_msgTypes,
 	}.Build()
 	File_iot_event_v1_task_proto = out.File

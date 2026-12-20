@@ -29,8 +29,9 @@ func TestCallerAuthorizerPreinitsDenials(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"/iot.product.v1.InternalService/ResolveProductConfig", "/iot.product.v1.InternalService/ResolveThingModel",
 		"/iot.product.v1.InternalService/ResolveStorageSchema", "/iot.product.v1.InternalService/VerifyProductSignature",
+		"/iot.product.v1.InternalService/ResolveProductScript",
 	}, methods)
-	// connector、processor、device、command、data、unknown 六个调用方 × 4 个内部方法，均为 result="denied" 且值为 0
+	// connector、processor、device、command、data、unknown 六个调用方 × 5 个内部方法，均为 result="denied" 且值为 0
 	n, err := promtestutil.GatherAndCount(reg, "iot_product_internal_calls_total")
 	require.NoError(t, err)
 	assert.Equal(t, 6*len(methods), n)

@@ -27,6 +27,7 @@ var englishMessages = map[string]string{
 	biz.ErrThingModelUnchanged.Reason():        "The draft is identical to the latest published version {version}",
 	biz.ErrThingModelNotPublished.Reason():     "The product has no published thing model",
 	biz.ErrThingModelVersionNotFound.Reason():  "Thing model version not found",
+	biz.ErrProductScriptNotFound.Reason():      "Script version {version} is not found or not published",
 	biz.ErrTopicClassNotFound.Reason():         "Topic class not found",
 	biz.ErrTopicClassPathDuplicated.Reason():   "A topic class with path {path} already exists in the product",
 	biz.ErrTopicClassInvalid.Reason():          "Invalid topic class ({rule})",
@@ -44,6 +45,6 @@ var allErrors = []*errorx.Error{
 	biz.ErrProductConfigInvalid, biz.ErrDynamicRegistrationOff,
 	biz.ErrThingModelInvalid, biz.ErrThingModelIncompatible, biz.ErrThingModelBudgetExceeded,
 	biz.ErrThingModelWarningsNotAcked, biz.ErrThingModelUnchanged, biz.ErrThingModelNotPublished,
-	biz.ErrThingModelVersionNotFound,
+	biz.ErrThingModelVersionNotFound, biz.ErrProductScriptNotFound,
 	biz.ErrTopicClassNotFound, biz.ErrTopicClassPathDuplicated, biz.ErrTopicClassInvalid,
 }

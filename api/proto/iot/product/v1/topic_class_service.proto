@@ -183,6 +183,12 @@ message TopicClass {
   google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 乐观锁标记（AIP-154）。
   string etag = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，
+  // 结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，
+  // 数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。
+  // 当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品
+  // 没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。
+  bool script_enabled = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // GetTopicClassRequest 获取 Topic 类的请求。

@@ -105,7 +105,13 @@ type TopicClass struct {
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 乐观锁标记（AIP-154）。
-	Etag          string `protobuf:"bytes,8,opt,name=etag,proto3" json:"etag,omitempty"`
+	Etag string `protobuf:"bytes,8,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，
+	// 结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，
+	// 数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。
+	// 当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品
+	// 没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。
+	ScriptEnabled bool `protobuf:"varint,9,opt,name=script_enabled,json=scriptEnabled,proto3" json:"script_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -194,6 +200,13 @@ func (x *TopicClass) GetEtag() string {
 		return x.Etag
 	}
 	return ""
+}
+
+func (x *TopicClass) GetScriptEnabled() bool {
+	if x != nil {
+		return x.ScriptEnabled
+	}
+	return false
 }
 
 // GetTopicClassRequest 获取 Topic 类的请求。
@@ -520,7 +533,7 @@ var File_iot_product_v1_topic_class_service_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_topic_class_service_proto_rawDesc = "" +
 	"\n" +
-	"(iot/product/v1/topic_class_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xf9\x04\n" +
+	"(iot/product/v1/topic_class_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa6\x05\n" +
 	"\n" +
 	"TopicClass\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12d\n" +
@@ -532,7 +545,8 @@ const file_iot_product_v1_topic_class_service_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\b \x01(\tB\x04\xe2A\x01\x01R\x04etag\"P\n" +
+	"\x04etag\x18\b \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12+\n" +
+	"\x0escript_enabled\x18\t \x01(\bB\x04\xe2A\x01\x03R\rscriptEnabled\"P\n" +
 	"\x06Access\x12\x16\n" +
 	"\x12ACCESS_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +

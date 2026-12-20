@@ -1,0 +1,296 @@
+syntax = "proto3";
+
+package iot.script.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "iot/common/v1/annotations.proto";
+
+// InternalService 是 script-runner（服务模块 services/script）执行租户解析脚本的接口，只供平台内部服务调用（internal: true，
+// 仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，
+// ADR-0027）；script 的 principal_token.keys 登记 processor、command、product 的 kid，并按调用方白名单（internal.callers：
+// 服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED。
+// 脚本只在本服务执行（SEC-03）：goja 沙箱，单次执行 50 ms 后以 Interrupt 中断，输出不超过 256 KiB，不提供文件、网络、进程与
+// 定时器能力。一批输入只能属于同一租户、同一产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按
+//（tenant_id, product_id, version）经 product.ResolveProductScript 回源，编译结果在进程内缓存；版本不可变，缓存不需要失效通知。
+// 隔离：按「租户 × 产品 × 脚本版本」熔断，按租户限制每个副本的并发执行数；部署按租户哈希分为若干池，调用方经
+// pkg/scriptclient 按 fnv1a32(tenant_id) % 池数与专属表路由到池，并按 256 条与 4 MiB 切批（ADR-0012 约定 4）。goja 无法逐次
+// 检测内存，超大分配导致的进程退出只影响该池。pkg/scriptclient 对每次调用只调用一次（MaxAttempts = 1，不经 pkg/grpcx 重试，
+// 避免把造成进程退出的请求重发到同池的其他副本），并做两类调用方熔断：按池统计连接被拒绝、池内没有可用副本、连接建立失败、
+// UNAVAILABLE 与 DEADLINE_EXCEEDED，打开后对该池的调用立即失败，调用方按平台侧故障处理；按（租户, 产品, 脚本版本）跟踪
+// 「本租户请求已发出、在途时连接被服务端中断」（流被 reset 或 EOF）：普通批中出现中断只把该键标为疑似、不计数，被中断的请求
+// 按平台侧故障处理（转存 SCRIPT_RETRY 或 NAK）；疑似键的调用改为单条输入，本副本全部疑似键共用一个串行通道，只有隔离调用
+// 再次被中断才计 1 次，隔离调用成功即清零并恢复普通批；连续 3 次后打开，打开后该键逐条按 6801 快速失败；打开后按指数退避做
+// 单条探测（首次 5 min，失败翻倍，上限 1 h），探测成功即关闭，被中断则重新打开；该产品的脚本版本变化或运维经调用方服务的
+// 管理入口手动重置时立即关闭。
+// 调用超时 2 s（RunDraftScript 为 5 s）。批量方法在 1.5 s 的整批时间预算内结束：一批输入串行执行，超出预算尚未执行的条目
+// 直接返回 STATUS_TIMEOUT，调用方不会因整批超时得到 DEADLINE_EXCEEDED。
+// 逐条结果在 ScriptOutput.status（ScriptOutput.Status）中表达，调用方映射为设备码：STATUS_OK 之外为 6801，STATUS_TIMEOUT
+// 为 6802。
+// 整批错误见各方法注释与 ScriptErrorReason：属于该租户的错误（熔断打开、租户并发已满）由调用方逐条快速失败，不重投；
+// 依赖故障 UNAVAILABLE（metadata retry_after_ms）由调用方只调用一次，作为平台侧故障处理：processor 把消息转存到该池的
+// SCRIPT_RETRY subject，按池隔离重试并按 retry_after_ms 退避。设计见 docs/design/data-plane.md 第 5.9、8.3 节。
+service InternalService {
+  // DecodeRaw 对一批透传上行报文执行 rawDataToProtocol(bytes)，每条输出 UTF-8 JSON 对象或数组（是否含 method 等语义校验由
+  // processor 负责）。调用方白名单：processor。
+  // 整批错误：脚本版本不存在或未发布 SCRIPT_NOT_FOUND（设备码 6800）；已发布版本无法编译 SCRIPT_COMPILE_FAILED（6801）；
+  // 熔断打开 SCRIPT_CIRCUIT_OPEN 与租户并发已满 SCRIPT_TENANT_BUSY（调用方逐条按 6801 快速失败，消息照常 ack，不 NAK 重投、
+  // 不进 DLQ）；超限或混租户 INVALID_ARGUMENT；回源 product 失败等依赖故障 UNAVAILABLE（metadata retry_after_ms，调用方只
+  // 调用一次，按平台侧故障转存 SCRIPT_RETRY 后重试）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc DecodeRaw(DecodeRawRequest) returns (DecodeRawResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "script:rawData:decode"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // EncodeRaw 对一批标准 JSON 报文执行 protocolToRawData(json)，每条输出字节（processor 编码 up_raw_reply 应答，command 编码
+  // down_raw 下行）。调用方白名单：processor、command。整批错误同 DecodeRaw。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc EncodeRaw(EncodeRawRequest) returns (EncodeRawResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "script:rawData:encode"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // TransformPayload 对一批自定义 Topic 上行报文执行 transformPayload(topic, bytes)，每条输出 UTF-8 JSON 对象或数组，
+  // processor 放入 RawMessage.content_json。每条输入的 topic 必填。调用方白名单：processor。整批错误同 DecodeRaw。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc TransformPayload(TransformPayloadRequest) returns (TransformPayloadResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "script:payload:transform"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // RunDraftScript 编译草稿源码，并对一条输入执行指定函数，用于脚本调试运行与发布前编译检查（P-N-10）。不回源 product，
+  // 不缓存编译结果；编译失败在 output.status 中以 ScriptOutput.Status.STATUS_COMPILE_ERROR 返回，不作为整批错误。
+  // 调用方白名单：product，经 pkg/scriptclient.RunDraft 按 tenant_id 路由到该租户数据面调用所在的池。调用超时 5 s，不重试。
+  // 整批错误：租户并发已满 SCRIPT_TENANT_BUSY；字段不合法 INVALID_ARGUMENT（两者原样返回 product）；UNAVAILABLE。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc RunDraftScript(RunDraftScriptRequest) returns (RunDraftScriptResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "script:draftScript:run"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// ScriptRef 指向一个已发布的解析脚本版本。
+message ScriptRef {
+  // 租户 ID（UUID 标准形式）。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品 ID（UUID 标准形式）。
+  string product_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 脚本版本号（取自 ProductConfig.script_version），不小于 1。
+  int64 version = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 1
+  ];
+}
+
+// ScriptInput 是一条脚本输入。
+message ScriptInput {
+  // 调用方关联 ID，批内唯一，原样回填到 ScriptOutput.id。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"
+  ];
+  // 报文的 Topic，不超过 256 字节；TransformPayload 与以 RunDraftScriptRequest.Function.FUNCTION_TRANSFORM_PAYLOAD 运行的
+  // RunDraftScript 必填，其他情况忽略。
+  string topic = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 输入数据，不超过 256 KiB：DecodeRaw 与 TransformPayload 为原始报文字节，EncodeRaw 为 UTF-8 标准 JSON 报文。
+  bytes data = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.max_len = 262144
+  ];
+}
+
+// ScriptOutput 是一条输入的执行结果。
+message ScriptOutput {
+  // Status 是单条输入的执行结果，不是资源的生命周期状态。
+  // (-- api-linter: core::0216::synonyms=disabled
+  //     aip.dev/not-precedent: 表示单次执行的结果而非生命周期状态，与 ScriptOutput.status 和设计文档的命名一致。 --)
+  enum Status {
+    // 未指定，禁止使用。
+    STATUS_UNSPECIFIED = 0;
+    // 执行成功，ScriptOutput.data 为输出。
+    STATUS_OK = 1;
+    // 脚本抛出异常。设备码 6801。
+    STATUS_EXCEPTION = 2;
+    // 单次执行超过 50 ms，被 goja Interrupt 中断；或超出 1.5 s 的整批时间预算而未执行（error_message 注明）。设备码 6802。
+    STATUS_TIMEOUT = 3;
+    // 输出不合法：解码或转换的输出不是合法 JSON 对象或数组，或编码的输出不是字节数组。设备码 6801。
+    STATUS_OUTPUT_INVALID = 4;
+    // 输出超过 256 KiB。设备码 6801。
+    STATUS_OUTPUT_TOO_LARGE = 5;
+    // 草稿源码编译失败（语法错误或缺少被调用的入口函数），只用于 RunDraftScript。
+    STATUS_COMPILE_ERROR = 6;
+  }
+
+  // 对应输入的关联 ID。
+  string id = 1;
+  // 执行结果状态。
+  Status status = 2;
+  // status 为 STATUS_OK 时的输出：解码与转换为 UTF-8 JSON 对象或数组，编码为字节；其他状态为空。
+  bytes data = 3;
+  // status 不为 STATUS_OK 时的错误说明，不超过 256 字节，不含脚本源码与输入内容。
+  string error_message = 4;
+}
+
+// DecodeRawRequest 透传解码的请求。
+message DecodeRawRequest {
+  // 脚本版本，批内所有输入共用。
+  ScriptRef script = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 输入，1～256 条；请求总大小受 gRPC 4 MiB 限制，由 pkg/scriptclient 切批。
+  repeated ScriptInput inputs = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 256
+    }
+  ];
+}
+
+// DecodeRawResponse 透传解码的响应。
+message DecodeRawResponse {
+  // 逐条结果，与输入同序。
+  repeated ScriptOutput outputs = 1;
+}
+
+// EncodeRawRequest 透传编码的请求。
+message EncodeRawRequest {
+  // 脚本版本，批内所有输入共用。
+  ScriptRef script = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 输入，1～256 条；请求总大小受 gRPC 4 MiB 限制，由 pkg/scriptclient 切批。
+  repeated ScriptInput inputs = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 256
+    }
+  ];
+}
+
+// EncodeRawResponse 透传编码的响应。
+message EncodeRawResponse {
+  // 逐条结果，与输入同序。
+  repeated ScriptOutput outputs = 1;
+}
+
+// TransformPayloadRequest 自定义 Topic 报文转换的请求。
+message TransformPayloadRequest {
+  // 脚本版本，批内所有输入共用。
+  ScriptRef script = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 输入，1～256 条，每条 topic 必填；请求总大小受 gRPC 4 MiB 限制，由 pkg/scriptclient 切批。
+  repeated ScriptInput inputs = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 256
+      items: {
+        cel: {
+          id: "topic_required"
+          message: "TransformPayload 的每条输入必须带 topic"
+          expression: "this.topic != ''"
+        }
+      }
+    }
+  ];
+}
+
+// TransformPayloadResponse 自定义 Topic 报文转换的响应。
+message TransformPayloadResponse {
+  // 逐条结果，与输入同序。
+  repeated ScriptOutput outputs = 1;
+}
+
+// RunDraftScriptRequest 草稿脚本运行的请求。
+message RunDraftScriptRequest {
+  option (buf.validate.message).cel = {
+    id: "transform_topic_required"
+    message: "以 FUNCTION_TRANSFORM_PAYLOAD 运行时 input.topic 必填"
+    expression: "this.script_function != 3 || this.input.topic != ''"
+  };
+
+  // Function 是解析脚本的入口函数。
+  enum Function {
+    // 未指定，禁止使用。
+    FUNCTION_UNSPECIFIED = 0;
+    // rawDataToProtocol(bytes)：透传报文解码为标准 JSON 报文。
+    FUNCTION_RAW_TO_PROTOCOL = 1;
+    // protocolToRawData(json)：标准 JSON 报文编码为透传报文。
+    FUNCTION_PROTOCOL_TO_RAW = 2;
+    // transformPayload(topic, bytes)：自定义 Topic 报文转换为 JSON。
+    FUNCTION_TRANSFORM_PAYLOAD = 3;
+  }
+
+  // 租户 ID（UUID 标准形式），用于池路由与租户并发限制。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品 ID（UUID 标准形式）。
+  string product_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 草稿脚本源码，1 字节～128 KiB（SEC-62）。
+  string source = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 131072
+    }
+  ];
+  // 要执行的入口函数。
+  Function script_function = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 一条输入；规则同 ScriptInput。
+  ScriptInput input = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// RunDraftScriptResponse 草稿脚本运行的响应。
+message RunDraftScriptResponse {
+  // 执行结果；编译失败时 status 为 ScriptOutput.Status.STATUS_COMPILE_ERROR。
+  ScriptOutput output = 1;
+  // 执行耗时。
+  google.protobuf.Duration duration = 2;
+}

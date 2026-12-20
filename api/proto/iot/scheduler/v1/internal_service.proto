@@ -1,0 +1,214 @@
+syntax = "proto3";
+
+package iot.scheduler.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// InternalService 是只供平台内部服务调用的定时器接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
+// apigw 不得注册或转发。scheduler 对服务主体按配置的调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，
+// 不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 起登记 rule、data。
+// 定时器身份为（owner, tenant_id, kind, key）：owner 取调用方的服务身份（内部主体令牌绑定的服务名，即令牌的 IssuedBy），
+// 不接受请求指定，因此一个服务不能登记或取消其他服务的定时器。到期后发布 iot.event.v1.TimerFired 到 timer.{owner}.{kind}
+//（Nats-Msg-Id = fire_id），收到 PubAck 后才结束定时器，发布与结束之间崩溃会以同一 fire_id 重发。
+// 方法返回前定时器已写入 PG（事实来源）；Valkey 只作近端到期索引，丢失后从 PG 重建。
+// 设计见 docs/design/data-plane.md 第 8.2 节与 ADR-0040。
+service InternalService {
+  // ScheduleTimers 批量登记一次性定时器：逐条按（owner, tenant_id, kind, key）upsert，结果与请求同序。
+  // 每个身份保留最高版本（定时器到期或取消后保留 24 小时），逐条按以下规则处理：
+  // 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已到期或已取消时不生效，结果 SUPERSEDED
+  //（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
+  // 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
+  // fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
+  // 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。
+  // 按（owner, tenant_id, kind, key）与版本幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
+  // pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
+  // 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
+  // 不设 audit（安全规范 SEC-120 的数据面内部变更例外）：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部
+  // 数据面状态，重连尖峰时约 1700 次/秒，逐次写业务审计没有审计价值；owner 只取调用方服务身份，按调用方、方法与结果计数，
+  // 对拒绝的调用与调用量突增告警。用户发起的业务变更（如下发指令）由上游服务在自己的北向方法上审计。
+  // 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
+  // 保证，一批可跨租户，按「租户 + 方法 + request_id」去重（API-81）不适用。scheduler 按 tenant_id 把一批分组，每组在一个
+  // 租户事务内执行（RLS）；任一组失败时整批返回 UNAVAILABLE，此时其他租户组可能已经提交，调用方整批重试，已提交的条目
+  // 返回 UNCHANGED 或 SUPERSEDED，结果确定。
+  // 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
+  // 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
+  // 调用方白名单：processor、command（P3 起登记 rule、data）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ScheduleTimers(ScheduleTimersRequest) returns (ScheduleTimersResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "scheduler:timer:schedule"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
+  // 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
+  // 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
+  // processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
+  // 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
+  // 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
+  // docs/design/data-plane.md 第 8.1 节。
+  // 不设 audit，理由同 ScheduleTimers（安全规范 SEC-120 的数据面内部变更例外）。
+  // 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
+  // 条件保证，按租户分组执行与部分提交后的重试语义同 ScheduleTimers。
+  // 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…）；存储不可用返回 UNAVAILABLE；调用方未登记返回
+  // PERMISSION_DENIED。调用方白名单：processor、command（P3 起登记 rule、data）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc CancelTimers(CancelTimersRequest) returns (CancelTimersResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "scheduler:timer:cancel"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// TimerSpec 是一条一次性定时器的登记内容。
+message TimerSpec {
+  // 定时器所属租户 ID（UUID 标准形式）。由调用方服务按上游消息的 ce-tenant 或已认证主体填写；scheduler 只用它做 RLS 作用域、
+  // 配额与到期消息的 ce-tenant，授权只按调用方服务身份（owner）与白名单。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 定时器种类，到期消息发往 timer.{owner}.{kind}，如 debounce、rrpc、resend、retry、expire。
+  string kind = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 定时器键，由登记方定义，如设备 ID、指令 mid。
+  string key = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_.:-]{1,128}$"
+  ];
+  // 版本，如会话 epoch、尝试次数；不需要版本的定时器取 0。与该身份的最高版本比较决定登记结果。
+  int64 version = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 计划到期时间；早于现在则立即到期，晚于现在加 7 天再加 1 小时返回 INVALID_ARGUMENT（上限由 biz 按当前时间校验）。
+  // 登记方的业务上限必须严格小于这一上限（如异步指令有效期最多 7 天），余下的 1 小时吸收时钟偏差与登记延迟。
+  google.protobuf.Timestamp fire_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 登记方自定义的载荷，最多 4096 字节；scheduler 不解析，原样随 TimerFired 返回。不得包含密钥等敏感信息。
+  bytes payload = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).bytes.max_len = 4096
+  ];
+}
+
+// ScheduleTimersRequest 批量登记定时器的请求。
+message ScheduleTimersRequest {
+  // 待登记的定时器，1～500 条。
+  repeated TimerSpec timers = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+    }
+  ];
+}
+
+// ScheduleTimersResponse 批量登记定时器的响应。
+message ScheduleTimersResponse {
+  // 逐条登记结果，与请求的 timers 同序。
+  repeated ScheduleResult results = 1;
+}
+
+// ScheduleResult 是一条定时器的登记结果。
+message ScheduleResult {
+  // Outcome 是登记结果类型。
+  enum Outcome {
+    // 未指定，禁止使用。
+    OUTCOME_UNSPECIFIED = 0;
+    // 该身份无记录，已创建定时器。
+    OUTCOME_CREATED = 1;
+    // 已用本次登记替换未结束或已结束的旧版本定时器，生成新的 fire_id。
+    OUTCOME_REPLACED = 2;
+    // 与当前未结束的同版本定时器 fire_time、payload 都相同，未改变，沿用原 fire_id。
+    OUTCOME_UNCHANGED = 3;
+    // 版本低于最高版本，或等于最高版本但该版本已到期或已取消，本次登记不生效。
+    OUTCOME_SUPERSEDED = 4;
+    // 登记会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000），本条不生效；同批其他条目不受影响。
+    // 调用方隔离该租户的登记并告警（data-plane.md 第 5.5、6.4 节）。
+    OUTCOME_QUOTA_EXCEEDED = 5;
+  }
+
+  // 登记结果。
+  Outcome outcome = 1;
+  // 当前生效版本的到期消息 ID（UUIDv7，与 TimerFired.fire_id 相同）；SUPERSEDED、QUOTA_EXCEEDED 时为空。
+  string fire_id = 2;
+  // 处理后该身份的最高版本。
+  int64 current_version = 3;
+}
+
+// TimerRef 是待取消定时器的引用。
+message TimerRef {
+  // 定时器所属租户 ID（UUID 标准形式）。由调用方服务按上游消息的 ce-tenant 或已认证主体填写；scheduler 只用它做 RLS 作用域、
+  // 配额与到期消息的 ce-tenant，授权只按调用方服务身份（owner）与白名单。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 定时器种类，与登记时相同。
+  string kind = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 定时器键，与登记时相同。
+  string key = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_.:-]{1,128}$"
+  ];
+  // 取消的版本上限（含）；未设置时无条件取消。设置时只取消版本不大于它的定时器，并把最高版本提升到不小于它。
+  optional int64 max_version = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// CancelTimersRequest 批量取消定时器的请求。
+message CancelTimersRequest {
+  // 待取消的定时器，1～500 条。
+  repeated TimerRef timers = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+    }
+  ];
+}
+
+// CancelTimersResponse 批量取消定时器的响应。
+message CancelTimersResponse {
+  // 逐条取消结果，与请求的 timers 同序。
+  repeated CancelResult results = 1;
+}
+
+// CancelResult 是一条定时器的取消结果。
+message CancelResult {
+  // Outcome 是取消结果类型。
+  enum Outcome {
+    // 未指定，禁止使用。
+    OUTCOME_UNSPECIFIED = 0;
+    // 已取消未结束的定时器。
+    OUTCOME_CANCELED = 1;
+    // 该身份没有未结束的定时器，无需取消（带 max_version 时最高版本照常提升）。
+    OUTCOME_NOT_FOUND = 2;
+    // 存在版本大于 max_version 的未结束定时器，予以保留。
+    OUTCOME_KEPT_NEWER = 3;
+  }
+
+  // 取消结果。
+  Outcome outcome = 1;
+  // 处理后该身份的最高版本。
+  int64 current_version = 2;
+}

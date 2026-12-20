@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 7 个，reason 103 个。
+- 错误枚举 9 个，reason 108 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -187,3 +187,30 @@
 | `TOPIC_CLASS_NOT_FOUND` | `NOT_FOUND` | 404 | Topic 类不存在或不属于该产品。metadata：topic\_class\_id。 |
 | `TOPIC_CLASS_PATH_DUPLICATED` | `ALREADY_EXISTS` | 409 | 产品内已有相同 path 的 Topic 类。metadata：path。 |
 | `TOPIC_CLASS_INVALID` | `INVALID_ARGUMENT` | 400 | Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。 |
+| `PRODUCT_SCRIPT_NOT_FOUND` | `NOT_FOUND` | 404 | 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：version。ResolveProductScript 与 product 北向脚本接口使用；产品不存在或已删除时返回 PRODUCT\_NOT\_FOUND。 |
+
+## iot.scheduler.v1
+
+### SchedulerErrorReason
+
+- 定义：`iot/scheduler/v1/errors.proto` 中的 `iot.scheduler.v1.SchedulerErrorReason`
+- 默认类别：`RESOURCE_EXHAUSTED`
+- 说明：SchedulerErrorReason 定义 scheduler.iot 的专属错误（ErrorInfo.domain = scheduler.iot），生成的 Reason() 去掉前缀SCHEDULER\_ERROR\_REASON\_。P2 没有专属错误：参数非法、权限与依赖故障使用公共错误（整批请求非法 INVALID\_ARGUMENT，metadata field.timers[i].…；存储不可用 UNAVAILABLE）；配额按条目判定，超限的条目以 ScheduleResult 的结果OUTCOME\_QUOTA\_EXCEEDED 返回，不作为整批错误。设计见 docs/design/data-plane.md 第 8.2 节与 ADR-0040。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+
+## iot.script.v1
+
+### ScriptErrorReason
+
+- 定义：`iot/script/v1/errors.proto` 中的 `iot.script.v1.ScriptErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：ScriptErrorReason 是 script 域（ErrorInfo.domain = script.iot）的专属错误，只用于整批失败。生成的 Reason() 去掉 SCRIPT\_ERROR\_REASON\_ 前缀，例如 SCRIPT\_NOT\_FOUND。逐条执行失败（异常、超时、输出不合法或过大）不用错误，而在 ScriptOutput.status 中用 ScriptOutput.Status 表达。能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID\_ARGUMENT（metadata field.\*）；回源 product 失败等依赖故障UNAVAILABLE（metadata retry\_after\_ms，调用方只调用一次，作为平台侧故障处理，不经 pkg/grpcx 重试）。调用方（pkg/scriptclient）按 reason 而不是 gRPC code 区分，并按设备协议 §4.5 把本枚举映射为设备码：SCRIPT\_NOT\_FOUND 为 6800，SCRIPT\_COMPILE\_FAILED、SCRIPT\_CIRCUIT\_OPEN 与SCRIPT\_TENANT\_BUSY 为 6801。设计见 docs/design/data-plane.md 第 8.3 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `SCRIPT_NOT_FOUND` | `NOT_FOUND` | 404 | 请求的脚本版本不存在、未发布，或产品不存在、已删除（回源 product 得到 PRODUCT\_NOT\_FOUND 或 PRODUCT\_SCRIPT\_NOT\_FOUND）。metadata：product\_id、version。设备协议 §4.5 的专用映射为 6800。 |
+| `SCRIPT_COMPILE_FAILED` | `FAILED_PRECONDITION` | 400 | 已发布的脚本版本无法编译（语法错误、超过源码大小上限或缺少被调用的入口函数）。错误信息不含脚本源码。metadata：version。设备协议 §4.5 的专用映射为 6801。 |
+| `SCRIPT_CIRCUIT_OPEN` | `FAILED_PRECONDITION` | 400 | 「租户 × 产品 × 脚本版本」的熔断处于打开状态，整批不执行。调用方不重投，按逐条 6801 快速失败以隔离该租户的该产品（ADR-0012 约定 4），同一租户其他产品的脚本不受影响。熔断打开是预期的隔离状态，使用 FAILED\_PRECONDITION，不重试，也不按服务端故障记录日志与 SLO。metadata：product\_id、version、retry\_after\_ms（距熔断半开探测的毫秒数，只作提示）。设备协议 §4.5 的专用映射为 6801。 |
+| `SCRIPT_TENANT_BUSY` | `RESOURCE_EXHAUSTED` | 429 | 租户在本副本的并发执行配额已满，整批不执行。调用方不重投，按逐条 6801 快速失败，消息照常 ack（不占用 UPLINK 的在途额度）；RunDraftScript 原样返回 product。metadata：retry\_after\_ms（只作提示）。设备协议 §4.5 的专用映射为 6801。 |

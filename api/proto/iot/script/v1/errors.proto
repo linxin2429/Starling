@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package iot.script.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// ScriptErrorReason 是 script 域（ErrorInfo.domain = script.iot）的专属错误，只用于整批失败。
+// 生成的 Reason() 去掉 SCRIPT_ERROR_REASON_ 前缀，例如 SCRIPT_NOT_FOUND。
+// 逐条执行失败（异常、超时、输出不合法或过大）不用错误，而在 ScriptOutput.status 中用 ScriptOutput.Status 表达。
+// 能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID_ARGUMENT（metadata field.*）；回源 product 失败等依赖故障
+// UNAVAILABLE（metadata retry_after_ms，调用方只调用一次，作为平台侧故障处理，不经 pkg/grpcx 重试）。调用方
+//（pkg/scriptclient）按 reason 而不是 gRPC code 区分，并按设备协议 §4.5 把本枚举映射为设备码：SCRIPT_NOT_FOUND 为 6800，SCRIPT_COMPILE_FAILED、SCRIPT_CIRCUIT_OPEN 与
+// SCRIPT_TENANT_BUSY 为 6801。设计见 docs/design/data-plane.md 第 8.3 节。
+enum ScriptErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  SCRIPT_ERROR_REASON_UNSPECIFIED = 0;
+  // 请求的脚本版本不存在、未发布，或产品不存在、已删除（回源 product 得到 PRODUCT_NOT_FOUND 或 PRODUCT_SCRIPT_NOT_FOUND）。
+  // metadata：product_id、version。设备协议 §4.5 的专用映射为 6800。
+  SCRIPT_ERROR_REASON_SCRIPT_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 已发布的脚本版本无法编译（语法错误、超过源码大小上限或缺少被调用的入口函数）。错误信息不含脚本源码。
+  // metadata：version。设备协议 §4.5 的专用映射为 6801。
+  SCRIPT_ERROR_REASON_SCRIPT_COMPILE_FAILED = 2;
+  // 「租户 × 产品 × 脚本版本」的熔断处于打开状态，整批不执行。调用方不重投，按逐条 6801 快速失败以隔离该租户的该产品
+  //（ADR-0012 约定 4），同一租户其他产品的脚本不受影响。熔断打开是预期的隔离状态，使用 FAILED_PRECONDITION，不重试，
+  // 也不按服务端故障记录日志与 SLO。metadata：product_id、version、retry_after_ms（距熔断半开探测的毫秒数，只作提示）。
+  // 设备协议 §4.5 的专用映射为 6801。
+  SCRIPT_ERROR_REASON_SCRIPT_CIRCUIT_OPEN = 3;
+  // 租户在本副本的并发执行配额已满，整批不执行。调用方不重投，按逐条 6801 快速失败，消息照常 ack（不占用 UPLINK 的在途
+  // 额度）；RunDraftScript 原样返回 product。metadata：retry_after_ms（只作提示）。设备协议 §4.5 的专用映射为 6801。
+  SCRIPT_ERROR_REASON_SCRIPT_TENANT_BUSY = 4 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+}

@@ -191,7 +191,10 @@ type ProductConfig struct {
 	// 最新已发布的物模型版本号；0 表示尚未发布（物模型类上行返回 6100）。
 	ThingModelVersion int64 `protobuf:"varint,10,opt,name=thing_model_version,json=thingModelVersion,proto3" json:"thing_model_version,omitempty"`
 	// 产品 revision，与 dom.product.product.changed 的 revision 比较以判断缓存是否过期。
-	Revision      int64 `protobuf:"varint,11,opt,name=revision,proto3" json:"revision,omitempty"`
+	Revision int64 `protobuf:"varint,11,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 最新已发布的解析脚本版本号；0 表示没有（透传上行回 6800）。脚本发布使产品 revision 增加并广播
+	// dom.product.product.changed。
+	ScriptVersion int64 `protobuf:"varint,12,opt,name=script_version,json=scriptVersion,proto3" json:"script_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -299,6 +302,13 @@ func (x *ProductConfig) GetThingModelVersion() int64 {
 func (x *ProductConfig) GetRevision() int64 {
 	if x != nil {
 		return x.Revision
+	}
+	return 0
+}
+
+func (x *ProductConfig) GetScriptVersion() int64 {
+	if x != nil {
+		return x.ScriptVersion
 	}
 	return 0
 }
@@ -641,6 +651,135 @@ func (x *VerifyProductSignatureResponse) GetDynamicRegistration() *DynamicRegist
 	return nil
 }
 
+// ResolveProductScriptRequest 查询已发布解析脚本的请求。
+type ResolveProductScriptRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 产品。
+	Product *ProductRef `protobuf:"bytes,1,opt,name=product,proto3" json:"product,omitempty"`
+	// 脚本版本号（已发布版本，从 1 开始；取自 ProductConfig.script_version 或 script-runner 请求中的版本）。
+	Version       int64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveProductScriptRequest) Reset() {
+	*x = ResolveProductScriptRequest{}
+	mi := &file_iot_product_v1_internal_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveProductScriptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveProductScriptRequest) ProtoMessage() {}
+
+func (x *ResolveProductScriptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_product_v1_internal_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveProductScriptRequest.ProtoReflect.Descriptor instead.
+func (*ResolveProductScriptRequest) Descriptor() ([]byte, []int) {
+	return file_iot_product_v1_internal_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ResolveProductScriptRequest) GetProduct() *ProductRef {
+	if x != nil {
+		return x.Product
+	}
+	return nil
+}
+
+func (x *ResolveProductScriptRequest) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+// ProductScript 是产品已发布的解析脚本（版本不可变）。
+type ProductScript struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 脚本版本号。
+	Version int64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// JavaScript 源码（UTF-8，不超过 131072 字节，SEC-62），含 rawDataToProtocol、protocolToRawData、transformPayload
+	// 三个入口；未实现的入口被调用时该条结果为 EXCEPTION。
+	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	// source 的 SHA-256（64 位小写十六进制）；script-runner 编译前核对，不一致按 INTERNAL 处理（数据损坏，不编译）。
+	SourceSha256 string `protobuf:"bytes,3,opt,name=source_sha256,json=sourceSha256,proto3" json:"source_sha256,omitempty"`
+	// 发布时间。
+	PublishTime   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=publish_time,json=publishTime,proto3" json:"publish_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProductScript) Reset() {
+	*x = ProductScript{}
+	mi := &file_iot_product_v1_internal_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProductScript) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProductScript) ProtoMessage() {}
+
+func (x *ProductScript) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_product_v1_internal_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProductScript.ProtoReflect.Descriptor instead.
+func (*ProductScript) Descriptor() ([]byte, []int) {
+	return file_iot_product_v1_internal_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ProductScript) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ProductScript) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *ProductScript) GetSourceSha256() string {
+	if x != nil {
+		return x.SourceSha256
+	}
+	return ""
+}
+
+func (x *ProductScript) GetPublishTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PublishTime
+	}
+	return nil
+}
+
 var File_iot_product_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_internal_service_proto_rawDesc = "" +
@@ -655,7 +794,7 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\vproduct_key\x18\x01 \x01(\tB\x1a\xbaH\x17r\x152\x13^[A-Za-z0-9]{8,32}$H\x00R\n" +
 	"productKey\x126\n" +
 	"\aproduct\x18\x02 \x01(\v2\x1a.iot.product.v1.ProductRefH\x00R\aproductB\f\n" +
-	"\x03key\x12\x05\xbaH\x02\b\x01\"\x97\x04\n" +
+	"\x03key\x12\x05\xbaH\x02\b\x01\"\xbe\x04\n" +
 	"\rProductConfig\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
 	"\n" +
@@ -671,7 +810,8 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\rtopic_classes\x18\t \x03(\v2\x1a.iot.product.v1.TopicClassR\ftopicClasses\x12.\n" +
 	"\x13thing_model_version\x18\n" +
 	" \x01(\x03R\x11thingModelVersion\x12\x1a\n" +
-	"\brevision\x18\v \x01(\x03R\brevision\"\x83\x01\n" +
+	"\brevision\x18\v \x01(\x03R\brevision\x12%\n" +
+	"\x0escript_version\x18\f \x01(\x03R\rscriptVersion\"\x83\x01\n" +
 	"\x18ResolveThingModelRequest\x12@\n" +
 	"\aproduct\x18\x01 \x01(\v2\x1a.iot.product.v1.ProductRefB\n" +
 	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\aproduct\x12%\n" +
@@ -698,7 +838,16 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
 	"product_id\x18\x03 \x01(\tR\tproductId\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x03R\brevision\x12V\n" +
-	"\x14dynamic_registration\x18\x05 \x01(\v2#.iot.product.v1.DynamicRegistrationR\x13dynamicRegistration2\xe4\x04\n" +
+	"\x14dynamic_registration\x18\x05 \x01(\v2#.iot.product.v1.DynamicRegistrationR\x13dynamicRegistration\"\x86\x01\n" +
+	"\x1bResolveProductScriptRequest\x12@\n" +
+	"\aproduct\x18\x01 \x01(\v2\x1a.iot.product.v1.ProductRefB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\aproduct\x12%\n" +
+	"\aversion\x18\x02 \x01(\x03B\v\xe2A\x01\x02\xbaH\x04\"\x02(\x01R\aversion\"\xa5\x01\n" +
+	"\rProductScript\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x03R\aversion\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12#\n" +
+	"\rsource_sha256\x18\x03 \x01(\tR\fsourceSha256\x12=\n" +
+	"\fpublish_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vpublishTime2\xf3\x05\n" +
 	"\x0fInternalService\x12\x8c\x01\n" +
 	"\x14ResolveProductConfig\x12+.iot.product.v1.ResolveProductConfigRequest\x1a\x1d.iot.product.v1.ProductConfig\"(\xc2\xf3\x18$\n" +
 	"\x1dproduct:productConfig:resolve\"\x01\x03(\x01\x12\x8f\x01\n" +
@@ -707,7 +856,9 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\x14ResolveStorageSchema\x12+.iot.product.v1.ResolveStorageSchemaRequest\x1a\x1d.iot.product.v1.StorageSchema\"(\xc2\xf3\x18$\n" +
 	"\x1dproduct:storageSchema:resolve\"\x01\x03(\x01\x12\xa0\x01\n" +
 	"\x16VerifyProductSignature\x12-.iot.product.v1.VerifyProductSignatureRequest\x1a..iot.product.v1.VerifyProductSignatureResponse\"'\xc2\xf3\x18#\n" +
-	"\x1cproduct:productSecret:verify\"\x01\x03(\x01B\xc8\x01\n" +
+	"\x1cproduct:productSecret:verify\"\x01\x03(\x01\x12\x8c\x01\n" +
+	"\x14ResolveProductScript\x12+.iot.product.v1.ResolveProductScriptRequest\x1a\x1d.iot.product.v1.ProductScript\"(\xc2\xf3\x18$\n" +
+	"\x1dproduct:productScript:resolve\"\x01\x03(\x01B\xc8\x01\n" +
 	"\x12com.iot.product.v1B\x14InternalServiceProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/product/v1;productv1\xa2\x02\x03IPX\xaa\x02\x0eIot.Product.V1\xca\x02\x0eIot\\Product\\V1\xe2\x02\x1aIot\\Product\\V1\\GPBMetadata\xea\x02\x10Iot::Product::V1b\x06proto3"
 
 var (
@@ -722,7 +873,7 @@ func file_iot_product_v1_internal_service_proto_rawDescGZIP() []byte {
 	return file_iot_product_v1_internal_service_proto_rawDescData
 }
 
-var file_iot_product_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_iot_product_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_iot_product_v1_internal_service_proto_goTypes = []any{
 	(*ProductRef)(nil),                     // 0: iot.product.v1.ProductRef
 	(*ResolveProductConfigRequest)(nil),    // 1: iot.product.v1.ResolveProductConfigRequest
@@ -732,41 +883,47 @@ var file_iot_product_v1_internal_service_proto_goTypes = []any{
 	(*ResolveStorageSchemaRequest)(nil),    // 5: iot.product.v1.ResolveStorageSchemaRequest
 	(*VerifyProductSignatureRequest)(nil),  // 6: iot.product.v1.VerifyProductSignatureRequest
 	(*VerifyProductSignatureResponse)(nil), // 7: iot.product.v1.VerifyProductSignatureResponse
-	(Product_State)(0),                     // 8: iot.product.v1.Product.State
-	(NodeType)(0),                          // 9: iot.product.v1.NodeType
-	(DataFormat)(0),                        // 10: iot.product.v1.DataFormat
-	(*AccessConfig)(nil),                   // 11: iot.product.v1.AccessConfig
-	(*RuntimeConfig)(nil),                  // 12: iot.product.v1.RuntimeConfig
-	(*TopicClass)(nil),                     // 13: iot.product.v1.TopicClass
-	(*timestamppb.Timestamp)(nil),          // 14: google.protobuf.Timestamp
-	(*DynamicRegistration)(nil),            // 15: iot.product.v1.DynamicRegistration
-	(*StorageSchema)(nil),                  // 16: iot.product.v1.StorageSchema
+	(*ResolveProductScriptRequest)(nil),    // 8: iot.product.v1.ResolveProductScriptRequest
+	(*ProductScript)(nil),                  // 9: iot.product.v1.ProductScript
+	(Product_State)(0),                     // 10: iot.product.v1.Product.State
+	(NodeType)(0),                          // 11: iot.product.v1.NodeType
+	(DataFormat)(0),                        // 12: iot.product.v1.DataFormat
+	(*AccessConfig)(nil),                   // 13: iot.product.v1.AccessConfig
+	(*RuntimeConfig)(nil),                  // 14: iot.product.v1.RuntimeConfig
+	(*TopicClass)(nil),                     // 15: iot.product.v1.TopicClass
+	(*timestamppb.Timestamp)(nil),          // 16: google.protobuf.Timestamp
+	(*DynamicRegistration)(nil),            // 17: iot.product.v1.DynamicRegistration
+	(*StorageSchema)(nil),                  // 18: iot.product.v1.StorageSchema
 }
 var file_iot_product_v1_internal_service_proto_depIdxs = []int32{
 	0,  // 0: iot.product.v1.ResolveProductConfigRequest.product:type_name -> iot.product.v1.ProductRef
-	8,  // 1: iot.product.v1.ProductConfig.state:type_name -> iot.product.v1.Product.State
-	9,  // 2: iot.product.v1.ProductConfig.node_type:type_name -> iot.product.v1.NodeType
-	10, // 3: iot.product.v1.ProductConfig.data_format:type_name -> iot.product.v1.DataFormat
-	11, // 4: iot.product.v1.ProductConfig.access:type_name -> iot.product.v1.AccessConfig
-	12, // 5: iot.product.v1.ProductConfig.runtime:type_name -> iot.product.v1.RuntimeConfig
-	13, // 6: iot.product.v1.ProductConfig.topic_classes:type_name -> iot.product.v1.TopicClass
+	10, // 1: iot.product.v1.ProductConfig.state:type_name -> iot.product.v1.Product.State
+	11, // 2: iot.product.v1.ProductConfig.node_type:type_name -> iot.product.v1.NodeType
+	12, // 3: iot.product.v1.ProductConfig.data_format:type_name -> iot.product.v1.DataFormat
+	13, // 4: iot.product.v1.ProductConfig.access:type_name -> iot.product.v1.AccessConfig
+	14, // 5: iot.product.v1.ProductConfig.runtime:type_name -> iot.product.v1.RuntimeConfig
+	15, // 6: iot.product.v1.ProductConfig.topic_classes:type_name -> iot.product.v1.TopicClass
 	0,  // 7: iot.product.v1.ResolveThingModelRequest.product:type_name -> iot.product.v1.ProductRef
-	14, // 8: iot.product.v1.ResolveThingModelResponse.publish_time:type_name -> google.protobuf.Timestamp
+	16, // 8: iot.product.v1.ResolveThingModelResponse.publish_time:type_name -> google.protobuf.Timestamp
 	0,  // 9: iot.product.v1.ResolveStorageSchemaRequest.product:type_name -> iot.product.v1.ProductRef
-	15, // 10: iot.product.v1.VerifyProductSignatureResponse.dynamic_registration:type_name -> iot.product.v1.DynamicRegistration
-	1,  // 11: iot.product.v1.InternalService.ResolveProductConfig:input_type -> iot.product.v1.ResolveProductConfigRequest
-	3,  // 12: iot.product.v1.InternalService.ResolveThingModel:input_type -> iot.product.v1.ResolveThingModelRequest
-	5,  // 13: iot.product.v1.InternalService.ResolveStorageSchema:input_type -> iot.product.v1.ResolveStorageSchemaRequest
-	6,  // 14: iot.product.v1.InternalService.VerifyProductSignature:input_type -> iot.product.v1.VerifyProductSignatureRequest
-	2,  // 15: iot.product.v1.InternalService.ResolveProductConfig:output_type -> iot.product.v1.ProductConfig
-	4,  // 16: iot.product.v1.InternalService.ResolveThingModel:output_type -> iot.product.v1.ResolveThingModelResponse
-	16, // 17: iot.product.v1.InternalService.ResolveStorageSchema:output_type -> iot.product.v1.StorageSchema
-	7,  // 18: iot.product.v1.InternalService.VerifyProductSignature:output_type -> iot.product.v1.VerifyProductSignatureResponse
-	15, // [15:19] is the sub-list for method output_type
-	11, // [11:15] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	17, // 10: iot.product.v1.VerifyProductSignatureResponse.dynamic_registration:type_name -> iot.product.v1.DynamicRegistration
+	0,  // 11: iot.product.v1.ResolveProductScriptRequest.product:type_name -> iot.product.v1.ProductRef
+	16, // 12: iot.product.v1.ProductScript.publish_time:type_name -> google.protobuf.Timestamp
+	1,  // 13: iot.product.v1.InternalService.ResolveProductConfig:input_type -> iot.product.v1.ResolveProductConfigRequest
+	3,  // 14: iot.product.v1.InternalService.ResolveThingModel:input_type -> iot.product.v1.ResolveThingModelRequest
+	5,  // 15: iot.product.v1.InternalService.ResolveStorageSchema:input_type -> iot.product.v1.ResolveStorageSchemaRequest
+	6,  // 16: iot.product.v1.InternalService.VerifyProductSignature:input_type -> iot.product.v1.VerifyProductSignatureRequest
+	8,  // 17: iot.product.v1.InternalService.ResolveProductScript:input_type -> iot.product.v1.ResolveProductScriptRequest
+	2,  // 18: iot.product.v1.InternalService.ResolveProductConfig:output_type -> iot.product.v1.ProductConfig
+	4,  // 19: iot.product.v1.InternalService.ResolveThingModel:output_type -> iot.product.v1.ResolveThingModelResponse
+	18, // 20: iot.product.v1.InternalService.ResolveStorageSchema:output_type -> iot.product.v1.StorageSchema
+	7,  // 21: iot.product.v1.InternalService.VerifyProductSignature:output_type -> iot.product.v1.VerifyProductSignatureResponse
+	9,  // 22: iot.product.v1.InternalService.ResolveProductScript:output_type -> iot.product.v1.ProductScript
+	18, // [18:23] is the sub-list for method output_type
+	13, // [13:18] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_iot_product_v1_internal_service_proto_init() }
@@ -788,7 +945,7 @@ func file_iot_product_v1_internal_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_product_v1_internal_service_proto_rawDesc), len(file_iot_product_v1_internal_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

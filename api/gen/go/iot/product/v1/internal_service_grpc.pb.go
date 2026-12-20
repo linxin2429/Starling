@@ -23,6 +23,7 @@ const (
 	InternalService_ResolveThingModel_FullMethodName      = "/iot.product.v1.InternalService/ResolveThingModel"
 	InternalService_ResolveStorageSchema_FullMethodName   = "/iot.product.v1.InternalService/ResolveStorageSchema"
 	InternalService_VerifyProductSignature_FullMethodName = "/iot.product.v1.InternalService/VerifyProductSignature"
+	InternalService_ResolveProductScript_FullMethodName   = "/iot.product.v1.InternalService/ResolveProductScript"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -35,14 +36,17 @@ const (
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
 // 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 由 data-writer 按（租户, 产品）在进程内缓存（以 StorageSchema.version 标识，ADR-0033 约定 7）。
 // 调用身份：调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；product 对服务主体按配置的
-// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
+// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13），
+// 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
+// 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
 // 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 type InternalServiceClient interface {
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
 	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
-	// 调用方白名单：connector、processor、device、command、data。
+	// 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
+	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -76,6 +80,15 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	VerifyProductSignature(ctx context.Context, in *VerifyProductSignatureRequest, opts ...grpc.CallOption) (*VerifyProductSignatureResponse, error)
+	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存编译结果；
+	// 已发布版本不可变，缓存不需要失效通知（P-N-10）。产品行与脚本版本在同一个 REPEATABLE READ 只读事务中读取主库。
+	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND；版本不存在或未发布返回 PRODUCT_SCRIPT_NOT_FOUND（NOT_FOUND）。
+	// 调用超时 1 s，UNAVAILABLE 可重试（幂等只读）。
+	// 调用方白名单：script（product 配置校验强制）。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的脚本。 --)
+	ResolveProductScript(ctx context.Context, in *ResolveProductScriptRequest, opts ...grpc.CallOption) (*ProductScript, error)
 }
 
 type internalServiceClient struct {
@@ -126,6 +139,16 @@ func (c *internalServiceClient) VerifyProductSignature(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *internalServiceClient) ResolveProductScript(ctx context.Context, in *ResolveProductScriptRequest, opts ...grpc.CallOption) (*ProductScript, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProductScript)
+	err := c.cc.Invoke(ctx, InternalService_ResolveProductScript_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
@@ -136,14 +159,17 @@ func (c *internalServiceClient) VerifyProductSignature(ctx context.Context, in *
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
 // 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 由 data-writer 按（租户, 产品）在进程内缓存（以 StorageSchema.version 标识，ADR-0033 约定 7）。
 // 调用身份：调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；product 对服务主体按配置的
-// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
+// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13），
+// 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
+// 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
 // 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 type InternalServiceServer interface {
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
 	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
-	// 调用方白名单：connector、processor、device、command、data。
+	// 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
+	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -177,6 +203,15 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	VerifyProductSignature(context.Context, *VerifyProductSignatureRequest) (*VerifyProductSignatureResponse, error)
+	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存编译结果；
+	// 已发布版本不可变，缓存不需要失效通知（P-N-10）。产品行与脚本版本在同一个 REPEATABLE READ 只读事务中读取主库。
+	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND；版本不存在或未发布返回 PRODUCT_SCRIPT_NOT_FOUND（NOT_FOUND）。
+	// 调用超时 1 s，UNAVAILABLE 可重试（幂等只读）。
+	// 调用方白名单：script（product 配置校验强制）。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的脚本。 --)
+	ResolveProductScript(context.Context, *ResolveProductScriptRequest) (*ProductScript, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -198,6 +233,9 @@ func (UnimplementedInternalServiceServer) ResolveStorageSchema(context.Context, 
 }
 func (UnimplementedInternalServiceServer) VerifyProductSignature(context.Context, *VerifyProductSignatureRequest) (*VerifyProductSignatureResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method VerifyProductSignature not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolveProductScript(context.Context, *ResolveProductScriptRequest) (*ProductScript, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveProductScript not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -292,6 +330,24 @@ func _InternalService_VerifyProductSignature_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ResolveProductScript_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveProductScriptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolveProductScript(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolveProductScript_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolveProductScript(ctx, req.(*ResolveProductScriptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -314,6 +370,10 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "VerifyProductSignature",
 			Handler:    _InternalService_VerifyProductSignature_Handler,
+		},
+		{
+			MethodName: "ResolveProductScript",
+			Handler:    _InternalService_ResolveProductScript_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/scheduler/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 是只供平台内部服务调用的定时器接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，\napigw 不得注册或转发。scheduler 对服务主体按配置的调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，\n不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 起登记 rule、data。\n定时器身份为（owner, tenant_id, kind, key）：owner 取调用方的服务身份（内部主体令牌绑定的服务名，即令牌的 IssuedBy），\n不接受请求指定，因此一个服务不能登记或取消其他服务的定时器。到期后发布 iot.event.v1.TimerFired 到 timer.{owner}.{kind}\n（Nats-Msg-Id = fire_id），收到 PubAck 后才结束定时器，发布与结束之间崩溃会以同一 fire_id 重发。\n方法返回前定时器已写入 PG（事实来源）；Valkey 只作近端到期索引，丢失后从 PG 重建。\n设计见 docs/design/data-plane.md 第 8.2 节与 ADR-0040。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

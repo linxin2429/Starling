@@ -7,6 +7,7 @@
 package eventv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -37,6 +38,13 @@ const (
 	DeviceEventType_DEVICE_EVENT_TYPE_STATUS DeviceEventType = 3
 	// 设备对下行指令的应答（主题段 reply）。
 	DeviceEventType_DEVICE_EVENT_TYPE_REPLY DeviceEventType = 4
+	// 自定义 Topic 上行（主题段 raw），processor 产出，payload 为 raw；P3 rule 消费，P2 不落库。
+	DeviceEventType_DEVICE_EVENT_TYPE_RAW DeviceEventType = 5
+	// 下行已送达回执（主题段 delivery，pkg/mq 常量 EventTypeDelivery），processor 由 UPLINK_KIND_DELIVERED 信封一对一转换，
+	// payload 为 delivery；command-delivery 消费。
+	DeviceEventType_DEVICE_EVENT_TYPE_DELIVERY DeviceEventType = 6
+	// 指令状态变化（主题段 cmd），command 经 outbox 发布，payload 为 command；data-writer 写 cmd_log。
+	DeviceEventType_DEVICE_EVENT_TYPE_COMMAND DeviceEventType = 7
 )
 
 // Enum value maps for DeviceEventType.
@@ -47,6 +55,9 @@ var (
 		2: "DEVICE_EVENT_TYPE_EVENT",
 		3: "DEVICE_EVENT_TYPE_STATUS",
 		4: "DEVICE_EVENT_TYPE_REPLY",
+		5: "DEVICE_EVENT_TYPE_RAW",
+		6: "DEVICE_EVENT_TYPE_DELIVERY",
+		7: "DEVICE_EVENT_TYPE_COMMAND",
 	}
 	DeviceEventType_value = map[string]int32{
 		"DEVICE_EVENT_TYPE_UNSPECIFIED": 0,
@@ -54,6 +65,9 @@ var (
 		"DEVICE_EVENT_TYPE_EVENT":       2,
 		"DEVICE_EVENT_TYPE_STATUS":      3,
 		"DEVICE_EVENT_TYPE_REPLY":       4,
+		"DEVICE_EVENT_TYPE_RAW":         5,
+		"DEVICE_EVENT_TYPE_DELIVERY":    6,
+		"DEVICE_EVENT_TYPE_COMMAND":     7,
 	}
 )
 
@@ -82,6 +96,211 @@ func (x DeviceEventType) Number() protoreflect.EnumNumber {
 // Deprecated: Use DeviceEventType.Descriptor instead.
 func (DeviceEventType) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{0}
+}
+
+// CommandType 是指令类型。
+type CommandType int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	CommandType_COMMAND_TYPE_UNSPECIFIED CommandType = 0
+	// 属性设置（method thing.property.set，Topic /sys/{pk}/{dn}/thing/property/set，协议 §3.2、§5.2）。
+	CommandType_COMMAND_TYPE_PROPERTY_SET CommandType = 1
+	// 属性获取（method thing.property.get，Topic /sys/{pk}/{dn}/thing/property/get，协议 §3.2、§5.3）。
+	CommandType_COMMAND_TYPE_PROPERTY_GET CommandType = 2
+	// 服务调用（method thing.service.{identifier}，Topic /sys/{pk}/{dn}/thing/service/{identifier}，协议 §5.5）。
+	CommandType_COMMAND_TYPE_SERVICE_INVOKE CommandType = 3
+	// 透传下行（down_raw，经解析脚本编码）。
+	CommandType_COMMAND_TYPE_RAW CommandType = 4
+	// 自定义 Topic 下行。
+	CommandType_COMMAND_TYPE_CUSTOM CommandType = 5
+)
+
+// Enum value maps for CommandType.
+var (
+	CommandType_name = map[int32]string{
+		0: "COMMAND_TYPE_UNSPECIFIED",
+		1: "COMMAND_TYPE_PROPERTY_SET",
+		2: "COMMAND_TYPE_PROPERTY_GET",
+		3: "COMMAND_TYPE_SERVICE_INVOKE",
+		4: "COMMAND_TYPE_RAW",
+		5: "COMMAND_TYPE_CUSTOM",
+	}
+	CommandType_value = map[string]int32{
+		"COMMAND_TYPE_UNSPECIFIED":    0,
+		"COMMAND_TYPE_PROPERTY_SET":   1,
+		"COMMAND_TYPE_PROPERTY_GET":   2,
+		"COMMAND_TYPE_SERVICE_INVOKE": 3,
+		"COMMAND_TYPE_RAW":            4,
+		"COMMAND_TYPE_CUSTOM":         5,
+	}
+)
+
+func (x CommandType) Enum() *CommandType {
+	p := new(CommandType)
+	*p = x
+	return p
+}
+
+func (x CommandType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandType) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_event_v1_device_event_proto_enumTypes[1].Descriptor()
+}
+
+func (CommandType) Type() protoreflect.EnumType {
+	return &file_iot_event_v1_device_event_proto_enumTypes[1]
+}
+
+func (x CommandType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandType.Descriptor instead.
+func (CommandType) EnumDescriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{1}
+}
+
+// CommandMode 是指令的调用方式。
+type CommandMode int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	CommandMode_COMMAND_MODE_UNSPECIFIED CommandMode = 0
+	// 同步：调用方等待设备应答或超时。
+	CommandMode_COMMAND_MODE_SYNC CommandMode = 1
+	// 异步：立即返回，设备离线时排队补发。
+	CommandMode_COMMAND_MODE_ASYNC CommandMode = 2
+)
+
+// Enum value maps for CommandMode.
+var (
+	CommandMode_name = map[int32]string{
+		0: "COMMAND_MODE_UNSPECIFIED",
+		1: "COMMAND_MODE_SYNC",
+		2: "COMMAND_MODE_ASYNC",
+	}
+	CommandMode_value = map[string]int32{
+		"COMMAND_MODE_UNSPECIFIED": 0,
+		"COMMAND_MODE_SYNC":        1,
+		"COMMAND_MODE_ASYNC":       2,
+	}
+)
+
+func (x CommandMode) Enum() *CommandMode {
+	p := new(CommandMode)
+	*p = x
+	return p
+}
+
+func (x CommandMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_event_v1_device_event_proto_enumTypes[2].Descriptor()
+}
+
+func (CommandMode) Type() protoreflect.EnumType {
+	return &file_iot_event_v1_device_event_proto_enumTypes[2]
+}
+
+func (x CommandMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandMode.Descriptor instead.
+func (CommandMode) EnumDescriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{2}
+}
+
+// CommandState 是指令状态（data-plane.md §5.7 状态机）。SUCCEEDED、FAILED、TIMEOUT、EXPIRED、CANCELED 为终态。
+type CommandState int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	CommandState_COMMAND_STATE_UNSPECIFIED CommandState = 0
+	// 已创建，尚未下发。
+	CommandState_COMMAND_STATE_CREATED CommandState = 1
+	// 异步指令因设备无会话、未订阅、限流、暂时性错误或投递结果未知进入离线队列，等待上线补发或退避重试。
+	CommandState_COMMAND_STATE_QUEUED CommandState = 2
+	// 已写出到设备连接（回执 WRITTEN）。
+	CommandState_COMMAND_STATE_SENT CommandState = 3
+	// 设备已确认收到（PUBACK，DELIVERY 事件）。
+	CommandState_COMMAND_STATE_DELIVERED CommandState = 4
+	// 成功：设备应答 200，或无需应答时按 QoS 完成写出或送达。
+	CommandState_COMMAND_STATE_SUCCEEDED CommandState = 5
+	// 失败：设备应答非 200；同步指令遇到设备离线或任意非 WRITTEN 回执；异步指令遇到永久性错误（含离线补发时）；离线队列已满
+	// 被拒绝或被淘汰；结果未知的异步指令超出设备下行去重窗口仍未确认；终结扫描重投达到次数上限；同步调用的超时定时器登记
+	// 失败（scheduler 不可用、超时、熔断打开或该条 QUOTA_EXCEEDED，不下发），或透传编码 EncodeRaw 平台侧故障、按池熔断
+	// 打开；PROPERTY_SET 补发前已被同一设备更晚创建的属性设置取代（command 设计选定该规则时，data-plane.md §5.5）（原因见
+	// error_reason）。
+	CommandState_COMMAND_STATE_FAILED CommandState = 6
+	// 同步调用在超时时限内未收到应答（只用于同步调用）：等待应答的 command 副本超时时以条件更新置 TIMEOUT 后才返回调用方；
+	// 该副本崩溃或未完成写入时，由超时定时器到期或终结扫描兜底（data-plane.md §5.6）。
+	CommandState_COMMAND_STATE_TIMEOUT CommandState = 7
+	// 到达指令有效期仍未完成：异步指令尚未下发（CREATED）、离线排队未下发，或已下发但未收到应答；或补发回执为 EXPIRED
+	//（只用于异步指令）。
+	CommandState_COMMAND_STATE_EXPIRED CommandState = 8
+	// 排队期间被用户取消。
+	CommandState_COMMAND_STATE_CANCELED CommandState = 9
+)
+
+// Enum value maps for CommandState.
+var (
+	CommandState_name = map[int32]string{
+		0: "COMMAND_STATE_UNSPECIFIED",
+		1: "COMMAND_STATE_CREATED",
+		2: "COMMAND_STATE_QUEUED",
+		3: "COMMAND_STATE_SENT",
+		4: "COMMAND_STATE_DELIVERED",
+		5: "COMMAND_STATE_SUCCEEDED",
+		6: "COMMAND_STATE_FAILED",
+		7: "COMMAND_STATE_TIMEOUT",
+		8: "COMMAND_STATE_EXPIRED",
+		9: "COMMAND_STATE_CANCELED",
+	}
+	CommandState_value = map[string]int32{
+		"COMMAND_STATE_UNSPECIFIED": 0,
+		"COMMAND_STATE_CREATED":     1,
+		"COMMAND_STATE_QUEUED":      2,
+		"COMMAND_STATE_SENT":        3,
+		"COMMAND_STATE_DELIVERED":   4,
+		"COMMAND_STATE_SUCCEEDED":   5,
+		"COMMAND_STATE_FAILED":      6,
+		"COMMAND_STATE_TIMEOUT":     7,
+		"COMMAND_STATE_EXPIRED":     8,
+		"COMMAND_STATE_CANCELED":    9,
+	}
+)
+
+func (x CommandState) Enum() *CommandState {
+	p := new(CommandState)
+	*p = x
+	return p
+}
+
+func (x CommandState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandState) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_event_v1_device_event_proto_enumTypes[3].Descriptor()
+}
+
+func (CommandState) Type() protoreflect.EnumType {
+	return &file_iot_event_v1_device_event_proto_enumTypes[3]
+}
+
+func (x CommandState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandState.Descriptor instead.
+func (CommandState) EnumDescriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{3}
 }
 
 // ConnectivityState 是设备的连接状态。
@@ -125,11 +344,11 @@ func (x ConnectivityState) String() string {
 }
 
 func (ConnectivityState) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_event_v1_device_event_proto_enumTypes[1].Descriptor()
+	return file_iot_event_v1_device_event_proto_enumTypes[4].Descriptor()
 }
 
 func (ConnectivityState) Type() protoreflect.EnumType {
-	return &file_iot_event_v1_device_event_proto_enumTypes[1]
+	return &file_iot_event_v1_device_event_proto_enumTypes[4]
 }
 
 func (x ConnectivityState) Number() protoreflect.EnumNumber {
@@ -138,7 +357,7 @@ func (x ConnectivityState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ConnectivityState.Descriptor instead.
 func (ConnectivityState) EnumDescriptor() ([]byte, []int) {
-	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{1}
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{4}
 }
 
 // PropertyValue 是物模型属性值。
@@ -288,7 +507,8 @@ type PropertyPoint struct {
 	PropertyId string `protobuf:"bytes,1,opt,name=property_id,json=propertyId,proto3" json:"property_id,omitempty"`
 	// 属性值。
 	Value *PropertyValue `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
-	// 取值时间（设备时间，经时间戳校验）。
+	// 取值时间（设备时间，经时间戳校验）：取属性 time，缺省为报文 ts。get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的
+	// thing.property.get 应答）一律取信封 receive_time，不读取应答中的 ts 或取值里的 time。
 	SampleTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=sample_time,json=sampleTime,proto3" json:"sample_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -350,10 +570,14 @@ type PropertyReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 属性取值列表。
 	Points []*PropertyPoint `protobuf:"bytes,1,rep,name=points,proto3" json:"points,omitempty"`
-	// 校验时被丢弃的非法字段（宽松模式）。
-	Dropped       []string `protobuf:"bytes,2,rep,name=dropped,proto3" json:"dropped,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// 校验时被丢弃的非法字段：属性上报为宽松模式丢弃的标识符（batch/post 为 {identifier}@{time}，整条报文的丢弃列表只放在
+	// 该报文产出的第一条 PROPERTY 中，没有 PROPERTY 产出时只写入 MessageTrace，data-plane.md §5.4）；get_reply 派生的
+	// PROPERTY 不区分校验模式，为未通过物模型校验的标识符（data-plane.md §5.6）。
+	Dropped []string `protobuf:"bytes,2,rep,name=dropped,proto3" json:"dropped,omitempty"`
+	// processor 校验所用的已发布物模型版本（product Q8）；data-writer 在其大于存储 schema 缓存版本时回源 ResolveStorageSchema。
+	ThingModelVersion int64 `protobuf:"varint,3,opt,name=thing_model_version,json=thingModelVersion,proto3" json:"thing_model_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PropertyReport) Reset() {
@@ -398,6 +622,13 @@ func (x *PropertyReport) GetDropped() []string {
 		return x.Dropped
 	}
 	return nil
+}
+
+func (x *PropertyReport) GetThingModelVersion() int64 {
+	if x != nil {
+		return x.ThingModelVersion
+	}
+	return 0
 }
 
 // EventReport 是一次设备事件上报。
@@ -473,7 +704,8 @@ type ConnectivityChange struct {
 	Epoch int64 `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// 接入节点 ID。
 	Node string `protobuf:"bytes,3,opt,name=node,proto3" json:"node,omitempty"`
-	// 变化原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline。
+	// 变化原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline（协议 §11.7、§9.7）。小写字母、数字与
+	// 下划线，不超过 32 字节，与 UplinkEnvelope.reason 和 device 的 device_connectivity 约束一致。
 	Reason string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 设备来源地址。
 	RemoteAddr string `protobuf:"bytes,5,opt,name=remote_addr,json=remoteAddr,proto3" json:"remote_addr,omitempty"`
@@ -558,7 +790,9 @@ func (x *ConnectivityChange) GetProtocol() Protocol {
 // CommandReply 是设备对下行指令（属性设置 / 服务调用等）的应答。
 type CommandReply struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 对应下行指令的内部消息 ID。
+	// 对应下行指令的内部消息 ID，由 processor 填写：非数字 ID 模式复制应答报文的 id；数字 ID 兼容模式留空，由 command 按
+	// device_message_id 经同一设备的映射解析。内容来自设备报文，command 按（tenant_id, device_id, command_mid）核对指令记录的
+	// 归属后才可信，记录不存在或目标设备与事件不符时按不存在处理（data-plane.md §5.7）。
 	CommandMid string `protobuf:"bytes,1,opt,name=command_mid,json=commandMid,proto3" json:"command_mid,omitempty"`
 	// 设备报文中的消息 ID（Alink 报文的 id 字段，仅用于请求与应答配对）。
 	DeviceMessageId string `protobuf:"bytes,2,opt,name=device_message_id,json=deviceMessageId,proto3" json:"device_message_id,omitempty"`
@@ -646,10 +880,17 @@ func (x *CommandReply) GetDataJson() string {
 	return ""
 }
 
-// DeviceEvent 是 processor 产出的标准化设备事件，发布到 EVENTS 流供下游消费。
+// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费；COMMAND 由 command 经 outbox
+// 发布，其余类型由 processor 产出。各类型的 ce-type：
+// PROPERTY 为 iot.device.property.reported.v1，EVENT 为 iot.device.event.reported.v1，
+// STATUS 为 iot.device.status.changed.v1，REPLY 为 iot.device.service.replied.v1，RAW 为 iot.device.raw.reported.v1，
+// DELIVERY 为 iot.device.command.delivered.v1，COMMAND 为 iot.command.command.state_changed.v1。
+// ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 event_time。
 type DeviceEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 内部消息 ID（沿用上行信封的 mid，派生事件追加序号后缀）。
+	// 内部消息 ID（ce-id 与 Nats-Msg-Id）。一对一转换沿用源 mid；一条信封产出多条事件时，按产出顺序对该信封的全部事件统一
+	// 编号（跨透传解码输出数组的元素、批量拆分出的各条、get_reply 的 REPLY 与 PROPERTY 连续编号），第 0 条沿用源 mid，
+	// 第 i 条（i ≥ 1）为 pkg/idgen.Derive(源 mid, i)（MQ-28）；COMMAND 事件为 command 的 outbox 记录 ID（每次状态变化一条）。
 	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
 	// 事件类型。
 	Type DeviceEventType `protobuf:"varint,2,opt,name=type,proto3,enum=iot.event.v1.DeviceEventType" json:"type,omitempty"`
@@ -661,7 +902,12 @@ type DeviceEvent struct {
 	DeviceId string `protobuf:"bytes,5,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	// 经网关代理时为网关设备 ID。
 	GatewayId string `protobuf:"bytes,6,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
-	// 事件时间（设备时间，经校验）。
+	// 事件时间（协议 §14.5）：PROPERTY 取报文 ts，EVENT 取 params.time（缺省为 ts），缺省或越界时改用 receive_time；
+	// batch/post 按采样时间分组，拆出的每条 PROPERTY 取该组的 sample_time（越界时改用 receive_time），backfill 与
+	// event_time_corrected 按该组时间判定，拆出的 EVENT 按自身 time 判定（data-plane.md §5.4）；get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的 thing.property.get 应答）取信封 receive_time，全部
+	// PropertyPoint.sample_time 同样取 receive_time，event_time_corrected 与 backfill 为 false；REPLY 取信封 receive_time
+	//（应答报文没有 ts）；STATUS 取连接或断开信封的 receive_time（防抖到期产出的 OFFLINE 也取断开时间）；RAW、DELIVERY 取
+	// 信封 receive_time；COMMAND 取状态变化时间。
 	EventTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=event_time,json=eventTime,proto3" json:"event_time,omitempty"`
 	// 平台接收时间。
 	ReceiveTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=receive_time,json=receiveTime,proto3" json:"receive_time,omitempty"`
@@ -681,6 +927,9 @@ type DeviceEvent struct {
 	//	*DeviceEvent_Event
 	//	*DeviceEvent_Connectivity
 	//	*DeviceEvent_Reply
+	//	*DeviceEvent_Raw
+	//	*DeviceEvent_Delivery
+	//	*DeviceEvent_Command
 	Payload       isDeviceEvent_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -843,6 +1092,33 @@ func (x *DeviceEvent) GetReply() *CommandReply {
 	return nil
 }
 
+func (x *DeviceEvent) GetRaw() *RawMessage {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_Raw); ok {
+			return x.Raw
+		}
+	}
+	return nil
+}
+
+func (x *DeviceEvent) GetDelivery() *CommandDelivery {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_Delivery); ok {
+			return x.Delivery
+		}
+	}
+	return nil
+}
+
+func (x *DeviceEvent) GetCommand() *CommandRecord {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_Command); ok {
+			return x.Command
+		}
+	}
+	return nil
+}
+
 type isDeviceEvent_Payload interface {
 	isDeviceEvent_Payload()
 }
@@ -867,6 +1143,21 @@ type DeviceEvent_Reply struct {
 	Reply *CommandReply `protobuf:"bytes,23,opt,name=reply,proto3,oneof"`
 }
 
+type DeviceEvent_Raw struct {
+	// 自定义 Topic 上行。
+	Raw *RawMessage `protobuf:"bytes,24,opt,name=raw,proto3,oneof"`
+}
+
+type DeviceEvent_Delivery struct {
+	// 下行已送达回执。
+	Delivery *CommandDelivery `protobuf:"bytes,25,opt,name=delivery,proto3,oneof"`
+}
+
+type DeviceEvent_Command struct {
+	// 指令状态变化（指令流水整行）。
+	Command *CommandRecord `protobuf:"bytes,26,opt,name=command,proto3,oneof"`
+}
+
 func (*DeviceEvent_Property) isDeviceEvent_Payload() {}
 
 func (*DeviceEvent_Event) isDeviceEvent_Payload() {}
@@ -875,11 +1166,413 @@ func (*DeviceEvent_Connectivity) isDeviceEvent_Payload() {}
 
 func (*DeviceEvent_Reply) isDeviceEvent_Payload() {}
 
+func (*DeviceEvent_Raw) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_Delivery) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_Command) isDeviceEvent_Payload() {}
+
+// RawMessage 是自定义 Topic 上行（/{pk}/{dn}/user/{path}）。processor 不做物模型校验，原样携带 Topic 与报文；
+// P3 rule 消费，P2 不落库，自定义 Topic 不应答（协议 §3.3）。
+type RawMessage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 完整 Topic（协议 §3.1：不超过 256 字节）。
+	Topic string `protobuf:"bytes,1,opt,name=topic,proto3" json:"topic,omitempty"`
+	// 原始报文（≤ 256 KiB）。
+	Payload []byte `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	// Topic 类开启脚本（script_enabled）时 TransformPayload 的 JSON 输出，未执行脚本或脚本失败时为空。
+	ContentJson string `protobuf:"bytes,3,opt,name=content_json,json=contentJson,proto3" json:"content_json,omitempty"`
+	// 脚本结果码：0 为未执行脚本，200 为成功；6800（产品无已发布脚本）、6801（脚本执行失败）、6802（脚本超时）时
+	// content_json 为空，payload 保留原文。
+	ScriptCode    int32 `protobuf:"varint,4,opt,name=script_code,json=scriptCode,proto3" json:"script_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RawMessage) Reset() {
+	*x = RawMessage{}
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RawMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RawMessage) ProtoMessage() {}
+
+func (x *RawMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RawMessage.ProtoReflect.Descriptor instead.
+func (*RawMessage) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *RawMessage) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *RawMessage) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *RawMessage) GetContentJson() string {
+	if x != nil {
+		return x.ContentJson
+	}
+	return ""
+}
+
+func (x *RawMessage) GetScriptCode() int32 {
+	if x != nil {
+		return x.ScriptCode
+	}
+	return 0
+}
+
+// CommandDelivery 是下行已送达回执：connector 收到设备对 QoS1 下行的确认（PUBACK）后发 UPLINK_KIND_DELIVERED 信封，
+// processor 一对一转换为 DELIVERY 事件，由 command 按 command_mid 条件更新指令状态（ADR-0020 约定 5）。
+type CommandDelivery struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 被确认下行的 mid（即指令 mid）。
+	CommandMid string `protobuf:"bytes,1,opt,name=command_mid,json=commandMid,proto3" json:"command_mid,omitempty"`
+	// 收到确认的接入节点 ID。
+	Node string `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
+	// 收到确认的连接 ID（{clientId}#{epoch}）。
+	ConnectionId string `protobuf:"bytes,3,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
+	// 确认所在会话的 epoch。
+	Epoch int64 `protobuf:"varint,4,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// 下行 QoS，恒为 1（平台下行只用 QoS0 / 1，只有 QoS1 指令类下行产生送达确认，广播不产生）。
+	Qos           int32 `protobuf:"varint,5,opt,name=qos,proto3" json:"qos,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandDelivery) Reset() {
+	*x = CommandDelivery{}
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandDelivery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandDelivery) ProtoMessage() {}
+
+func (x *CommandDelivery) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandDelivery.ProtoReflect.Descriptor instead.
+func (*CommandDelivery) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *CommandDelivery) GetCommandMid() string {
+	if x != nil {
+		return x.CommandMid
+	}
+	return ""
+}
+
+func (x *CommandDelivery) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *CommandDelivery) GetConnectionId() string {
+	if x != nil {
+		return x.ConnectionId
+	}
+	return ""
+}
+
+func (x *CommandDelivery) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *CommandDelivery) GetQos() int32 {
+	if x != nil {
+		return x.Qos
+	}
+	return 0
+}
+
+// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化携带全部字段，data-writer 按（create_time, command_mid）整行重写，
+// 只写入 revision 大于已存值的记录（批内先取最大者，跨批重投与 DLQ 重放的旧 revision 跳过，TD-25）。指令的当前状态以
+// command 的 PostgreSQL 为准；data-api 按 mid 查全链路时取 cmd_log 中 revision 最大的一行，可能落后于 PostgreSQL。
+// 整条消息小于 40 KiB。生产方 command 保证发布的每条记录都通过 protovalidate 校验（超限字段按各字段注释的规则替换为摘要或
+// 截断），data-writer 原样写入。
+type CommandRecord struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 指令 mid（UUIDv7），即 cmd_log 的 mid 列。
+	CommandMid string `protobuf:"bytes,1,opt,name=command_mid,json=commandMid,proto3" json:"command_mid,omitempty"`
+	// 记录版本：从 1 起，每次状态变化加 1。
+	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 指令类型。
+	Type CommandType `protobuf:"varint,3,opt,name=type,proto3,enum=iot.event.v1.CommandType" json:"type,omitempty"`
+	// 调用方式。
+	Mode CommandMode `protobuf:"varint,4,opt,name=mode,proto3,enum=iot.event.v1.CommandMode" json:"mode,omitempty"`
+	// 指令状态（由 command 的状态机决定）。
+	State CommandState `protobuf:"varint,5,opt,name=state,proto3,enum=iot.event.v1.CommandState" json:"state,omitempty"`
+	// 下行报文的方法名，如 thing.service.reboot；自定义 Topic 下行为空。
+	Method string `protobuf:"bytes,6,opt,name=method,proto3" json:"method,omitempty"`
+	// 下行 Topic（协议 §3.1：不超过 256 字节）。
+	Topic string `protobuf:"bytes,7,opt,name=topic,proto3" json:"topic,omitempty"`
+	// 下行 QoS。
+	Qos int32 `protobuf:"varint,8,opt,name=qos,proto3" json:"qos,omitempty"`
+	// 下发报文的 id：默认等于 command_mid，开启数字 ID 兼容时为十进制数字串；尚未下发时为空。
+	DeviceMessageId string `protobuf:"bytes,9,opt,name=device_message_id,json=deviceMessageId,proto3" json:"device_message_id,omitempty"`
+	// 输入参数（紧凑 JSON 文本，≤ 16000 字节，与 cmd_log 列宽一致，P-N-17）：PROPERTY_SET、PROPERTY_GET、SERVICE_INVOKE 为请求
+	// params；RAW 为 EncodeRaw 之前的标准 JSON 请求；CUSTOM 的报文是合法 UTF-8 JSON 时原样存放，否则存
+	// {"encoding":"base64","data":"…"}。结果超过 16000 字节时整体替换为 {"truncated":true,"size":<原字节数>,"sha256":"<hex>"}，
+	// 不截断 JSON。
+	// (-- api-linter: core::0140::base64=disabled
+	//     aip.dev/not-precedent: 字段是写入 cmd_log VARCHAR 列的 JSON 文本，只有其中的 data 成员是编码后的二进制报文。 --)
+	ParamsJson string `protobuf:"bytes,10,opt,name=params_json,json=paramsJson,proto3" json:"params_json,omitempty"`
+	// 设备应答码（200 为成功），未应答为 0。
+	ReplyCode int32 `protobuf:"varint,11,opt,name=reply_code,json=replyCode,proto3" json:"reply_code,omitempty"`
+	// 设备应答说明（≤ 256 字节）：设备 msg 超过 256 字节时在 UTF-8 字符边界截断。
+	ReplyMessage string `protobuf:"bytes,12,opt,name=reply_message,json=replyMessage,proto3" json:"reply_message,omitempty"`
+	// 输出参数：设备应答的 data（含 PROPERTY_GET 的输出，任意应答码），紧凑 JSON 文本，≤ 16000 字节（P-N-17）；超过时按
+	// params_json 的摘要对象规则替换。
+	OutputJson string `protobuf:"bytes,13,opt,name=output_json,json=outputJson,proto3" json:"output_json,omitempty"`
+	// 平台侧失败的 errorx reason（ERR-01），如 DEVICE_OFFLINE、TIMEOUT；设备应答失败或未失败时为空。
+	ErrorReason string `protobuf:"bytes,14,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	// 指令创建者的主体标识（PG-15）：user:<ID>、app:<ID> 或 system:<服务名>。
+	// (-- api-linter: core::0140::prepositions=disabled
+	//     aip.dev/not-precedent: 沿用指令表的 PG-12 必备列 created_by，push 与查询方按列名直接比对。 --)
+	CreatedBy string `protobuf:"bytes,15,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	// 指令创建时间，即 cmd_log 的 ts 列。
+	CreateTime *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 首次写出到设备连接（回执 WRITTEN）的时间，未下发时为空。
+	SentTime *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=sent_time,json=sentTime,proto3" json:"sent_time,omitempty"`
+	// 设备确认收到（DELIVERY 事件）的时间，未确认时为空；终态之后到达的确认只更新该字段。
+	DeliveredTime *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=delivered_time,json=deliveredTime,proto3" json:"delivered_time,omitempty"`
+	// 进入终态（SUCCEEDED、FAILED、TIMEOUT、EXPIRED、CANCELED）的时间，未终结时为空。
+	FinishTime *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=finish_time,json=finishTime,proto3" json:"finish_time,omitempty"`
+	// 指令有效期：异步指令到达有效期仍未完成（离线排队未下发，或已下发但未收到应答）时置 EXPIRED；同步指令为空。
+	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	// 下发尝试次数（含离线补发）。
+	Attempts      int32 `protobuf:"varint,21,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandRecord) Reset() {
+	*x = CommandRecord{}
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandRecord) ProtoMessage() {}
+
+func (x *CommandRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_device_event_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandRecord.ProtoReflect.Descriptor instead.
+func (*CommandRecord) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_device_event_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *CommandRecord) GetCommandMid() string {
+	if x != nil {
+		return x.CommandMid
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *CommandRecord) GetType() CommandType {
+	if x != nil {
+		return x.Type
+	}
+	return CommandType_COMMAND_TYPE_UNSPECIFIED
+}
+
+func (x *CommandRecord) GetMode() CommandMode {
+	if x != nil {
+		return x.Mode
+	}
+	return CommandMode_COMMAND_MODE_UNSPECIFIED
+}
+
+func (x *CommandRecord) GetState() CommandState {
+	if x != nil {
+		return x.State
+	}
+	return CommandState_COMMAND_STATE_UNSPECIFIED
+}
+
+func (x *CommandRecord) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetQos() int32 {
+	if x != nil {
+		return x.Qos
+	}
+	return 0
+}
+
+func (x *CommandRecord) GetDeviceMessageId() string {
+	if x != nil {
+		return x.DeviceMessageId
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetParamsJson() string {
+	if x != nil {
+		return x.ParamsJson
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetReplyCode() int32 {
+	if x != nil {
+		return x.ReplyCode
+	}
+	return 0
+}
+
+func (x *CommandRecord) GetReplyMessage() string {
+	if x != nil {
+		return x.ReplyMessage
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetOutputJson() string {
+	if x != nil {
+		return x.OutputJson
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetCreatedBy() string {
+	if x != nil {
+		return x.CreatedBy
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetCreateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreateTime
+	}
+	return nil
+}
+
+func (x *CommandRecord) GetSentTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SentTime
+	}
+	return nil
+}
+
+func (x *CommandRecord) GetDeliveredTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DeliveredTime
+	}
+	return nil
+}
+
+func (x *CommandRecord) GetFinishTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.FinishTime
+	}
+	return nil
+}
+
+func (x *CommandRecord) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
+func (x *CommandRecord) GetAttempts() int32 {
+	if x != nil {
+		return x.Attempts
+	}
+	return 0
+}
+
 var File_iot_event_v1_device_event_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\n" +
-	"\x1fiot/event/v1/device_event.proto\x12\fiot.event.v1\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1biot/event/v1/envelope.proto\"\xc3\x01\n" +
+	"\x1fiot/event/v1/device_event.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1biot/event/v1/envelope.proto\"\xc3\x01\n" +
 	"\rPropertyValue\x12\x1d\n" +
 	"\tint_value\x18\x01 \x01(\x03H\x00R\bintValue\x12#\n" +
 	"\fdouble_value\x18\x02 \x01(\x01H\x00R\vdoubleValue\x12\x1f\n" +
@@ -894,20 +1587,21 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"propertyId\x121\n" +
 	"\x05value\x18\x02 \x01(\v2\x1b.iot.event.v1.PropertyValueR\x05value\x12;\n" +
 	"\vsample_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"sampleTime\"_\n" +
+	"sampleTime\"\x98\x01\n" +
 	"\x0ePropertyReport\x123\n" +
 	"\x06points\x18\x01 \x03(\v2\x1b.iot.event.v1.PropertyPointR\x06points\x12\x18\n" +
-	"\adropped\x18\x02 \x03(\tR\adropped\"_\n" +
+	"\adropped\x18\x02 \x03(\tR\adropped\x127\n" +
+	"\x13thing_model_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x11thingModelVersion\"_\n" +
 	"\vEventReport\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x1f\n" +
 	"\vparams_json\x18\x03 \x01(\tR\n" +
-	"paramsJson\"\xe8\x01\n" +
+	"paramsJson\"\x8a\x02\n" +
 	"\x12ConnectivityChange\x12;\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1f.iot.event.v1.ConnectivityStateB\x04\xe2A\x01\x03R\x05state\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\x12\x12\n" +
-	"\x04node\x18\x03 \x01(\tR\x04node\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x1f\n" +
+	"\x04node\x18\x03 \x01(\tR\x04node\x128\n" +
+	"\x06reason\x18\x04 \x01(\tB \xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9_]{0,31}$R\x06reason\x12\x1f\n" +
 	"\vremote_addr\x18\x05 \x01(\tR\n" +
 	"remoteAddr\x122\n" +
 	"\bprotocol\x18\x06 \x01(\x0e2\x16.iot.event.v1.ProtocolR\bprotocol\"\xbe\x01\n" +
@@ -918,7 +1612,7 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x12\n" +
 	"\x04code\x18\x04 \x01(\x05R\x04code\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1b\n" +
-	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\xb8\x05\n" +
+	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\xdc\x06\n" +
 	"\vDeviceEvent\x12\x10\n" +
 	"\x03mid\x18\x01 \x01(\tR\x03mid\x121\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x1d.iot.event.v1.DeviceEventTypeR\x04type\x12\x1b\n" +
@@ -939,14 +1633,91 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\bproperty\x18\x14 \x01(\v2\x1c.iot.event.v1.PropertyReportH\x00R\bproperty\x121\n" +
 	"\x05event\x18\x15 \x01(\v2\x19.iot.event.v1.EventReportH\x00R\x05event\x12F\n" +
 	"\fconnectivity\x18\x16 \x01(\v2 .iot.event.v1.ConnectivityChangeH\x00R\fconnectivity\x122\n" +
-	"\x05reply\x18\x17 \x01(\v2\x1a.iot.event.v1.CommandReplyH\x00R\x05replyB\t\n" +
-	"\apayload*\xac\x01\n" +
+	"\x05reply\x18\x17 \x01(\v2\x1a.iot.event.v1.CommandReplyH\x00R\x05reply\x12,\n" +
+	"\x03raw\x18\x18 \x01(\v2\x18.iot.event.v1.RawMessageH\x00R\x03raw\x12;\n" +
+	"\bdelivery\x18\x19 \x01(\v2\x1d.iot.event.v1.CommandDeliveryH\x00R\bdelivery\x127\n" +
+	"\acommand\x18\x1a \x01(\v2\x1b.iot.event.v1.CommandRecordH\x00R\acommandB\t\n" +
+	"\apayload\"\xb7\x01\n" +
+	"\n" +
+	"RawMessage\x12 \n" +
+	"\x05topic\x18\x01 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01(\x80\x02R\x05topic\x12#\n" +
+	"\apayload\x18\x02 \x01(\fB\t\xbaH\x06z\x04\x18\x80\x80\x10R\apayload\x12,\n" +
+	"\fcontent_json\x18\x03 \x01(\tB\t\xbaH\x06r\x04(\x80\x80\x10R\vcontentJson\x124\n" +
+	"\vscript_code\x18\x04 \x01(\x05B\x13\xbaH\x10\x1a\x0e0\x000\xc8\x010\x9050\x9150\x925R\n" +
+	"scriptCode\"\xd6\x01\n" +
+	"\x0fCommandDelivery\x12)\n" +
+	"\vcommand_mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"commandMid\x12-\n" +
+	"\x04node\x18\x02 \x01(\tB\x19\xbaH\x16r\x142\x12^[a-z0-9_-]{1,64}$R\x04node\x12/\n" +
+	"\rconnection_id\x18\x03 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01(\x80\x01R\fconnectionId\x12\x1d\n" +
+	"\x05epoch\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x01R\x05epoch\x12\x19\n" +
+	"\x03qos\x18\x05 \x01(\x05B\a\xbaH\x04\x1a\x02\b\x01R\x03qos\"\xfb\b\n" +
+	"\rCommandRecord\x12)\n" +
+	"\vcommand_mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"commandMid\x12#\n" +
+	"\brevision\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02(\x01R\brevision\x129\n" +
+	"\x04type\x18\x03 \x01(\x0e2\x19.iot.event.v1.CommandTypeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04type\x129\n" +
+	"\x04mode\x18\x04 \x01(\x0e2\x19.iot.event.v1.CommandModeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04mode\x12@\n" +
+	"\x05state\x18\x05 \x01(\x0e2\x1a.iot.event.v1.CommandStateB\x0e\xe2A\x01\x03\xbaH\a\x82\x01\x04\x10\x01 \x00R\x05state\x12 \n" +
+	"\x06method\x18\x06 \x01(\tB\b\xbaH\x05r\x03(\x80\x01R\x06method\x12\x1e\n" +
+	"\x05topic\x18\a \x01(\tB\b\xbaH\x05r\x03(\x80\x02R\x05topic\x12\x1b\n" +
+	"\x03qos\x18\b \x01(\x05B\t\xbaH\x06\x1a\x04\x18\x01(\x00R\x03qos\x12H\n" +
+	"\x11device_message_id\x18\t \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{0,64}$R\x0fdeviceMessageId\x12)\n" +
+	"\vparams_json\x18\n" +
+	" \x01(\tB\b\xbaH\x05r\x03(\x80}R\n" +
+	"paramsJson\x12&\n" +
+	"\n" +
+	"reply_code\x18\v \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\treplyCode\x12-\n" +
+	"\rreply_message\x18\f \x01(\tB\b\xbaH\x05r\x03(\x80\x02R\freplyMessage\x12)\n" +
+	"\voutput_json\x18\r \x01(\tB\b\xbaH\x05r\x03(\x80}R\n" +
+	"outputJson\x12K\n" +
+	"\ferror_reason\x18\x0e \x01(\tB(\xbaH%r#2!^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$R\verrorReason\x12_\n" +
+	"\n" +
+	"created_by\x18\x0f \x01(\tB@\xbaH=r;29^((user|app):[0-9a-f-]{36}|system:[a-z][a-z0-9_-]{0,31})$R\tcreatedBy\x12C\n" +
+	"\vcreate_time\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"createTime\x127\n" +
+	"\tsent_time\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampR\bsentTime\x12A\n" +
+	"\x0edelivered_time\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\rdeliveredTime\x12;\n" +
+	"\vfinish_time\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"finishTime\x12;\n" +
+	"\vexpire_time\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"expireTime\x12#\n" +
+	"\battempts\x18\x15 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\battempts*\x86\x02\n" +
 	"\x0fDeviceEventType\x12!\n" +
 	"\x1dDEVICE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aDEVICE_EVENT_TYPE_PROPERTY\x10\x01\x12\x1b\n" +
 	"\x17DEVICE_EVENT_TYPE_EVENT\x10\x02\x12\x1c\n" +
 	"\x18DEVICE_EVENT_TYPE_STATUS\x10\x03\x12\x1b\n" +
-	"\x17DEVICE_EVENT_TYPE_REPLY\x10\x04*\x94\x01\n" +
+	"\x17DEVICE_EVENT_TYPE_REPLY\x10\x04\x12\x19\n" +
+	"\x15DEVICE_EVENT_TYPE_RAW\x10\x05\x12\x1e\n" +
+	"\x1aDEVICE_EVENT_TYPE_DELIVERY\x10\x06\x12\x1d\n" +
+	"\x19DEVICE_EVENT_TYPE_COMMAND\x10\a*\xb9\x01\n" +
+	"\vCommandType\x12\x1c\n" +
+	"\x18COMMAND_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19COMMAND_TYPE_PROPERTY_SET\x10\x01\x12\x1d\n" +
+	"\x19COMMAND_TYPE_PROPERTY_GET\x10\x02\x12\x1f\n" +
+	"\x1bCOMMAND_TYPE_SERVICE_INVOKE\x10\x03\x12\x14\n" +
+	"\x10COMMAND_TYPE_RAW\x10\x04\x12\x17\n" +
+	"\x13COMMAND_TYPE_CUSTOM\x10\x05*Z\n" +
+	"\vCommandMode\x12\x1c\n" +
+	"\x18COMMAND_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11COMMAND_MODE_SYNC\x10\x01\x12\x16\n" +
+	"\x12COMMAND_MODE_ASYNC\x10\x02*\xa0\x02\n" +
+	"\fCommandState\x12\x1d\n" +
+	"\x19COMMAND_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15COMMAND_STATE_CREATED\x10\x01\x12\x18\n" +
+	"\x14COMMAND_STATE_QUEUED\x10\x02\x12\x16\n" +
+	"\x12COMMAND_STATE_SENT\x10\x03\x12\x1b\n" +
+	"\x17COMMAND_STATE_DELIVERED\x10\x04\x12\x1b\n" +
+	"\x17COMMAND_STATE_SUCCEEDED\x10\x05\x12\x18\n" +
+	"\x14COMMAND_STATE_FAILED\x10\x06\x12\x19\n" +
+	"\x15COMMAND_STATE_TIMEOUT\x10\a\x12\x19\n" +
+	"\x15COMMAND_STATE_EXPIRED\x10\b\x12\x1a\n" +
+	"\x16COMMAND_STATE_CANCELED\x10\t*\x94\x01\n" +
 	"\x11ConnectivityState\x12\"\n" +
 	"\x1eCONNECTIVITY_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONNECTIVITY_STATE_ONLINE\x10\x01\x12\x1e\n" +
@@ -966,39 +1737,56 @@ func file_iot_event_v1_device_event_proto_rawDescGZIP() []byte {
 	return file_iot_event_v1_device_event_proto_rawDescData
 }
 
-var file_iot_event_v1_device_event_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_iot_event_v1_device_event_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_iot_event_v1_device_event_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_iot_event_v1_device_event_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_iot_event_v1_device_event_proto_goTypes = []any{
 	(DeviceEventType)(0),          // 0: iot.event.v1.DeviceEventType
-	(ConnectivityState)(0),        // 1: iot.event.v1.ConnectivityState
-	(*PropertyValue)(nil),         // 2: iot.event.v1.PropertyValue
-	(*PropertyPoint)(nil),         // 3: iot.event.v1.PropertyPoint
-	(*PropertyReport)(nil),        // 4: iot.event.v1.PropertyReport
-	(*EventReport)(nil),           // 5: iot.event.v1.EventReport
-	(*ConnectivityChange)(nil),    // 6: iot.event.v1.ConnectivityChange
-	(*CommandReply)(nil),          // 7: iot.event.v1.CommandReply
-	(*DeviceEvent)(nil),           // 8: iot.event.v1.DeviceEvent
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
-	(Protocol)(0),                 // 10: iot.event.v1.Protocol
+	(CommandType)(0),              // 1: iot.event.v1.CommandType
+	(CommandMode)(0),              // 2: iot.event.v1.CommandMode
+	(CommandState)(0),             // 3: iot.event.v1.CommandState
+	(ConnectivityState)(0),        // 4: iot.event.v1.ConnectivityState
+	(*PropertyValue)(nil),         // 5: iot.event.v1.PropertyValue
+	(*PropertyPoint)(nil),         // 6: iot.event.v1.PropertyPoint
+	(*PropertyReport)(nil),        // 7: iot.event.v1.PropertyReport
+	(*EventReport)(nil),           // 8: iot.event.v1.EventReport
+	(*ConnectivityChange)(nil),    // 9: iot.event.v1.ConnectivityChange
+	(*CommandReply)(nil),          // 10: iot.event.v1.CommandReply
+	(*DeviceEvent)(nil),           // 11: iot.event.v1.DeviceEvent
+	(*RawMessage)(nil),            // 12: iot.event.v1.RawMessage
+	(*CommandDelivery)(nil),       // 13: iot.event.v1.CommandDelivery
+	(*CommandRecord)(nil),         // 14: iot.event.v1.CommandRecord
+	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
+	(Protocol)(0),                 // 16: iot.event.v1.Protocol
 }
 var file_iot_event_v1_device_event_proto_depIdxs = []int32{
-	2,  // 0: iot.event.v1.PropertyPoint.value:type_name -> iot.event.v1.PropertyValue
-	9,  // 1: iot.event.v1.PropertyPoint.sample_time:type_name -> google.protobuf.Timestamp
-	3,  // 2: iot.event.v1.PropertyReport.points:type_name -> iot.event.v1.PropertyPoint
-	1,  // 3: iot.event.v1.ConnectivityChange.state:type_name -> iot.event.v1.ConnectivityState
-	10, // 4: iot.event.v1.ConnectivityChange.protocol:type_name -> iot.event.v1.Protocol
+	5,  // 0: iot.event.v1.PropertyPoint.value:type_name -> iot.event.v1.PropertyValue
+	15, // 1: iot.event.v1.PropertyPoint.sample_time:type_name -> google.protobuf.Timestamp
+	6,  // 2: iot.event.v1.PropertyReport.points:type_name -> iot.event.v1.PropertyPoint
+	4,  // 3: iot.event.v1.ConnectivityChange.state:type_name -> iot.event.v1.ConnectivityState
+	16, // 4: iot.event.v1.ConnectivityChange.protocol:type_name -> iot.event.v1.Protocol
 	0,  // 5: iot.event.v1.DeviceEvent.type:type_name -> iot.event.v1.DeviceEventType
-	9,  // 6: iot.event.v1.DeviceEvent.event_time:type_name -> google.protobuf.Timestamp
-	9,  // 7: iot.event.v1.DeviceEvent.receive_time:type_name -> google.protobuf.Timestamp
-	4,  // 8: iot.event.v1.DeviceEvent.property:type_name -> iot.event.v1.PropertyReport
-	5,  // 9: iot.event.v1.DeviceEvent.event:type_name -> iot.event.v1.EventReport
-	6,  // 10: iot.event.v1.DeviceEvent.connectivity:type_name -> iot.event.v1.ConnectivityChange
-	7,  // 11: iot.event.v1.DeviceEvent.reply:type_name -> iot.event.v1.CommandReply
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	15, // 6: iot.event.v1.DeviceEvent.event_time:type_name -> google.protobuf.Timestamp
+	15, // 7: iot.event.v1.DeviceEvent.receive_time:type_name -> google.protobuf.Timestamp
+	7,  // 8: iot.event.v1.DeviceEvent.property:type_name -> iot.event.v1.PropertyReport
+	8,  // 9: iot.event.v1.DeviceEvent.event:type_name -> iot.event.v1.EventReport
+	9,  // 10: iot.event.v1.DeviceEvent.connectivity:type_name -> iot.event.v1.ConnectivityChange
+	10, // 11: iot.event.v1.DeviceEvent.reply:type_name -> iot.event.v1.CommandReply
+	12, // 12: iot.event.v1.DeviceEvent.raw:type_name -> iot.event.v1.RawMessage
+	13, // 13: iot.event.v1.DeviceEvent.delivery:type_name -> iot.event.v1.CommandDelivery
+	14, // 14: iot.event.v1.DeviceEvent.command:type_name -> iot.event.v1.CommandRecord
+	1,  // 15: iot.event.v1.CommandRecord.type:type_name -> iot.event.v1.CommandType
+	2,  // 16: iot.event.v1.CommandRecord.mode:type_name -> iot.event.v1.CommandMode
+	3,  // 17: iot.event.v1.CommandRecord.state:type_name -> iot.event.v1.CommandState
+	15, // 18: iot.event.v1.CommandRecord.create_time:type_name -> google.protobuf.Timestamp
+	15, // 19: iot.event.v1.CommandRecord.sent_time:type_name -> google.protobuf.Timestamp
+	15, // 20: iot.event.v1.CommandRecord.delivered_time:type_name -> google.protobuf.Timestamp
+	15, // 21: iot.event.v1.CommandRecord.finish_time:type_name -> google.protobuf.Timestamp
+	15, // 22: iot.event.v1.CommandRecord.expire_time:type_name -> google.protobuf.Timestamp
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_iot_event_v1_device_event_proto_init() }
@@ -1019,14 +1807,17 @@ func file_iot_event_v1_device_event_proto_init() {
 		(*DeviceEvent_Event)(nil),
 		(*DeviceEvent_Connectivity)(nil),
 		(*DeviceEvent_Reply)(nil),
+		(*DeviceEvent_Raw)(nil),
+		(*DeviceEvent_Delivery)(nil),
+		(*DeviceEvent_Command)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_event_v1_device_event_proto_rawDesc), len(file_iot_event_v1_device_event_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   7,
+			NumEnums:      5,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

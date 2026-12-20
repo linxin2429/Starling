@@ -2,10 +2,14 @@ syntax = "proto3";
 
 package iot.event.v1;
 
-// TaskStep 是 TASKS 流上的任务步骤消息（ADR-0036），平台各服务的长任务（device 的导入导出，以后 iam 的用户导入、data 的导出与
-// 重放）共用。subject 为 task.<svc>.<kind>（mq.TaskSubject），ce-type 为 iot.<svc>.<kind>.step_scheduled.v1，Nats-Msg-Id 为
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+// TaskStep 是 TASKS 流上的任务步骤消息（ADR-0036），平台各服务的长任务（device 的导入导出、data 的 DLQ 批量重放
+// task.data.dlq_replay，以后 iam 的用户导入、data 的导出）共用。subject 为 task.<svc>.<kind>（mq.TaskSubject），ce-type 为 iot.<svc>.<kind>.step_scheduled.v1，Nats-Msg-Id 为
 // outbox 记录 ID；由 pkg/lro 在创建任务或推进检查点的同一事务内经 outbox 写入。
-// 执行者（durable <svc>-task-<kind>）在事务内锁定任务行，任务状态不是排队或运行中、或任务行的 step 与消息不一致时直接 ack
+// 执行者（durable <svc>-task-<kind>，kind 中的下划线换成连字符，MQ-45；如 data-task-dlq-replay）在事务内锁定任务行，任务状态不是排队或运行中、或任务行的 step 与消息不一致时直接 ack
 // 跳过，因此重投与重复投递不会重复执行同一步。消息只携带定位信息，任务参数保存在服务库的任务表中。
 message TaskStep {
   // 任务所属租户 ID（与 ce-tenant 相同）。
@@ -16,4 +20,61 @@ message TaskStep {
   string kind = 3;
   // 要执行的步骤序号，从 0 起；与任务行的检查点 step 一致才执行。
   int64 step = 4;
+}
+
+// TaskUpdate 是长任务的实时状态推送（ADR-0036 约定 10，API-73）。任务状态或进度变化提交后，由 pkg/lro 经 core subject
+// rt.{tenant}.task（mq.RealtimeSubject）发布给 push，至多一次、不持久化，发布失败只计指标；客户端漏收时经任务的 Get 接口读取
+// 最新状态。ce-type 为 iot.<svc>.<kind>.task_updated.v1（如 iot.device.import.task_updated.v1），ce-id 为新的 UUIDv7，
+// ce-time 为状态变化时间，ce-tenant 为 tenant_id。
+// push 推送前做两层授权：功能级授权要求订阅用户持有该任务资源所属服务的任务 Get 权限码（如 device 导入导出任务、data 批量
+// 重放任务的读权限，码值由各服务设计登记，SEC-53）；对象级按 created_by 与订阅用户的数据范围过滤：数据范围为全部数据的用户
+// 可见租户内全部任务，其他用户只可见自己创建的任务。两者都满足才推送（data-plane.md §5.15）。
+// (-- api-linter: core::0123::resource-annotation=disabled
+//     aip.dev/not-precedent: 这是事件消息，name 引用各服务的任务资源，本身不是资源。 --)
+message TaskUpdate {
+  // State 是任务状态，取值与各服务任务资源的 State 一一对应（API-72）。
+  enum State {
+    // 未指定，不会出现在合法消息中。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中（含收尾阶段）。
+    STATE_RUNNING = 2;
+    // 已完成。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error_reason。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 任务所属租户 ID（与 ce-tenant 相同）。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 任务资源名，如 deviceImportTasks/{id}、deviceExportTasks/{id}，{id} 为任务 ID（UUIDv7）。
+  string name = 2 [(buf.validate.field).string.pattern = "^[a-z][A-Za-z0-9]{0,62}/[0-9a-f-]{36}$"];
+  // 任务所属服务名，如 device；与 ce-type 的第二段相同。
+  string service = 3 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,31}$"];
+  // 任务种类，与 TaskStep.kind 和 ce-type 的第三段相同，如 import、export。
+  string kind = 4 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"];
+  // 任务状态。
+  State state = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 进度百分比，0～100；与任务资源的 progress_percent 相同。
+  int32 progress_percent = 6 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 100
+  }];
+  // 任务创建者的主体标识（PG-15 格式 user:<ID> 或 app:<ID>），push 据此与用户数据范围过滤可见性。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 沿用任务表的 PG-12 必备列 created_by，事件消费方按列名直接比对。 --)
+  string created_by = 7 [(buf.validate.field).string.pattern = "^(user|app):[0-9a-f-]{36}$"];
+  // 本次状态或进度变化的时间（与 ce-time 相同）；同一任务的推送乱序到达时，客户端按此保留较新的一条。
+  google.protobuf.Timestamp update_time = 8 [(buf.validate.field).required = true];
+  // 失败原因的 errorx reason（ERR-01），只在 STATE_FAILED 时填写，其他状态为空。
+  string error_reason = 9 [(buf.validate.field).string.pattern = "^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$"];
 }

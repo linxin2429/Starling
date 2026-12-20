@@ -202,6 +202,17 @@ linters:
               desc: "[LAY-22] biz 层禁止依赖 pkg/lro，长任务的存储与执行由 data / server 装配"
             - pkg: github.com/linxin2429/Starling/pkg/aip
               desc: "[LAY-22] biz 层禁止依赖 service 层辅助 pkg/aip；列表类型与 filter 解析请用 pkg/listing"
+            # P2 数据面共享库（0100 登记，包由 T2 任务提供）
+            - pkg: github.com/linxin2429/Starling/pkg/session
+              desc: "[LAY-22] biz 层禁止依赖 pkg/session，请定义会话查询端口"
+            - pkg: github.com/linxin2429/Starling/pkg/downlink
+              desc: "[LAY-22] biz 层禁止依赖 pkg/downlink，请定义下行投递端口"
+            - pkg: github.com/linxin2429/Starling/pkg/deviceclient
+              desc: "[LAY-22] biz 层禁止依赖 pkg/deviceclient，请在 data 层实现外部服务端口"
+            - pkg: github.com/linxin2429/Starling/pkg/latest
+              desc: "[LAY-22] biz 层禁止依赖 pkg/latest，请定义最新值读写端口"
+            - pkg: github.com/linxin2429/Starling/pkg/scriptclient
+              desc: "[LAY-22] biz 层禁止依赖 pkg/scriptclient，请在 data 层实现外部服务端口"
         script-engine:
           list-mode: lax
           files:

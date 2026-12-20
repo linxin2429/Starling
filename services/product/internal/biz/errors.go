@@ -27,6 +27,8 @@ var (
 	ErrThingModelUnchanged       = errorx.FailedPrecondition("PRODUCT_TSL_UNCHANGED", "物模型草稿与最新已发布版本相同")
 	ErrThingModelNotPublished    = errorx.FailedPrecondition("PRODUCT_TSL_NOT_PUBLISHED", "产品尚未发布物模型")
 	ErrThingModelVersionNotFound = errorx.NotFound("PRODUCT_TSL_VERSION_NOT_FOUND", "物模型版本不存在")
+	// ErrProductScriptNotFound 是 ResolveProductScript 的版本不存在或未发布（P2 数据面契约冻结的 reason，实现随 P-N-10）。
+	ErrProductScriptNotFound = errorx.NotFound("PRODUCT_SCRIPT_NOT_FOUND", "解析脚本版本不存在或未发布")
 
 	ErrTopicClassNotFound       = errorx.NotFound("TOPIC_CLASS_NOT_FOUND", "Topic 类不存在")
 	ErrTopicClassPathDuplicated = errorx.AlreadyExists("TOPIC_CLASS_PATH_DUPLICATED", "产品内已有相同路径的 Topic 类")

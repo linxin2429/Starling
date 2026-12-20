@@ -143,7 +143,7 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 
 - **TEST-48 必须**：越权矩阵：按 proto 中声明的权限码（`{模块}:{资源}:{动作}`）× 角色 × 租户生成用例；缺少权限时断言返回 `PERMISSION_DENIED`，访问其他租户的对象时断言返回 `NOT_FOUND`（防止枚举，见 [错误码规范](error-codes.md)），任何情况下都不得返回其他租户的数据。
 - **TEST-49 必须**：租户隔离的兜底测试：在集成测试中故意省略应用层的 `tenant_id` 条件，验证 RLS 仍然阻止跨租户读写（PG-29）。
-- **TEST-50 必须**：`pkg/egress` 的 SSRF 防护测试覆盖内网与保留地址、DNS rebinding、重定向到内网、非 HTTP 协议；script-runner 的沙箱测试覆盖死循环超时中断、内存耗尽、超大输入、被禁用的内建函数。
+- **TEST-50 必须**：`pkg/egress` 的 SSRF 防护测试覆盖内网与保留地址、DNS rebinding、重定向到内网、非 HTTP 协议；script-runner 的沙箱测试覆盖死循环超时中断、内存耗尽、超大输入、被禁用的内建函数；租户间资源隔离按 [P2 数据面共享契约](../design/data-plane.md) §12.7 的判定标准验收（SEC-131）。
 - **TEST-51 推荐**：用 ZAP 对 apigw 的 OpenAPI 做基线扫描与 API 扫描（CI 规划）；高危发现按 [安全规范](security.md) 处理。
 
 ## 11. 覆盖率门禁

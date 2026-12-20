@@ -545,7 +545,10 @@ type DeviceTarget struct {
 	// 设备 ID。
 	DeviceId string `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	// 设备所属产品的 ID。
-	ProductId     string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	ProductId string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 设备名称（deviceName，产品内唯一），供 command 组装下行 Topic、查会话（pkg/session 以 {productKey}.{deviceName}
+	// 为键）与展示；与 device_id 同一快照读出。
+	DeviceName    string `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -590,6 +593,13 @@ func (x *DeviceTarget) GetDeviceId() string {
 func (x *DeviceTarget) GetProductId() string {
 	if x != nil {
 		return x.ProductId
+	}
+	return ""
+}
+
+func (x *DeviceTarget) GetDeviceName() string {
+	if x != nil {
+		return x.DeviceName
 	}
 	return ""
 }
@@ -841,11 +851,13 @@ const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\tpage_size\x18\x06 \x01(\x05B\x0e\xe2A\x01\x01\xbaH\a\x1a\x05\x18\xe8\a(\x00R\bpageSize\x12#\n" +
 	"\n" +
 	"page_token\x18\a \x01(\tB\x04\xe2A\x01\x01R\tpageTokenB\x0f\n" +
-	"\x06target\x12\x05\xbaH\x02\b\x01\"J\n" +
+	"\x06target\x12\x05\xbaH\x02\b\x01\"k\n" +
 	"\fDeviceTarget\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +
-	"product_id\x18\x02 \x01(\tR\tproductId\"\xa4\x01\n" +
+	"product_id\x18\x02 \x01(\tR\tproductId\x12\x1f\n" +
+	"\vdevice_name\x18\x03 \x01(\tR\n" +
+	"deviceName\"\xa4\x01\n" +
 	"\x1cResolveDeviceTargetsResponse\x125\n" +
 	"\atargets\x18\x01 \x03(\v2\x1b.iot.device.v1.DeviceTargetR\atargets\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12%\n" +

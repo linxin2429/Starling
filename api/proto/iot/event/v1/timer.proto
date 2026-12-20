@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+// TimerFired 是 TIMERS 流上的定时器到期消息（ADR-0040），由 scheduler 在定时器到期时发布。
+// subject 为 timer.{owner}.{kind}（mq.TimerSubject），ce-type 为 iot.scheduler.timer.fired.v1，Nats-Msg-Id 与 ce-id 均为
+// fire_id，ce-time 为计划到期时间 fire_time，ce-tenant 为 tenant_id。
+// 所属服务的 durable <svc>-timer 过滤 timer.<svc>.>。scheduler 收到 PubAck 后才结束定时器，发布与结束之间崩溃会以同一
+// fire_id 重发，因此到期处理必须复核业务状态（会话 epoch、指令状态等），重复或迟到的到期不产生额外副作用。
+message TimerFired {
+  // 到期消息 ID（UUIDv7），登记或替换该版本时生成，scheduler 重发时沿用。
+  string fire_id = 1 [(buf.validate.field).string.uuid = true];
+  // 定时器所属租户 ID（与 ce-tenant 相同）。
+  string tenant_id = 2 [(buf.validate.field).string.uuid = true];
+  // 登记定时器的服务名（与 subject 的第二段相同），取自调用方服务身份，不由请求指定。
+  string owner = 3 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,31}$"];
+  // 定时器种类，与 subject 的最后一段相同，如 debounce、rrpc、resend。
+  string kind = 4 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"];
+  // 定时器键，由登记方定义，如设备 ID、指令 mid。
+  string key = 5 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_.:-]{1,128}$"];
+  // 登记时的版本，如会话 epoch、尝试次数。
+  int64 version = 6 [(buf.validate.field).int64.gte = 0];
+  // 计划到期时间（与 ce-time 相同）。
+  google.protobuf.Timestamp fire_time = 7 [(buf.validate.field).required = true];
+  // 该版本的登记时间。
+  google.protobuf.Timestamp schedule_time = 8 [(buf.validate.field).required = true];
+  // 登记方自定义的载荷，scheduler 不解析，原样返回。
+  bytes payload = 9 [(buf.validate.field).bytes.max_len = 4096];
+}

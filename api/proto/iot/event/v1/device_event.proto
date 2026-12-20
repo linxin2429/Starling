@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package iot.event.v1;
 
+import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/event/v1/envelope.proto";
@@ -31,7 +32,8 @@ message PropertyPoint {
   string property_id = 1;
   // 属性值。
   PropertyValue value = 2;
-  // 取值时间（设备时间，经时间戳校验）。
+  // 取值时间（设备时间，经时间戳校验）：取属性 time，缺省为报文 ts。get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的
+  // thing.property.get 应答）一律取信封 receive_time，不读取应答中的 ts 或取值里的 time。
   google.protobuf.Timestamp sample_time = 3;
 }
 
@@ -39,8 +41,12 @@ message PropertyPoint {
 message PropertyReport {
   // 属性取值列表。
   repeated PropertyPoint points = 1;
-  // 校验时被丢弃的非法字段（宽松模式）。
+  // 校验时被丢弃的非法字段：属性上报为宽松模式丢弃的标识符（batch/post 为 {identifier}@{time}，整条报文的丢弃列表只放在
+  // 该报文产出的第一条 PROPERTY 中，没有 PROPERTY 产出时只写入 MessageTrace，data-plane.md §5.4）；get_reply 派生的
+  // PROPERTY 不区分校验模式，为未通过物模型校验的标识符（data-plane.md §5.6）。
   repeated string dropped = 2;
+  // processor 校验所用的已发布物模型版本（product Q8）；data-writer 在其大于存储 schema 缓存版本时回源 ResolveStorageSchema。
+  int64 thing_model_version = 3 [(buf.validate.field).int64.gte = 0];
 }
 
 // EventReport 是一次设备事件上报。
@@ -61,8 +67,12 @@ message ConnectivityChange {
   int64 epoch = 2;
   // 接入节点 ID。
   string node = 3;
-  // 变化原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline。
-  string reason = 4;
+  // 变化原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline（协议 §11.7、§9.7）。小写字母、数字与
+  // 下划线，不超过 32 字节，与 UplinkEnvelope.reason 和 device 的 device_connectivity 约束一致。
+  string reason = 4 [
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   // 设备来源地址。
   string remote_addr = 5;
   // 接入协议。
@@ -71,7 +81,9 @@ message ConnectivityChange {
 
 // CommandReply 是设备对下行指令（属性设置 / 服务调用等）的应答。
 message CommandReply {
-  // 对应下行指令的内部消息 ID。
+  // 对应下行指令的内部消息 ID，由 processor 填写：非数字 ID 模式复制应答报文的 id；数字 ID 兼容模式留空，由 command 按
+  // device_message_id 经同一设备的映射解析。内容来自设备报文，command 按（tenant_id, device_id, command_mid）核对指令记录的
+  // 归属后才可信，记录不存在或目标设备与事件不符时按不存在处理（data-plane.md §5.7）。
   string command_mid = 1;
   // 设备报文中的消息 ID（Alink 报文的 id 字段，仅用于请求与应答配对）。
   string device_message_id = 2;
@@ -85,9 +97,16 @@ message CommandReply {
   string data_json = 6;
 }
 
-// DeviceEvent 是 processor 产出的标准化设备事件，发布到 EVENTS 流供下游消费。
+// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费；COMMAND 由 command 经 outbox
+// 发布，其余类型由 processor 产出。各类型的 ce-type：
+// PROPERTY 为 iot.device.property.reported.v1，EVENT 为 iot.device.event.reported.v1，
+// STATUS 为 iot.device.status.changed.v1，REPLY 为 iot.device.service.replied.v1，RAW 为 iot.device.raw.reported.v1，
+// DELIVERY 为 iot.device.command.delivered.v1，COMMAND 为 iot.command.command.state_changed.v1。
+// ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 event_time。
 message DeviceEvent {
-  // 内部消息 ID（沿用上行信封的 mid，派生事件追加序号后缀）。
+  // 内部消息 ID（ce-id 与 Nats-Msg-Id）。一对一转换沿用源 mid；一条信封产出多条事件时，按产出顺序对该信封的全部事件统一
+  // 编号（跨透传解码输出数组的元素、批量拆分出的各条、get_reply 的 REPLY 与 PROPERTY 连续编号），第 0 条沿用源 mid，
+  // 第 i 条（i ≥ 1）为 pkg/idgen.Derive(源 mid, i)（MQ-28）；COMMAND 事件为 command 的 outbox 记录 ID（每次状态变化一条）。
   string mid = 1;
   // 事件类型。
   DeviceEventType type = 2;
@@ -99,7 +118,12 @@ message DeviceEvent {
   string device_id = 5;
   // 经网关代理时为网关设备 ID。
   string gateway_id = 6;
-  // 事件时间（设备时间，经校验）。
+  // 事件时间（协议 §14.5）：PROPERTY 取报文 ts，EVENT 取 params.time（缺省为 ts），缺省或越界时改用 receive_time；
+  // batch/post 按采样时间分组，拆出的每条 PROPERTY 取该组的 sample_time（越界时改用 receive_time），backfill 与
+  // event_time_corrected 按该组时间判定，拆出的 EVENT 按自身 time 判定（data-plane.md §5.4）；get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的 thing.property.get 应答）取信封 receive_time，全部
+  // PropertyPoint.sample_time 同样取 receive_time，event_time_corrected 与 backfill 为 false；REPLY 取信封 receive_time
+  //（应答报文没有 ts）；STATUS 取连接或断开信封的 receive_time（防抖到期产出的 OFFLINE 也取断开时间）；RAW、DELIVERY 取
+  // 信封 receive_time；COMMAND 取状态变化时间。
   google.protobuf.Timestamp event_time = 7;
   // 平台接收时间。
   google.protobuf.Timestamp receive_time = 8;
@@ -121,7 +145,129 @@ message DeviceEvent {
     ConnectivityChange connectivity = 22;
     // 指令应答。
     CommandReply reply = 23;
+    // 自定义 Topic 上行。
+    RawMessage raw = 24;
+    // 下行已送达回执。
+    CommandDelivery delivery = 25;
+    // 指令状态变化（指令流水整行）。
+    CommandRecord command = 26;
   }
+}
+
+// RawMessage 是自定义 Topic 上行（/{pk}/{dn}/user/{path}）。processor 不做物模型校验，原样携带 Topic 与报文；
+// P3 rule 消费，P2 不落库，自定义 Topic 不应答（协议 §3.3）。
+message RawMessage {
+  // 完整 Topic（协议 §3.1：不超过 256 字节）。
+  string topic = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 256
+  }];
+  // 原始报文（≤ 256 KiB）。
+  bytes payload = 2 [(buf.validate.field).bytes.max_len = 262144];
+  // Topic 类开启脚本（script_enabled）时 TransformPayload 的 JSON 输出，未执行脚本或脚本失败时为空。
+  string content_json = 3 [(buf.validate.field).string.max_bytes = 262144];
+  // 脚本结果码：0 为未执行脚本，200 为成功；6800（产品无已发布脚本）、6801（脚本执行失败）、6802（脚本超时）时
+  // content_json 为空，payload 保留原文。
+  int32 script_code = 4 [(buf.validate.field).int32 = {
+    in: [
+      0,
+      200,
+      6800,
+      6801,
+      6802
+    ]
+  }];
+}
+
+// CommandDelivery 是下行已送达回执：connector 收到设备对 QoS1 下行的确认（PUBACK）后发 UPLINK_KIND_DELIVERED 信封，
+// processor 一对一转换为 DELIVERY 事件，由 command 按 command_mid 条件更新指令状态（ADR-0020 约定 5）。
+message CommandDelivery {
+  // 被确认下行的 mid（即指令 mid）。
+  string command_mid = 1 [(buf.validate.field).string.uuid = true];
+  // 收到确认的接入节点 ID。
+  string node = 2 [(buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$"];
+  // 收到确认的连接 ID（{clientId}#{epoch}）。
+  string connection_id = 3 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 128
+  }];
+  // 确认所在会话的 epoch。
+  int64 epoch = 4 [(buf.validate.field).int64.gte = 1];
+  // 下行 QoS，恒为 1（平台下行只用 QoS0 / 1，只有 QoS1 指令类下行产生送达确认，广播不产生）。
+  int32 qos = 5 [(buf.validate.field).int32.const = 1];
+}
+
+// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化携带全部字段，data-writer 按（create_time, command_mid）整行重写，
+// 只写入 revision 大于已存值的记录（批内先取最大者，跨批重投与 DLQ 重放的旧 revision 跳过，TD-25）。指令的当前状态以
+// command 的 PostgreSQL 为准；data-api 按 mid 查全链路时取 cmd_log 中 revision 最大的一行，可能落后于 PostgreSQL。
+// 整条消息小于 40 KiB。生产方 command 保证发布的每条记录都通过 protovalidate 校验（超限字段按各字段注释的规则替换为摘要或
+// 截断），data-writer 原样写入。
+message CommandRecord {
+  // 指令 mid（UUIDv7），即 cmd_log 的 mid 列。
+  string command_mid = 1 [(buf.validate.field).string.uuid = true];
+  // 记录版本：从 1 起，每次状态变化加 1。
+  int64 revision = 2 [(buf.validate.field).int64.gte = 1];
+  // 指令类型。
+  CommandType type = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 调用方式。
+  CommandMode mode = 4 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 指令状态（由 command 的状态机决定）。
+  CommandState state = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 下行报文的方法名，如 thing.service.reboot；自定义 Topic 下行为空。
+  string method = 6 [(buf.validate.field).string.max_bytes = 128];
+  // 下行 Topic（协议 §3.1：不超过 256 字节）。
+  string topic = 7 [(buf.validate.field).string.max_bytes = 256];
+  // 下行 QoS。
+  int32 qos = 8 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1
+  }];
+  // 下发报文的 id：默认等于 command_mid，开启数字 ID 兼容时为十进制数字串；尚未下发时为空。
+  string device_message_id = 9 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{0,64}$"];
+  // 输入参数（紧凑 JSON 文本，≤ 16000 字节，与 cmd_log 列宽一致，P-N-17）：PROPERTY_SET、PROPERTY_GET、SERVICE_INVOKE 为请求
+  // params；RAW 为 EncodeRaw 之前的标准 JSON 请求；CUSTOM 的报文是合法 UTF-8 JSON 时原样存放，否则存
+  // {"encoding":"base64","data":"…"}。结果超过 16000 字节时整体替换为 {"truncated":true,"size":<原字节数>,"sha256":"<hex>"}，
+  // 不截断 JSON。
+  // (-- api-linter: core::0140::base64=disabled
+  //     aip.dev/not-precedent: 字段是写入 cmd_log VARCHAR 列的 JSON 文本，只有其中的 data 成员是编码后的二进制报文。 --)
+  string params_json = 10 [(buf.validate.field).string.max_bytes = 16000];
+  // 设备应答码（200 为成功），未应答为 0。
+  int32 reply_code = 11 [(buf.validate.field).int32.gte = 0];
+  // 设备应答说明（≤ 256 字节）：设备 msg 超过 256 字节时在 UTF-8 字符边界截断。
+  string reply_message = 12 [(buf.validate.field).string.max_bytes = 256];
+  // 输出参数：设备应答的 data（含 PROPERTY_GET 的输出，任意应答码），紧凑 JSON 文本，≤ 16000 字节（P-N-17）；超过时按
+  // params_json 的摘要对象规则替换。
+  string output_json = 13 [(buf.validate.field).string.max_bytes = 16000];
+  // 平台侧失败的 errorx reason（ERR-01），如 DEVICE_OFFLINE、TIMEOUT；设备应答失败或未失败时为空。
+  string error_reason = 14 [(buf.validate.field).string.pattern = "^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$"];
+  // 指令创建者的主体标识（PG-15）：user:<ID>、app:<ID> 或 system:<服务名>。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 沿用指令表的 PG-12 必备列 created_by，push 与查询方按列名直接比对。 --)
+  string created_by = 15 [(buf.validate.field).string.pattern = "^((user|app):[0-9a-f-]{36}|system:[a-z][a-z0-9_-]{0,31})$"];
+  // 指令创建时间，即 cmd_log 的 ts 列。
+  google.protobuf.Timestamp create_time = 16 [(buf.validate.field).required = true];
+  // 首次写出到设备连接（回执 WRITTEN）的时间，未下发时为空。
+  google.protobuf.Timestamp sent_time = 17;
+  // 设备确认收到（DELIVERY 事件）的时间，未确认时为空；终态之后到达的确认只更新该字段。
+  google.protobuf.Timestamp delivered_time = 18;
+  // 进入终态（SUCCEEDED、FAILED、TIMEOUT、EXPIRED、CANCELED）的时间，未终结时为空。
+  google.protobuf.Timestamp finish_time = 19;
+  // 指令有效期：异步指令到达有效期仍未完成（离线排队未下发，或已下发但未收到应答）时置 EXPIRED；同步指令为空。
+  google.protobuf.Timestamp expire_time = 20;
+  // 下发尝试次数（含离线补发）。
+  int32 attempts = 21 [(buf.validate.field).int32.gte = 0];
 }
 
 // DeviceEventType 是标准化设备事件的类型，同时作为 EVENTS 流主题 iot.evt.{p}.{type}.{tenant}.{pid} 中的 type 段。
@@ -136,6 +282,69 @@ enum DeviceEventType {
   DEVICE_EVENT_TYPE_STATUS = 3;
   // 设备对下行指令的应答（主题段 reply）。
   DEVICE_EVENT_TYPE_REPLY = 4;
+  // 自定义 Topic 上行（主题段 raw），processor 产出，payload 为 raw；P3 rule 消费，P2 不落库。
+  DEVICE_EVENT_TYPE_RAW = 5;
+  // 下行已送达回执（主题段 delivery，pkg/mq 常量 EventTypeDelivery），processor 由 UPLINK_KIND_DELIVERED 信封一对一转换，
+  // payload 为 delivery；command-delivery 消费。
+  DEVICE_EVENT_TYPE_DELIVERY = 6;
+  // 指令状态变化（主题段 cmd），command 经 outbox 发布，payload 为 command；data-writer 写 cmd_log。
+  DEVICE_EVENT_TYPE_COMMAND = 7;
+}
+
+// CommandType 是指令类型。
+enum CommandType {
+  // 未指定，不会出现在合法消息中。
+  COMMAND_TYPE_UNSPECIFIED = 0;
+  // 属性设置（method thing.property.set，Topic /sys/{pk}/{dn}/thing/property/set，协议 §3.2、§5.2）。
+  COMMAND_TYPE_PROPERTY_SET = 1;
+  // 属性获取（method thing.property.get，Topic /sys/{pk}/{dn}/thing/property/get，协议 §3.2、§5.3）。
+  COMMAND_TYPE_PROPERTY_GET = 2;
+  // 服务调用（method thing.service.{identifier}，Topic /sys/{pk}/{dn}/thing/service/{identifier}，协议 §5.5）。
+  COMMAND_TYPE_SERVICE_INVOKE = 3;
+  // 透传下行（down_raw，经解析脚本编码）。
+  COMMAND_TYPE_RAW = 4;
+  // 自定义 Topic 下行。
+  COMMAND_TYPE_CUSTOM = 5;
+}
+
+// CommandMode 是指令的调用方式。
+enum CommandMode {
+  // 未指定，不会出现在合法消息中。
+  COMMAND_MODE_UNSPECIFIED = 0;
+  // 同步：调用方等待设备应答或超时。
+  COMMAND_MODE_SYNC = 1;
+  // 异步：立即返回，设备离线时排队补发。
+  COMMAND_MODE_ASYNC = 2;
+}
+
+// CommandState 是指令状态（data-plane.md §5.7 状态机）。SUCCEEDED、FAILED、TIMEOUT、EXPIRED、CANCELED 为终态。
+enum CommandState {
+  // 未指定，不会出现在合法消息中。
+  COMMAND_STATE_UNSPECIFIED = 0;
+  // 已创建，尚未下发。
+  COMMAND_STATE_CREATED = 1;
+  // 异步指令因设备无会话、未订阅、限流、暂时性错误或投递结果未知进入离线队列，等待上线补发或退避重试。
+  COMMAND_STATE_QUEUED = 2;
+  // 已写出到设备连接（回执 WRITTEN）。
+  COMMAND_STATE_SENT = 3;
+  // 设备已确认收到（PUBACK，DELIVERY 事件）。
+  COMMAND_STATE_DELIVERED = 4;
+  // 成功：设备应答 200，或无需应答时按 QoS 完成写出或送达。
+  COMMAND_STATE_SUCCEEDED = 5;
+  // 失败：设备应答非 200；同步指令遇到设备离线或任意非 WRITTEN 回执；异步指令遇到永久性错误（含离线补发时）；离线队列已满
+  // 被拒绝或被淘汰；结果未知的异步指令超出设备下行去重窗口仍未确认；终结扫描重投达到次数上限；同步调用的超时定时器登记
+  // 失败（scheduler 不可用、超时、熔断打开或该条 QUOTA_EXCEEDED，不下发），或透传编码 EncodeRaw 平台侧故障、按池熔断
+  // 打开；PROPERTY_SET 补发前已被同一设备更晚创建的属性设置取代（command 设计选定该规则时，data-plane.md §5.5）（原因见
+  // error_reason）。
+  COMMAND_STATE_FAILED = 6;
+  // 同步调用在超时时限内未收到应答（只用于同步调用）：等待应答的 command 副本超时时以条件更新置 TIMEOUT 后才返回调用方；
+  // 该副本崩溃或未完成写入时，由超时定时器到期或终结扫描兜底（data-plane.md §5.6）。
+  COMMAND_STATE_TIMEOUT = 7;
+  // 到达指令有效期仍未完成：异步指令尚未下发（CREATED）、离线排队未下发，或已下发但未收到应答；或补发回执为 EXPIRED
+  //（只用于异步指令）。
+  COMMAND_STATE_EXPIRED = 8;
+  // 排队期间被用户取消。
+  COMMAND_STATE_CANCELED = 9;
 }
 
 // ConnectivityState 是设备的连接状态。

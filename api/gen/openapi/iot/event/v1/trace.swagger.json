@@ -1,0 +1,15 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "本文件定义 TRACE_{p} 流（subject iot.trace.{p}，mq.TraceSubject，p = mq.Partition(device_id)）的消息体。\nTRACE_{p} 是 WorkQueue 流，写满时丢弃最旧的消息；唯一消费者 data-writer-trace 把消息写入 TDengine iot_trace 库的\nmsg_log、conn_log 超级表（按设备建子表），按主键覆盖写，因此重投保持幂等（data-plane.md §7.5、§10.2，决策 D13）。\n只记录已识别的设备（tenant_id 与 device_id 都已确定）；身份未知的失败无处落库，只计指标。\n生产方发布失败只计指标，不重试、不阻塞主链路（MQ-08）。ce-tenant 等于消息体的 tenant_id。\nTDengine 不可用时 data-writer-trace 与设备库写入共用熔断、暂停拉取，TRACE 只保留最近约 13 分钟，更早的记录被丢弃；\n追踪表不在「恢复后补写完整」的范围内（data-plane.md §5.14）。",
+    "version": "version not set"
+  },
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

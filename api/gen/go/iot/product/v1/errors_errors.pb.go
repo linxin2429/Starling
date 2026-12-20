@@ -44,6 +44,8 @@ func (x ProductErrorReason) Reason() string {
 		return "TOPIC_CLASS_PATH_DUPLICATED"
 	case ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID:
 		return "TOPIC_CLASS_INVALID"
+	case ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND:
+		return "PRODUCT_SCRIPT_NOT_FOUND"
 	default:
 		return "UNKNOWN"
 	}
@@ -90,6 +92,8 @@ func (x ProductErrorReason) Code() int32 {
 		return 6 // ALREADY_EXISTS
 	case ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID:
 		return 3 // INVALID_ARGUMENT
+	case ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND:
+		return 5 // NOT_FOUND
 	default:
 		return 9 // FAILED_PRECONDITION
 	}

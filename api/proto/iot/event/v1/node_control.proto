@@ -1,0 +1,143 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+
+// NodeControl 是 connector 节点之间的控制请求（data-plane.md §8.5）。
+// subject 为 core 的 iot.node.{node}.ctl（mq.NodeControlSubject），{node} 为处理节点 ID，以请求-应答方式发送，应答为
+// NodeControlResult。只授予 connector 发布与订阅，每个节点只订阅本节点的 subject（ADR-0035 约定 7、ADR-0020 约定 5）；
+// 其他服务需要踢线时经领域事件（access_revoked、tenant.disabled、dom.pki.certificate.revoked）驱动 connector。
+// ce-type 为 iot.connector.node.control_requested.v1，ce-id 为 id，ce-time 为请求时间；ce-tenant 在有租户的动作时填写
+// （与 tenant_id 相同），DRAIN 省略。
+// 处理节点按 epoch、revision 比较决定是否断开，重复执行同一请求无副作用；请求丢失由节点对账兜底（ADR-0020 约定 4）。
+message NodeControl {
+  option (buf.validate.message).cel = {
+    id: "node_control.kick_session"
+    message: "KICK_SESSION 必须填写 client_id 与大于 0 的 epoch"
+    expression: "this.action != 1 || (this.client_id != '' && this.epoch > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "node_control.kick_device"
+    message: "KICK_DEVICE 必须填写 device_id"
+    expression: "this.action != 2 || this.device_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "node_control.kick_certificate"
+    message: "KICK_CERTIFICATE 必须填写 device_id 与 fingerprint_sha256"
+    expression: "this.action != 5 || (this.device_id != '' && this.fingerprint_sha256 != '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "node_control.fingerprint_only_certificate"
+    message: "只有 KICK_CERTIFICATE 填写 fingerprint_sha256"
+    expression: "this.action == 5 || this.fingerprint_sha256 == ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "node_control.tenant_required"
+    message: "除 DRAIN 外的动作必须填写 tenant_id"
+    expression: "this.action == 4 || this.tenant_id != ''"
+  };
+
+  // 请求 ID（UUIDv7，与 ce-id 相同），应答的 NodeControlResult.id 回填此值。
+  string id = 1 [(buf.validate.field).string.uuid = true];
+  // 控制动作。
+  NodeControlAction action = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // KICK_SESSION 的目标 ClientId，格式 {pk}.{dn}（协议 §2.1）；其他动作留空。
+  string client_id = 3 [
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}\\.[A-Za-z0-9_@:-]{4,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // KICK_SESSION 的新会话 epoch：断开该 client_id 下 epoch 小于此值的本地会话，含尚未完成 CONNACK 的待定会话；其他动作为 0。
+  int64 epoch = 4 [(buf.validate.field).int64.gte = 0];
+  // 会话所属租户 ID（与 ce-tenant 相同）；KICK_SESSION、KICK_DEVICE、KICK_TENANT、KICK_CERTIFICATE 必填，KICK_TENANT 断开该
+  // 租户的全部会话；DRAIN 留空。
+  string tenant_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // KICK_DEVICE 的目标设备 ID：只断开会话登记的 device_id 等于此值、且认证所用 revision 小于 revision 字段的会话
+  // （ADR-0035 约定 4）；同名设备重建后的新会话 device_id 不同，不受影响。KICK_CERTIFICATE 的目标设备 ID（证书签发时绑定的
+  // 设备，取自 CertificateRevokedPayload.device_id）。其他动作留空。
+  string device_id = 6 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // KICK_DEVICE 的吊销 revision（access_revoked 事件的设备 revision）；管理员踢线填 0，表示不比较 revision，断开该设备的全部
+  // 会话。其他动作为 0。
+  int64 revision = 7 [(buf.validate.field).int64.gte = 0];
+  // 断开原因，写入被断开会话的 DISCONNECT 信封与 ConnectivityChange.reason；MQTT 5 原因码由 connector 按协议 §11.7 映射。
+  // KICK_SESSION 为 session_taken_over；KICK_DEVICE 为 kicked、disabled、credential_reset 或 deleted；KICK_TENANT 为
+  // tenant_suspended；KICK_CERTIFICATE 为 certificate_revoked；DRAIN 为 node_drain。
+  string reason = 8 [(buf.validate.field).string = {
+    in: [
+      "session_taken_over",
+      "kicked",
+      "disabled",
+      "credential_reset",
+      "deleted",
+      "tenant_suspended",
+      "certificate_revoked",
+      "node_drain"
+    ]
+  }];
+  // 发起节点 ID（connector 节点实例 ID，与 subject 中的节点 ID 字符集相同）。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 节点间内部消息，字段名沿用 data-plane.md §7.5 的 from_node，与应答的 node 成对。 --)
+  string from_node = 9 [(buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$"];
+  // KICK_CERTIFICATE 的被吊销叶证书指纹：叶证书 DER 的 SHA-256，64 位小写十六进制（同 CertificateRevokedPayload.fingerprint_sha256）。
+  // 处理节点按本地连接状态中认证所用的叶证书指纹匹配，只断开 device_id 与指纹都一致的本地会话，同一设备以密钥认证的会话不受影响；
+  // 不读写 pkg/session 的注册表条目。其他动作留空。
+  string fingerprint_sha256 = 10 [
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// NodeControlResult 是处理节点对 NodeControl 的应答，发布到请求的 reply subject。
+// ce-type 为 iot.connector.node.control_completed.v1，ce-id 为新 UUIDv7，ce-time 为处理时间。
+// 发起方只用它记录结果，不依赖它推进业务：KICK_SESSION 的发起节点等待应答最多 2 s，超时不阻塞新会话上线。
+message NodeControlResult {
+  // 对应的请求 ID（NodeControl.id）。
+  string id = 1 [(buf.validate.field).string.uuid = true];
+  // 处理结果。
+  NodeControlOutcome outcome = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 处理节点 ID。
+  string node = 3 [(buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$"];
+  // 本次断开的连接数；DRAIN 为标记待分批断开的连接数。
+  int32 affected = 4 [(buf.validate.field).int32.gte = 0];
+}
+
+// NodeControlAction 是节点控制动作。
+enum NodeControlAction {
+  // 未指定（非法）。
+  NODE_CONTROL_ACTION_UNSPECIFIED = 0;
+  // 会话接管：新会话写入注册表后，通知旧会话所在节点按 epoch 断开旧会话（原因码 0x8E）。
+  NODE_CONTROL_ACTION_KICK_SESSION = 1;
+  // 按设备断开：设备吊销（禁用、重置密钥、删除）与管理员踢线，按 device_id 与 revision 比较（原因码 0x98）。
+  NODE_CONTROL_ACTION_KICK_DEVICE = 2;
+  // 租户停用：断开该租户在本节点的全部会话（原因码 0x98）。
+  NODE_CONTROL_ACTION_KICK_TENANT = 3;
+  // 摘流：按节点配置的速率分批断开本节点的全部连接（原因码 0x8B），用于滚动升级与缩容。
+  NODE_CONTROL_ACTION_DRAIN = 4;
+  // 证书吊销：断开本节点上 device_id 一致、且以指纹为 fingerprint_sha256 的叶证书认证的会话（原因码 0x98，
+  // reason = certificate_revoked）。消费 connector-dom-pki 的节点先处理本节点，再向全部存活节点发送（data-plane.md §8.5）。
+  NODE_CONTROL_ACTION_KICK_CERTIFICATE = 5;
+}
+
+// NodeControlOutcome 是节点控制的处理结果。重复执行同一请求无副作用，已断开的会话不再计入 affected。
+enum NodeControlOutcome {
+  // 未指定（非法）。
+  NODE_CONTROL_OUTCOME_UNSPECIFIED = 0;
+  // 已执行：匹配的会话已断开，或摘流已开始。
+  NODE_CONTROL_OUTCOME_DONE = 1;
+  // 本节点没有匹配的会话。
+  NODE_CONTROL_OUTCOME_NOT_FOUND = 2;
+  // 已拒绝：请求非法（校验失败），或本节点正在关闭。
+  NODE_CONTROL_OUTCOME_REJECTED = 3;
+}

@@ -17,14 +17,17 @@ import "iot/product/v1/types.proto";
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
 // 版本不可变）；不得在热路径上无缓存地同步调用（LAY-43）。ResolveStorageSchema 由 data-writer 按（租户, 产品）在进程内缓存（以 StorageSchema.version 标识，ADR-0033 约定 7）。
 // 调用身份：调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；product 对服务主体按配置的
-// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
+// 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13），
+// 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
+// 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
 // 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 service InternalService {
   // ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
   //（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
   // 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
-  // 调用方白名单：connector、processor、device、command、data。
+  // 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
+  // processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     api-linter: core::0136::response-message-name=disabled
   //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -85,6 +88,22 @@ service InternalService {
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
   }
+
+  // ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存编译结果；
+  // 已发布版本不可变，缓存不需要失效通知（P-N-10）。产品行与脚本版本在同一个 REPEATABLE READ 只读事务中读取主库。
+  // 产品不存在或已删除返回 PRODUCT_NOT_FOUND；版本不存在或未发布返回 PRODUCT_SCRIPT_NOT_FOUND（NOT_FOUND）。
+  // 调用超时 1 s，UNAVAILABLE 可重试（幂等只读）。
+  // 调用方白名单：script（product 配置校验强制）。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的脚本。 --)
+  rpc ResolveProductScript(ResolveProductScriptRequest) returns (ProductScript) {
+    option (iot.common.v1.auth) = {
+      permission: "product:productScript:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
 }
 
 // ProductRef 以租户与产品 ID 标识产品。
@@ -137,6 +156,9 @@ message ProductConfig {
   int64 thing_model_version = 10;
   // 产品 revision，与 dom.product.product.changed 的 revision 比较以判断缓存是否过期。
   int64 revision = 11;
+  // 最新已发布的解析脚本版本号；0 表示没有（透传上行回 6800）。脚本发布使产品 revision 增加并广播
+  // dom.product.product.changed。
+  int64 script_version = 12;
 }
 
 // ResolveThingModelRequest 查询已发布物模型的请求。
@@ -215,4 +237,31 @@ message VerifyProductSignatureResponse {
   int64 revision = 4;
   // 动态注册配置。
   DynamicRegistration dynamic_registration = 5;
+}
+
+// ResolveProductScriptRequest 查询已发布解析脚本的请求。
+message ResolveProductScriptRequest {
+  // 产品。
+  ProductRef product = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 脚本版本号（已发布版本，从 1 开始；取自 ProductConfig.script_version 或 script-runner 请求中的版本）。
+  int64 version = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 1
+  ];
+}
+
+// ProductScript 是产品已发布的解析脚本（版本不可变）。
+message ProductScript {
+  // 脚本版本号。
+  int64 version = 1;
+  // JavaScript 源码（UTF-8，不超过 131072 字节，SEC-62），含 rawDataToProtocol、protocolToRawData、transformPayload
+  // 三个入口；未实现的入口被调用时该条结果为 EXCEPTION。
+  string source = 2;
+  // source 的 SHA-256（64 位小写十六进制）；script-runner 编译前核对，不一致按 INTERNAL 处理（数据损坏，不编译）。
+  string source_sha256 = 3;
+  // 发布时间。
+  google.protobuf.Timestamp publish_time = 4;
 }

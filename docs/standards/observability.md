@@ -85,6 +85,7 @@ flowchart LR
 | 脚本 | `iot_script_exec_duration_seconds{pool}`、`iot_script_exec_failures_total{pool,reason}` |
 | 指令与任务 | `iot_command_rtt_seconds`、`iot_command_results_total{result}`、Job / OTA 执行进度 |
 | 定时器 | `iot_scheduler_timers_pending`、`iot_scheduler_fire_delay_seconds` |
+| 实时推送 | `iot_push_connections`、`iot_push_dropped_total{reason}`（P2 数据面的完整清单见下文「P2 数据面业务指标」） |
 | 出站 | `iot_egress_requests_total{result}`、`iot_egress_blocked_total{reason}` |
 | 鉴权与限流 | `iot_authz_decisions_total{result}`、`iot_authz_cache_requests_total{result}`、`iot_ratelimit_requests_total{limiter,result}` |
 | 身份与访问（iam） | `iot_iam_login_attempts_total{result,platform}`、`iot_iam_password_hash_inflight`、`iot_iam_token_refresh_total{result}`、`iot_iam_audit_records_total{result}`（完整清单见下文「iam 业务指标」） |
@@ -187,7 +188,7 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 - 告警与看板按「增长」判断的固定标签组合在 product 启动时预先输出为 0：`tsl_publishes{result}`、`quota_rejections{quota}`、`signature_verifications{result}`、`secret_operations{op}` 的全部取值，以及登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`key_collisions` 无标签，注册即为 0。
 - product 依赖的 pkg 指标：`grpc_server_*`（服务名为 `iot.product.v1.<Service>`；内部接口为 `iot.product.v1.InternalService`）、`iot_db_*`（`pool="postgres"` 为业务池，`"postgres-dek"` 为 DEKStore 的小连接池）、`iot_mq_*`（含 outbox，`svc="product"`；product 没有 durable consumer）、`iot_authz_*`、`iot_iamclient_broadcast_*`（iam 权限广播）、`iot_leader_*`（`election="outbox.product"`）、`iot_ratelimit_requests_total{limiter="product_tsl_compute" | "product_tsl_publish"}`（`ratelimit.Instrument`，按租户、每副本）。
 
-**`pkg/productclient` 指标**（由使用产品缓存的下游服务注册到各自的 `app.Metrics()`：device（P1）、connector、processor、command、data（P2）；product 自身不注册）：
+**`pkg/productclient` 指标**（由使用产品缓存的下游服务注册到各自的 `app.Metrics()`：device（P1）、connector、processor、command、data、script（P2）；product 自身不注册）：
 
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
@@ -220,6 +221,81 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 - `device-status` 在每个 EVENTS 分区各有一个 durable。多个实例上报同一积压量，按 stream 取最大值后再求和。`device-dom-product`、`device-task-import` 与 `device-task-export` 同样按消费者去重。
 - `iot_mq_outbox_priority_lag_seconds{svc="device"}` 跟踪吊销优先队列，`outbox.device` 与 `task-cleanup.device` 分别选主。`iot_ratelimit_requests_total` 的 limiter 为 `device_secret` 或 `device_batch`。
 - 看板 `iot-device` 使用上表、数据库连接池、iam、`pkg/productclient`、`pkg/oss` 与 gRPC 指标。延迟预算只统计计数、认证上下文和设备身份，详见 [device 设计](../design/device.md) §15。
+
+#### P2 数据面业务指标
+
+P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-plane.md) §14）。标签不含租户、设备、产品与指令（OBS-11）；`result`、`reason` 的取值清单与预置为零的组合由各服务设计给出。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_connector_connections` | gauge | — | 本节点当前 MQTT 连接数 |
+| `iot_connector_connects_total` | counter | `result` | 连接尝试结果（成功、认证失败、限流、接管、UPLINK 不可提交时拒绝准入 `uplink_unavailable` 等） |
+| `iot_connector_conn_events_pending` | gauge | — | 本节点待发（尚未收到 PubAck）的 `CONNECT`、`DISCONNECT` 信封数；超过阈值时拒绝新连接准入（P2 数据面共享契约 §5.1） |
+| `iot_connector_uplink_commit_duration_seconds` | histogram | — | 上行从收到 PUBLISH 到 UPLINK PubAck（提交点）的耗时，提交时限 5 s（ADR-0020 约定 1） |
+| `iot_connector_downlink_results_total` | counter | `result` | 下行投递回执结果（`DeliveryAck` 的结果类别） |
+| `iot_connector_reaped_sessions_total` | counter | — | 节点宕机回收者补发 `DISCONNECT(node_down)` 并删除的会话数 |
+| `iot_connector_revocation_watermark_regressions_total` | counter | — | 回源的权威结果低于吊销水位、以权威结果纠偏的次数（ADR-0035 约定 4） |
+| `iot_connector_downlink_session_mismatch_total` | counter | — | 指令类下行的目标设备与本节点同名会话的设备不一致（设备删除后同名重建）、回执 `NO_SESSION` 的次数 |
+| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计范围同 `MessageTrace`，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`，转存时不记样本；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
+| `iot_processor_messages_total` | counter | `result` | 上行处理结果（成功、设备报文错误、重复、拒绝等） |
+| `iot_processor_dedup_total` | counter | `result` | 去重窗口查询结果（命中、未命中） |
+| `iot_processor_dedup_errors_total` | counter | — | Valkey 不可用时跳过去重的次数 |
+| `iot_processor_debounce_degraded_total` | counter | `cause`（`scheduler` / `quota` / `product_config` / `session_read`） | 离线防抖降级为立即 OFFLINE 的次数：scheduler 不可用、超时或熔断打开（`scheduler`），登记结果 `QUOTA_EXCEEDED`（`quota`），取不到产品配置（`product_config`），防抖到期复核读会话时 Valkey 出错或 processor 侧 Valkey 熔断打开（`session_read`）；四个取值在注册时预置 0 |
+| `iot_processor_product_circuit_open` | gauge | — | processor 侧 product 调用方熔断状态（1 为打开，打开时 `processor-uplink` 与 `processor-script-{pool}` 暂停拉取） |
+| `iot_processor_timer_cancel_failures_total` | counter | — | `CONNECT` 尽力取消防抖定时器失败的次数（到期时复核会话，不影响正确性） |
+| `iot_processor_script_retry_total` | counter | `pool` | script-runner 平台侧故障时转存 SCRIPT_RETRY 的信封数 |
+| `iot_mq_consumer_paused` | gauge | `consumer` | `pkg/mq` 消费者因熔断暂停拉取（1 为暂停）；清单见 [NATS 规范](messaging-nats.md) MQ-72 |
+| `iot_command_rtt_seconds` | histogram | — | 指令从下发到收到设备应答的耗时 |
+| `iot_command_results_total` | counter | `result` | 指令终态（成功、失败、超时、过期、取消等） |
+| `iot_command_queue_length` | gauge | — | 离线队列中待补发的指令数 |
+| `iot_command_reply_unmatched_total` | counter | — | 应答或「已送达」事件按（租户, 设备, `command_mid`）找不到指令记录、或目标设备不符而被忽略的次数 |
+| `iot_command_status_resend_degraded_total` | counter | — | `command-status` 直接登记补发定时器失败、改写 resend 登记意图的次数 |
+| `iot_command_timer_quota_exceeded_total` | counter | — | 定时器登记者收到 `QUOTA_EXCEEDED` 的条目数（该租户的意图被隔离退避） |
+| `iot_command_rrpc_timeout_write_failures_total` | counter | — | 同步调用的等待副本超时时写入 TIMEOUT 失败（PG 不可用）的次数，记录交给 rrpc 定时器或终结扫描 |
+| `iot_scheduler_timers_pending` | gauge | — | 尚未到期的定时器数 |
+| `iot_scheduler_internal_calls_total` | counter | `caller`、`method`、`result` | 内部方法调用结果（含被拒绝）；`ScheduleTimers`、`CancelTimers` 不逐次审计，以此计数与告警代替（SEC-120 例外） |
+| `iot_scheduler_fire_delay_seconds` | histogram | — | 到期投递时间与计划到期时间之差；目标 P99 < 1 s（ADR-0040） |
+| `iot_script_exec_duration_seconds` | histogram | `pool` | 单次脚本执行耗时 |
+| `iot_script_exec_failures_total` | counter | `pool`、`reason` | 执行失败（异常、超时、超出整批预算、输出非法、输出过大） |
+| `iot_script_circuit_open_total` | counter | `pool` | 「租户 × 产品 × 脚本版本」熔断打开次数 |
+| `iot_push_connections` | gauge | — | 当前 WebSocket / SSE 连接数 |
+| `iot_push_dropped_total` | counter | `reason` | 丢弃的推送消息（core 订阅超出待处理上限、慢连接） |
+
+**`pkg/scriptclient` 指标**（调用方侧脚本熔断，子系统为基础组件 `scriptclient`，由使用它的服务在 Registerer 非 nil 时注册到各自的 `app.Metrics()`：processor、command、product（P2）；script-runner 自身不注册）：
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_scriptclient_pool_circuit_open` | gauge | `pool` | 按池的调用方熔断状态（1 为打开，P2 数据面共享契约 §8.3） |
+| `iot_scriptclient_suspect_total` | counter | `pool` | 把（租户, 产品, 脚本版本）标为疑似的次数（普通批在途时服务端进程退出，P2 数据面共享契约 §8.3） |
+| `iot_scriptclient_tenant_circuit_open_total` | counter | `pool` | 调用方侧租户熔断（按租户, 产品, 脚本版本）打开的次数，含半开探测失败后的重新打开 |
+
+- `pkg/tdx` 在 P2 增加语句缓存命中与 prepare 次数指标（`iot_tdx_stmt_cache_total`、`iot_tdx_stmt_prepare_total`），清单见 [TDengine 规范](database-tdengine.md) TD-62。
+- 数据面延迟 SLO：上行端到端处理时延（从信封 `receive_time` 起算，含 UPLINK 排队）P99 < 1 s，按 `iot_processor_process_duration_seconds` 计算（OBS-80）；定时器到期时延 P99 < 1 s，按 `iot_scheduler_fire_delay_seconds` 计算。
+
+P2 数据面告警（名称按 OBS-70，阈值与 `for` 由各服务设计按压测结果给出）：
+
+| 告警 | 触发条件 | severity | 所属服务 |
+|---|---|---|---|
+| `IotDataEventsBufferLow` | EVENTS 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream=~"EVENTS_[0-9]+"}`）低于 30 分钟（TD-36）；EVENTS 只由本告警负责，`IotMqStreamBufferLow` 排除 EVENTS（规则修改由 T2-17 完成） | `warning` | data |
+| `IotDataWriterCircuitOpen` | `data-writer-tdengine` 熔断打开超过 5 分钟 | `warning` | data |
+| `IotProcessorUplinkPaused` | `processor-uplink` 因 EVENTS 或 SCRIPT_RETRY 写满或不可用、或 processor 侧 product 熔断打开而暂停拉取；EVENTS 整体故障时同样覆盖 `processor-script-{pool}` 与 `processor-timer` 的暂停（`iot_mq_consumer_paused`） | `warning` | processor |
+| `IotProcessorDebounceDegraded` | `iot_processor_debounce_degraded_total{cause!="session_read"}` 增长（scheduler 不可用、超时、熔断打开或超配额，或取不到产品配置，离线防抖降级） | `warning` | processor |
+| `IotProcessorTimerSessionDegraded` | `iot_processor_debounce_degraded_total{cause="session_read"}` 增长：防抖到期复核读会话失败（Valkey 出错或 processor 侧 Valkey 熔断打开），直接产出 OFFLINE | `warning` | processor |
+| `IotProcessorSchedulerCircuitOpen` | processor 侧的 scheduler 熔断打开（离线防抖直接降级，`CONNECT` 跳过取消） | `warning` | processor |
+| `IotProcessorProductCircuitOpen` | processor 侧的 product 熔断打开（`iot_processor_product_circuit_open`），`processor-uplink` 与 `processor-script-{pool}` 暂停拉取 | `warning` | processor |
+| `IotCommandResendDegraded` | `iot_command_status_resend_degraded_total` 增长，或定时器登记意图积压（scheduler 不可用时补发与重试等待补登记） | `warning` | command |
+| `IotCommandTimerQuotaExceeded` | `iot_command_timer_quota_exceeded_total` 增长：某租户的未结束定时器达到 scheduler 配额，其意图被隔离退避 | `warning` | command |
+| `IotSchedulerInternalCallsDenied` | `iot_scheduler_internal_calls_total{result="denied"}` 增长，或调用量相对基线突增（SEC-120 例外的条件） | `warning` | scheduler |
+| `IotScriptRunnerUnavailable` | 任一调用方的某个池的调用方熔断打开（`iot_scriptclient_pool_circuit_open == 1`，按 `job`、`pool` 分组），或 `iot_processor_script_retry_total` 持续增长。processor 侧：该池租户的脚本消息转存 SCRIPT_RETRY 等待恢复；command 侧：同步调用返回 `UNAVAILABLE`，异步指令保持 CREATED，由终结扫描重新投递 | `warning` | 调用方（processor、command） |
+| `IotProcessorScriptRetryBufferLow` | SCRIPT_RETRY 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"}`）低于 10 分钟；写满后 `processor-uplink` 暂停拉取，全部租户停顿 | `critical` | processor |
+| `IotConnectorRevocationDeadLetter` | `connector-dom-device` 有消息进入 DLQ（ADR-0035） | `critical` | connector |
+| `IotConnectorReaperBacklog` | 租约已过期但尚未回收的节点或会话积压 | `warning` | connector |
+| `IotConnectorUplinkAdmissionRejected` | `iot_connector_connects_total{result="uplink_unavailable"}` 增长，或 `iot_connector_conn_events_pending` 超过阈值：UPLINK 不可提交，新连接被拒绝准入 | `warning` | connector |
+| `IotCommandRrpcTimeoutWriteFailed` | `iot_command_rrpc_timeout_write_failures_total` 增长：同步调用超时写入失败，记录等待定时器或终结扫描置 TIMEOUT | `warning` | command |
+| `IotScriptCircuitOpen` | 脚本熔断打开（`iot_script_circuit_open_total` 增长）；调用方侧租户熔断（全部调用方的 `iot_scriptclient_tenant_circuit_open_total`）按退避半开，持续打开超过一个半开周期，或疑似标记（`iot_scriptclient_suspect_total`）持续增长时同样触发；处置为经调用方服务的管理入口手动打开或重置该键的熔断 | `warning` | script-runner（调用方侧条件由 processor、command 的规则覆盖） |
+| `IotSchedulerFireDelayHigh` | 定时器到期时延 P99 超过 1 s | `warning` | scheduler |
+
+DLQ 新增的通用告警按 MQ-61 配置。
 
 ### 2.4 exemplar
 

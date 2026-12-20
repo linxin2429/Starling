@@ -449,6 +449,8 @@ stateDiagram-v2
 ## 10. 幂等
 
 - **API-80 必须**：Create、有副作用的自定义方法、批量方法都带 `string request_id`（AIP-155），标注 `OPTIONAL` 与 `field_info.format = UUID4`，由客户端生成 UUIDv4。
+  - 受控例外：内部天然幂等的批量方法可以不带 `request_id`，须同时满足：① 方法设置 `internal: true`，只接受 `PRINCIPAL_TYPE_SERVICE` 主体，调用方白名单由配置强制校验；② 每一条都按调用方身份加业务键加版本做条件 upsert 或条件取消，重复请求的结果确定（例如返回同一 ID 的 `UNCHANGED`）；③ 在 PG 事务内执行：单租户的批在一个事务内执行，返回 `UNAVAILABLE` 时已回滚；可以跨租户的批按租户分组，每个租户组在一个 PG 事务内执行，整批失败时可能部分租户组已提交，重试结果由版本条件保证确定；④ proto 注释写明属于本例外及幂等依据。新增例外必须写 ADR 并登记到本条。
+  - 例外清单：scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040，提议；一批可以跨租户，API-81 的「租户 + 方法 + request_id」去重不适用，重试幂等由（owner, `tenant_id`, `kind`, `key`）加版本保证；按租户分组执行，整批 `UNAVAILABLE` 时可能部分租户组已提交，已提交的条目重试时返回 `UNCHANGED` 或 `SUPERSEDED`）。这一项在 ADR-0040 接受后生效。
 - **API-81 必须**：服务端以「租户 + 方法 + request_id」为键记录处理结果 24 小时：
   - 首次请求：正常处理并记录结果；
   - 重复请求且请求内容一致：直接返回首次结果；
@@ -461,7 +463,7 @@ stateDiagram-v2
   - 客户端断开不取消已占位的请求，重试时直接回放；
   - 响应中可能输出 `SENSITIVITY_SECRET` 字段（不计 `INPUT_ONLY` 字段）的方法（如签发访问密钥）不保存响应体，重复请求返回 `CONFLICT`（`idempotency_state = completed_not_replayable`）；记录受租户与全局预算约束，预算耗尽时返回 `RATE_LIMITED`（`idempotency_state = quota_exhausted`）且不转发；
   - apigw 不解析业务请求体：请求体中的 `request_id` 字段仍按 API-81 由服务处理，服务间调用（API-83）只能依赖它；北向 REST 客户端应使用 `Idempotency-Key`。
-- **API-83 必须**：服务间调用（Jobs、规则动作、saga）重试有副作用的方法时必须带 `request_id`。
+- **API-83 必须**：服务间调用（Jobs、规则动作、saga）重试有副作用的方法时必须带 `request_id`；API-80 受控例外清单中的方法除外，按其登记的幂等依据重试。
 
 ```mermaid
 sequenceDiagram
@@ -631,7 +633,7 @@ enum PrincipalType {
   只供服务间调用的方法另设 `internal: true`。需要限定调用主体类型时设置 `principal_types`；为空时 `internal` 方法只允许 `SERVICE`，其他方法只允许 `USER` 与 `APP`（服务主体调用非 internal 方法必须显式声明 `PRINCIPAL_TYPE_SERVICE`）。
 - **API-122 必须**：未声明 `auth` 的方法一律拒绝（`PERMISSION_DENIED`，grpcx 的安全默认；健康检查与反射服务已内置为匿名）；缺少或无效凭据返回 `UNAUTHENTICATED`；`internal` 方法拒绝非服务主体调用。每个服务都执行这些检查（零信任），apigw 另外不对外暴露 `internal` 方法。
 - **API-123 必须**：数据范围与对象级权限（BOLA）无法用权限码表达，必须在 service/biz 中校验，见 [安全规范](security.md)。
-- **API-124 必须**：变更类操作设置 `audit: true`；审计事件通过 outbox 发往 `AUDIT` 流，包含变更前后值（敏感字段脱敏），由 iam 统一存储。
+- **API-124 必须**：变更类操作设置 `audit: true`；审计事件通过 outbox 发往 `AUDIT` 流，包含变更前后值（敏感字段脱敏），由 iam 统一存储。例外见 [安全规范](security.md) SEC-120。
 
 ## 15. 版本与兼容
 

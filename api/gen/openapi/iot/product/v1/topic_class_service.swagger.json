@@ -212,6 +212,11 @@
                 "etag": {
                   "type": "string",
                   "title": "乐观锁标记（AIP-154）。"
+                },
+                "scriptEnabled": {
+                  "type": "boolean",
+                  "title": "是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，\n结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，\n数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。\n当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品\n没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。",
+                  "readOnly": true
                 }
               },
               "title": "要更新的 Topic 类，name 标识目标资源，etag 用于乐观锁。",
@@ -282,6 +287,11 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154）。"
+        },
+        "scriptEnabled": {
+          "type": "boolean",
+          "title": "是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，\n结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，\n数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。\n当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品\n没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。",
+          "readOnly": true
         }
       },
       "title": "TopicClass 是产品的自定义 Topic 类。",

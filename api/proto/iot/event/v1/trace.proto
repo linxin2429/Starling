@@ -1,0 +1,183 @@
+syntax = "proto3";
+
+// 本文件定义 TRACE_{p} 流（subject iot.trace.{p}，mq.TraceSubject，p = mq.Partition(device_id)）的消息体。
+// TRACE_{p} 是 WorkQueue 流，写满时丢弃最旧的消息；唯一消费者 data-writer-trace 把消息写入 TDengine iot_trace 库的
+// msg_log、conn_log 超级表（按设备建子表），按主键覆盖写，因此重投保持幂等（data-plane.md §7.5、§10.2，决策 D13）。
+// 只记录已识别的设备（tenant_id 与 device_id 都已确定）；身份未知的失败无处落库，只计指标。
+// 生产方发布失败只计指标，不重试、不阻塞主链路（MQ-08）。ce-tenant 等于消息体的 tenant_id。
+// TDengine 不可用时 data-writer-trace 与设备库写入共用熔断、暂停拉取，TRACE 只保留最近约 13 分钟，更早的记录被丢弃；
+// 追踪表不在「恢复后补写完整」的范围内（data-plane.md §5.14）。
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/event/v1/envelope.proto";
+
+// MessageTrace 是一条 PUBLISH 上行信封的处理记录，写入 msg_log，供「按 mid 查全链路」使用。
+// ce-type 为 iot.device.message.traced.v1，生产方为 processor：每条 UPLINK_KIND_PUBLISH 信封处理结束时发一条，
+// 包括校验失败、去重命中与模拟注入的信封。ce-id 与 Nats-Msg-Id 为被追踪信封的 mid，ce-time 为 receive_time。
+// msg_log 主键为 (ts = receive_time, mid)，同一信封重投时整行覆盖。
+message MessageTrace {
+  // 被追踪信封的 mid（UUIDv7），与 ce-id 相同。
+  string mid = 1 [(buf.validate.field).string.uuid = true];
+  // 租户 ID。
+  string tenant_id = 2 [(buf.validate.field).string.uuid = true];
+  // 产品 ID。
+  string product_id = 3 [(buf.validate.field).string.uuid = true];
+  // 设备 ID；经网关代理时为子设备 ID。
+  string device_id = 4 [(buf.validate.field).string.uuid = true];
+  // 经网关代理时为网关设备 ID，直连设备为空。
+  string gateway_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 信封的接入层接收时间，作为 msg_log 的 ts 与 ce-time。
+  google.protobuf.Timestamp receive_time = 6 [(buf.validate.field).required = true];
+  // 信封 Topic（设备协议 §3.1，不超过 256 字节）。
+  string topic = 7 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 256
+  }];
+  // 由 Topic 推导的 method，如 thing.property.post；自定义 Topic 与无法识别的 Topic 为空。
+  string method = 8 [(buf.validate.field).string.max_bytes = 256];
+  // 报文中的消息 id（Alink 报文的 id 字段），报文无法解析或不带 id 时为空。
+  string device_message_id = 9 [(buf.validate.field).string.max_bytes = 64];
+  // 处理结果，取设备协议的结果码，200 表示成功；不需要应答的报文也填写。
+  int32 code = 10 [(buf.validate.field).int32.gt = 0];
+  // 失败原因：errorx reason 或简短说明；成功时为空。
+  string reason = 11 [(buf.validate.field).string.max_bytes = 64];
+  // 原始报文的字节数（截断前）。
+  int32 payload_size = 12 [(buf.validate.field).int32.gte = 0];
+  // 原始报文，只在产品开启 runtime.debug_enabled 或处理出错时填写，超过 16 KiB 截断（LOG-53）；其他情况为空。
+  bytes payload = 13 [(buf.validate.field).bytes.max_len = 16384];
+  // 该信封产出的 DeviceEvent 数量，处理失败、去重命中或不产出事件的 Topic 为 0。
+  int32 event_count = 14 [(buf.validate.field).int32.gte = 0];
+  // 从 receive_time 到 processor 处理完成的耗时（含 UPLINK 排队），与 iot_processor_process_duration_seconds 口径相同。
+  google.protobuf.Duration process_latency = 15 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration.gte = {}
+  ];
+  // 接收该信封的接入节点 ID（data-plane.md §6.2），沿用信封；在线调试注入为空。
+  string node = 16 [
+    (buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 上行 QoS 等级。
+  int32 qos = 17 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 2
+  }];
+  // 接入协议。
+  Protocol protocol = 18 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 为 true 表示在线调试注入的模拟消息（只写 msg_log 与实时推送，不写设备时序库，D14）。
+  bool simulated = 19;
+  // 为 true 表示命中 10 分钟去重窗口，本次未产出事件。
+  bool duplicate = 20;
+  // 被丢弃的数据点：宽松模式下因校验失败（含时间戳非法）丢弃的属性标识符（batch/post 为 {identifier}@{time}），以及
+  // get_reply 中未通过物模型校验的标识符；不论该信封是否产出 PROPERTY 都完整写入（data-plane.md §5.4、§5.6、§7.5）。
+  // 严格模式与没有丢弃时为空。条目数不超过单报文数据点上限 500（设备协议 §4.7）；单条不超过 97 字节：标识符部分不超过
+  // 物模型标识符上限 64 字节，{time} 部分为报文 time 取值的 JSON 文本、不超过 32 字节，超长部分由 processor 在 UTF-8 字符边界截断。
+  repeated string dropped = 21 [(buf.validate.field).repeated = {
+    max_items: 500
+    items: {
+      string: {
+        min_len: 1
+        max_bytes: 97
+      }
+    }
+  }];
+}
+
+// ConnectionTrace 是已识别设备的一条连接事件记录，写入 conn_log。
+// ce-type 为 iot.device.connection.traced.v1，生产方为 connector。ce-id 与 Nats-Msg-Id 为 id，ce-time 为 occur_time。
+// conn_log 主键为 (ts = occur_time, mid = id)，同一记录重投时整行覆盖。
+message ConnectionTrace {
+  // 记录 ID（UUIDv7）；CONNECTED、DISCONNECTED 时等于对应 CONNECT、DISCONNECT 信封的 mid，其他种类由 connector 生成。
+  string id = 1 [(buf.validate.field).string.uuid = true];
+  // 连接事件种类。
+  ConnectionTraceKind kind = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 租户 ID。
+  string tenant_id = 3 [(buf.validate.field).string.uuid = true];
+  // 产品 ID。
+  string product_id = 4 [(buf.validate.field).string.uuid = true];
+  // 设备 ID。
+  string device_id = 5 [(buf.validate.field).string.uuid = true];
+  // 事件发生时间，作为 conn_log 的 ts 与 ce-time；聚合记录为窗口内首次发生的时间。
+  google.protobuf.Timestamp occur_time = 6 [(buf.validate.field).required = true];
+  // 处理该连接的接入节点 ID（data-plane.md §6.2）。
+  string node = 7 [(buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$"];
+  // 会话 epoch；尚未建立会话（如 CONNECT_REJECTED）时为 0。
+  int64 epoch = 8 [(buf.validate.field).int64.gte = 0];
+  // 设备来源地址（经 PROXY protocol 还原的真实地址）。
+  string remote_addr = 9 [(buf.validate.field).string.max_bytes = 64];
+  // 接入协议。
+  Protocol protocol = 10 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // MQTT 协议版本，取值 3.1.1 或 5（与信封 properties 的 mqtt.version 相同）；非 MQTT 协议为空。
+  string mqtt_version = 11 [
+    (buf.validate.field).string = {
+      in: [
+        "3.1.1",
+        "5"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // MQTT 原因码，如 CONNACK 0x86、DISCONNECT 0x8E；MQTT 3.1.1 的 CONNACK 返回码同样记在这里；没有原因码时为 0。
+  int32 reason_code = 12 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 255
+  }];
+  // 规范原因（设备协议 §2.10、§11.7），如 keepalive_timeout、session_taken_over；CONNECTED 时为空。
+  string reason = 13 [(buf.validate.field).string.max_bytes = 32];
+  // 补充说明，如被拒绝的 Topic；不得包含报文内容与密钥。
+  string detail = 14 [(buf.validate.field).string.max_bytes = 256];
+  // 发生次数：PUBLISH_REJECTED、SUBSCRIBE_REJECTED 为聚合窗口内的次数，其他种类为 1。
+  int32 count = 15 [(buf.validate.field).int32.gte = 1];
+  // 认证方式，取值同信封 properties 的 auth.method（设备协议 §14.1：secret、x509、jitp、psk、token、sub），
+  // P2 的 MQTT 直连为 secret 或 x509；认证前被拒绝而无法确定时为空。
+  string auth_method = 16 [
+    (buf.validate.field).string = {
+      in: [
+        "secret",
+        "x509",
+        "jitp",
+        "psk",
+        "token",
+        "sub"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 协商后的 Keep Alive，只在 CONNECTED 时填写，0 表示设备关闭了心跳（MQTT Keep Alive 上限 65535 秒）。
+  google.protobuf.Duration keepalive = 17 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 65535}
+  }];
+}
+
+// ConnectionTraceKind 是 ConnectionTrace 记录的连接事件种类。
+enum ConnectionTraceKind {
+  // 未指定。
+  CONNECTION_TRACE_KIND_UNSPECIFIED = 0;
+  // 连接建立：CONNACK 成功且会话注册完成。
+  CONNECTION_TRACE_KIND_CONNECTED = 1;
+  // 连接被拒绝：签名错误、设备禁用、子设备直连、租户停用、限流等（设备协议 §2.10）；
+  // 签名校验通过前即确定设备不存在的连接不记录，只计指标。
+  CONNECTION_TRACE_KIND_CONNECT_REJECTED = 2;
+  // 连接断开：设备主动断开、心跳超时、踢线、会话接管、摘流等（设备协议 §11.7）。
+  CONNECTION_TRACE_KIND_DISCONNECTED = 3;
+  // 发布被拒绝：ACL 不允许、报文过大、限流等，按聚合窗口合并计数。
+  CONNECTION_TRACE_KIND_PUBLISH_REJECTED = 4;
+  // 订阅被拒绝：ACL 不允许等，按聚合窗口合并计数。
+  CONNECTION_TRACE_KIND_SUBSCRIBE_REJECTED = 5;
+}

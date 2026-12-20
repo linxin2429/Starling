@@ -101,7 +101,7 @@ flowchart TD
 
 - [ ] 资源名、方法、HTTP 映射符合 AIP 落地约定（API-10～API-22）
 - [ ] 更新使用 PATCH + `update_mask`，可更新字段有白名单（API-30～API-32）；并发修改的资源有 etag（API-40～API-42）
-- [ ] List 有分页且有上限（API-50～API-53）；写操作支持 `request_id`（API-80～API-83）
+- [ ] List 有分页且有上限（API-50～API-53）；写操作支持 `request_id`（API-80～API-83，内部天然幂等批量方法的例外见 API-80）
 - [ ] 请求字段有 protovalidate 规则，每个字段有 `field_behavior` 与注释（API-04、API-110～API-112）
 - [ ] 契约变更向后兼容，`make lint-breaking` 通过；不兼容变更走新版本（API-130～API-133、MQ-68～MQ-71）
 
@@ -116,7 +116,7 @@ flowchart TD
 
 ### 3.10 性能
 
-- [ ] 热路径（接入、处理、写入）没有同步跨服务调用（LAY-43），没有不必要的分配与反射（GO-105）
+- [ ] 热路径（接入、处理、写入）没有同步跨服务调用（LAY-43 登记的例外除外，且满足其约束条件），没有不必要的分配与反射（GO-105）
 - [ ] 批量操作有批大小上限；可预知长度的切片预分配（GO-33、PG-41、TD-34）
 - [ ] 大表上的新查询有索引支撑，并附 `EXPLAIN (ANALYZE, BUFFERS)`（PG-37）
 - [ ] 背压与限流到位：`MaxAckPending`、发布失败回传、按租户限流（MQ-53～MQ-57）

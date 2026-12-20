@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +14,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -181,9 +183,209 @@ func auditSample() eventSample {
 	}
 }
 
+// messageSample 构造不带外壳、直接以消息体发布的样例（信封、下行、追踪、定时器、节点控制等）；
+// check 校验解码结果的关键字段。
+func messageSample[T proto.Message](msg T, check func(T) error) eventSample {
+	return eventSample{
+		build: func() (proto.Message, error) { return msg, nil },
+		decode: func(data []byte) error {
+			got, ok := msg.ProtoReflect().New().Interface().(T)
+			if !ok {
+				return fmt.Errorf("无法构造 %T", msg)
+			}
+			if err := proto.Unmarshal(data, got); err != nil {
+				return fmt.Errorf("解码 %T: %w", msg, err)
+			}
+			return check(got)
+		},
+	}
+}
+
+// requireNonEmpty 校验关键字符串字段非空；names 是这些字段的名称列表，用于错误信息。
+func requireNonEmpty(names string, values ...string) error {
+	for _, v := range values {
+		if v == "" {
+			return fmt.Errorf("%s 必须非空", names)
+		}
+	}
+	return nil
+}
+
+// taskUpdateSample 构造 rt.{tenant}.task 上的长任务状态推送样例（pkg/lro）；collection 为任务资源的集合名。
+func taskUpdateSample(service, kind, collection string) eventSample {
+	return messageSample(&eventv1.TaskUpdate{
+		TenantId: sampleTenantID, Name: collection + "/" + sampleEventID,
+		Service: service, Kind: kind, State: eventv1.TaskUpdate_STATE_RUNNING, ProgressPercent: 40,
+		CreatedBy: "user:" + sampleUserID, UpdateTime: timestamppb.New(sampleTime),
+	}, func(m *eventv1.TaskUpdate) error {
+		if m.GetKind() != kind {
+			return fmt.Errorf("kind = %q，期望 %q", m.GetKind(), kind)
+		}
+		return requireNonEmpty("tenant_id、name 与 service", m.GetTenantId(), m.GetName(), m.GetService())
+	})
+}
+
+// dataPlaneSamples 登记 P2 数据面的 ce-type 样例（docs/design/data-plane.md 第 6.3 节）。
+func dataPlaneSamples() map[string]eventSample {
+	const (
+		productKey = "a1B2c3D4e5F"
+		deviceName = "sensor-001"
+		node       = "mqtt-0"
+		connID     = productKey + "." + deviceName + "#1"
+		commandMid = "0190f3c2-7a4b-7c3d-8e5f-0123456789ae"
+	)
+	sysTopic := "/sys/" + productKey + "/" + deviceName
+	return map[string]eventSample{
+		"iot.connector.uplink.received.v1": messageSample(&eventv1.UplinkEnvelope{
+			Mid: sampleEventID, Kind: eventv1.UplinkKind_UPLINK_KIND_PUBLISH,
+			TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,
+			ProductKey: productKey, DeviceName: deviceName, Protocol: eventv1.Protocol_PROTOCOL_MQTT,
+			Node: node, ConnectionId: connID, Epoch: 1, Topic: sysTopic + "/thing/property/post",
+			Payload:     []byte(`{"id":"1","version":"1.0","params":{"temperature":23.5}}`),
+			Qos:         1,
+			ReceiveTime: timestamppb.New(sampleTime), RemoteAddr: "192.0.2.10:52044",
+			Properties: map[string]string{"mqtt.version": "5", "mqtt.dup": "0", "mqtt.will": "0"},
+		}, func(m *eventv1.UplinkEnvelope) error {
+			if m.GetKind() != eventv1.UplinkKind_UPLINK_KIND_PUBLISH {
+				return fmt.Errorf("kind = %v，期望 PUBLISH", m.GetKind())
+			}
+			return requireNonEmpty("mid、tenant_id、device_id 与 topic", m.GetMid(), m.GetTenantId(), m.GetDeviceId(), m.GetTopic())
+		}),
+		"iot.device.property.reported.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_PROPERTY,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Property{Property: &eventv1.PropertyReport{
+					Points: []*eventv1.PropertyPoint{{
+						PropertyId: "temperature",
+						Value:      &eventv1.PropertyValue{Value: &eventv1.PropertyValue_DoubleValue{DoubleValue: 23.5}},
+						SampleTime: timestamppb.New(sampleTime),
+					}},
+					ThingModelVersion: 1,
+				}}
+			}),
+		"iot.device.event.reported.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_EVENT,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Event{Event: &eventv1.EventReport{
+					EventId: "overheat", Level: "alert", ParamsJson: `{"temperature":85.2}`,
+				}}
+			}),
+		"iot.device.service.replied.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_REPLY,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Reply{Reply: &eventv1.CommandReply{
+					CommandMid: commandMid, DeviceMessageId: commandMid, Method: "thing.service.reboot",
+					Code: 200, DataJson: `{"result":"ok"}`,
+				}}
+			}),
+		"iot.device.raw.reported.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_RAW,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Raw{Raw: &eventv1.RawMessage{
+					Topic: "/" + productKey + "/" + deviceName + "/user/update", Payload: []byte{0x01, 0x00, 0xeb},
+					ContentJson: `{"temperature":23.5}`, ScriptCode: 200,
+				}}
+			}),
+		"iot.device.command.delivered.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_DELIVERY,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Payload = &eventv1.DeviceEvent_Delivery{Delivery: &eventv1.CommandDelivery{
+					CommandMid: commandMid, Node: node, ConnectionId: connID, Epoch: 1, Qos: 1,
+				}}
+			}),
+		"iot.command.command.state_changed.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_COMMAND,
+			func(ev *eventv1.DeviceEvent) {
+				ev.Mid = commandMid
+				ev.Payload = &eventv1.DeviceEvent_Command{Command: &eventv1.CommandRecord{
+					CommandMid: commandMid, Revision: 3,
+					Type: eventv1.CommandType_COMMAND_TYPE_SERVICE_INVOKE, Mode: eventv1.CommandMode_COMMAND_MODE_SYNC,
+					State: eventv1.CommandState_COMMAND_STATE_SUCCEEDED, Method: "thing.service.reboot",
+					Topic: sysTopic + "/thing/service/reboot", Qos: 1, DeviceMessageId: commandMid,
+					ParamsJson: `{"delay":5}`, ReplyCode: 200, OutputJson: `{"result":"ok"}`,
+					CreatedBy: "user:" + sampleUserID, CreateTime: timestamppb.New(sampleTime),
+					SentTime: timestamppb.New(sampleTime), DeliveredTime: timestamppb.New(sampleTime),
+					FinishTime: timestamppb.New(sampleTime), ExpireTime: timestamppb.New(sampleTime.Add(time.Minute)),
+					Attempts: 1,
+				}}
+			}),
+		"iot.device.message.traced.v1": messageSample(&eventv1.MessageTrace{
+			Mid: sampleEventID, TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,
+			ReceiveTime: timestamppb.New(sampleTime), Topic: sysTopic + "/thing/property/post",
+			Method: "thing.property.post", DeviceMessageId: "1", Code: 200, PayloadSize: 56, EventCount: 1,
+			ProcessLatency: durationpb.New(3 * time.Millisecond), Node: node, Qos: 1,
+			Protocol: eventv1.Protocol_PROTOCOL_MQTT, Dropped: []string{"unknownProp"},
+		}, func(m *eventv1.MessageTrace) error {
+			if m.GetCode() == 0 {
+				return errors.New("code 必须大于 0")
+			}
+			if len(m.GetDropped()) == 0 {
+				return errors.New("样例应带 dropped")
+			}
+			return requireNonEmpty("mid、tenant_id 与 device_id", m.GetMid(), m.GetTenantId(), m.GetDeviceId())
+		}),
+		"iot.device.connection.traced.v1": messageSample(&eventv1.ConnectionTrace{
+			Id: sampleEventID, Kind: eventv1.ConnectionTraceKind_CONNECTION_TRACE_KIND_DISCONNECTED,
+			TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,
+			OccurTime: timestamppb.New(sampleTime), Node: node, Epoch: 1, RemoteAddr: "192.0.2.10:52044",
+			Protocol: eventv1.Protocol_PROTOCOL_MQTT, MqttVersion: "5", ReasonCode: 0x8D,
+			Reason: "keepalive_timeout", Count: 1, AuthMethod: "secret", Keepalive: durationpb.New(60 * time.Second),
+		}, func(m *eventv1.ConnectionTrace) error {
+			if m.GetKind() == eventv1.ConnectionTraceKind_CONNECTION_TRACE_KIND_UNSPECIFIED {
+				return errors.New("kind 必须有效")
+			}
+			return requireNonEmpty("id、tenant_id 与 device_id", m.GetId(), m.GetTenantId(), m.GetDeviceId())
+		}),
+		"iot.scheduler.timer.fired.v1": messageSample(&eventv1.TimerFired{
+			FireId: sampleEventID, TenantId: sampleTenantID, Owner: "processor", Kind: "debounce",
+			Key: samplePlatformID, Version: 1, FireTime: timestamppb.New(sampleTime.Add(30 * time.Second)),
+			ScheduleTime: timestamppb.New(sampleTime),
+		}, func(m *eventv1.TimerFired) error {
+			return requireNonEmpty("fire_id、tenant_id、owner、kind 与 key",
+				m.GetFireId(), m.GetTenantId(), m.GetOwner(), m.GetKind(), m.GetKey())
+		}),
+		"iot.connector.downlink.requested.v1": messageSample(&eventv1.DownlinkMessage{
+			Mid: commandMid, Kind: eventv1.DownlinkKind_DOWNLINK_KIND_SERVICE_INVOKE,
+			TenantId: sampleTenantID, DeviceId: samplePlatformID, ProductKey: productKey, DeviceName: deviceName,
+			Topic:   sysTopic + "/thing/service/reboot",
+			Payload: []byte(`{"id":"` + commandMid + `","version":"1.0","params":{"delay":5}}`),
+			Qos:     1, ExpireTime: timestamppb.New(sampleTime.Add(30 * time.Second)),
+		}, func(m *eventv1.DownlinkMessage) error {
+			if m.GetKind() == eventv1.DownlinkKind_DOWNLINK_KIND_UNSPECIFIED {
+				return errors.New("kind 必须有效")
+			}
+			return requireNonEmpty("mid、tenant_id 与 topic", m.GetMid(), m.GetTenantId(), m.GetTopic())
+		}),
+		"iot.connector.downlink.acknowledged.v1": messageSample(&eventv1.DeliveryAck{
+			Mid: commandMid, Result: eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, Node: node, RecipientCount: 1,
+		}, func(m *eventv1.DeliveryAck) error {
+			if m.GetResult() == eventv1.DeliveryResult_DELIVERY_RESULT_UNSPECIFIED {
+				return errors.New("result 必须有效")
+			}
+			return requireNonEmpty("mid 与 node", m.GetMid(), m.GetNode())
+		}),
+		"iot.connector.node.control_requested.v1": messageSample(&eventv1.NodeControl{
+			Id: sampleEventID, Action: eventv1.NodeControlAction_NODE_CONTROL_ACTION_KICK_SESSION,
+			ClientId: productKey + "." + deviceName, Epoch: 2, TenantId: sampleTenantID, DeviceId: samplePlatformID,
+			Reason: "session_taken_over", FromNode: "mqtt-1",
+		}, func(m *eventv1.NodeControl) error {
+			if m.GetAction() == eventv1.NodeControlAction_NODE_CONTROL_ACTION_UNSPECIFIED {
+				return errors.New("action 必须有效")
+			}
+			return requireNonEmpty("id 与 from_node", m.GetId(), m.GetFromNode())
+		}),
+		"iot.connector.node.control_completed.v1": messageSample(&eventv1.NodeControlResult{
+			Id: sampleEventID, Outcome: eventv1.NodeControlOutcome_NODE_CONTROL_OUTCOME_DONE, Node: node, Affected: 1,
+		}, func(m *eventv1.NodeControlResult) error {
+			if m.GetOutcome() == eventv1.NodeControlOutcome_NODE_CONTROL_OUTCOME_UNSPECIFIED {
+				return errors.New("outcome 必须有效")
+			}
+			return requireNonEmpty("id 与 node", m.GetId(), m.GetNode())
+		}),
+		"iot.device.import.task_updated.v1":     taskUpdateSample("device", "import", "deviceImportTasks"),
+		"iot.device.export.task_updated.v1":     taskUpdateSample("device", "export", "deviceExportTasks"),
+		"iot.data.dlq_replay.task_updated.v1":   taskUpdateSample("data", "dlq_replay", "dlqReplayTasks"),
+		"iot.data.dlq_replay.step_scheduled.v1": taskStepSample("dlq_replay"),
+	}
+}
+
 // eventSamples 按 ce-type 登记全部事件样例。新增事件类型时在此登记并以 -update-event-samples 生成样例文件。
 func eventSamples() map[string]eventSample {
-	return map[string]eventSample{
+	samples := map[string]eventSample{
 		"iot.audit.record.created.v1": auditSample(),
 		"iot.iam.tenant.created.v1": domainSample("iam.tenant.created", "tenant", 1,
 			&iamv1.TenantCreatedPayload{Code: "acme", Plan: "standard", StorageTier: iamv1.StorageTier_STORAGE_TIER_D90}),
@@ -267,6 +469,8 @@ func eventSamples() map[string]eventSample {
 				}}
 			}),
 	}
+	maps.Copy(samples, dataPlaneSamples())
+	return samples
 }
 
 // TestEventSamples 逐个解码 testdata/events 下的历史样例（TEST-37、MQ-68）：

@@ -76,6 +76,9 @@ const (
 	ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED ProductErrorReason = 31
 	// Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。
 	ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID ProductErrorReason = 32
+	// 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：version。
+	// ResolveProductScript 与 product 北向脚本接口使用；产品不存在或已删除时返回 PRODUCT_NOT_FOUND。
+	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND ProductErrorReason = 40
 )
 
 // Enum value maps for ProductErrorReason.
@@ -101,6 +104,7 @@ var (
 		30: "PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND",
 		31: "PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED",
 		32: "PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID",
+		40: "PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND",
 	}
 	ProductErrorReason_value = map[string]int32{
 		"PRODUCT_ERROR_REASON_UNSPECIFIED":                           0,
@@ -123,6 +127,7 @@ var (
 		"PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND":                 30,
 		"PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED":           31,
 		"PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID":                   32,
+		"PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND":              40,
 	}
 )
 
@@ -157,7 +162,7 @@ var File_iot_product_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/product/v1/errors.proto\x12\x0eiot.product.v1\x1a\x1fiot/common/v1/annotations.proto*\xc0\b\n" +
+	"\x1biot/product/v1/errors.proto\x12\x0eiot.product.v1\x1a\x1fiot/common/v1/annotations.proto*\xf9\b\n" +
 	"\x12ProductErrorReason\x12$\n" +
 	" PRODUCT_ERROR_REASON_UNSPECIFIED\x10\x00\x121\n" +
 	"'PRODUCT_ERROR_REASON_CATEGORY_NOT_FOUND\x10\x01\x1a\x04\xd0\xf3\x18\x05\x127\n" +
@@ -179,7 +184,8 @@ const file_iot_product_v1_errors_proto_rawDesc = "" +
 	"2PRODUCT_ERROR_REASON_PRODUCT_TSL_VERSION_NOT_FOUND\x10\x1a\x1a\x04\xd0\xf3\x18\x05\x124\n" +
 	"*PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND\x10\x1e\x1a\x04\xd0\xf3\x18\x05\x12:\n" +
 	"0PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED\x10\x1f\x1a\x04\xd0\xf3\x18\x06\x122\n" +
-	"(PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID\x10 \x1a\x04\xd0\xf3\x18\x03\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
+	"(PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID\x10 \x1a\x04\xd0\xf3\x18\x03\x127\n" +
+	"-PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND\x10(\x1a\x04\xd0\xf3\x18\x05\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
 	"\x12com.iot.product.v1B\vErrorsProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/product/v1;productv1\xa2\x02\x03IPX\xaa\x02\x0eIot.Product.V1\xca\x02\x0eIot\\Product\\V1\xe2\x02\x1aIot\\Product\\V1\\GPBMetadata\xea\x02\x10Iot::Product::V1b\x06proto3"
 
 var (

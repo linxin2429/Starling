@@ -107,11 +107,12 @@ CREATE POLICY rls_device_tenant ON device
 ```
 
 - **PG-23 必须**：策略使用不带 `missing_ok` 参数的 `current_setting('app.tenant_id')`。未设置租户时查询直接报错，空串转换为 uuid 时同样报错，即 fail closed。禁止写成 `current_setting('app.tenant_id', true)` 或对空值放行的条件。
-- **PG-24 必须**：租户上下文只由 `pkg/db` 在事务内设置，语句为 `SELECT set_config('app.tenant_id', $1, true)`（第三个参数 `true` 等价于 `SET LOCAL`，且可以绑定参数；`SET` 语句不能绑定参数，禁止拼接）。租户取自 context 中的认证主体，禁止取自请求参数。
+- **PG-24 必须**：租户上下文只由 `pkg/db` 在事务内设置，语句为 `SELECT set_config('app.tenant_id', $1, true)`（第三个参数 `true` 等价于 `SET LOCAL`，且可以绑定参数；`SET` 语句不能绑定参数，禁止拼接）。租户取自 context 中的认证主体，禁止取自请求参数。服务主体令牌不带租户，因此内部方法（`internal: true`、只接受 SERVICE 主体、调用方白名单由配置强制）的租户由请求参数给出：调用方服务按上游消息的 ce-tenant 或已认证主体填写，被调方以 `db.WithTenant` 进入该租户的事务，只用它做 RLS 作用域与配额，授权仍按调用方服务身份与白名单（如 product、device 的内部方法与 scheduler 的 `ScheduleTimers`）。
 - **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句（`Conn(ctx)` 在事务外返回连接池，`DB.Gorm()` 不设置租户上下文）。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。受控例外（ADR-0034）：「平台级路由表」（`<领域>_<键名>_route`，如 product 的 `product_key_route`）只保存全平台唯一的设备侧业务键、所属租户、资源 ID 与删除墓碑，由租户接口在创建 / 删除业务对象的同一租户事务内写入，只供服务自身的内部接口按业务键定位租户。路由表启用只约束写入的 RLS（读取 `USING (true)`；插入要求所属租户等于 `app.tenant_id`；更新只允许所属租户对尚无墓碑的行写墓碑，墓碑写入后不能清除或改写），应用账号只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
+  - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：scheduler 的分片到期扫描与 Valkey 索引重建（ADR-0040 约定 4，提议），按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、到期条数、失败条数）。这一项在 ADR-0040 接受后生效。
 - **PG-29 必须**：每张租户表至少有一条集成测试验证隔离：以 `<svc>_app` 身份在租户 A 的上下文中读写不到租户 B 的数据；未设置租户时语句报错（见 [测试规范](testing.md)）。
 - **PG-30 必须**：对象级权限（BOLA）与数据范围（本部门、本人等）在 biz 层校验，RLS 不能替代它（见 [安全规范](security.md)）。
 

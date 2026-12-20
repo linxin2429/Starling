@@ -839,10 +839,10 @@ proto 位于 `api/proto/iot/iam/v1/`（包 `iot.iam.v1`，Go 包 `iamv1`），�
 
 | RPC | 调用方白名单（`internal.callers`） | 超时 | 缓存要求 | 说明 |
 |---|---|---|---|---|
-| `ResolveRolePermissions(tenant_id, role)` | 全部登记的业务服务（P1：product、device、pki） | 1s（authz `LoadTimeout` 3s 内） | authz 内置：(租户, 角色, pv)，5 分钟 | 全部角色从 `role_permission` 读取；权限与版本同一快照 |
-| `ExpandDepartments(tenant_id, department_ids ≤ 100)` | 受部门数据范围约束的业务服务（P1：device（device 设计第 9.5 节第 5 条）、pki；product 不受数据范围约束，不登记，product 设计 D15） | 1s | `pkg/iamclient.OrgExpander`：(租户, 部门集合) + `org_tree_version` | 结果 ≤ 5000 个 ID；展开结果与版本同一快照（`REPEATABLE READ`） |
+| `ResolveRolePermissions(tenant_id, role)` | 全部登记的业务服务（P1：product、device、pki；P2：command、data、push） | 1s（authz `LoadTimeout` 3s 内） | authz 内置：(租户, 角色, pv)，5 分钟 | 全部角色从 `role_permission` 读取；权限与版本同一快照 |
+| `ExpandDepartments(tenant_id, department_ids ≤ 100)` | 受部门数据范围约束的业务服务（P1：device（device 设计第 9.5 节第 5 条）、pki；P2：command、data、push；product 不受数据范围约束，不登记，product 设计 D15） | 1s | `pkg/iamclient.OrgExpander`：(租户, 部门集合) + `org_tree_version` | 结果 ≤ 5000 个 ID；展开结果与版本同一快照（`REPEATABLE READ`） |
 | `ResolveAccessKey(access_key_id)` | **只有 apigw** | 1s | ≤ 60s，`dom.iam.app.changed` 提前失效，不越过 `expire_time` | 含 SK 明文；不存在 / 过期 / 应用禁用 / 租户停用 / 租户未开通 `open_api` 统一 `ACCESS_KEY_NOT_FOUND`；biz 层再校验一次调用方 |
-| `ListTenantStates(page_size, page_token)`（权限码 `iam:tenantState:read`） | apigw、data | 1s | 调用方全量对账：按 `(租户, aggregate_version)` 取较大者合并，不得用较小版本覆盖本地状态 | 平台级列表，含平台租户；只返回路由与封禁所需的字段（租户 ID、`state`、`storage_tier`、`aggregate_version` = `tenant.revision`），供 apigw 启动与封禁表丢失时重建、data 回源。页大小默认与上限均为 1000（0 或超过 1000 按 1000）；按租户 ID 升序的键集分页，`page_token` 为 `pkg/pagination` 签名的游标（非法返回 `INVALID_ARGUMENT`）；事务外读 `tenant` 表 |
+| `ListTenantStates(page_size, page_token)`（权限码 `iam:tenantState:read`） | apigw、data；P2 增加 connector（租户停用处置的全量对账） | 1s | 调用方全量对账：按 `(租户, aggregate_version)` 取较大者合并，不得用较小版本覆盖本地状态 | 平台级列表，含平台租户；只返回路由与封禁所需的字段（租户 ID、`state`、`storage_tier`、`aggregate_version` = `tenant.revision`），供 apigw 启动与封禁表丢失时重建、data 回源。页大小默认与上限均为 1000（0 或超过 1000 按 1000）；按租户 ID 升序的键集分页，`page_token` 为 `pkg/pagination` 签名的游标（非法返回 `INVALID_ARGUMENT`）；事务外读 `tenant` 表 |
 
 **调用身份**（ADR-0027）：
 
@@ -943,6 +943,8 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 | 证书管理 `pki` | 设备证书（`pki:deviceCertificate:read`）→ 签发 / 代生成 / 吊销。代生成只允许本租户用户（pki 设计 §8） | 否 |
 
 各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
+
+P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
 
 套餐目录（`plans.yaml`）：`basic`（默认档位 `d30`，功能 无）、`standard`（`d90`，`open_api`）、`enterprise`（`d365`，`open_api`）；平台租户使用内部套餐 `platform`（不含 `open_api`：平台租户内不能创建应用，MFA 补偿控制）。P1 定义的功能编码：`open_api`（应用与 AK/SK）；`totp`、`oidc`、`ldap`、`user_import`、`log_export` 为 P4 预留，默认关闭。
 
@@ -1219,7 +1221,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
 - 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
 - 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
-- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4；connector 只踢 `device_id` 相同且 `revision` 更小的会话，不踢同名重建后的新设备）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制与告警。
+- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4；connector 只踢 `device_id` 相同且 `revision` 更小的会话，不踢同名重建后的新设备）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）；P2 起还可发布 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`（`processor-uplink`、`processor-script-{pool}` 与定时器消费者的 DLQ），被攻破时可伪造设备上行（包括脚本池转存的上行）与定时器到期（processor 信任信封中的设备身份）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制、重放审计与 `Iot-Replay` 告警。
 
 ## 15. 监控告警
 

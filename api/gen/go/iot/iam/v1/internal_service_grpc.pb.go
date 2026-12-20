@@ -42,7 +42,7 @@ type InternalServiceClient interface {
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
 	// 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
 	// 角色不存在返回 ROLE_NOT_FOUND（NOT_FOUND 类，authz 视为无权限）。调用方按 (租户, 角色, 令牌 pv) 缓存，默认 5 分钟。
-	// 调用方白名单：全部登记的服务。
+	// 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveRolePermissions(ctx context.Context, in *ResolveRolePermissionsRequest, opts ...grpc.CallOption) (*ResolveRolePermissionsResponse, error)
@@ -50,7 +50,7 @@ type InternalServiceClient interface {
 	// 不存在的部门被忽略。展开结果与 org_tree_version 在同一个只读快照（REPEATABLE READ，主库）中读出，
 	// 保证不会出现「旧展开结果 + 新版本」。调用方按 (租户, 部门集合) 缓存并记下响应中的 org_tree_version；收到
 	// dom.iam.permission.changed 且其中的 org_tree_version 更大时清除该租户的展开缓存（部门结构变化不递增 perm_version）。
-	// 调用方白名单：全部登记的服务。
+	// 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ExpandDepartments(ctx context.Context, in *ExpandDepartmentsRequest, opts ...grpc.CallOption) (*ExpandDepartmentsResponse, error)
@@ -64,11 +64,12 @@ type InternalServiceClient interface {
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveAccessKey(ctx context.Context, in *ResolveAccessKeyRequest, opts ...grpc.CallOption) (*ResolveAccessKeyResponse, error)
 	// ListTenantStates 分页列出全部租户（含平台租户）的状态、存储档位与版本，供 apigw 在启动或封禁表丢失时重建租户封禁表、
-	// data 服务重建 TDengine 档位路由；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
+	// data 服务重建 TDengine 档位路由、connector 在 connector-dom-tenant 的 durable 新建、事件缺口或 Valkey 租户状态丢失时
+	// 全量对账租户停用状态；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
 	// page_token 为 iam 签名的游标（非法或已失效返回 INVALID_ARGUMENT，调用方从第一页重新查询）；
 	// 翻页期间新建的租户只要 ID 大于游标就会出现在后续页。
 	// 合并规则：调用方按 (tenant_id, aggregate_version) 取较大者，不得用较小版本覆盖本地状态
-	//（列表与事件可能交错到达）。调用方白名单：apigw、data。
+	//（列表与事件可能交错到达）。调用方白名单：apigw、data、connector。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ListTenantStates(ctx context.Context, in *ListTenantStatesRequest, opts ...grpc.CallOption) (*ListTenantStatesResponse, error)
@@ -139,7 +140,7 @@ type InternalServiceServer interface {
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
 	// 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
 	// 角色不存在返回 ROLE_NOT_FOUND（NOT_FOUND 类，authz 视为无权限）。调用方按 (租户, 角色, 令牌 pv) 缓存，默认 5 分钟。
-	// 调用方白名单：全部登记的服务。
+	// 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveRolePermissions(context.Context, *ResolveRolePermissionsRequest) (*ResolveRolePermissionsResponse, error)
@@ -147,7 +148,7 @@ type InternalServiceServer interface {
 	// 不存在的部门被忽略。展开结果与 org_tree_version 在同一个只读快照（REPEATABLE READ，主库）中读出，
 	// 保证不会出现「旧展开结果 + 新版本」。调用方按 (租户, 部门集合) 缓存并记下响应中的 org_tree_version；收到
 	// dom.iam.permission.changed 且其中的 org_tree_version 更大时清除该租户的展开缓存（部门结构变化不递增 perm_version）。
-	// 调用方白名单：全部登记的服务。
+	// 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ExpandDepartments(context.Context, *ExpandDepartmentsRequest) (*ExpandDepartmentsResponse, error)
@@ -161,11 +162,12 @@ type InternalServiceServer interface {
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveAccessKey(context.Context, *ResolveAccessKeyRequest) (*ResolveAccessKeyResponse, error)
 	// ListTenantStates 分页列出全部租户（含平台租户）的状态、存储档位与版本，供 apigw 在启动或封禁表丢失时重建租户封禁表、
-	// data 服务重建 TDengine 档位路由；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
+	// data 服务重建 TDengine 档位路由、connector 在 connector-dom-tenant 的 durable 新建、事件缺口或 Valkey 租户状态丢失时
+	// 全量对账租户停用状态；增量变化仍经 dom.iam.tenant.* 事件获取。按租户 ID 升序的键集分页，
 	// page_token 为 iam 签名的游标（非法或已失效返回 INVALID_ARGUMENT，调用方从第一页重新查询）；
 	// 翻页期间新建的租户只要 ID 大于游标就会出现在后续页。
 	// 合并规则：调用方按 (tenant_id, aggregate_version) 取较大者，不得用较小版本覆盖本地状态
-	//（列表与事件可能交错到达）。调用方白名单：apigw、data。
+	//（列表与事件可能交错到达）。调用方白名单：apigw、data、connector。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ListTenantStates(context.Context, *ListTenantStatesRequest) (*ListTenantStatesResponse, error)

@@ -7,6 +7,7 @@
 package eventv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -99,22 +100,27 @@ func (Protocol) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_envelope_proto_rawDescGZIP(), []int{0}
 }
 
-// UplinkKind 是上行信封的类别。
+// UplinkKind 是上行信封的类别（协议 §14.2）。
 type UplinkKind int32
 
 const (
 	// 未指定。
 	UplinkKind_UPLINK_KIND_UNSPECIFIED UplinkKind = 0
-	// 设备发布的消息。
+	// 设备发布的消息（含遗嘱转换的上行，mqtt.will = 1，先于 DISCONNECT）。processor 按 Topic 产出 PROPERTY / EVENT / REPLY /
+	// RAW 事件。
 	UplinkKind_UPLINK_KIND_PUBLISH UplinkKind = 1
-	// 设备建立连接（上线）。
+	// 设备建立连接（上线），在写出 CONNACK 后发送。processor 转为 STATUS（ONLINE）。
 	UplinkKind_UPLINK_KIND_CONNECT UplinkKind = 2
-	// 设备断开连接（下线）。
+	// 设备断开连接（下线），含节点宕机回收（reason = node_down）。processor 立即或防抖后转为 STATUS（OFFLINE）。
 	UplinkKind_UPLINK_KIND_DISCONNECT UplinkKind = 3
-	// 子设备经网关上线。
+	// 子设备经网关上线（P4）。
 	UplinkKind_UPLINK_KIND_SUB_LOGIN UplinkKind = 4
-	// 子设备经网关下线。
+	// 子设备经网关下线（P4）。
 	UplinkKind_UPLINK_KIND_SUB_LOGOUT UplinkKind = 5
+	// 设备对平台 QoS1 指令类下行回 PUBACK 的「已送达」回执（ADR-0020 约定 5）。downlink_mid 为被确认下行的 mid；topic 为
+	// 该下行的 Topic，payload 为空，qos 为 1；同一下行的重复确认与被取代的连接不产生；广播（device_id 为空的 CUSTOM）不产生。
+	// processor 一对一转为 DeviceEvent（DELIVERY）。
+	UplinkKind_UPLINK_KIND_DELIVERED UplinkKind = 6
 )
 
 // Enum value maps for UplinkKind.
@@ -126,6 +132,7 @@ var (
 		3: "UPLINK_KIND_DISCONNECT",
 		4: "UPLINK_KIND_SUB_LOGIN",
 		5: "UPLINK_KIND_SUB_LOGOUT",
+		6: "UPLINK_KIND_DELIVERED",
 	}
 	UplinkKind_value = map[string]int32{
 		"UPLINK_KIND_UNSPECIFIED": 0,
@@ -134,6 +141,7 @@ var (
 		"UPLINK_KIND_DISCONNECT":  3,
 		"UPLINK_KIND_SUB_LOGIN":   4,
 		"UPLINK_KIND_SUB_LOGOUT":  5,
+		"UPLINK_KIND_DELIVERED":   6,
 	}
 )
 
@@ -164,25 +172,26 @@ func (UplinkKind) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_envelope_proto_rawDescGZIP(), []int{1}
 }
 
-// DownlinkKind 是下行消息的类别。
+// DownlinkKind 是下行消息的类别（协议 §14.3）。
 type DownlinkKind int32
 
 const (
 	// 未指定。
 	DownlinkKind_DOWNLINK_KIND_UNSPECIFIED DownlinkKind = 0
-	// 对设备请求的系统回复（如 post_reply、NTP 响应）。
+	// 平台服务对设备请求的系统应答：*_reply（不含 combine/*_reply，由 connector 本地应答）、NTP 应答（processor 直接下发，
+	// 不产出 DeviceEvent）、影子 reply、file/download_reply、up_raw_reply。只发布，无 DeliveryAck。
 	DownlinkKind_DOWNLINK_KIND_SYSTEM_REPLY DownlinkKind = 1
-	// 属性设置。
+	// 属性设置（S/thing/property/set）。
 	DownlinkKind_DOWNLINK_KIND_PROPERTY_SET DownlinkKind = 2
-	// 属性读取。
+	// 属性读取（S/thing/property/get）。
 	DownlinkKind_DOWNLINK_KIND_PROPERTY_GET DownlinkKind = 3
-	// 服务调用。
+	// 服务调用（S/thing/service/{sid}）。
 	DownlinkKind_DOWNLINK_KIND_SERVICE_INVOKE DownlinkKind = 4
-	// 自定义 Topic 消息。
+	// 自定义 Topic 消息（/{pk}/{dn}/user/{path}）与广播（/broadcast/{pk}/{path}，device_id 为空）。
 	DownlinkKind_DOWNLINK_KIND_CUSTOM DownlinkKind = 5
-	// 透传数据。
+	// 透传数据（S/thing/model/down_raw）。
 	DownlinkKind_DOWNLINK_KIND_RAW DownlinkKind = 6
-	// 平台通知（影子、配置、OTA、拓扑变更、生命周期等）。
+	// 平台通知（影子、配置、OTA、任务、拓扑变更、生命周期等）。
 	DownlinkKind_DOWNLINK_KIND_NOTIFY DownlinkKind = 7
 )
 
@@ -237,23 +246,25 @@ func (DownlinkKind) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_envelope_proto_rawDescGZIP(), []int{2}
 }
 
-// DeliveryResult 是接入节点对下行消息的投递结果。
+// DeliveryResult 是接入节点对下行消息的投递结果（协议 §14.4）。
 type DeliveryResult int32
 
 const (
 	// 未指定。
 	DeliveryResult_DELIVERY_RESULT_UNSPECIFIED DeliveryResult = 0
-	// 已写入设备连接。
+	// 已写入设备连接，指令状态为「已投递」。QoS1 之后由 DELIVERED 信封确认「已送达」（广播除外）；没有「已送达」的下行可能
+	// 已被设备收到，command 不得当作未投递而重试。
 	DeliveryResult_DELIVERY_RESULT_WRITTEN DeliveryResult = 1
-	// 设备未订阅该 Topic。
+	// 设备未订阅该 Topic，下行未写入。异步指令留在离线队列并按退避重试（data-plane.md §5.5）。
 	DeliveryResult_DELIVERY_RESULT_NOT_SUBSCRIBED DeliveryResult = 2
-	// 节点上不存在该设备的会话。
+	// 节点上不存在该设备的会话（设备已离线或迁移到其他节点，或本节点该 deviceName 的会话属于其他 deviceId，即设备删除后
+	// 同名重建），下行未写入。异步指令进入离线队列，同步调用直接失败。
 	DeliveryResult_DELIVERY_RESULT_NO_SESSION DeliveryResult = 3
-	// 触发设备下行限流。
+	// 触发单设备下行限流或在途数达到设备的 Receive Maximum，保证下行未写入。command 延后重试。
 	DeliveryResult_DELIVERY_RESULT_RATE_LIMITED DeliveryResult = 4
-	// 消息已过期。
+	// 已过 expire_time，下行未写入，不投递。
 	DeliveryResult_DELIVERY_RESULT_EXPIRED DeliveryResult = 5
-	// 其他错误。
+	// 其他错误，保证下行未写入，detail 给出原因。command 按 detail 决定：暂时原因可重试，永久原因不重试，指令直接失败。
 	DeliveryResult_DELIVERY_RESULT_ERROR DeliveryResult = 6
 )
 
@@ -306,49 +317,73 @@ func (DeliveryResult) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_envelope_proto_rawDescGZIP(), []int{3}
 }
 
-// UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构。
+// UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构（协议 §14.1，data-plane.md §7.2）。
+// subject 为 iot.up.{p}（mq.UplinkSubject），p = mq.Partition(device_id)，网关打包上报（pack/post、history/post）取网关 ID；
+// 在线调试注入使用 iot.up.{p}.sim（mq.UplinkSimSubject）。script-runner 池不可用时，processor 把信封原样转存到 SCRIPT_RETRY
+// 流的 iot.scriptretry.{pool}（模拟信封为 iot.scriptretry.{pool}.sim，mq.ScriptRetrySubject），头与消息体不变。
+// ce-type 为 iot.connector.uplink.received.v1，ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 receive_time，ce-tenant 为 tenant_id。
+// 发布方为 connector（只发布 iot.up.{p}）；在线调试注入由 device 发布到 iot.up.{p}.sim（simulated = true，node 与
+// connection_id 为空，epoch 为 0）；DLQ 重放由 data-api 发布回原 subject，ce-id 与消息体不变，Nats-Msg-Id 为 {mid}-r{n}。
+// 消费者为 processor-uplink，按 subject 决定模拟语义（.sim 上的信封一律按模拟处理，非 .sim 上 simulated = true 的信封丢弃），
+// 按派生 mid 确定、去重窗口与存储覆盖写保证重投幂等。
 type UplinkEnvelope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 内部消息 ID（UUIDv7），由接入层生成，作为全链路幂等键与 Nats-Msg-Id。
+	// 内部消息 ID（UUIDv7），由接入层（在线调试注入时为 device）生成一次，重试、重投、重放沿用；作为全链路幂等键、ce-id 与
+	// Nats-Msg-Id。
 	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
 	// 信封类别。
 	Kind UplinkKind `protobuf:"varint,2,opt,name=kind,proto3,enum=iot.event.v1.UplinkKind" json:"kind,omitempty"`
-	// 租户 ID。
+	// 租户 ID（与 ce-tenant 相同），取自认证上下文。
 	TenantId string `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// 产品 ID。
+	// 产品 ID，取自认证上下文。
 	ProductId string `protobuf:"bytes,4,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
-	// 设备 ID。
+	// 设备 ID，取自认证上下文；网关代理子设备时为子设备 ID，网关打包上报时为网关 ID。经网关下发的指令类下行产生的
+	// DELIVERED（P4）为该下行的目标子设备，product_id、product_key、device_name 同样取子设备（data-plane.md §7.2）。
 	DeviceId string `protobuf:"bytes,5,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
-	// 产品 Key。
+	// 产品 Key，取自认证上下文；网关代理时为子设备的产品 Key。
 	ProductKey string `protobuf:"bytes,6,opt,name=product_key,json=productKey,proto3" json:"product_key,omitempty"`
-	// 设备名称。
+	// 设备名称，取自认证上下文；网关代理时为子设备名称。
 	DeviceName string `protobuf:"bytes,7,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
-	// 经网关代理时为网关设备 ID。
+	// 经网关代理时（子设备报文、SUB_LOGIN、SUB_LOGOUT，以及经网关下发的指令类下行产生的 DELIVERED）为网关设备 ID，
+	// 其他情况为空。
 	GatewayId string `protobuf:"bytes,8,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
 	// 接入协议。
 	Protocol Protocol `protobuf:"varint,9,opt,name=protocol,proto3,enum=iot.event.v1.Protocol" json:"protocol,omitempty"`
-	// 接入节点 ID（下行回复与踢线按节点路由）。
+	// 接入节点 ID（connector 节点实例 ID，下行回复与踢线按节点路由）；节点宕机回收产生的 DISCONNECT 为被回收节点；在线调试
+	// 注入为空。
 	Node string `protobuf:"bytes,10,opt,name=node,proto3" json:"node,omitempty"`
-	// 连接 ID（节点内唯一）。
+	// 连接 ID，节点内唯一；MQTT 为 mochi 客户端 ID {clientId}#{epoch}。在线调试注入为空。
 	ConnectionId string `protobuf:"bytes,11,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
-	// 会话 epoch：每次建连单调递增，用于上下线乱序判定。
+	// 会话 epoch：每次建连单调递增，用于上下线乱序判定。CONNECT 为新会话 epoch，DISCONNECT 为断开会话的 epoch；在线调试
+	// 注入为 0。
 	Epoch int64 `protobuf:"varint,12,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	// 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。
+	// 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。PUBLISH 为原 Topic；DELIVERED 为被确认下行的 Topic；CONNECT、
+	// DISCONNECT 为空。
 	Topic string `protobuf:"bytes,13,opt,name=topic,proto3" json:"topic,omitempty"`
-	// 原始报文。
+	// 原始报文，不做任何改写。CONNECT、DISCONNECT、DELIVERED 为空。
 	Payload []byte `protobuf:"bytes,14,opt,name=payload,proto3" json:"payload,omitempty"`
-	// QoS 等级。
+	// QoS 等级。PUBLISH 为设备发布的 QoS；DELIVERED 为被确认下行的 QoS（平台下行只有 QoS1 产生回执，恒为 1）；CONNECT、
+	// DISCONNECT 为 0。
 	Qos int32 `protobuf:"varint,15,opt,name=qos,proto3" json:"qos,omitempty"`
-	// 接入层接收时间。
+	// 接入层接收时间（与 ce-time 相同）：PUBLISH 为收到报文，CONNECT 为写出 CONNACK，DISCONNECT 为断开发生（节点宕机回收
+	// 为节点索引中被回收节点的租约到期时间，离线防抖由此起算），DELIVERED 为收到 PUBACK。
 	ReceiveTime *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=receive_time,json=receiveTime,proto3" json:"receive_time,omitempty"`
-	// 设备来源地址（经 PROXY protocol 还原的真实地址）。
+	// 设备来源地址（经 PROXY protocol 还原的真实地址）；在线调试注入为空。
 	RemoteAddr string `protobuf:"bytes,17,opt,name=remote_addr,json=remoteAddr,proto3" json:"remote_addr,omitempty"`
-	// 协议附加属性（如 MQTT5 用户属性）。
+	// 协议附加属性。键名只用小写字母、数字、.、_，不超过 64 字节。MQTT 使用 mqtt.version（3.1.1 / 5）、mqtt.will（遗嘱
+	// 转换的上行为 1）、mqtt.dup（DUP 为 1 时出现）、mqtt.content_type、mqtt.response_topic、mqtt.correlation_data（Base64）、
+	// mqtt.keepalive（CONNECT）、mqtt.user.{key}（协议 §14.1：设备用户属性名转小写，[a-z0-9._] 以外的字符替换为 _，超过
+	// 54 字节时截断到 54 字节使键不超过 64 字节，截断后重名保留先出现的，属性名为空时键为 mqtt.user.）；CONNECT 另带
+	// auth.method，取 secret / x509 / jitp / psk / token / sub。P6 的 http.*、coap.*、lwm2m.* 见协议 §14.1。
 	Properties map[string]string `protobuf:"bytes,18,rep,name=properties,proto3" json:"properties,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// 为 true 表示在线调试注入的模拟消息。
+	// 为 true 表示在线调试注入的模拟消息（只用于 PUBLISH，只出现在 iot.up.{p}.sim 上），设备上行恒为 false。
 	Simulated bool `protobuf:"varint,19,opt,name=simulated,proto3" json:"simulated,omitempty"`
-	// 下线原因（kind 为 DISCONNECT / SUB_LOGOUT 时有效），如 keepalive_timeout、kicked、node_down。
-	Reason        string `protobuf:"bytes,20,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 下线原因，kind 为 DISCONNECT 时取协议 §11.7 的原因（如 keepalive_timeout、session_taken_over、node_drain、node_down、
+	// uplink_unavailable），为 SUB_LOGOUT 时取协议 §9.7 的原因；其他类别为空。不超过 32 字节，与 ConnectivityChange.reason、
+	// ConnectionTrace.reason 以及 device 的 device_connectivity 约束一致。
+	Reason string `protobuf:"bytes,20,opt,name=reason,proto3" json:"reason,omitempty"`
+	// kind 为 DELIVERED 时为被确认下行的 DownlinkMessage.mid（UUID 标准形式），其他类别为空。
+	DownlinkMid   string `protobuf:"bytes,21,opt,name=downlink_mid,json=downlinkMid,proto3" json:"downlink_mid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -523,34 +558,57 @@ func (x *UplinkEnvelope) GetReason() string {
 	return ""
 }
 
-// DownlinkMessage 是发往接入节点的下行消息（NATS core 主题 iot.down.{node}）。
+func (x *UplinkEnvelope) GetDownlinkMid() string {
+	if x != nil {
+		return x.DownlinkMid
+	}
+	return ""
+}
+
+// DownlinkMessage 是发往接入节点的下行消息（协议 §14.3，data-plane.md §7.3）。
+// subject 为 core 的 iot.down.{node}（mq.DownSubject），ce-type 为 iot.connector.downlink.requested.v1，ce-id 为 mid，ce-time
+// 为下行创建时间；core 消息没有 Nats-Msg-Id 去重，设备按报文 id 在 10 分钟内去重（协议 §4.9）。
+// 指令类（PROPERTY_SET / PROPERTY_GET / SERVICE_INVOKE / RAW / CUSTOM（不含广播）/ NOTIFY）由 command 以请求-应答发送并
+// 取得 DeliveryAck，QoS1 时设备的 PUBACK 产生 UPLINK_KIND_DELIVERED；SYSTEM_REPLY 由 processor 等平台服务只发布、不设
+// reply subject，接入节点不回执。广播（CUSTOM，device_id 为空，Topic 为 /broadcast/{pk}/…）由 command 以同一 mid 逐节点
+// 请求-应答，即使为 QoS1 也不产生 UPLINK_KIND_DELIVERED，只按 DeliveryAck.recipient_count 统计。
 type DownlinkMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 内部消息 ID（UUIDv7）。
+	// 内部消息 ID（UUIDv7）。指令类为指令 mid，同时作为报文 id（数字 ID 兼容模式由 command 另行映射报文 id）；广播为广播 mid，
+	// 各节点相同；系统应答为新 UUIDv7。
 	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
 	// 消息类别。
 	Kind DownlinkKind `protobuf:"varint,2,opt,name=kind,proto3,enum=iot.event.v1.DownlinkKind" json:"kind,omitempty"`
-	// 租户 ID。
+	// 租户 ID（与 ce-tenant 相同）。
 	TenantId string `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// 目标设备 ID。
+	// 目标设备 ID。广播（CUSTOM，Topic 为 /broadcast/{pk}/…）时为空，接入节点按本地订阅树向该产品在线且订阅匹配的连接扇出。
+	// 指令类与 NOTIFY 非空、gateway_id 为空时，接入节点只写给 tenant_id、device_id 都与本消息一致的当前会话；本节点该
+	// {pk}.{dn} 的会话属于其他设备（设备删除后同名重建）时回执 NO_SESSION。gateway_id 非空时例外：投递目标为本节点上
+	// tenant_id 一致、device_id 等于 gateway_id 的网关当前会话；指令类另要求该子设备当前经这条网关连接登录，否则回执
+	// NO_SESSION；NOTIFY 的生命周期通知（thing/disable、enable、credential_reset、delete）不要求子设备会话，只在网关没有
+	// 会话时回执 NO_SESSION（data-plane.md §7.3，协议 §9.5、§9.8）。
 	DeviceId string `protobuf:"bytes,4,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
-	// 目标设备产品 Key。
+	// 目标设备产品 Key；广播时必填。
 	ProductKey string `protobuf:"bytes,5,opt,name=product_key,json=productKey,proto3" json:"product_key,omitempty"`
-	// 目标设备名称。
+	// 目标设备名称；广播时为空。
 	DeviceName string `protobuf:"bytes,6,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
-	// 子设备经网关下发时为网关设备 ID。
+	// 子设备经网关下发时为网关设备 ID（指令类取子设备会话条目的网关 ID；NOTIFY 的生命周期通知由发送方按变更发生时的拓扑
+	// 关系取网关 ID，不依赖子设备会话；系统应答取原信封 gateway_id）；其他情况为空。
 	GatewayId string `protobuf:"bytes,7,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
-	// 目标连接 ID；为空表示投递给该设备当前的会话。
+	// 目标连接 ID。SYSTEM_REPLY 填原上行的 connection_id，连接已变化时不投递；指令类与广播为空。指令类为空时，投递给
+	// device_id、tenant_id 与本消息一致的当前会话，不一致回执 NO_SESSION；gateway_id 非空时按 device_id 注释中的例外投递到
+	// 网关会话。
 	ConnectionId string `protobuf:"bytes,8,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
-	// 下行 Topic。
+	// 下行 Topic，即设备实际收到的 Topic。
 	Topic string `protobuf:"bytes,9,opt,name=topic,proto3" json:"topic,omitempty"`
-	// 报文。
+	// 报文，即设备实际收到的内容。
 	Payload []byte `protobuf:"bytes,10,opt,name=payload,proto3" json:"payload,omitempty"`
-	// QoS 等级。
+	// QoS 等级：指令类默认 1；系统应答为 0；广播为 0 或 1。平台下行只用 QoS0 / 1，不发 QoS2 下行。
 	Qos int32 `protobuf:"varint,11,opt,name=qos,proto3" json:"qos,omitempty"`
-	// 过期时间，超过后不再投递。
+	// 过期时间，超过后不再投递，接入节点回 EXPIRED。指令类为指令有效期与发送时间加 30 s 中的较早者；系统应答为发送时间加
+	// 10 s；广播为发送时间加 30 s。MQTT 5 同时设置 Message Expiry Interval。
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
-	// 协议附加属性（如 MQTT5 响应主题、关联数据）。
+	// 协议附加属性，如 mqtt.response_topic、mqtt.correlation_data、mqtt.user.{key}；键名约定同 UplinkEnvelope.properties。
 	Properties    map[string]string `protobuf:"bytes,13,rep,name=properties,proto3" json:"properties,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -677,19 +735,27 @@ func (x *DownlinkMessage) GetProperties() map[string]string {
 	return nil
 }
 
-// DeliveryAck 是接入节点对下行消息的投递回执。
+// DeliveryAck 是接入节点对指令类下行消息的投递回执（协议 §14.4），发布到请求的 reply subject。
+// ce-type 为 iot.connector.downlink.acknowledged.v1，ce-id 为新 UUIDv7，ce-time 为处理时间；消费者为 command，无副作用。
+// RATE_LIMITED 与 ERROR 保证下行未写入设备连接；WRITTEN 之后没有「已送达」（UPLINK_KIND_DELIVERED）的下行可能已被设备
+// 收到，不得当作未投递而重试。广播不产生「已送达」，这一规则不适用于广播。请求超时或 no responders 时结果未知，command
+// 重新查会话后用同一 mid 重试一次。
 type DeliveryAck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 下行消息 ID。
+	// 下行消息 ID（DownlinkMessage.mid）。
 	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
 	// 投递结果。
 	Result DeliveryResult `protobuf:"varint,2,opt,name=result,proto3,enum=iot.event.v1.DeliveryResult" json:"result,omitempty"`
-	// 结果说明。
+	// 结果说明。ERROR 时为永久原因 topic_not_allowed、request_invalid，或暂时原因 send_quota_exhausted、publish_failed、
+	// node_draining；WRITTEN 时可为 qos0_or_downgraded、written_without_receipt，这两个取值表示该下行不会产生「已送达」，
+	// command 不再等待 DELIVERED；其他结果为空。
 	Detail string `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
-	// 处理节点 ID。
-	Node          string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// 处理节点 ID（connector 节点实例 ID）。
+	Node string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
+	// 广播（device_id 为空的 CUSTOM）时为本节点实际写出的连接数，其他下行为 0。
+	RecipientCount int32 `protobuf:"varint,5,opt,name=recipient_count,json=recipientCount,proto3" json:"recipient_count,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeliveryAck) Reset() {
@@ -750,72 +816,89 @@ func (x *DeliveryAck) GetNode() string {
 	return ""
 }
 
+func (x *DeliveryAck) GetRecipientCount() int32 {
+	if x != nil {
+		return x.RecipientCount
+	}
+	return 0
+}
+
 var File_iot_event_v1_envelope_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/event/v1/envelope.proto\x12\fiot.event.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x05\n" +
-	"\x0eUplinkEnvelope\x12\x10\n" +
-	"\x03mid\x18\x01 \x01(\tR\x03mid\x12,\n" +
-	"\x04kind\x18\x02 \x01(\x0e2\x18.iot.event.v1.UplinkKindR\x04kind\x12\x1b\n" +
-	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x1d\n" +
+	"\x1biot/event/v1/envelope.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x80\n" +
 	"\n" +
-	"product_id\x18\x04 \x01(\tR\tproductId\x12\x1b\n" +
-	"\tdevice_id\x18\x05 \x01(\tR\bdeviceId\x12\x1f\n" +
-	"\vproduct_key\x18\x06 \x01(\tR\n" +
-	"productKey\x12\x1f\n" +
-	"\vdevice_name\x18\a \x01(\tR\n" +
-	"deviceName\x12\x1d\n" +
+	"\x0eUplinkEnvelope\x12\x1a\n" +
+	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x128\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x18.iot.event.v1.UplinkKindB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04kind\x12%\n" +
+	"\ttenant_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12'\n" +
 	"\n" +
-	"gateway_id\x18\b \x01(\tR\tgatewayId\x122\n" +
-	"\bprotocol\x18\t \x01(\x0e2\x16.iot.event.v1.ProtocolR\bprotocol\x12\x12\n" +
+	"product_id\x18\x04 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\tproductId\x12%\n" +
+	"\tdevice_id\x18\x05 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\bdeviceId\x12;\n" +
+	"\vproduct_key\x18\x06 \x01(\tB\x1a\xbaH\x17r\x152\x13^[A-Za-z0-9]{8,32}$R\n" +
+	"productKey\x12?\n" +
+	"\vdevice_name\x18\a \x01(\tB\x1e\xbaH\x1br\x192\x17^[A-Za-z0-9_@:-]{4,64}$R\n" +
+	"deviceName\x12*\n" +
+	"\n" +
+	"gateway_id\x18\b \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tgatewayId\x12>\n" +
+	"\bprotocol\x18\t \x01(\x0e2\x16.iot.event.v1.ProtocolB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\bprotocol\x120\n" +
 	"\x04node\x18\n" +
-	" \x01(\tR\x04node\x12#\n" +
-	"\rconnection_id\x18\v \x01(\tR\fconnectionId\x12\x14\n" +
-	"\x05epoch\x18\f \x01(\x03R\x05epoch\x12\x14\n" +
-	"\x05topic\x18\r \x01(\tR\x05topic\x12\x18\n" +
-	"\apayload\x18\x0e \x01(\fR\apayload\x12\x10\n" +
-	"\x03qos\x18\x0f \x01(\x05R\x03qos\x12=\n" +
-	"\freceive_time\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampR\vreceiveTime\x12\x1f\n" +
-	"\vremote_addr\x18\x11 \x01(\tR\n" +
-	"remoteAddr\x12L\n" +
+	" \x01(\tB\x1c\xbaH\x19\xd8\x01\x01r\x142\x12^[a-z0-9_-]{1,64}$R\x04node\x12-\n" +
+	"\rconnection_id\x18\v \x01(\tB\b\xbaH\x05r\x03(\x80\x01R\fconnectionId\x12\x1d\n" +
+	"\x05epoch\x18\f \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x05epoch\x12\x1e\n" +
+	"\x05topic\x18\r \x01(\tB\b\xbaH\x05r\x03(\x80\x02R\x05topic\x12#\n" +
+	"\apayload\x18\x0e \x01(\fB\t\xbaH\x06z\x04\x18\x80\x80\x10R\apayload\x12\x1b\n" +
+	"\x03qos\x18\x0f \x01(\x05B\t\xbaH\x06\x1a\x04\x18\x02(\x00R\x03qos\x12E\n" +
+	"\freceive_time\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\vreceiveTime\x12(\n" +
+	"\vremote_addr\x18\x11 \x01(\tB\a\xbaH\x04r\x02(@R\n" +
+	"remoteAddr\x12n\n" +
 	"\n" +
-	"properties\x18\x12 \x03(\v2,.iot.event.v1.UplinkEnvelope.PropertiesEntryR\n" +
+	"properties\x18\x12 \x03(\v2,.iot.event.v1.UplinkEnvelope.PropertiesEntryB \xbaH\x1d\x9a\x01\x1a\x10 \"\x16r\x142\x12^[a-z0-9._]{1,64}$R\n" +
 	"properties\x12\x1c\n" +
-	"\tsimulated\x18\x13 \x01(\bR\tsimulated\x12\x16\n" +
-	"\x06reason\x18\x14 \x01(\tR\x06reason\x1a=\n" +
+	"\tsimulated\x18\x13 \x01(\bR\tsimulated\x128\n" +
+	"\x06reason\x18\x14 \x01(\tB \xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9_]{0,31}$R\x06reason\x12.\n" +
+	"\fdownlink_mid\x18\x15 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\vdownlinkMid\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa0\x04\n" +
-	"\x0fDownlinkMessage\x12\x10\n" +
-	"\x03mid\x18\x01 \x01(\tR\x03mid\x12.\n" +
-	"\x04kind\x18\x02 \x01(\x0e2\x1a.iot.event.v1.DownlinkKindR\x04kind\x12\x1b\n" +
-	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x1b\n" +
-	"\tdevice_id\x18\x04 \x01(\tR\bdeviceId\x12\x1f\n" +
-	"\vproduct_key\x18\x05 \x01(\tR\n" +
-	"productKey\x12\x1f\n" +
-	"\vdevice_name\x18\x06 \x01(\tR\n" +
-	"deviceName\x12\x1d\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xac\x01\xbaH\xa8\x01\x1a\xa5\x01\n" +
+	"\x1cuplink_envelope.downlink_mid\x12Vkind 为 UPLINK_KIND_DELIVERED 时必须填写 downlink_mid，其他类别必须为空\x1a-(this.kind == 6) == (this.downlink_mid != '')\"\xb2\a\n" +
+	"\x0fDownlinkMessage\x12\x1a\n" +
+	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x12:\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1a.iot.event.v1.DownlinkKindB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04kind\x12%\n" +
+	"\ttenant_id\x18\x03 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12(\n" +
+	"\tdevice_id\x18\x04 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\bdeviceId\x12;\n" +
+	"\vproduct_key\x18\x05 \x01(\tB\x1a\xbaH\x17r\x152\x13^[A-Za-z0-9]{8,32}$R\n" +
+	"productKey\x12B\n" +
+	"\vdevice_name\x18\x06 \x01(\tB!\xbaH\x1e\xd8\x01\x01r\x192\x17^[A-Za-z0-9_@:-]{4,64}$R\n" +
+	"deviceName\x12*\n" +
 	"\n" +
-	"gateway_id\x18\a \x01(\tR\tgatewayId\x12#\n" +
-	"\rconnection_id\x18\b \x01(\tR\fconnectionId\x12\x14\n" +
-	"\x05topic\x18\t \x01(\tR\x05topic\x12\x18\n" +
+	"gateway_id\x18\a \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tgatewayId\x12-\n" +
+	"\rconnection_id\x18\b \x01(\tB\b\xbaH\x05r\x03(\x80\x01R\fconnectionId\x12 \n" +
+	"\x05topic\x18\t \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01(\x80\x02R\x05topic\x12#\n" +
 	"\apayload\x18\n" +
-	" \x01(\fR\apayload\x12\x10\n" +
-	"\x03qos\x18\v \x01(\x05R\x03qos\x12;\n" +
-	"\vexpire_time\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"expireTime\x12M\n" +
+	" \x01(\fB\t\xbaH\x06z\x04\x18\x80\x80\x10R\apayload\x12\x1b\n" +
+	"\x03qos\x18\v \x01(\x05B\t\xbaH\x06\x1a\x04\x18\x01(\x00R\x03qos\x12C\n" +
+	"\vexpire_time\x18\f \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"expireTime\x12o\n" +
 	"\n" +
-	"properties\x18\r \x03(\v2-.iot.event.v1.DownlinkMessage.PropertiesEntryR\n" +
+	"properties\x18\r \x03(\v2-.iot.event.v1.DownlinkMessage.PropertiesEntryB \xbaH\x1d\x9a\x01\x1a\x10 \"\x16r\x142\x12^[a-z0-9._]{1,64}$R\n" +
 	"properties\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x81\x01\n" +
-	"\vDeliveryAck\x12\x10\n" +
-	"\x03mid\x18\x01 \x01(\tR\x03mid\x124\n" +
-	"\x06result\x18\x02 \x01(\x0e2\x1c.iot.event.v1.DeliveryResultR\x06result\x12\x16\n" +
-	"\x06detail\x18\x03 \x01(\tR\x06detail\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node*\xbf\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xc0\x01\xbaH\xbc\x01\x1a\xb9\x01\n" +
+	"\x1adownlink_message.broadcast\x12Idevice_id 只在 CUSTOM 广播（Topic 以 /broadcast/ 开头）时为空\x1aPthis.device_id != '' || (this.kind == 5 && this.topic.startsWith('/broadcast/'))\"\x86\x02\n" +
+	"\vDeliveryAck\x12\x1a\n" +
+	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x12@\n" +
+	"\x06result\x18\x02 \x01(\x0e2\x1c.iot.event.v1.DeliveryResultB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06result\x128\n" +
+	"\x06detail\x18\x03 \x01(\tB \xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9_]{0,63}$R\x06detail\x12-\n" +
+	"\x04node\x18\x04 \x01(\tB\x19\xbaH\x16r\x142\x12^[a-z0-9_-]{1,64}$R\x04node\x120\n" +
+	"\x0frecipient_count\x18\x05 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\x0erecipientCount*\xbf\x01\n" +
 	"\bProtocol\x12\x18\n" +
 	"\x14PROTOCOL_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPROTOCOL_MQTT\x10\x01\x12\x11\n" +
@@ -825,7 +908,7 @@ const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\fPROTOCOL_TCP\x10\x05\x12\x10\n" +
 	"\fPROTOCOL_UDP\x10\x06\x12\x14\n" +
 	"\x10PROTOCOL_GB28181\x10\a\x12\x12\n" +
-	"\x0ePROTOCOL_CLOUD\x10\b*\xae\x01\n" +
+	"\x0ePROTOCOL_CLOUD\x10\b*\xc9\x01\n" +
 	"\n" +
 	"UplinkKind\x12\x1b\n" +
 	"\x17UPLINK_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -833,7 +916,8 @@ const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\x13UPLINK_KIND_CONNECT\x10\x02\x12\x1a\n" +
 	"\x16UPLINK_KIND_DISCONNECT\x10\x03\x12\x19\n" +
 	"\x15UPLINK_KIND_SUB_LOGIN\x10\x04\x12\x1a\n" +
-	"\x16UPLINK_KIND_SUB_LOGOUT\x10\x05*\xfa\x01\n" +
+	"\x16UPLINK_KIND_SUB_LOGOUT\x10\x05\x12\x19\n" +
+	"\x15UPLINK_KIND_DELIVERED\x10\x06*\xfa\x01\n" +
 	"\fDownlinkKind\x12\x1d\n" +
 	"\x19DOWNLINK_KIND_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aDOWNLINK_KIND_SYSTEM_REPLY\x10\x01\x12\x1e\n" +
