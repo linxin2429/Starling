@@ -50,7 +50,7 @@ sequenceDiagram
 - **SEC-21 必须**：DEK 按租户隔离；被 KEK 加密后的 DEK 由使用它的服务保存在自己的库中（数据单一归属）；保存在 PostgreSQL 时使用 `pkg/dekstore`（`tenant_data_key` 表的迁移、RLS 与平台策略，以及 `crypto.DEKStore` 实现，经独立连接池读写，不加入业务事务）。解密后的 DEK 只在内存中短时缓存，有数量上限和过期时间。
 - **SEC-22 必须**：字段加密使用 AES-256-GCM，每次加密使用随机 nonce；AAD 绑定 `tenant_id`、表名、列名和行 ID，防止密文在行或租户之间被替换。
 - **SEC-23 必须**：密文列命名 `<字段>_cipher`（`bytea`），同时保存 `key_version`；轮换时新数据使用新版本，旧数据通过 `iotctl` 的重加密任务批量迁移。
-- **SEC-24 必须**：CA 私钥只由 pki 服务持有和使用，私钥不出服务；其他服务需要签发时调用 pki 的 API。
+- **SEC-24 必须**：在线环境中，中间 CA 私钥只由 pki 解封和使用，私钥不出服务；其他服务需要签发时调用 pki 的 API。平台根 CA 私钥只在离线 CA 运维流程（iotctl）中密封保管和使用，不得导入数据库或挂载到任何在线服务（ADR-0039）。
 - **SEC-25 必须**：设备密钥、AK secret 只在创建或重置时返回一次明文；之后的「查看密钥」操作需要单独的权限码并记录审计。
   - 验签所需的服务间解析接口（iam `ResolveAccessKey` 把 SK 交给 apigw，iam 设计 Q11；device `ResolveDeviceAuthContext` 把 `deviceSecret` 交给 connector，ADR-0035）不属于「查看密钥」，可以不逐次审计，但必须同时满足：单独的权限码；调用方白名单只含负责验签的服务，并由配置校验强制；只接受 SERVICE 主体；按调用方与结果计数，对被拒绝的调用与读取突增告警；结果只在调用方进程内存中缓存，有数量上限与过期时间，不落盘、不写 Valkey、不写日志。
   - 两个接口的告警：device 为 `IotDeviceInternalCallsDenied`（拒绝）与 `IotDeviceAuthContextBurst`（读取突增）；iam 目前只有 `IotIamAccessKeyResolveDenied`（拒绝），`ResolveAccessKey` 的读取突增告警登记为 iam 设计附录 A N-17，在 P2 补齐。

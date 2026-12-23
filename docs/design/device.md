@@ -5,10 +5,10 @@
 | 服务 | `services/device`（部署单元：1 个，`device serve`；一次性子命令 `migrate`；P1 没有运维子命令） |
 | 负责人 | device 设计者（P1） |
 | 评审人 | 仓库所有者 + 架构组 |
-| 状态 | **待评审**（已按第 1、2 轮评审与第 3 轮定向复核修订，见第 21 节；ADR-0035 已接受，ADR-0036 为「提议」，第 20 节开放问题待评审与所有者决定） |
+| 状态 | **待评审**（已按第 1、2 轮评审与第 3 轮定向复核修订，见第 21 节；ADR-0035、ADR-0036 已接受，第 20 节开放问题待评审与所有者决定） |
 | 日期 | 2026-12-07 |
 | 实施阶段 | P1「device 核心」；第 3 节逐项标注 P1 实现、P1 冻结契约与后移到 P2、P4、P5、P6、P7、P9 的部分 |
-| 关联 ADR | [ADR-0035 设备认证上下文的分发、缓存失效广播与踢线](../adr/0035-device-auth-context-distribution-and-revocation.md)（新增，已接受）；[ADR-0036 长任务与导入导出框架](../adr/0036-long-running-task-framework.md)（新增，提议）；依据：ADR-0006（PG 分库与 RLS）、ADR-0008（提交点与 epoch）、ADR-0010（UUIDv7）、ADR-0013（S3 对象存储）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）、ADR-0033（产品配置的下游缓存）、ADR-0034（全局业务键路由表；本设计不为 device 建路由表，见 D2）（索引见 [ADR 索引](../adr/README.md)） |
+| 关联 ADR | [ADR-0035 设备认证上下文的分发、缓存失效广播与踢线](../adr/0035-device-auth-context-distribution-and-revocation.md)（新增，已接受）；[ADR-0036 长任务与导入导出框架](../adr/0036-long-running-task-framework.md)（新增，已接受）；依据：ADR-0006（PG 分库与 RLS）、ADR-0008（提交点与 epoch）、ADR-0010（UUIDv7）、ADR-0013（S3 对象存储）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）、ADR-0033（产品配置的下游缓存）、ADR-0034（全局业务键路由表；本设计不为 device 建路由表，见 D2）（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0057 P1 device 设计与契约](../0057-device-design-and-contracts.md)；实现：0058～0069、0075，见第 19 节 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.1、§5.5、§5.6、§6「device」、§10 P1；[设备协议](../protocol/device-protocol-v1.md) §2、§4.5、§7.3、§11.1、§11.4、§11.7、§14.5；[product 设计](product.md) §6.3、§6.5、附录 A P-N-1、P-N-2、P-N-6、P-N-7、P-N-11、P-N-12；[iam 设计](iam.md) §8.4、§8.6、§9.2、§9.5、附录 A N-13；[apigw 设计](apigw.md) §8.2、D10 |
 
@@ -803,7 +803,7 @@ sequenceDiagram
 - **一步一事务**：建设备、暂存行状态与任务检查点在同一个事务内提交，步骤消息经 outbox 与之同事务入队，因此任意时刻杀掉执行者都不会重复建设备或漏建（ADR-0036）；消息重投时步骤号不一致即跳过。
 - **行状态**：`pending`（待处理）、`invalid`（格式不合法或文件内重名，首步判定）、`created`、`failed`（`reason` 区分与已有设备重名、配额不足、产品已删除、未处理）。按预先生成的设备 ID 回填，同一批中不会有两行对应同一台设备（文件内重名已在首步剔除）。
 - **收尾**（`pkg/lro` 的收尾阶段，第 16 节）：成功、取消、配额不足与产品已删除都不直接进入终态，而是记下目标终态（任务行的 `pending_state`，`error` 同时写入）并经 outbox 排入收尾步骤：成功与两种失败由本步 `Apply` 调用 `sc.Finish`（配额不足只标记本批行，产品已删除标记本批与其余 pending 行）；取消由框架在锁住任务行、看到取消标记时直接写入，不调用本步 `Apply`。收尾步骤是导入的 `Finalizer`，负责处理剩余未完成的业务行：事务外读取暂存行，写出 `failures.csv`（仍为 pending 的行写为 `NOT_PROCESSED`）与 `result.csv`；事务内把 pending 行置为 `failed`（`NOT_PROCESSED`）并累计进 `failed_count`，记录结果文件，之后框架置 `pending_state` 为终态并调用终态钩子删除暂存行。收尾步骤不检查取消标记，只核对状态与步骤号，因此恰好执行一次（重投按步骤号去重）。收尾期间任务仍为 RUNNING，通常只多一步。取消或失败前已建成的设备都列在 `result.csv` 中，用户可以据此经批量查看取得密钥（D3）。计数（成功、失败、总行数）每步累计写入 `result`，任何终态都有计数，取消与配额不足时的 `failed_count` 含 `NOT_PROCESSED` 行。
-- **不生成明细文件的路径**：排队中被取消（尚无暂存行，也没有建设备）、首步判定文件整体不合法（`error` 已说明原因）、超过 `stuck_after` 被清理、步骤或收尾步骤的最后一次投递仍失败（依赖不可用，无法可靠写文件）。这些任务只有 `error` 与已累计的计数，签发下载地址返回 `DEVICE_TASK_FILE_UNAVAILABLE`（`rule=absent`），proto 注释同步写明。
+- **不生成明细文件的路径**：排队中被取消（尚无暂存行，也没有建设备）、首步判定文件整体不合法（`error` 已说明原因）、超过 `stuck_after` 被清理（含收尾期间）、步骤或收尾步骤返回永久错误或最后一次投递仍失败（无法可靠写文件）。这些任务只有 `error` 与已累计的计数，签发下载地址返回 `DEVICE_TASK_FILE_UNAVAILABLE`（`rule=absent`），proto 注释同步写明。
 - **配额**：每步在 SAVEPOINT 之后插入设备、最后条件更新用量行；不足时回滚到保存点（设备不插入），在同一事务内把本批行标为 `QUOTA_EXCEEDED`，其余未处理的行由收尾步骤计为 `NOT_PROCESSED`，任务经收尾以 `QUOTA_EXCEEDED` 失败。剩余配额只够部分行时整批失败是有意的语义：一步要么全部按行判定、要么整体不生效，不出现「配额刚好用尽的半批」。
 - **取消**：`CancelDeviceImportTask` 设置取消标记；QUEUED 的任务直接变为 CANCELED；RUNNING 的任务由执行者在下一步的事务内锁住任务行后检查取消标记，看到取消就不调用该步的 `Apply`、记下目标 CANCELED 并排入收尾，收尾步骤把未处理的行计为 `NOT_PROCESSED`、写出明细后置为 CANCELED。取消请求与步骤事务都要锁任务行，因此取消请求提交之后不会再有设备被创建；已创建的设备保留。已在收尾中的任务（`pending_state` 非空）不再改变去向：目标为 CANCELED（已请求取消）时返回当前任务，目标为 SUCCEEDED 或 FAILED 时返回 `DEVICE_TASK_FINISHED`（metadata `state` 为目标终态），都不写审计；已请求取消或已是 CANCELED 时再次取消返回当前任务（不写审计）；SUCCEEDED、FAILED 返回 `DEVICE_TASK_FINISHED`。
 - **产品被删除**：某一步看到墓碑时该步全部行与其余 pending 行失败为 `DEVICE_PRODUCT_NOT_FOUND`，任务经收尾以该原因失败。
@@ -881,9 +881,9 @@ sequenceDiagram
 ```
 
 - 协议 §2.7.1 要求证书 CN 为 `{pk}.{dn}`、连接时校验「证书指纹已绑定到该设备」。pki 在签发前经本接口确认设备存在、属于该租户并在发起者的数据范围内，再把指纹绑定到返回的 `device_id`；同名设备删除后重建时 `device_id` 不同，旧证书不能冒充新设备（D2）。
-- 这一前提在连接时由 connector 兑现（D-N-23，P2）：connector 按证书指纹从 pki 取得绑定的 `device_id`（接口、缓存与失效方式由 pki 与 connector 设计给出，例如随 CRL 一并推送），与认证上下文的 `device_id` 比较，不一致即拒绝。device 不存指纹，也不参与这一比较。
+- 这一前提在连接时由 connector 兑现（D-N-23，P2）：connector 按证书指纹从 pki 取得绑定的 `device_id`（接口与失效规则见 ADR-0039，缓存与时限由 connector 设计给出），与认证上下文的 `device_id` 比较，不一致即拒绝。device 不存指纹，也不参与这一比较。
 - 设备发起的证书轮换（协议 §7.6，P4）没有用户主体与范围快照：pki 以上行消息中经认证的 `device_id` 为准，不得按 `(pk, dn)` 调用本接口重新解析，否则同名重建后旧设备会拿到新设备的 `device_id`；轮换时核实设备仍存在所用的接口在 P4 以兼容新增方式提供（D-N-24）。
-- 调用方白名单只有 pki；不返回密钥；禁用的设备照常返回（`disabled=true`），是否签发由 pki 决定。证书吊销与「设备删除后吊销其证书」由 pki 消费 `dom.device.device.deleted` 或在连接时按 `device_id` 核对，在 pki 设计中确定（D-N-19）。
+- 调用方白名单只有 pki；不返回密钥；禁用的设备照常返回（`disabled=true`），是否签发由 pki 决定。证书吊销由 pki 负责。pki 在 P1 不消费 `dom.device.device.deleted` 自动吊销证书；证书仍绑定旧 `device_id`，设备已删除时 connector 取不到认证上下文，同名重建后绑定的 `device_id` 与认证上下文不一致，两种情况都拒绝连接（pki 设计第 5.3 节、ADR-0039，D-N-19）。
 
 ## 7. 状态机
 
@@ -926,7 +926,7 @@ stateDiagram-v2
   STATE_QUEUED --> STATE_CANCELED: Cancel
   STATE_RUNNING --> STATE_RUNNING: 完成一步，推进检查点
   STATE_RUNNING --> STATE_SUCCEEDED: 最后一步（收尾）完成
-  STATE_RUNNING --> STATE_FAILED: 收尾完成（配额不足 / 产品已删除）；直接（文件不合法 / 超出导出上限 / 重投耗尽 / 清理）
+  STATE_RUNNING --> STATE_FAILED: 收尾完成（配额不足 / 产品已删除）；直接（文件不合法 / 超出导出上限 / 步骤永久错误 / 重投耗尽 / 清理）
   STATE_QUEUED --> STATE_FAILED: 超过 stuck_after 未开始（清理）
   STATE_RUNNING --> STATE_CANCELED: 收尾完成（导入）；直接（导出）
   STATE_SUCCEEDED --> [*]
@@ -941,8 +941,8 @@ stateDiagram-v2
 ```
 
 - 进入任何终态时，`pkg/lro` 在同一事务内调用服务提供的终态钩子（`OnTerminal`）：device 在其中删除本任务的暂存行、扣减活动任务计数；事务提交后再调用 `AfterTerminal`（事务外，失败只计数不重试）：device 在其中中止导出未完成的分片上传。成功、取消（排队中直接取消、运行中经收尾或直接取消）、步骤永久失败（经收尾或直接）、最后一次投递失败与清理置失败五条路径都经过两个钩子，因此活动任务计数不会泄漏。
-- 收尾：导入的 Runner 注册收尾步骤（第 16 节 `RunnerOptions.Finalizer`）。普通步骤的事务内看到取消标记（此时不调用 `Apply`），或 `Apply` 以 `sc.Finish(state, err)` 结束时，框架在同一事务内写入 `pending_state`（与 `error`）并排入收尾步骤；收尾步骤只核对状态与步骤号、不检查取消标记，它的 `Apply` 结束后框架一律置为 `pending_state`。`pending_state` 一经写入不再改变：收尾中再收到取消请求不改变任务（第 6.8 节），因此收尾恰好执行一次，不会因取消标记反复排入。收尾步骤自身在最后一次投递仍失败时直接置 FAILED（不生成文件）。导出不注册收尾步骤，取消与失败直接进入终态。
-- 步骤在最后一次投递（第 MaxDeliver = 8 次）仍失败时，执行者在返回错误之前把任务置为 FAILED（`error` 为原错误映射的 `google.rpc.Status`），消息随后照常进入 DLQ 并告警；任务步骤的 DLQ 不重放（任务已 FAILED，用户重新提交）。兜底：leader 的清理组件把超过 `task.stuck_after`（默认 1 小时）没有推进的任务置为 FAILED（运行中按 `progress_time`，排队中按创建时间：创建时 `progress_time` 取创建时间，例如首步消息因 TASKS 流 7 天 MaxAge 过期而丢失）。
+- 收尾：导入的 Runner 注册收尾步骤（第 16 节 `RunnerOptions.Finalizer`）。普通步骤的事务内看到取消标记（此时不调用 `Apply`），或 `Apply` 以 `sc.Finish(state, err)` 结束时，框架在同一事务内写入 `pending_state`（与 `error`）并排入收尾步骤；收尾步骤只核对状态与步骤号、不检查取消标记，它的 `Apply` 结束后框架一律置为 `pending_state`。`pending_state` 一经写入不再改变：收尾中再收到取消请求不改变任务（第 6.8 节），因此收尾恰好执行一次，不会因取消标记反复排入。收尾步骤自身返回永久错误或最后一次投递仍失败，或任务在收尾期间被清理时，直接置 FAILED（不生成文件），不再进入 `pending_state` 的目标（ADR-0036 约定 5）。导出不注册收尾步骤，取消与失败直接进入终态。
+- 步骤返回永久错误（`mq.Permanent`、`lro.ErrInvalidTask`），或在最后一次投递（第 MaxDeliver = 8 次）仍失败时，执行者在返回错误之前把任务置为 FAILED（`error` 为原错误映射的 `google.rpc.Status`），消息随后照常进入 DLQ 并告警；任务步骤的 DLQ 不重放（任务已 FAILED，用户重新提交）。兜底：leader 的清理组件把超过 `task.stuck_after`（默认 1 小时）没有推进的任务置为 FAILED（运行中按 `progress_time`，排队中按创建时间：创建时 `progress_time` 取创建时间，例如首步消息因 TASKS 流 7 天 MaxAge 过期而丢失）。
 
 ### 7.3 产品状态行
 
@@ -1363,7 +1363,7 @@ proto 位于 `api/proto/iot/device/v1/`（包 `iot.device.v1`，Go 包 `devicev1
 |---|---|---|---|---|---|
 | `DOMAIN` | `dom.device.device.changed` | `iot.device.device.changed.v1` | `DomainEvent` + `DeviceChangedPayload` | 设备所属租户 | **connector 各副本 core 订阅**（P2，MQ-19 第四项受控例外，ADR-0035）：失效认证上下文缓存；P1 无订阅方 |
 | `DOMAIN` | `dom.device.device.access_revoked` | `iot.device.device.access_revoked.v1` | `DomainEvent` + `DeviceAccessRevokedPayload` | 同上 | connector（P2，durable `connector-dom-device`）：按会话注册表踢线；P1 无消费者 |
-| `DOMAIN` | `dom.device.device.deleted` | `iot.device.device.deleted.v1`（已在 MQ ce-type 表登记，本设计补充载荷） | `DomainEvent` + `DeviceDeletedPayload` | 同上 | P4 删除 saga 的参与方（data 删子表、command 清离线队列、ota 等，执行不可逆清理前向 device 核实，D-N-5）；pki 是否据此吊销证书在 pki 设计中确定（D-N-19）；P1 无消费者 |
+| `DOMAIN` | `dom.device.device.deleted` | `iot.device.device.deleted.v1`（已在 MQ ce-type 表登记，本设计补充载荷） | `DomainEvent` + `DeviceDeletedPayload` | 同上 | P4 删除 saga 的参与方（data 删子表、command 清离线队列、ota 等，执行不可逆清理前向 device 核实，D-N-5）；pki 在 P1 不据此自动吊销证书（pki 设计第 5.3 节，D-N-19）；P1 无消费者 |
 | `TASKS` | `task.device.import`、`task.device.export` | `iot.device.import.step_scheduled.v1`、`iot.device.export.step_scheduled.v1`（与 subject 的 token 对应，MQ-29） | `iot.event.v1.TaskStep`（平台通用的任务步骤消息，ADR-0036；`task_id`、`kind`、`step`） | 任务所属租户 | device 自身（`device-task-import`、`device-task-export`） |
 | `AUDIT` | `audit.device.{entity}.{action}`（entity：`device`、`device_group`、`device_import_task`、`device_export_task`、`device_import_upload`、`device_task`；action 见 D17 与第 8.3 节） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 资源所属租户；任务清理为平台租户 | iam（`iam-audit`） |
 
@@ -1397,7 +1397,7 @@ proto 位于 `api/proto/iot/device/v1/`（包 `iot.device.v1`，Go 包 `devicev1
 |---|---|---|---|---|---|---|
 | `DOMAIN` | `dom.product.product.deleted` | `device-dom-product` | 写墓碑、软删除设备 | 状态比较：墓碑只写一次、只删除未删除的窗口内设备（第 6.5 节），不用 inbox | 12 / 30s / 24s / `dlq.device.device-dom-product` | product 或 PG 约 10～18 分钟 |
 | `EVENTS_{p}`（每个分区一个） | `iot.evt.*.status.>` | `device-status` | 写连接状态与激活时间 | epoch 与状态秩的条件 UPSERT（第 5.3 节），不用 inbox | 20 / 30s / 10s / `dlq.device.device-status` | PG 约 30～60 分钟 |
-| `TASKS` | `task.device.import` | `device-task-import` | 建设备、写暂存行与结果文件 | 步骤号：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务（ADR-0036） | 8 / 60s / 45s / `dlq.device.device-task-import` | PG、S3、KMS 约 2～4 分钟；超过则任务 FAILED |
+| `TASKS` | `task.device.import` | `device-task-import` | 建设备、写暂存行与结果文件 | 按状态条件更新（MQ-32，ADR-0036 约定 3），条件键（`task_id`, `step`）：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务，不用 inbox | 8 / 60s / 45s / `dlq.device.device-task-import` | PG、S3、KMS 约 2～4 分钟；超过则任务 FAILED |
 | `TASKS` | `task.device.export` | `device-task-export` | 写导出文件的分片 | 同上；分片按分片号覆盖上传，重做结果相同 | 8 / 60s / 45s / `dlq.device.device-task-export` | 同上 |
 | core 订阅 | `dom.iam.permission.changed` | 每副本（`pkg/iamclient.Broadcast` + `NewPermissionHandler(az, expander, maxJump)`） | 只清进程内缓存（权限与部门展开） | `ObserveVersionBounded` 只增；`org_tree_version` 变大时清展开缓存 | 不适用（重连与 slow consumer 时 Purge） |
 | core 订阅 | `dom.product.product.changed` | 每副本（`pkg/productclient.NewBroadcast`，组件名 `product-broadcast`） | 只失效产品配置缓存 | 按已观测 `revision`（ADR-0033） | 不适用（重连时标记待复核） |
@@ -1937,7 +1937,7 @@ flowchart LR
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
 |---|---|---|---|---|
 | Q1 | MQ-19 新增第四项受控例外 `dom.device.device.changed`；认证上下文把明文 `deviceSecret` 交给 connector | 按 ADR-0035 采纳：connector 必须持有密钥才能校验 HMAC 与派生 PSK（协议 §2.4、§2.9），热路径不能同步调用 device；广播只用于失效，踢线走 durable | 已决定：采用 ADR-0035（2026-12-19 接受） | 仓库所有者 |
-| Q2 | 长任务框架 `pkg/lro`、平台通用的 `TaskStep` 与 `iot-exports` 的键布局 | 按 ADR-0036 采纳，iam 用户导入（P4）与 data 导出（P2）复用 | 待所有者决定（ADR-0036） | 仓库所有者 |
+| Q2 | 长任务框架 `pkg/lro`、平台通用的 `TaskStep` 与 `iot-exports` 的键布局 | 按 ADR-0036 采纳，iam 用户导入（P4）、data 的 DLQ 批量重放（P2）与异步导出（后续阶段）复用 | 已决定：采用 ADR-0036（2026-12-22 接受） | 仓库所有者 |
 | Q3 | `deviceSecret` 在创建响应中返回明文（`CreateDevice` 因此不可回放），与 product「创建不返回、只经查看获取」不同 | 建议采纳：协议 §2.1 与 SEC-25 要求创建时返回一次；产线自动化（APP 主体）需要在创建时拿到密钥；只有返回明文密钥或预签名 URL 的 8 个方法不可回放，资源本身不含密钥与 URL。代价是 `CreateDevice` 需要 api-linter 豁免 | 待评审 | 仓库所有者 |
 | Q4 | 总体设计 §6 的 P3 规则动作「写影子期望值」依赖 P4 的影子 | 二选一：P3 不交付该动作（推迟到 P4，规则引擎设计登记），或把影子的 desired 写入接口提前到 P3（device 的影子表与 `UpdateShadowDesired` 随 P3 交付）。建议前者，影子作为一个整体在 P4 设计 | 待所有者决定（P3 设计前） | 仓库所有者 |
 | Q5 | `deviceName` 删除后可复用，与 ADR-0034「业务键删除后不复用」的原则不同 | 建议采纳：`deviceName` 不用于定位租户（路由键是 `productKey`），凭证、令牌与证书都绑定 `deviceId`，旧设备的凭据不能冒充新设备（D2）；客户的常见操作是「删除后重建同名设备」 | 待评审 | device 设计者 |
@@ -1983,11 +1983,11 @@ flowchart LR
 | D-N-16 | `device-status` 是否改为批量 UPSERT（`pkg/mq` 批量 Handler，批次级 span 以 span link 关联消息，OBS-43）以及 KEDA 扩缩 | P2 压测后决定。验收：10 万连接整体重连时积压在 60 秒内清空；压测报告给出 `device_connectivity` 的索引膨胀与 autovacuum 表现、状态消费者占用的连接数 |
 | D-N-17 | KEK 轮换后的 `device dek rewrap` 运维子命令（L-25） | P5（与 KEK 轮换工具同批）。验收：rewrap 后旧 DEK 版本不再被任何密文引用，`kek retire` 对 device 的检查通过 |
 | D-N-18 | 设备表按租户哈希分区的评估（1000 万设备级别） | P5 压测项。验收：压测报告给出是否分区的结论与依据（单租户 1000 万设备时列表、计数、设备集合解析的耗时） |
-| D-N-19 | pki 设备证书签发前的身份核对与指纹绑定：pki 经 `ResolveDeviceIdentity`（0057 冻结，T6 实现）核对 CN 中的 `(pk, dn)` 存在、属于该租户、在签发者的数据范围内，取得 `deviceId` 并把证书指纹绑定到它；设备删除后的证书处理（消费 `device.deleted` 吊销，或连接时按 `deviceId` 核对）由 pki 设计确定；`internal.callers` 默认已登记 pki | P1 已完成（[0077](../0077-pki-service.md)、[0081](../0081-pki-deploy-observability-e2e.md)）。[PKI 设计](pki.md) 保留不可变绑定，连接时比较设备 ID。验收：签发前核对 `(pk, dn)`、租户与签发者的数据范围，不存在、属于他租户或不在范围内被拒（返回 pki 设计定义的错误原因，经 REST 签发时不使用设备侧的协议码）；指纹按 `deviceId` 绑定，pki 能按指纹查出绑定的 `deviceId`（D-N-23 的输入）。连接时的核对见 D-N-23，证书轮换见 D-N-24；D2 的名称复用以这三条为前提 |
+| D-N-19 | pki 设备证书签发前的身份核对与指纹绑定：pki 经 `ResolveDeviceIdentity`（0057 冻结，T6 实现）核对 CN 中的 `(pk, dn)` 存在、属于该租户、在签发者的数据范围内，取得 `deviceId` 并把证书指纹绑定到它；设备删除后，P1 不自动吊销证书，由连接时取认证上下文与核对 `deviceId` 拒绝（第 6.12 节、pki 设计第 5.3 节）；`internal.callers` 默认已登记 pki | P1 已完成（[0077](../0077-pki-service.md)、[0081](../0081-pki-deploy-observability-e2e.md)）。[PKI 设计](pki.md) 保留不可变绑定，连接时比较设备 ID。验收：签发前核对 `(pk, dn)`、租户与签发者的数据范围，不存在、属于他租户或不在范围内被拒（返回 pki 设计定义的错误原因，经 REST 签发时不使用设备侧的协议码）；指纹按 `deviceId` 绑定，pki 能按指纹查出绑定的 `deviceId`（D-N-23 的输入）。连接时的核对见 D-N-23，证书轮换见 D-N-24；D2 的名称复用以这三条为前提 |
 | D-N-20 | JITP 设备侧（协议 §2.7.2）：内部方法 `ProvisionDevice`（以兼容新增方式加入 `InternalService`，调用方白名单 connector）在 3 秒内同步创建设备并返回 `deviceId`（指纹由 pki 绑定，与 D-N-19 一致）；审计操作者 `system:connector`，记录 CA 标识；受产品设备数配额约束（D-N-11）；CA 与产品的绑定、每个租户 CA 50 次/秒的限速由 connector / pki 在调用前完成 | P4。验收：协议 §2.7.2 的每条规则一个用例（3 秒超时返回 0x87、CN 中的 `pk` 不属于 CA 允许的产品被拒、超限返回 0x9F）；重复的首次连接不重复建设备 |
 | D-N-21 | 状态事件 `iot.evt.*.status.>` 的发布权只授予 processor 与重放 DLQ 的 data-api（共用的 `SERVICE_PERMISSIONS` 拒绝它），使 device-status 消费的状态事件不能被其他服务伪造；`iot.evt` 的其他 type 由各自的生产者设计决定，不在此整段拒绝；EVENTS 消费者的 DLQ 按 MQ-59 / MQ-60 由 data-api 重放（授予 `iot.evt.>` 的重放权，登记为剩余风险）。`EVENTS_0..P-1` 由 device T8 经 `iotctl nats init` 预建，processor 部署时沿用 | P2（processor 部署的前置条件）。验收：NATS 授权测试中 processor、data-api 以外的用户发布 `iot.evt.*.status.*` 被拒，发布其他 type 不受本条影响；data-api 重放 `device-status` 的 DLQ 消息成功 |
 | D-N-22 | 边缘（P8）与视频（P9）设备的登记规则：由 edge、video 服务登记（或以新的内部方法经 device 登记），P1 的设备接口拒绝这两类产品（`DEVICE_NODE_TYPE_UNSUPPORTED`） | P8 / P9。验收：在对应设计中确定登记入口后，device 的节点类型规则与之一致，存量没有这两类设备 |
-| D-N-23 | X.509 连接时的指纹核对（协议 §2.7.1「证书指纹已绑定到该设备」）：connector 按证书指纹从 pki 取得绑定的 `deviceId`（接口由 pki 提供；缓存与失效方式在 pki、connector 设计中确定，例如随 CRL 推送，缓存不新于失效信号时回源），与认证上下文的 `deviceId` 比较，不一致或没有绑定即拒绝（与签名错误相同的原因码）；ADR-0035 的确认方式同步列入 | P2（connector 前置任务，依赖 D-N-19）。验收：删除后重建同名设备，旧设备的证书连接被拒；新设备的证书正常连接；pki 解除绑定或吊销后在失效信号送达时拒绝 |
+| D-N-23 | X.509 连接时的指纹核对（协议 §2.7.1「证书指纹已绑定到该设备」）：connector 按证书指纹从 pki 取得绑定的 `deviceId`（接口由 pki 提供；失效规则见 ADR-0039，缓存与时限由 connector 设计给出，缓存不新于失效信号时回源），与认证上下文的 `deviceId` 比较，不一致或没有绑定即拒绝（与签名错误相同的原因码）；ADR-0035 的确认方式同步列入 | P2（connector 前置任务，依赖 D-N-19）。验收：删除后重建同名设备，旧设备的证书连接被拒；新设备的证书正常连接；pki 吊销证书后，在失效信号送达时拒绝 |
 | D-N-24 | 设备发起的证书轮换（协议 §7.6，经 processor 转给 pki）：以上行消息中经认证的 `deviceId` 为准，pki 不得按 `(pk, dn)` 调用 `ResolveDeviceIdentity` 重新解析；轮换时核实设备仍存在所用的接口以兼容新增的方式提供（`InternalService` 新增按 `deviceId` 的核实方法，或并入 D-N-5 的删除核实方法），调用方白名单登记 pki | P4（证书轮换）。验收：删除后同名重建，旧设备用旧证书申请轮换被拒；新设备轮换成功且新证书绑定新 `deviceId` |
 | D-N-25 | 分组成员与设备属性变化的下游通知：持续型 Job（设备加入分组或标签变化后自动成为目标，P4）、以分组为目标的告警与按范围的数据转发（P3）需要在逐条事件的热路径上判断「设备是否属于某分组或条件」（LAY-43 禁止逐次同步调用）。默认方案：以兼容新增的方式发布 `dom.device.device.updated`（变化的标签键、部门）与 `dom.device.group.members_changed`（静态分组的成员增删、动态分组的条件变化），下游增量维护成员缓存，动态分组由订阅方按设备属性重算；备选方案是提供带缓存与失效广播的「设备所属分组 / 属性」内部查询。在 P3 rule、alarm 设计与 P4 command 设计时与 device 一起选定 | P3 / P4（落地方 device，对接 command、alarm、rule）。验收：持续型 Job 在设备加入分组或标签变化后 10 秒内纳入该设备；以分组为目标的告警在成员变化后 10 秒内生效；事件契约登记 messaging-nats.md 并有 TEST-37 样例 |
 | D-N-26 | 生产对象存储 `iot-exports` 的生命周期：部署（基础设施代码或安装流程）为该 bucket 配置「对象 7 天过期」与「未完成分片上传 1 天后中止」两条规则（ADR-0013 约定 5）；device 的结果文件、未被引用的上传对象、排队中被取消的任务的源文件与未记入检查点的分片上传都依赖它们删除（第 8.5 节），第 12 节的单租户存储上界以此为前提；iam、data 复用 `iot-exports` 时同样依赖 | P5（生产部署）。验收：生产的 SeaweedFS 集群部署了 `weed admin` 与 `weed worker -jobType=s3_lifecycle`（ADR-0037 约定 3），在其上实测规则确实执行（不只是设置后读回）：过期对象被删除、未完成的分片上传被中止，结果写入 P5 的部署验证记录；`iot-exports` 的对象量或容量纳入存储监控并设置告警，规则失效时可以发现 |

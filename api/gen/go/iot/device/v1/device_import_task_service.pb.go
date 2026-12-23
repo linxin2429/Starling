@@ -311,7 +311,7 @@ type DeviceImportResult struct {
 	FailedCount int32 `protobuf:"varint,3,opt,name=failed_count,json=failedCount,proto3" json:"failed_count,omitempty"`
 	// 失败明细 failures.csv（列：rowNumber、deviceName、reason、detail）。成功、失败（文件不合法除外的可预期原因）与运行中取消
 	// 的任务在进入终态前写出；没有失败行、任务尚未结束时为空。以下终态路径不生成两个文件，只有 error 与计数：排队中被取消、
-	// 首步判定文件整体不合法、超过 stuck_after 被清理、步骤重投耗尽。
+	// 首步判定文件整体不合法、超过 stuck_after 被清理、步骤或收尾步骤返回永久错误或重投耗尽。
 	FailureFile *TaskResultFile `protobuf:"bytes,4,opt,name=failure_file,json=failureFile,proto3" json:"failure_file,omitempty"`
 	// 成功明细 result.csv（列：rowNumber、deviceName、device，不含密钥），生成时机同 failure_file；没有成功行时为空。
 	// 取消或失败前已创建的设备同样列出，用于经 BatchRevealDeviceSecrets 获取密钥。

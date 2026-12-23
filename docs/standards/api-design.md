@@ -428,7 +428,7 @@ message DisableDeviceRequest {
   | `state` | `STATE_QUEUED` / `STATE_RUNNING` / `STATE_SUCCEEDED` / `STATE_FAILED` / `STATE_CANCELED` |
   | `progress_percent` | 0～100 |
   | `create_time`、`start_time`、`end_time` | 时间 |
-  | `result` | 成功结果（如导出文件的预签名 URL、导入失败明细文件） |
+  | `result` | 累计结果：计数与结果文件的元数据（大小、过期时间、是否过期），失败或取消时也可以有部分结果；不含下载地址，下载地址由服务的专用方法（如 `Generate*TaskDownloadUrl`）签发短期预签名 URL 并写审计（ADR-0036 约定 7） |
   | `error` | `google.rpc.Status`，失败时填写 |
 
 - **API-73 必须**：任务资源支持 Get、List；可取消的任务提供 `:cancel`；状态变化同时推送到 push 服务，客户端不必高频轮询。
@@ -450,7 +450,7 @@ stateDiagram-v2
 
 - **API-80 必须**：Create、有副作用的自定义方法、批量方法都带 `string request_id`（AIP-155），标注 `OPTIONAL` 与 `field_info.format = UUID4`，由客户端生成 UUIDv4。
   - 受控例外：内部天然幂等的批量方法可以不带 `request_id`，须同时满足：① 方法设置 `internal: true`，只接受 `PRINCIPAL_TYPE_SERVICE` 主体，调用方白名单由配置强制校验；② 每一条都按调用方身份加业务键加版本做条件 upsert 或条件取消，重复请求的结果确定（例如返回同一 ID 的 `UNCHANGED`）；③ 在 PG 事务内执行：单租户的批在一个事务内执行，返回 `UNAVAILABLE` 时已回滚；可以跨租户的批按租户分组，每个租户组在一个 PG 事务内执行，整批失败时可能部分租户组已提交，重试结果由版本条件保证确定；④ proto 注释写明属于本例外及幂等依据。新增例外必须写 ADR 并登记到本条。
-  - 例外清单：scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040，提议；一批可以跨租户，API-81 的「租户 + 方法 + request_id」去重不适用，重试幂等由（owner, `tenant_id`, `kind`, `key`）加版本保证；按租户分组执行，整批 `UNAVAILABLE` 时可能部分租户组已提交，已提交的条目重试时返回 `UNCHANGED` 或 `SUPERSEDED`）。这一项在 ADR-0040 接受后生效。
+  - 例外清单：scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040；一批可以跨租户，API-81 的「租户 + 方法 + request_id」去重不适用，重试幂等由（owner, `tenant_id`, `kind`, `key`）加版本保证；按租户分组执行，整批 `UNAVAILABLE` 时可能部分租户组已提交，已提交的条目重试时返回 `UNCHANGED` 或 `SUPERSEDED`）。
 - **API-81 必须**：服务端以「租户 + 方法 + request_id」为键记录处理结果 24 小时：
   - 首次请求：正常处理并记录结果；
   - 重复请求且请求内容一致：直接返回首次结果；

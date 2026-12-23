@@ -111,7 +111,7 @@ flowchart TD
 - [ ] 迁移只前滚、兼容 N-1，大表变更按安全做法执行，迁移中没有租户表 DML（PG-48～PG-57）
 - [ ] 没有 `SELECT *`、N+1 查询、深 `OFFSET`；事务内没有外部调用（PG-38～PG-43）
 - [ ] TDengine：标签只放不可变 ID，DDL 只由 schema 管理器执行，写入全部成功才 ack（TD-21～TD-36）
-- [ ] 事件经 outbox 发出；消费者声明了幂等手段，有副作用的处理使用 inbox（MQ-32～MQ-42）
+- [ ] 事件经 outbox 发出；消费者声明了幂等手段，有副作用的处理使用 inbox（MQ-32 登记的例外除外，须写明类别与条件键）（MQ-32～MQ-42）
 - [ ] subject 不含设备级 token，由 `pkg/mq` 构造；消息头齐全；新 subject 与 consumer 已登记（MQ-05、MQ-13～MQ-31、MQ-45）
 
 ### 3.10 性能

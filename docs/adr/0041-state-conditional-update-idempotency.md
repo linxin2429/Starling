@@ -1,6 +1,6 @@
 ---
-status: 提议
-date: 2026-12-19
+status: 已接受
+date: 2026-12-22
 decision-makers: 仓库所有者 + 架构组
 ---
 
@@ -44,24 +44,24 @@ P2 的 command 有三个消费者（`command-reply`、`command-delivery`、`comm
    - 发布的事件 mid 确定（沿用源 mid 或 `idgen.Derive`，ADR-0008 提交点第 2 条），`Nats-Msg-Id` 等于 mid，下游消费者自身满足 MQ-33。
    - 复核只读取状态（如 Valkey 会话、离线队列），不改变状态。
    - 不写 PG 中的业务状态；下游不可用时如需留存待办，只按业务唯一键 `INSERT … ON CONFLICT DO NOTHING` 写入登记意图（如 command 的补发定时器意图，唯一键（设备, epoch）），重复写入不产生新的副作用。
-3. **其余情况**：不满足以上两类条件中任何一类的状态推进（无法以状态判断是否重复），以及通知、扣配额、创建 Job、外部 sink 等，仍按 ADR-0008 第 3 条与 MQ-34 使用 inbox。
+3. **其余情况**：不满足以上两类条件中任何一类的状态推进（无法以状态判断是否重复），以及通知、扣配额（`pkg/lro` 步骤消费者在步骤事务内扣减配额的除外，ADR-0036 约定 3）、创建 Job、外部 sink 等，仍按 ADR-0008 第 3 条与 MQ-34 使用 inbox。
 4. **登记**：采用本方式的消费者在服务设计与 MQ 消费者表中写明所属类别与条件键，评审按 MQ-32 核对。P2 的登记见 P2 数据面共享契约第 6.4 节。条件更新之前，command 先按（`tenant_id`, `device_id`, `command_mid`）核对指令记录的归属（同上第 5.7 节），这是对象级授权（SEC-52），不属于本 ADR 的幂等条件键。
-5. **范围**：本 ADR 只取代 ADR-0008「幂等」第 3 条中「指令下发」一类的 inbox 要求（包括由此登记的离线补发定时器），以及 MQ-32 原表把「推进状态机」归入 inbox（MQ-34）的要求；ADR-0008 的其他约定不变。离线防抖不在取代范围内：它不产生下行，到期只按确定 mid 发布 OFFLINE，属于 ADR-0008 提交点第 2 条的派生事件，不受 ADR-0008「幂等」第 3 条约束；processor 的定时器登记随 ADR-0040 接受生效，本 ADR 只把它登记为第二类。
-6. **生效**：command 的四个消费者在本 ADR 接受之前不实现（P2 数据面共享契约第 17.2 节 Q2），没有过渡期的 inbox 写法。
+5. **范围**：本 ADR 只取代 ADR-0008「幂等」第 3 条中「指令下发」一类的 inbox 要求（包括由此登记的离线补发定时器），以及 MQ-32 原表把「推进状态机」归入 inbox（MQ-34）的要求；ADR-0008 的其他约定不变。离线防抖不在取代范围内：它不产生下行，到期只按确定 mid 发布 OFFLINE，属于 ADR-0008 提交点第 2 条的派生事件，不受 ADR-0008「幂等」第 3 条约束；processor 的定时器登记依据 ADR-0040，本 ADR 只把它登记为第二类。
+6. **生效**：command 的四个消费者从首次实现起就采用本方式，没有过渡期的 inbox 写法。
 
 ### 影响
 
 **正面**
 
 - command 推进指令状态机的三个消费者（`command-reply`、`command-delivery`、`command-timer`）属于第一类，不需要 inbox 表与清理，事务里少一次写入。`command-status` 只读离线队列并按（设备, epoch）登记补发定时器，scheduler 不可用时按唯一键写入补发意图，属于第二类。
-- processor 的 `processor-uplink`、`processor-script-{pool}`、`processor-timer` 属于第二类：派生事件部分依据已接受的 ADR-0008 提交点第 2 条，不依赖本 ADR；定时器部分（防抖登记与 `processor-timer`）随 ADR-0040 接受生效，同样不在本 ADR 的取代范围内（约定 5）。本 ADR 只把这一类登记为 MQ-32 的正式类别。
+- processor 的 `processor-uplink`、`processor-script-{pool}`、`processor-timer` 属于第二类：派生事件部分依据 ADR-0008 提交点第 2 条，不依赖本 ADR；定时器部分（防抖登记与 `processor-timer`）依据 ADR-0040，同样不在本 ADR 的取代范围内（约定 5）。本 ADR 只把这一类登记为 MQ-32 的正式类别。
 - 规范（MQ-32）与已有实现（P1 的 `device-status`、`device-dom-product`）有一致的依据。
 
 **负面**
 
 - 评审需要逐个确认条件键能覆盖全部重复来源。缓解：MQ-32 列出两类的适用条件，服务设计逐个消费者写明条件键，测试覆盖重投、乱序与 DLQ 重放。
 - 下行的去重依赖设备按协议 §4.9 实现。缓解：SDK 内置去重，协议一致性测试覆盖。
-- AGENTS.md §6 与 ADR-0004 落地约定 5 写有「有副作用的消费者使用 inbox 去重」，字面上与本 ADR 的两类例外不一致。缓解：本 ADR 接受后按「相关链接」修正 AGENTS.md；ADR-0004 已接受，不改原文，以本 ADR 为准。
+- ADR-0004 落地约定 5 写有「有副作用的消费者使用 inbox 去重」，字面上与本 ADR 的两类例外不一致。缓解：ADR-0004 已接受，不改原文，以本 ADR 为准；AGENTS.md §6 随本 ADR 写明例外。
 
 ### 确认方式
 
@@ -91,8 +91,8 @@ P2 的 command 有三个消费者（`command-reply`、`command-delivery`、`comm
 ## 相关链接
 
 - 被部分取代：ADR-0008（存储提交点与幂等）「幂等」第 3 条
-- 同时修正：AGENTS.md §6 与 ADR-0004 落地约定 5 中「有副作用的消费者使用 inbox 去重」的表述（满足本 ADR 两类条件的消费者除外）。ADR-0004 已接受，不改原文；AGENTS.md 在本 ADR 接受后修订（P2 数据面共享契约第 18 节）
+- 同时修正：AGENTS.md §6 与 ADR-0004 落地约定 5 中「有副作用的消费者使用 inbox 去重」的表述（满足本 ADR 两类条件的消费者除外）。ADR-0004 已接受，不改原文；AGENTS.md §6 随本 ADR 修订
 - 相关 ADR：ADR-0040（scheduler 定时器按身份与版本幂等）
 - 设计文档：[P2 数据面共享契约](../design/data-plane.md) 第 6.4、12.2 节
 - 规范：[NATS 消息规范](../standards/messaging-nats.md) MQ-32～MQ-35、MQ-38
-- 改动记录：[0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)
+- 改动记录：[0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)、[0109 接受 P2 依赖的五份 ADR](../0109-p2-dependent-adr-acceptance.md)

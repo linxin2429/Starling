@@ -1,6 +1,6 @@
 ---
-status: 提议
-date: 2026-11-08
+status: 已接受
+date: 2026-12-22
 decision-makers: 仓库所有者 + 架构组
 ---
 
@@ -36,21 +36,25 @@ ADR-0017「落地约定」第 2 条写明「限流使用 redis_rate v10」。P0 
 
 ## 决策结果
 
-选择：「自研 GCRA Lua 脚本」，因为它满足全部驱动因素：算法与 redis_rate 等价，代码量约 40 行，不新增第三方依赖，并由 Valkey 集成测试覆盖。
+选择：「自研 GCRA Lua 脚本」，因为它满足全部驱动因素：算法与 redis_rate 等价，代码量约 40 行，分布式限流除 ADR-0017 已选定的 go-redis v9 外不需要其他第三方依赖，并由 Valkey 集成测试覆盖。
 
 落地约定：
 
 1. **实现位置**：`pkg/ratelimit.Valkey`，依赖 go-redis v9 的 `redis.UniversalClient`，脚本经 `redis.Script` 以 EVALSHA 执行，脚本缓存被清空时自动回退为 EVAL。
 2. **算法**：GCRA，只保存一个值 TAT（理论到达时间）；时间取 Valkey 服务端 `TIME`；key 带 PX 过期，过期时间等于配额恢复所需的时间。
 3. **语义**：`AllowN(ctx, key, Limit{Rate, Burst, Period}, n)` 返回统一的 `Result{Allowed, Remaining, RetryAfter, ResetAfter}`；n = 0 只查询不扣减。
-4. **key 与 ACL**：key 前缀默认 `iot:rl:`，可按服务改为专属前缀，以配合 ADR-0017 第 3 条的按服务 ACL；单 key 脚本天然满足 Cluster 同槽要求。
-5. **降级**：`ratelimit.Fallback` 在 Valkey 出错时退回进程内限流（`x/time/rate` + LRU）。
+4. **key 与 ACL**：每个服务必须用 `ratelimit.WithKeyPrefix` 把前缀设为 `iot:rl:<服务名>:`（例如 `iot:rl:iam:`、`iot:rl:apigw:`），其 Valkey ACL 用户在 `iot:rl:` 之下只授权这一前缀（ADR-0017 第 3 条、总体设计 §5.5）。库的默认前缀 `iot:rl:` 没有授权给任何服务的 ACL 用户，服务不得直接使用。前缀之后的 key 由使用方组织，并在其设计文档中登记。每次判定只访问一个 key，天然满足 Cluster 同槽要求。
+5. **Valkey 故障时的行为**：使用 `ratelimit.Valkey` 时，由使用方按用途选择下列一种方式，并写入其设计文档。两种方式都必须给单次 Valkey 判定设置时间上限，超时按 Valkey 故障处理。
+   - 故障时仍需继续服务的限流（例如 apigw 的分层限流、iam 的认证限流）使用 `ratelimit.Fallback(primary, secondary, onError)`：改用进程内限流 `ratelimit.Local`（`x/time/rate` + LRU，每个副本独立计数），降级次数计入指标；参数错误（`INVALID_ARGUMENT`）直接返回，不降级。
+   - 无法判定时必须拒绝的用途（例如 apigw 幂等记录的字节预算）直接使用 `ratelimit.Valkey`，不组合 `Fallback`，故障按依赖不可用返回错误。
+
+   只需按副本计数的限流可以直接使用 `ratelimit.Local`，不受本条约束。
 
 ### 影响
 
 **正面**
 
-- 不依赖停止维护的库，没有新增第三方依赖。
+- 不依赖停止维护的库；分布式限流只使用 ADR-0017 已选定的 go-redis v9。进程内限流另使用 `golang.org/x/time/rate`（BSD-3-Clause，Go 官方扩展库，依赖评审见改动记录 0011）。
 - 实现可读、可审计，可以按平台需要扩展（例如 n = 0 只查询、指标装饰器）。
 
 **负面**
@@ -72,7 +76,7 @@ ADR-0017「落地约定」第 2 条写明「限流使用 redis_rate v10」。P0 
 
 ### 自研 GCRA Lua 脚本（选中）
 
-- 优点：无新增依赖；代码量小；与 redis_rate 等价；可扩展。
+- 优点：分布式限流无新增依赖；代码量小；与 redis_rate 等价；可扩展。
 - 缺点：需要自行保证正确性（由集成测试覆盖）。
 
 ### 继续使用 redis_rate v10
@@ -98,4 +102,4 @@ ADR-0017「落地约定」第 2 条写明「限流使用 redis_rate v10」。P0 
 - 被部分取代：[ADR-0017 选用 Valkey 替代 Redis](0017-valkey-instead-of-redis.md)「落地约定」第 2 条
 - 设计文档：[总体设计](../architecture/platform-design.md) §5.5
 - 规范：[依赖管理规范](../standards/dependency-management.md)
-- 改动记录：[0011 安全基础库（一）：pkg/authz、pkg/egress、pkg/ratelimit](../0011-pkg-authz-egress-ratelimit.md)
+- 改动记录：[0011 安全基础库（一）：pkg/authz、pkg/egress、pkg/ratelimit](../0011-pkg-authz-egress-ratelimit.md)、[0109 接受 P2 依赖的五份 ADR](../0109-p2-dependent-adr-acceptance.md)

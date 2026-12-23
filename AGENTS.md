@@ -206,7 +206,7 @@ configs/  docs/  scripts/
 - **NATS**：
   - subject 不带设备级 token。
   - 消息体为 protobuf，消息头为 CloudEvents 字段 + `traceparent` + `Nats-Msg-Id`（值为 mid）。
-  - 消费端必须幂等，有副作用的消费者使用 inbox 去重。
+  - 消费端必须幂等；有副作用的消费者使用 inbox 去重，MQ-32 登记的按状态 / 版本条件更新、下游幂等或确定 mid、只追加写入三类除外（ADR-0041）。
 - **多租户**：所有数据访问都必须携带并校验 `tenant_id`；对象级权限（BOLA）在服务内部校验。
 
 ## 7. 测试要求

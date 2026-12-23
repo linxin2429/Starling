@@ -1,6 +1,6 @@
 ---
-status: 提议
-date: 2026-12-19
+status: 已接受
+date: 2026-12-22
 decision-makers: 仓库所有者 + 架构组
 ---
 
@@ -103,4 +103,4 @@ P2 有三类需要可靠到期的定时器：processor 托管的离线防抖（�
 - 设计文档：[P2 数据面共享契约](../design/data-plane.md) 第 5.2、6.1、8.2 节；[总体设计](../architecture/platform-design.md) §2、§5.4、§6「scheduler」
 - 规范：[NATS 消息规范](../standards/messaging-nats.md) MQ-06、MQ-44～MQ-50；[API 设计规范](../standards/api-design.md) API-80、API-83；[PostgreSQL 规范](../standards/database-postgresql.md) PG-24、PG-28；[安全规范](../standards/security.md) SEC-55、SEC-120；[设备协议](../protocol/device-protocol-v1.md) §5.5、§11.4、§11.5
 - 相关 ADR：ADR-0004（事件总线）、ADR-0008（提交点与幂等）、ADR-0016 约定 4（定时交给 scheduler）、ADR-0017 约定 6（定时器落 PG）、ADR-0027（服务身份）
-- 改动记录：[0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)
+- 改动记录：[0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)、[0109 接受 P2 依赖的五份 ADR](../0109-p2-dependent-adr-acceptance.md)

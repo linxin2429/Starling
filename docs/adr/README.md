@@ -32,7 +32,7 @@
 | ADR-0020 | [mochi-mqtt 在 JetStream 确认后回 PUBACK、平台自建会话接管与下行回执（技术验证①结论）](0020-mochi-jetstream-puback-verification.md) | 已接受 | 2026-12-19 | 部分取代 ADR-0007（落地约定第 3 条中「上线时用 INCR 生成 epoch」） |
 | ADR-0021 | [LwM2M 服务端基于 go-coap v3 + pion/dtls v3 自研（技术验证②结论）](0021-lwm2m-go-coap-verification.md) | 提议 | 2026-11-08 | — |
 | ADR-0022 | [GB28181 技术验证：sipgo 信令 + ZLMediaKit 媒体](0022-gb28181-sipgo-zlm-verification.md) | 提议 | 2026-11-08 | — |
-| ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 提议 | 2026-11-08 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
+| ADR-0023 | [分布式限流采用自研 GCRA Lua 脚本，不引入 redis_rate](0023-ratelimit-self-implemented-gcra.md) | 已接受 | 2026-12-22 | 部分取代 ADR-0017（落地约定第 2 条中的 redis_rate） |
 | ADR-0024 | [全仓 go 指令升级为 1.27.3，不再单独声明 toolchain](0024-go-directive-1-27-3.md) | 已接受 | 2026-11-08 | 取代 ADR-0003 |
 | ADR-0025 | [登录标识采用「租户编码 + 登录名」，refresh token 与 AK 自带租户路由，认证路径不使用平台账号](0025-iam-login-identity-and-tenant-routing.md) | 已接受 | 2026-11-09 | — |
 | ADR-0026 | [会话即 refresh 令牌族（代数 + HMAC），令牌失效经 DOMAIN 事件交给 apigw，权限变更经 core 订阅广播到每个副本](0026-session-refresh-family-and-revocation-fanout.md) | 已接受 | 2026-11-09 | — |
@@ -45,12 +45,12 @@
 | ADR-0033 | [下游以 product 的内部只读接口为权威来源并在进程内缓存，`dom.product.product.changed` 以 core 订阅广播失效各副本缓存，物模型发布事件携带累积存储 schema](0033-product-config-distribution-and-cache-invalidation.md) | 已接受 | 2026-12-19 | — |
 | ADR-0034 | [全平台唯一的设备侧业务键（productKey）由服务库中的平台级路由表保证唯一并定位租户，路由表由租户接口在业务事务内写入](0034-global-business-key-routing-table.md) | 已接受 | 2026-12-19 | — |
 | ADR-0035 | [connector 经 device 内部接口取得设备认证上下文（含明文密钥）并在进程内缓存，`dom.device.device.changed` 以 core 广播失效各副本缓存，踢线由 connector 消费 `dom.device.device.access_revoked` 执行](0035-device-auth-context-distribution-and-revocation.md) | 已接受 | 2026-12-19 | — |
-| ADR-0036 | [服务内长任务以「服务库任务表 + TASKS 流分步消息」实现，检查点与下一步消息经 outbox 同事务提交，公共框架为 `pkg/lro`，结果文件放在 `iot-exports` 并经写审计的专用方法签发短期预签名 URL 下载](0036-long-running-task-framework.md) | 提议 | 2026-12-07 | — |
+| ADR-0036 | [服务内长任务以「服务库任务表 + TASKS 流分步消息」实现，检查点与下一步消息经 outbox 同事务提交，公共框架为 `pkg/lro`，结果文件放在 `iot-exports` 并经写审计的专用方法签发短期预签名 URL 下载](0036-long-running-task-framework.md) | 已接受 | 2026-12-22 | 部分取代 ADR-0008（「幂等」第 3 条中 `pkg/lro` 步骤消费者的 inbox 要求） |
 | ADR-0037 | [对象存储只使用同一部署环境内自托管的 SeaweedFS 集群](0037-self-hosted-object-storage.md) | 已接受 | 2026-12-12 | 部分取代 ADR-0013（生产可用公有云对象存储或 Ceph RGW 的选项） |
 | ADR-0038 | [行级安全表上不为内置函数加 LEAKPROOF，依赖非 LEAKPROOF 运算符的索引改写查询形式或不建](0038-no-leakproof-on-builtin-functions-under-rls.md) | 已接受 | 2026-12-12 | — |
-| ADR-0039 | [设备证书绑定不可变设备 ID，按指纹核验并发布签名吊销列表](0039-pki-device-certificate-binding.md) | 提议 | 2026-12-16 | — |
-| ADR-0040 | [定时器经 scheduler 内部接口按版本登记与取消，到期消息经新增的 TIMERS 流投递给所属服务](0040-scheduler-timers-grpc-and-timers-stream.md) | 提议 | 2026-12-19 | — |
-| ADR-0041 | [消费者以状态条件更新或下游幂等代替 inbox，部分取代 ADR-0008「幂等」第 3 条](0041-state-conditional-update-idempotency.md) | 提议 | 2026-12-19 | 部分取代 ADR-0008（「幂等」第 3 条中指令下发一类的 inbox 要求，含离线补发定时器、不含离线防抖，接受后生效） |
+| ADR-0039 | [设备证书绑定不可变设备 ID，按指纹核验并发布签名吊销列表](0039-pki-device-certificate-binding.md) | 已接受 | 2026-12-22 | — |
+| ADR-0040 | [定时器经 scheduler 内部接口按版本登记与取消，到期消息经新增的 TIMERS 流投递给所属服务](0040-scheduler-timers-grpc-and-timers-stream.md) | 已接受 | 2026-12-22 | — |
+| ADR-0041 | [消费者以状态条件更新或下游幂等代替 inbox，部分取代 ADR-0008「幂等」第 3 条](0041-state-conditional-update-idempotency.md) | 已接受 | 2026-12-22 | 部分取代 ADR-0008（「幂等」第 3 条中指令下发一类的 inbox 要求，含离线补发定时器、不含离线防抖） |
 
 下一个可用编号：**0042**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 

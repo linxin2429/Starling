@@ -112,7 +112,7 @@ CREATE POLICY rls_device_tenant ON device
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。受控例外（ADR-0034）：「平台级路由表」（`<领域>_<键名>_route`，如 product 的 `product_key_route`）只保存全平台唯一的设备侧业务键、所属租户、资源 ID 与删除墓碑，由租户接口在创建 / 删除业务对象的同一租户事务内写入，只供服务自身的内部接口按业务键定位租户。路由表启用只约束写入的 RLS（读取 `USING (true)`；插入要求所属租户等于 `app.tenant_id`；更新只允许所属租户对尚无墓碑的行写墓碑，墓碑写入后不能清除或改写），应用账号只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
-  - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：scheduler 的分片到期扫描与 Valkey 索引重建（ADR-0040 约定 4，提议），按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、到期条数、失败条数）。这一项在 ADR-0040 接受后生效。
+  - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：scheduler 的分片到期扫描与 Valkey 索引重建（ADR-0040 约定 4），按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、到期条数、失败条数）。
 - **PG-29 必须**：每张租户表至少有一条集成测试验证隔离：以 `<svc>_app` 身份在租户 A 的上下文中读写不到租户 B 的数据；未设置租户时语句报错（见 [测试规范](testing.md)）。
 - **PG-30 必须**：对象级权限（BOLA）与数据范围（本部门、本人等）在 biz 层校验，RLS 不能替代它（见 [安全规范](security.md)）。
 
@@ -284,7 +284,7 @@ if res.RowsAffected == 0 {
 
 ## 8. 迁移
 
-- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。受控例外：以下两类改用 goose Go 迁移（`goose.NewGoMigration`，经 `db.WithGoMigrations` 登记），由 `services/<svc>/internal/data/migrations/` 注册、版本号取服务自己的版本段：① 引用部署角色名的语句（平台策略、`GRANT` / `REVOKE`，角色名经 `db.ValidateIdentifier` 校验，PG-03）；② 由 `pkg` 提供结构的共享表（`pkg/mq/outbox` 的 `mq_outbox` / `mq_inbox`、`pkg/dekstore.Migration` 的 `tenant_data_key`）。Go 迁移同样遵守 PG-19、PG-50 至 PG-53。
+- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。受控例外：以下两类改用 goose Go 迁移（`goose.NewGoMigration`，经 `db.WithGoMigrations` 登记），由 `services/<svc>/internal/data/migrations/` 注册、版本号取服务自己的版本段：① 引用部署角色名的语句（平台策略、`GRANT` / `REVOKE`，角色名经 `db.ValidateIdentifier` 校验，PG-03）；② 由 `pkg` 提供结构的共享表（`pkg/mq/outbox` 的 `mq_outbox` / `mq_inbox`、`pkg/dekstore.Migration` 的 `tenant_data_key`、`pkg/lro.Migration` 的 `<svc>_task`（ADR-0036））。Go 迁移同样遵守 PG-19、PG-50 至 PG-53。
 - **PG-49 必须**：迁移在 K8s Job / Helm hook 中先于应用发布执行，直连主库；goose 使用会话级 advisory lock 防止并发执行，因此不能经过 PgBouncer 事务池。
 - **PG-50 必须**：生产只前滚。`-- +goose Down` 段只用于本地和测试环境回退；`<svc> migrate down` 在生产模式下拒绝执行；线上回滚通过新的前滚迁移完成。
 - **PG-51 必须**：采用 expand/contract，保证每个迁移执行后新旧两个版本的应用都能运行（滚动升级期间二者并存，即兼容 N-1）。破坏性变更拆到多个发布版本完成，流程见下图。

@@ -85,7 +85,7 @@ flowchart LR
 
 1. **契约先行**：proto 和事件 schema 是唯一事实来源。
 2. **数据单一归属**：每张表、每类 key 只有一个写入方。
-3. **热路径不做同步跨服务调用**：靠本地读模型 + 事件失效；例外只有 [LAY-43](../standards/layering.md#7-跨服务交互) 登记的脚本执行（ADR-0012）与定时器登记（ADR-0040 接受后生效）。
+3. **热路径不做同步跨服务调用**：靠本地读模型 + 事件失效；例外只有 [LAY-43](../standards/layering.md#7-跨服务交互) 登记的脚本执行（ADR-0012）与定时器登记（ADR-0040）。
 4. **投递语义**：至少一次 + 幂等 + 以事件时间为准。
 5. **存储写入解耦**。
 6. **零信任**：每个服务自行鉴权，数据库开启 RLS 兜底。
@@ -388,7 +388,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 | `iot:iam:*` | iam | 登录验证码答案（HMAC）、登录失败计数与锁定标记（键中登录名与 IP 只存 HMAC），见 `docs/design/iam.md` §8.5 |
 | `iot:apigw:*` | apigw | 会话吊销标记、用户授权版本下限、吊销表纪元、租户状态（封禁）表、幂等记录，见 `docs/design/apigw.md` §7.1 |
 | `iot:rl:*` | 使用 `pkg/ratelimit` 的服务（apigw、connector、command 等） | 分布式限流状态（GCRA，ADR-0023）；P2 有 `iot:rl:connector:*`（连接频率、IP 与租户准入）与 `iot:rl:command:*`（每产品广播频率） |
-| `iot:ib:*` | 有副作用的消费者（`pkg/mq/inbox`） | 消费去重记录；P2 没有使用方（P2 消费者以状态条件更新实现幂等） |
+| `iot:ib:*` | 有副作用的消费者（`pkg/mq/inbox`） | 消费去重记录；P2 没有使用方（P2 消费者以状态条件更新、下游幂等或确定 mid 等 MQ-32 登记的手段实现幂等，ADR-0041） |
 | `iot:nonce:*` | apigw（`pkg/authn`） | AK/SK 签名防重放 nonce |
 
 其他服务通过 `pkg/session`（command、processor 读会话注册表）、`pkg/latest`（data-api 与 P3 的 rule 读最新值）只读访问。键的结构、TTL 与容量见 `docs/design/data-plane.md` §9。
@@ -481,7 +481,7 @@ sequenceDiagram
   - 提交超时内以同一 `Nats-Msg-Id` 重试；仍失败时 MQTT 5 回 PUBACK / PUBREC 0x83，MQTT 3.1.1 断开，设备在应用层重发（协议规范 4.8 节）。不采用「不回 PUBACK、等设备重发」：clean start 下协议层不会重发。
 - **至少一次 + 幂等**：
   - mid 作为 `Nats-Msg-Id`：JetStream 去重吸收接入节点自身的重试（PubAck 丢失）；设备重发得到新的 mid，由 processor 以（deviceId、method、报文 id、摘要）为键在 10 分钟窗口内尽力去重（协议规范 4.9 节）。
-  - 消费端用 inbox 去重；API 使用 `Idempotency-Key`。
+  - 消费端按 [MQ-32](../standards/messaging-nats.md#7-幂等顺序与时间) 登记的手段实现幂等：有副作用的消费者用 inbox 去重，登记为不使用 inbox 的类别除外，如按状态 / 版本条件更新、下游幂等或确定 mid、只追加写入（ADR-0041）；API 使用 `Idempotency-Key`。
   - TDengine 按 (ts) 或 (ts, mid) 覆盖写入。
   - 外部 sink 带 `X-Iot-Message-Id`。
 - **时间戳校验**：
@@ -538,7 +538,7 @@ sequenceDiagram
 - **密钥管理**：
   - 信封加密：KEK 由 KMS / OpenBao Transit 托管，开发环境用本地 keyring。
   - DEK 按租户隔离。
-  - 加密范围：设备/产品密钥、AK secret、渠道凭据、CA 私钥（仅 pki 持有）。
+  - 加密范围：设备/产品密钥、AK secret、渠道凭据、中间 CA 私钥（在线环境仅 pki 持有，根 CA 私钥离线保管）。
 - **egress 出站防护**：
   - `pkg/egress` 统一处理所有出站请求，包括 RTSP 代理。
   - 在 `Dialer.Control` 中按实际 IP 校验，防 DNS rebinding。

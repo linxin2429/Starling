@@ -264,7 +264,7 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) error {
 - **LAY-42 必须**：调用其他服务的 gRPC 客户端放在 data 层，实现 biz 定义的接口（例如 command 的 biz 定义 `DeviceDirectory`，data 用 device 服务的 gRPC 客户端实现）。
 - **LAY-43 必须**：热路径（设备消息处理链路）不做同步跨服务调用，改用本地读模型 + 领域事件失效（架构原则 3）。受控例外只有以下两种：
   - processor（P3 起含 rule、connector）调用 script-runner 的批量 decode / encode / transform，command 只调用 `EncodeRaw`（透传下行编码，包括请求路径的首次下发，以及 `command-status` / `command-timer` 补发时的重新编码）（已接受的 ADR-0012 约定 1：脚本只能在 script-runner 执行）。command 侧依赖不可用（平台侧故障、超时或按池熔断打开）时，同步调用置 FAILED 并返回 `UNAVAILABLE`，异步指令保持 CREATED（补发路径保持现状态），由终结扫描重新投递，不得静默丢弃；按池与按租户的熔断由 command 侧的 `pkg/scriptclient` 承担；
-  - processor、command 调用 scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040，提议：登记是 ack 上游消息之前的同步提交点）。这一项在 ADR-0040 接受后生效，此前热路径不做该同步调用。
+  - processor、command 调用 scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040：登记是 ack 上游消息之前的同步提交点）。
 
   例外调用必须同时满足：带 deadline（LAY-44）；按批调用（script-runner 1～256 条，scheduler 1～500 条）；按版本或内容幂等，可以安全重试（script-runner 的调用只调用一次，不经 `pkg/grpcx` 重试，以免把造成进程退出的请求发到同池其他副本，重试在消息层完成）；依赖不可用时的处理在服务设计中写明（退避、降级、暂停拉取或转存隔离重试），不得静默丢弃；script-runner 的调用（按池与按租户）与 processor 对 scheduler 的调用配熔断，超时（`DEADLINE_EXCEEDED`）与熔断打开按依赖不可用处理。新增例外必须写 ADR 并登记到本条。
 - **LAY-44 必须**：跨服务调用设置 deadline；只有幂等调用才自动重试；非关键依赖配熔断（gobreaker）并定义降级行为。

@@ -3,7 +3,7 @@
 本规范约束平台基于 NATS 2.15（JetStream）的全部异步通信：设备数据总线、领域事件、业务审计、内部任务、下行请求-应答与实时推送。适用于 `pkg/mq`、`pkg/leader`（KV 租约）、`pkg/downlink`，以及各服务的 `internal/service`（消费者）与 `internal/data`（发布、outbox）。
 
 - 上位约定：[AGENTS.md](../../AGENTS.md) §6；与本规范冲突时以 AGENTS.md 为准。
-- 相关决策：[ADR-0004 NATS JetStream 作为事件总线](../adr/0004-nats-jetstream-event-bus.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0040 定时器经 scheduler 登记、到期经 TIMERS 流投递](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)（提议）、[ADR-0041 状态机消费者以状态条件更新实现幂等](../adr/0041-state-conditional-update-idempotency.md)（提议，部分取代 ADR-0008「幂等」第 3 条）。
+- 相关决策：[ADR-0004 NATS JetStream 作为事件总线](../adr/0004-nats-jetstream-event-bus.md)、[ADR-0008 存储提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0010 UUIDv7 标识符](../adr/0010-uuidv7-identifiers.md)、[ADR-0040 定时器经 scheduler 登记、到期经 TIMERS 流投递](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0041 状态机消费者以状态条件更新实现幂等](../adr/0041-state-conditional-update-idempotency.md)（部分取代 ADR-0008「幂等」第 3 条）。
 - P2 数据面的 subject、ce-type、消费者与授权的完整清单见 [P2 数据面共享契约](../design/data-plane.md) 第 6、11 节，本规范登记其中的规则性内容。
 - 设计依据：[总体设计](../architecture/platform-design.md) §1、§5.4、§5.6、§5.8、§5.10、§5.12、§9。
 - 相关规范：[分层规范](layering.md)、[PostgreSQL 规范](database-postgresql.md)（outbox / inbox 表）、[TDengine 规范](database-tdengine.md)、[可观测性规范](observability.md)、[安全规范](security.md)、[测试规范](testing.md)。
@@ -26,7 +26,7 @@
 
 - **MQ-01 必须**：投递语义为「至少一次 + 幂等」：生产者收到持久化确认（PubAck）之后才认为发送成功；每个消费者都必须能安全地处理重复消息（第 7 节）。
 - **MQ-02 必须**：服务经 `pkg/mq`（JetStream 发布、消费、outbox、inbox、DLQ）和 `pkg/downlink`（下行请求-应答与系统应答，由 T2-4 提供，接口见 [P2 数据面共享契约](../design/data-plane.md) §16.4）使用 NATS；业务代码不得直接调用 nats.go 的 API 拼装发布与消费逻辑。biz 层禁止依赖 `github.com/nats-io`（depguard）。
-- **MQ-03 必须**：热路径上的跨服务协作走事件，不做同步跨服务调用；确需请求-应答的场景（下行指令、同步调用的回复）使用 core NATS 的 request-reply，由上层负责超时、重试与回执。[LAY-43](layering.md#7-跨服务交互) 登记的受控例外（script-runner 的批量脚本调用（processor；command 只调 `EncodeRaw`）；scheduler 的定时器登记与取消，ADR-0040 接受后生效，此前热路径不做该同步调用）经内部 gRPC，不受「使用 core NATS」一句约束，约束条件见 LAY-43。
+- **MQ-03 必须**：热路径上的跨服务协作走事件，不做同步跨服务调用；确需请求-应答的场景（下行指令、同步调用的回复）使用 core NATS 的 request-reply，由上层负责超时、重试与回执。[LAY-43](layering.md#7-跨服务交互) 登记的受控例外（script-runner 的批量脚本调用（processor；command 只调 `EncodeRaw`）；scheduler 的定时器登记与取消，ADR-0040）经内部 gRPC，不受「使用 core NATS」一句约束，约束条件见 LAY-43。
 - **MQ-04 必须**：消息体一律为 protobuf；禁止在 JetStream 中传输 JSON 或其他编码。
 - **MQ-05 禁止**：subject 中出现设备级 token（deviceId、deviceName、productKey 与 deviceName 的组合等）。设备级 subject 会让 subject 数量随设备数膨胀到百万级，拖垮服务端的兴趣图与 consumer 过滤，也会暴露标识符。设备维度的路由用分区号，设备 ID 放在消息体中。
 
@@ -217,7 +217,7 @@ core 消息同样带完整的 CloudEvents 头（`pkg/mq` 的 core 发布与请�
 
 - **MQ-32 必须**：每个消费者在服务设计文档中声明自己的幂等手段（下表之一），评审时逐个核对。
 - **MQ-33 必须**：消费端以 `ce-id`（mid）作为幂等键。JetStream 基于 `Nats-Msg-Id` 的去重只在去重窗口内有效，只能减少重复，不能替代消费端幂等。
-- **MQ-34 必须**：有副作用的消费者使用 inbox 去重：在处理的同一个 PostgreSQL 事务中执行 `INSERT INTO mq_inbox (consumer, mid) … ON CONFLICT DO NOTHING`，插入成功才执行副作用，否则视为已处理并直接 ack。副作用不在 PostgreSQL 中时（如调用外部系统），先执行副作用、成功后再写 inbox，并要求下游幂等（外部 sink 请求带 `X-Iot-Message-Id`）。
+- **MQ-34 必须**：有副作用的消费者使用 inbox 去重（MQ-32 表中写明不使用 inbox 的类别除外，ADR-0041、ADR-0036 约定 3）：在处理的同一个 PostgreSQL 事务中执行 `INSERT INTO mq_inbox (consumer, mid) … ON CONFLICT DO NOTHING`，插入成功才执行副作用，否则视为已处理并直接 ack。副作用不在 PostgreSQL 中时（如调用外部系统），先执行副作用、成功后再写 inbox，并要求下游幂等（外部 sink 请求带 `X-Iot-Message-Id`）。
 - **MQ-35 必须**：inbox 记录至少保留 30 天（覆盖 DLQ 14 天的重放窗口），由 `pkg/mq` 定期分批清理。
 - **MQ-36 必须**：不假设全局顺序，也不假设同一设备的消息按序到达。最新值、影子、状态分别以事件时间、`version`、`epoch` 判断新旧。
 - **MQ-37 必须**：`ce-time` 是事件时间。补传数据（`thing/history/post`）带补传标记，默认不触发实时规则（设计文档 §5.8）。
@@ -227,9 +227,10 @@ core 消息同样带完整的 CloudEvents 头（`pkg/mq` 的 core 发布与请�
 | TDengine 写入 | 按 `(ts)` 或 `(ts, mid)` 主键覆盖写（[TDengine 规范](database-tdengine.md) TD-24） |
 | Valkey 最新值 | 以事件时间做 LWW：Lua CAS 只在新值的事件时间更晚时写入 |
 | 影子、设备状态 | 比较 `version` / `epoch`，旧版本直接丢弃 |
-| 按状态 / 版本条件更新推进的状态机（含由此触发的下行，如 command 的指令记录、device 的设备状态与产品墓碑；ADR-0041 第一类，提议。ADR-0041 接受后生效；command 的消费者在接受前不实现（P2 数据面共享契约 §17.2 Q2）；设备状态按上一行比较 `epoch`） | 在同一个 PostgreSQL 事务中按当前状态（及 revision / epoch / 定时器版本）条件更新，并经 outbox 写出事件；条件不满足即视为已处理并直接 ack，不产生任何副作用；不另写 inbox。适用条件：① 副作用只在条件更新胜出后执行；② 条件以 `ce-id` 或可从中确定的业务键为准（如 `command_mid`、会话 epoch、定时器版本），满足 MQ-33；③ PG 之外的副作用必须可以安全重复（如 core 应答，或由此触发的下行沿用同一报文 `id`，设备按协议 §4.9 在 10 分钟内去重）；④ 不满足以上条件的状态机推进按 MQ-34 使用 `mq_inbox` |
-| 下游幂等或确定 mid：不在 PostgreSQL 中推进业务状态，只调用按业务键幂等的下游，或按确定 mid 发布派生事件（ADR-0041 第二类，提议）。processor 的派生事件部分（`processor-uplink`、`processor-script-{pool}` 按确定 mid 发布 EVENTS / TRACE，转存 SCRIPT_RETRY 沿用信封 mid）依据已接受的 ADR-0008 提交点第 2 条，立即适用；定时器部分（这两个消费者的 `ScheduleTimers` / `CancelTimers` 登记按身份与版本幂等，以及整个 `processor-timer`）随 ADR-0040 接受生效，离线防抖不产生下行，到期只按确定 mid 发布 OFFLINE，不在 ADR-0008「幂等」第 3 条的范围内。派生 mid 与定时器版本已足以判重，不另写 Valkey inbox；`processor-uplink` 和 `processor-script-{pool}` 的批量模式也不能与 Dedup 同时配置。command 的 `command-status` 在 ADR-0041 接受后适用，接受前不实现 | 同时满足以下条件时不需要 inbox：① 下游调用按（身份, 版本）幂等，例如 scheduler `ScheduleTimers` 重复登记返回 `UNCHANGED`；② 发布的事件 mid 确定（沿用源 mid 或 `idgen.Derive`），`Nats-Msg-Id` 等于 mid，下游消费者自身满足 MQ-33；③ 复核只读取状态（如 Valkey 会话、离线队列），不改变状态；④ 不写 PostgreSQL 中的业务状态，下游不可用时如需留存待办，只按业务唯一键 `INSERT … ON CONFLICT DO NOTHING` 写入登记意图（如 `command-status` 的 resend 意图，唯一键（设备, epoch））。不满足时按 MQ-34 处理 |
-| 有副作用的处理（发通知、扣配额、创建 Job，以及无法以状态条件判断重复的状态推进） | inbox 去重（MQ-34） |
+| 按状态 / 版本条件更新推进的状态机（含由此触发的下行，如 command 的指令记录、device 的设备状态与产品墓碑、`pkg/lro` 的任务步骤（条件键为 `task_id` 与 `step`，ADR-0036 约定 3）；ADR-0041 第一类；设备状态按上一行比较 `epoch`） | 在同一个 PostgreSQL 事务中按当前状态（及 revision / epoch / 定时器版本）条件更新，并经 outbox 写出事件；条件不满足即视为已处理并直接 ack，不产生任何副作用；不另写 inbox。适用条件：① 副作用只在条件更新胜出后执行（`pkg/lro` 步骤的 `Prepare` 在条件判断之前执行事务外写入，按 ③ 与 ADR-0036 约定 3 必须可以安全重做）；② 条件以 `ce-id` 或可从中确定的业务键为准（如 `command_mid`、会话 epoch、定时器版本），满足 MQ-33；③ PG 之外的副作用必须可以安全重复（如 core 应答，或由此触发的下行沿用同一报文 `id`，设备按协议 §4.9 在 10 分钟内去重）；④ 不满足以上条件的状态机推进按 MQ-34 使用 `mq_inbox` |
+| 下游幂等或确定 mid：不在 PostgreSQL 中推进业务状态，只调用按业务键幂等的下游，或按确定 mid 发布派生事件（ADR-0041 第二类）。processor 的派生事件部分（`processor-uplink`、`processor-script-{pool}` 按确定 mid 发布 EVENTS / TRACE，转存 SCRIPT_RETRY 沿用信封 mid）依据 ADR-0008 提交点第 2 条；定时器部分（这两个消费者的 `ScheduleTimers` / `CancelTimers` 登记按身份与版本幂等，以及整个 `processor-timer`）依据 ADR-0040，离线防抖不产生下行，到期只按确定 mid 发布 OFFLINE，不在 ADR-0008「幂等」第 3 条的范围内。派生 mid 与定时器版本已足以判重，不另写 Valkey inbox；`processor-uplink` 和 `processor-script-{pool}` 的批量模式也不能与 Dedup 同时配置。command 的 `command-status` 属于这一类 | 同时满足以下条件时不需要 inbox：① 下游调用按（身份, 版本）幂等，例如 scheduler `ScheduleTimers` 重复登记返回 `UNCHANGED`；② 发布的事件 mid 确定（沿用源 mid 或 `idgen.Derive`），`Nats-Msg-Id` 等于 mid，下游消费者自身满足 MQ-33；③ 复核只读取状态（如 Valkey 会话、离线队列），不改变状态；④ 不写 PostgreSQL 中的业务状态，下游不可用时如需留存待办，只按业务唯一键 `INSERT … ON CONFLICT DO NOTHING` 写入登记意图（如 `command-status` 的 resend 意图，唯一键（设备, epoch））。不满足时按 MQ-34 处理 |
+| 按版本合并 Valkey 状态或失效缓存，并据此断开会话，不写 PostgreSQL（connector 的 `connector-dom-device`、`connector-dom-tenant`、`connector-dom-pki`） | Valkey 状态按 `revision` / `aggregate_version` 只提升；断开按会话的 `device_id` 与 `revision`、合并后仍为停用的租户、`device_id` 与证书指纹判定，重复执行结果相同。重投时完整重做断开与节点通知，不因状态已写入而跳过；不另写 inbox（ADR-0035 约定 4、ADR-0039 约定 5） |
+| 有副作用的处理（发通知、扣配额（`pkg/lro` 步骤在步骤事务内扣减的除外，ADR-0036 约定 3）、创建 Job，以及无法以状态条件判断重复的状态推进） | inbox 去重（MQ-34） |
 | 只追加写入（写入本身即去重标记，如 iam 的审计落库） | 以 `ce-id`（mid）为主键，同一 PostgreSQL 事务内 `INSERT … ON CONFLICT DO NOTHING`；消费端先校验消息体 ID 等于 `ce-id`；不另写 inbox（MQ-34 的特例：副作用与去重标记是同一行） |
 | 外部 sink | 请求带 `X-Iot-Message-Id: <mid>`，由接收方去重 |
 
@@ -364,9 +365,9 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 
 | 服务（部署单元） | durable | Stream | 过滤 subject | 作用 |
 |---|---|---|---|---|
-| processor | `processor-uplink` | `UPLINK_{p}` | `iot.up.>`（P2 由 `iot.up.*` 放宽，覆盖 `iot.up.{p}.sim`） | 解码、校验、标准化；批量模式；EVENTS 或 SCRIPT_RETRY 发布遇到整体性故障（流写满或不可用）、processor 侧 product 熔断打开时暂停拉取，积压留在 UPLINK；script-runner 池不可用时把信封转存 SCRIPT_RETRY 后 ack，不占用在途名额；MaxDeliver 只用于隔离毒消息（P2 数据面共享契约 §5.9、§6.4）；幂等手段为「下游幂等或确定 mid」类（派生事件 mid 确定，立即适用；定时器登记按键与版本幂等，随 ADR-0040 接受生效）加去重窗口与存储覆盖写 |
+| processor | `processor-uplink` | `UPLINK_{p}` | `iot.up.>`（P2 由 `iot.up.*` 放宽，覆盖 `iot.up.{p}.sim`） | 解码、校验、标准化；批量模式；EVENTS 或 SCRIPT_RETRY 发布遇到整体性故障（流写满或不可用）、processor 侧 product 熔断打开时暂停拉取，积压留在 UPLINK；script-runner 池不可用时把信封转存 SCRIPT_RETRY 后 ack，不占用在途名额；MaxDeliver 只用于隔离毒消息（P2 数据面共享契约 §5.9、§6.4）；幂等手段为「下游幂等或确定 mid」类（派生事件 mid 确定；定时器登记按键与版本幂等，ADR-0040）加去重窗口与存储覆盖写 |
 | processor（P2） | `processor-script-{pool}`（每个 script-runner 池一个） | `SCRIPT_RETRY` | `iot.scriptretry.{pool}`、`iot.scriptretry.{pool}.sim` | 重新处理转存的信封，流程与 `processor-uplink` 相同；该池的调用方熔断打开、EVENTS 整体故障时暂停拉取，单条平台侧故障按 `retry_after_ms` NAK 退避；幂等手段同 `processor-uplink`；MaxDeliver 20、MaxAckPending 4096（MQ-50 的偏差：消息都因平台侧故障转存，池反复崩溃时的在途中断不是消息本身的问题，20 次投递按 MQ-49 退避约 1 小时，覆盖 SCRIPT_RETRY 目标不可用时长 30 分钟；使进程退出的输入由调用方侧租户熔断隔离，永久错误仍直接 Term，P2 数据面共享契约 §6.4） |
-| processor（P2） | `processor-timer` | `TIMERS` | `timer.processor.>` | 离线防抖定时器到期：只读复核会话的 epoch 与上线时间，按计划到期时刻 `fire_time` 判定，存在 epoch 更大、且上线时间不晚于 `fire_time` 加 1 s 的会话时不产出，其余产出 OFFLINE（沿用断开信封的 mid）；读会话时 Valkey 出错或 processor 侧 Valkey 熔断打开时降级为立即产出 OFFLINE，不 NAK、不进 DLQ；OFFLINE 发布遇到 EVENTS 整体故障时与 `processor-uplink` 共用熔断并暂停拉取，积压留在 TIMERS，不因退避进入 DLQ；幂等手段为「下游幂等或确定 mid」类，不需要 inbox；随 ADR-0040 接受生效；MaxDeliver 8，只用于隔离毒消息（ADR-0040） |
+| processor（P2） | `processor-timer` | `TIMERS` | `timer.processor.>` | 离线防抖定时器到期：只读复核会话的 epoch 与上线时间，按计划到期时刻 `fire_time` 判定，存在 epoch 更大、且上线时间不晚于 `fire_time` 加 1 s 的会话时不产出，其余产出 OFFLINE（沿用断开信封的 mid）；读会话时 Valkey 出错或 processor 侧 Valkey 熔断打开时降级为立即产出 OFFLINE，不 NAK、不进 DLQ；OFFLINE 发布遇到 EVENTS 整体故障时与 `processor-uplink` 共用熔断并暂停拉取，积压留在 TIMERS，不因退避进入 DLQ；幂等手段为「下游幂等或确定 mid」类，不需要 inbox；MaxDeliver 8，只用于隔离毒消息（ADR-0040） |
 | data（writer） | `data-writer-tdengine` | `EVENTS_{p}` | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.cmd.>` | 写 TDengine（`raw`、`delivery` 等其他类型不落库，不拉取）；TDengine 整体不可用时熔断并暂停拉取，消息在 EVENTS 中缓冲，`MaxDeliver` 只用于隔离毒消息。缓冲受 EVENTS 的 MaxBytes 与 MaxAge 24h 限制：写满后背压传到 processor 和设备侧；超过 MaxAge 的未消费消息由流删除、不进 DLQ，无法补写。可容忍的宕机时长取「MaxBytes ÷ 峰值入流速率」与 24h 中的较小者，超过时须在 MaxAge 到期前人工介入（TD-36、ADR-0019 约定 11） |
 | data（writer） | `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 写 Valkey 最新值 |
 | data（writer） | `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 写 `iot_trace`；追踪是辅助数据，`DisableDLQ`：超过 MaxDeliver（5）或永久错误时 Term、不进 DLQ；与 `data-writer-tdengine` 共用 TDengine 熔断，不可用期间暂停拉取，MaxDeliver 只用于隔离毒消息；暂停期间 TRACE 按 Discard old 只保留最近约 13 分钟 |
@@ -374,9 +375,9 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | device | `device-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 按会话 epoch 合并已防抖的状态事件后落库（防抖由 processor 托管给 scheduler，协议 §11.4）；幂等手段为 epoch 与状态秩的条件 UPSERT，不需要 inbox；MaxDeliver 20（可容忍约 30 分钟的 PG 不可用，DLQ 由 data-api 重放（MQ-59），device 设计第 6.6、10 节） |
 | command | `command-reply` | `EVENTS_{p}` | `iot.evt.*.reply.>` | 指令结果：按（`tenant_id`, `device_id`, `command_mid`）定位指令记录，记录不存在或目标设备与事件不符时按不存在处理并 ack；`simulated = true` 的事件直接 ack；按指令状态条件更新 PG，胜出后发布 `iot.rpc.reply.{mid}`；幂等手段为指令状态条件更新（条件键 `command_mid` 加指令状态，MQ-32、ADR-0041），不需要 inbox；MaxDeliver 5 |
 | command（P2） | `command-delivery` | `EVENTS_{p}` | `iot.evt.*.delivery.>` | 「已送达」回执：定位与模拟事件规则同 `command-reply`；按 `command_mid` 与指令状态条件更新，没有对应单设备指令记录的 `command_mid` 记录后直接 ack；幂等手段为指令状态条件更新，不需要 inbox；MaxDeliver 5 |
-| command（P2） | `command-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 只处理 ONLINE，只读离线队列，登记离线队列补发定时器；scheduler 不可用、超时、熔断打开或条目超配额时不 NAK，按唯一键（设备, epoch）写 resend 登记意图后 ack，由 command 的定时器登记者补登记（P2 数据面共享契约 §5.5）；幂等手段为「下游幂等或确定 mid」类（补发定时器按（设备, epoch）幂等，重复登记得到 `UNCHANGED`；意图按唯一键 `ON CONFLICT DO NOTHING`），不需要 inbox（ADR-0041 第二类，接受后实现）；MaxDeliver 5 |
+| command（P2） | `command-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 只处理 ONLINE，只读离线队列，登记离线队列补发定时器；scheduler 不可用、超时、熔断打开或条目超配额时不 NAK，按唯一键（设备, epoch）写 resend 登记意图后 ack，由 command 的定时器登记者补登记（P2 数据面共享契约 §5.5）；幂等手段为「下游幂等或确定 mid」类（补发定时器按（设备, epoch）幂等，重复登记得到 `UNCHANGED`；意图按唯一键 `ON CONFLICT DO NOTHING`），不需要 inbox（ADR-0041 第二类）；MaxDeliver 5 |
 | command（P2） | `command-timer` | `TIMERS` | `timer.command.>` | 同步超时、补发、重试、有效期定时器到期：按指令状态与会话 epoch 条件更新，补发沿用同一报文 `id`；幂等手段为指令状态条件更新，不需要 inbox；MaxDeliver 5（ADR-0040） |
-| data-api（P2） | `data-task-dlq-replay` | `TASKS` | `task.data.dlq_replay` | DLQ 批量重放任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为步骤号：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务；重放的 `Nats-Msg-Id` 为 `<mid>-r<n>`（MQ-60）；MaxDeliver 5 |
+| data-api（P2） | `data-task-dlq-replay` | `TASKS` | `task.data.dlq_replay` | DLQ 批量重放任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为按状态条件更新（MQ-32，ADR-0036 约定 3），条件键（`task_id`, `step`）：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务；重放的 `Nats-Msg-Id` 为 `<mid>-r<n>`（MQ-60）；MaxDeliver 5 |
 | ota | `ota-progress` | `EVENTS_{p}` | `iot.evt.*.ota.>` | 升级进度 |
 | rule（sink） | `rule-sink-<分组>` | `SINK_{分组}` | `sink.>` | 外部转发 |
 | notify | `notify-send` | `NOTIFY` | `notify.>` | 通知发送 |
@@ -386,9 +387,9 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由 |
 | data（P2） | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 按载荷中的累积存储 schema 幂等建超级表、加列、加宽（TD-27、TD-29；幂等手段为幂等 DDL，不需要 inbox；ADR-0033）；MaxDeliver 由 data 设计确定；与 `data-writer-tdengine` 共用 TDengine 熔断，TDengine 不可用期间暂停拉取（ADR-0019 约定 11） |
 | device（P1） | `device-dom-product` | `DOMAIN` | `dom.product.product.deleted` | 先绕过缓存向 product 核实产品已不存在，再在 device 库写产品墓碑（建设备事务据此串行化拒绝），清理删除前竞态窗口内创建的设备（product 设计第 6.5 节）；幂等手段为状态比较（墓碑只写一次、只删除未删除的窗口内设备），不需要 inbox；MaxDeliver 12（以状态实现幂等，覆盖 product 分钟级的不可用，device 设计第 6.5、10 节） |
-| device（P1） | `device-task-import`、`device-task-export` | `TASKS` | `task.device.import`、`task.device.export` | 导入、导出任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为步骤号：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务 |
+| device（P1） | `device-task-import`、`device-task-export` | `TASKS` | `task.device.import`、`task.device.export` | 导入、导出任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为按状态条件更新（MQ-32，ADR-0036 约定 3），条件键（`task_id`, `step`）：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务 |
 | connector（P2） | `connector-dom-device` | `DOMAIN` | `dom.device.device.access_revoked` | 以 `DeliverNew` 创建。先写该设备的吊销水位：按 `device_id` 存键，键中带租户，与会话键在同一 slot；回源的权威结果低于水位时由权威结果纠偏。`WAITAOF` 确认持久化后再按会话注册表踢线并 ack。只踢 `device_id` 与事件相同、且会话 `revision` 小于事件值的会话，同名重建的新会话与基于新状态的会话不踢。durable 新建或序号缺口时经 OnGap、进入 DLQ 时经 OnDeadLetter 覆盖代标记。MaxDeliver 20（MQ-50 的偏差：吊销依赖它送达，写水位与踢线按 revision 幂等），进入 DLQ 时发 critical 告警并立即重放。在线会话另由各节点按缓存 TTL 主动回源复核（ADR-0035 约定 4） |
-| connector（P2） | `connector-dom-pki` | `DOMAIN` | `dom.pki.certificate.revoked` | 按证书 ID 与指纹失效并复核会话，按签发者重新拉取 CRL，忽略不更新的 CRL 编号。消息不能单独授权或变更绑定。MaxDeliver 20。P1 先提供契约与发布端 |
+| connector（P2） | `connector-dom-pki` | `DOMAIN` | `dom.pki.certificate.revoked` | 按证书 ID 与指纹失效并复核会话，按签发者重新拉取 CRL，忽略不更新的 CRL 编号（编号倒退时的处理见 ADR-0039），并经 `KICK_CERTIFICATE` 通知其余节点失效绑定缓存并断开会话。消息不能单独授权或变更绑定。MaxDeliver 20。P1 先提供契约与发布端 |
 | connector（P2） | `connector-dom-tenant` | `DOMAIN` | `dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 以 `DeliverNew` 创建。按 `(tenant, aggregate_version)` 取大写入 Valkey 租户状态，`WAITAOF` 确认后按租户踢线（`KICK_TENANT`）再 ack；durable 新建或序号缺口时经 OnGap 以 `ListTenantStates` 全量对账。MaxDeliver 20 |
 | connector（P2，每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.device.device.changed` | `pkg/deviceclient`：按已观测的 `(device_id, revision)` 失效认证上下文缓存（正缓存、负缓存与已观测表为有界 LRU）；重连 / slow consumer 时标记待复核并限速回源；广播只加速失效，吊销由水位与主动复核保证（MQ-19 第四项受控例外，ADR-0035） |
 | 使用产品缓存的服务（每个副本：device、connector、processor、command、data） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.product.product.changed` | `pkg/productclient`：按已观测 `revision` 失效产品配置缓存；重连 / slow consumer 时标记待复核并限速回源（MQ-19 第三项受控例外，ADR-0033） |
@@ -587,7 +588,7 @@ processor: {
 | stream 的保留策略、Discard、去重窗口与容量符合约定，定义在 `pkg/mq`，由 `iotctl nats init` 创建 | MQ-06 至 MQ-12 |
 | 消息头齐全，mid 只在源头生成，派生 mid 可重复推导 | MQ-26 至 MQ-28 |
 | ce-type 命名、版本号正确 | MQ-29 |
-| 消费者声明了幂等手段，有副作用的处理使用 inbox | MQ-32 至 MQ-35 |
+| 消费者声明了幂等手段；有副作用的处理使用 inbox，MQ-32 登记的例外除外 | MQ-32 至 MQ-35 |
 | 领域事件经 outbox，relay 选主并带 fencing | MQ-38 至 MQ-42 |
 | durable 命名、AckWait、MaxDeliver、错误分类正确 | MQ-44 至 MQ-52 |
 | 发布失败把背压传回上游，没有吞错 | MQ-53 至 MQ-56 |

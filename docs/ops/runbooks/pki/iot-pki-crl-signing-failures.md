@@ -22,7 +22,9 @@ sum(increase(iot_pki_operations_total{method="ResolveCertificateRevocationList",
 
 ## 3. 影响
 
-受影响的签发者无法提供新吊销列表。已有列表过期后，依赖它的连接将无法完成授权。
+受影响的签发者无法提供新吊销列表。connector 取不到新列表时，使用该签发者证书的新连接逐次查询 pki 主库的绑定，已建会话保留并以绑定查询复核，设备仍可上线，但 pki 的绑定查询量随新建连接数上升。绑定查询也不可用时，这些新连接会被拒绝。
+
+KMS 故障会同时使 `/readyz` 的 `pki-issuer` 检查失败，副本被摘除后绑定查询也不可用，按 [IotPkiBindingAvailabilityBudgetBurn](iot-pki-binding-availability-budget-burn.md) 一并处置。
 
 ## 4. 严重级别与响应时限
 

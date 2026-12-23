@@ -331,7 +331,7 @@ sequenceDiagram
 - 设备与 connector 建立双向 TLS，TLS 在 connector 终止。
 - 设备证书的 Subject CN **必须**为 `{pk}.{dn}`；ClientId 与 Username **必须**等于 CN；Password 留空（平台忽略）。
 - 证书链必须由平台设备 CA（pki 签发）或租户已注册的 CA 签发；推荐 ECDSA P-256 密钥，RSA 至少 2048 位（[安全规范](../standards/security.md) SEC-31）。
-- 连接时校验：链与有效期、吊销状态（connector 本地缓存 CRL，由 pki 推送更新）、证书指纹已绑定到该设备、设备状态未禁用。指纹与 `deviceId` 的绑定由 pki 维护（签发前经 device 核对设备身份）；connector 按指纹取得绑定的 `deviceId`，与认证上下文的 `deviceId` 比较，不一致即拒绝，因此同名设备删除后重建时旧证书不能连接（device 设计第 6.12 节、附录 A D-N-23）。
+- 连接时校验：链与有效期、吊销状态（pki 发布吊销事件，connector 据此失效绑定缓存并重新拉取签名 CRL，另按周期复核，ADR-0039）、证书指纹已绑定到该设备、设备状态未禁用。指纹与 `deviceId` 的绑定由 pki 维护（签发前经 device 核对设备身份）；connector 按指纹取得绑定的 `deviceId`，与认证上下文的 `deviceId` 比较，不一致即拒绝，因此同名设备删除后重建时旧证书不能连接（device 设计第 6.12 节、附录 A D-N-23）。
 - 证书在线轮换见 7.6 节；服务端证书由 connector 热加载。
 
 #### 2.7.2 JITP（即时注册）
@@ -2473,3 +2473,4 @@ P2 已补齐的契约：下行「已送达」回执为 `UPLINK_KIND_DELIVERED`�
 | 1.0 | 2026-11-08 | [0014](../0014-device-protocol-spec.md) | 首次发布 |
 | 1.0 | 2026-11-08 | [0017](../0017-spike-mochi-jetstream-puback.md) | 技术验证①（ADR-0020）：2.10 节补充并发连接中较旧连接的拒绝；4.8 节按实测改写 connector 实现要点与单连接吞吐（QoS1 批量异步提交）；11.7 节补充接管的竞态处理与被取代连接上的报文处理；附录 A 补充 Receive Maximum 与在途上限。不改变报文格式 |
 | 1.0 | 2026-12-19 | [0100](../0100-p2-data-plane-contracts.md) | P2 数据面共享契约。3.2 节：补充 P4 报文在 P2 的拒绝行为，即 P2 期间设备能看到的临时应答。4.2 节：平台无法取得请求 `id` 时应答的 `id` 为空字符串，设备 SDK 不据此配对请求。4.5 节：登记 `SCRIPT_*` 的映射。4.6、5.1 节：时间戳不合法（6109）改为按数据点判定，严格模式下整条报文拒绝且不写入，宽松模式下丢弃该数据点并列入 `data.dropped`，顶层 `ts` 无法解析时整条拒绝。4.8 节：平台不发送 QoS2 下行；设备以 QoS0 订阅时不跟踪「已送达」。4.9 节：自定义 Topic 不去重；透传报文按解码后的 `method` 与 `id` 去重。5.3 节：`get_reply` 的 `data` 按直接取值解析，不接受 `{"value","time"}` 包装，属性时间取应答的接收时间。5.5 节：同步调用应答改由 command 记录结果后发布（平台内部）。5.7、7.4 节：注明 P4 实现。10.1 节：QoS1 广播的 PUBACK 不算「已送达」。10.3 节：无法经脚本编码的错误应答格式为 `{"id":"","code":…}`，不受 `sys.ack` 影响。11.7 节：新增 `CONNECT` 信封无法提交时以 0x89 / `uplink_unavailable` 断开的规则、设备证书吊销时以 0x98 / `certificate_revoked` 断开以该证书认证的连接，以及原因的取值约束；9.7 节引用同一约束。14.1 节：MQTT 5 用户属性的键名映射（转小写、替换字符、截断到 54 字节、重名保留先出现的）。14.3、14.4 节：指令下行只写给设备 ID 一致的会话，同名重建时回 `NO_SESSION`。14.1～14.6 节：登记 `UPLINK_KIND_DELIVERED`（`downlink_mid`）、`DeliveryAck.recipient_count`、系统应答不回执、RAW / DELIVERY / COMMAND 事件、`PropertyReport.thing_model_version`、派生 mid 规则、`REPLY` 与 `get_reply` 派生 `PROPERTY` 的事件时间、`NodeControl`。以上调整在数据面首次实现（P2）之前完成，此前没有设备按旧语义接入，因此仍为 1.0，不升版本 |
+| 1.0 | 2026-12-22 | [0109](../0109-p2-dependent-adr-acceptance.md) | 2.7.1 节：写明证书吊销状态由 connector 按吊销事件失效缓存、拉取签名 CRL 并周期复核（ADR-0039，平台内部）。不改变报文格式与设备侧行为 |

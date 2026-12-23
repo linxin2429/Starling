@@ -36,7 +36,7 @@ const (
 	NodeControlAction_NODE_CONTROL_ACTION_KICK_TENANT NodeControlAction = 3
 	// 摘流：按节点配置的速率分批断开本节点的全部连接（原因码 0x8B），用于滚动升级与缩容。
 	NodeControlAction_NODE_CONTROL_ACTION_DRAIN NodeControlAction = 4
-	// 证书吊销：断开本节点上 device_id 一致、且以指纹为 fingerprint_sha256 的叶证书认证的会话（原因码 0x98，
+	// 证书吊销：按 fingerprint_sha256 失效本节点的绑定缓存，并断开本节点上 device_id 一致、且以该叶证书认证的会话（原因码 0x98，
 	// reason = certificate_revoked）。消费 connector-dom-pki 的节点先处理本节点，再向全部存活节点发送（data-plane.md §8.5）。
 	NodeControlAction_NODE_CONTROL_ACTION_KICK_CERTIFICATE NodeControlAction = 5
 )
@@ -151,7 +151,8 @@ func (NodeControlOutcome) EnumDescriptor() ([]byte, []int) {
 // 其他服务需要踢线时经领域事件（access_revoked、tenant.disabled、dom.pki.certificate.revoked）驱动 connector。
 // ce-type 为 iot.connector.node.control_requested.v1，ce-id 为 id，ce-time 为请求时间；ce-tenant 在有租户的动作时填写
 // （与 tenant_id 相同），DRAIN 省略。
-// 处理节点按 epoch、revision 比较决定是否断开，重复执行同一请求无副作用；请求丢失由节点对账兜底（ADR-0020 约定 4）。
+// 处理节点按 epoch、revision 比较决定是否断开，重复执行同一请求无副作用；请求丢失由节点对账兜底（ADR-0020 约定 4），
+// KICK_CERTIFICATE 丢失由各节点周期复核本地 X.509 会话与绑定缓存兜底（ADR-0039）。
 type NodeControl struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 请求 ID（UUIDv7，与 ce-id 相同），应答的 NodeControlResult.id 回填此值。
@@ -181,8 +182,8 @@ type NodeControl struct {
 	//     aip.dev/not-precedent: 节点间内部消息，字段名沿用 data-plane.md §7.5 的 from_node，与应答的 node 成对。 --)
 	FromNode string `protobuf:"bytes,9,opt,name=from_node,json=fromNode,proto3" json:"from_node,omitempty"`
 	// KICK_CERTIFICATE 的被吊销叶证书指纹：叶证书 DER 的 SHA-256，64 位小写十六进制（同 CertificateRevokedPayload.fingerprint_sha256）。
-	// 处理节点按本地连接状态中认证所用的叶证书指纹匹配，只断开 device_id 与指纹都一致的本地会话，同一设备以密钥认证的会话不受影响；
-	// 不读写 pkg/session 的注册表条目。其他动作留空。
+	// 处理节点先按本指纹失效本地绑定缓存（正在进行的绑定查询结果不写入缓存），再按本地连接状态中认证所用的叶证书指纹匹配，
+	// 只断开 device_id 与指纹都一致的本地会话，同一设备以密钥认证的会话不受影响；不读写 pkg/session 的注册表条目。其他动作留空。
 	FingerprintSha256 string `protobuf:"bytes,10,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
