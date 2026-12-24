@@ -935,3 +935,24 @@ var (
 		packets.TPacketData[packets.Auth].Get(packets.TAuth),
 	}
 )
+
+// 最大报文长度包含首字节及 Remaining Length 本身。这里不读正文。
+func TestClientReadFixedHeaderSizeIncludesLength(t *testing.T) {
+	for _, tc := range []struct {
+		header []byte
+		max    uint32
+		want   error
+	}{
+		{[]byte{packets.Pingreq << 4, 0}, 2, nil},
+		{[]byte{packets.Pingreq << 4, 0}, 1, packets.ErrPacketTooLarge},
+		{[]byte{packets.Publish << 4, 0x80, 1}, 131, nil},
+		{[]byte{packets.Publish << 4, 0x80, 1}, 130, packets.ErrPacketTooLarge},
+	} {
+		s := newServer()
+		s.Options.Capabilities.MaximumPacketSize = tc.max
+		cl := s.NewClient(nil, "test", "client", false)
+		cl.Net.bconn = bufio.NewReader(bytes.NewReader(tc.header))
+		err := cl.ReadFixedHeader(new(packets.FixedHeader))
+		require.ErrorIs(t, err, tc.want)
+	}
+}

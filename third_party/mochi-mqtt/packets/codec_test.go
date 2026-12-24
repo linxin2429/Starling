@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"testing"
 
@@ -419,4 +420,33 @@ func TestValidUTF8(t *testing.T) {
 	require.True(t, validUTF8([]byte{0x74, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x67}))
 	require.False(t, validUTF8([]byte{0xff, 0xff}))
 	require.False(t, validUTF8([]byte{0x74, 0x00, 0x73, 0x74}))
+}
+
+func TestDecodeLengthBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		value int
+		used  int
+		want  error
+	}{
+		{"一字节", []byte{0x7f}, 127, 1, nil},
+		{"二字节", []byte{0x80, 1}, 128, 2, nil},
+		{"三字节", []byte{0x80, 0x80, 1}, 16384, 3, nil},
+		{"四字节", []byte{0x80, 0x80, 0x80, 1}, 2097152, 4, nil},
+		{"四字节上限", []byte{0xff, 0xff, 0xff, 0x7f}, 268435455, 4, nil},
+		{"无字节", nil, 0, 0, io.EOF},
+		{"截断", []byte{0x80, 0x80}, 0, 2, io.EOF},
+		{"第四字节延续", []byte{0x80, 0x80, 0x80, 0x80}, 0, 4, ErrMalformedVariableByteInteger},
+		{"不消耗第五字节", []byte{0x80, 0x80, 0x80, 0x80, 0}, 0, 4, ErrMalformedVariableByteInteger},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := bytes.NewReader(tc.raw)
+			n, used, err := DecodeLength(buf)
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, tc.value, n)
+			require.Equal(t, tc.used, used)
+			require.Equal(t, len(tc.raw)-tc.used, buf.Len())
+		})
+	}
 }

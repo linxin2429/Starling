@@ -143,30 +143,18 @@ func encodeLength(b *bytes.Buffer, length int64) {
 	}
 }
 
+// DecodeLength 解码 MQTT 变长整数并返回实际消耗的字节数。第四字节后不得再读下一帧。
 func DecodeLength(b io.ByteReader) (n, bu int, err error) {
-	// see 1.5.5 Variable Byte Integer decode non-normative
-	// https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html#_Toc3901027
-	var multiplier uint32
-	var value uint32
-	bu = 1
-	for {
+	for bu < 4 {
 		eb, err := b.ReadByte()
 		if err != nil {
 			return 0, bu, err
 		}
-
-		value |= uint32(eb&127) << multiplier
-		if value > 268435455 {
-			return 0, bu, ErrMalformedVariableByteInteger
-		}
-
-		if (eb & 128) == 0 {
-			break
-		}
-
-		multiplier += 7
+		n |= int(eb&0x7f) << (7 * bu)
 		bu++
+		if eb&0x80 == 0 {
+			return n, bu, nil
+		}
 	}
-
-	return int(value), bu, nil
+	return 0, bu, ErrMalformedVariableByteInteger
 }

@@ -18,6 +18,7 @@ func FuzzDecodeLength(f *testing.F) {
 	}
 	f.Add([]byte{})
 	f.Add([]byte{0x80})
+	f.Add([]byte{0x80, 0x80, 0x80, 0x80, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 16 {
 			return
@@ -27,7 +28,7 @@ func FuzzDecodeLength(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if used != len(data)-buf.Len() || used == 0 || n < 0 || n > 268435455 {
+		if used > 4 || used != len(data)-buf.Len() || used == 0 || n < 0 || n > 268435455 {
 			t.Fatalf("长度或消耗字节数不一致: n=%d used=%d", n, used)
 		}
 		var encoded bytes.Buffer
