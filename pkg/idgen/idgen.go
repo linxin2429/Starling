@@ -7,6 +7,7 @@ package idgen
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -52,6 +53,26 @@ func NewV7At(t time.Time) uuid.UUID {
 	_, _ = rand.Read(id[6:]) // crypto/rand.Read 不会返回错误（Go 1.24 起失败时直接终止进程）
 	id[6] = id[6]&0x0f | 0x70 // 版本 7
 	id[8] = id[8]&0x3f | 0x80 // 变体 10
+	return id
+}
+
+// Derive 由 src 与序号 seq 确定性派生 UUIDv7（MQ-28）：保留 src 的 48 位毫秒时间前缀，其余 74 位取
+// SHA-256(src 16 字节 ‖ 大端 uint32 seq) 的前 74 位。同一输入总得到同一结果，因此一条消息拆出多条时，
+// 重新处理得到的 mid 不变，可以去重。seq 为 0 时返回 src。
+func Derive(src uuid.UUID, seq uint32) uuid.UUID {
+	if seq == 0 {
+		return src
+	}
+	var in [20]byte
+	copy(in[:16], src[:])
+	binary.BigEndian.PutUint32(in[16:], seq)
+	sum := sha256.Sum256(in[:])
+	hi, lo := binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:16])
+
+	id := src
+	binary.BigEndian.PutUint16(id[6:8], 0x7000|uint16(hi>>52)) // 版本 7，摘要第 0～11 位
+	// 变体 10，摘要第 12～73 位
+	binary.BigEndian.PutUint64(id[8:], 0x8000000000000000|(hi<<12|lo>>52)>>2)
 	return id
 }
 
