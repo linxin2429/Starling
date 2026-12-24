@@ -179,6 +179,9 @@ sequenceDiagram
 | connector-2 | 21883 / 28883 / 28083 / 28084 | `IOT_CONNECTOR2_MQTT_PORT` / `IOT_CONNECTOR2_MQTTS_PORT` / `IOT_CONNECTOR2_WS_PORT` / `IOT_CONNECTOR2_WSS_PORT` | 1883 / 8883 / 8083 / 8084 | `IOT_BIND_ADDR` | MQTT、MQTT over TLS、WS 与 WSS，后两者使用 `/mqtt` |
 | data-writer | 19115 | `IOT_DATA_WRITER_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 仅管理端口 |
 | push | 18083 / 19096 | `IOT_PUSH_HTTP_PORT` / `IOT_PUSH_ADMIN_PORT` | 8080 / 9090 | 固定 127.0.0.1 | WS 与 SSE、管理端口 |
+| simulator | 19120 | `IOT_SIMULATOR_APP__ADMIN__ADDR` 或 `make load` 的 `IOT_LOAD_SIMULATOR_PORT` | 宿主进程 | 默认 127.0.0.1，压测时使用 Docker 宿主网关地址 | `/metrics`、`/healthz`，独立开发运行另可开 pprof |
+| device-2 | 19025 | `IOT_LOAD_DEVICE2_GRPC_PORT` | 9000 | 固定 127.0.0.1 | 仅压测环境，供接入节点 2 和 4 调用设备认证 gRPC |
+| connector-load-1～4 | 1883、11883、21883、31883 / 19021～19024 / 19121～19124 | `IOT_LOAD_CONNECTOR{1..4}_{MQTT,GRPC,ADMIN}_PORT` | 宿主网络 | MQTT 与 gRPC 固定 127.0.0.1，管理端口绑定宿主网关地址 | MQTT over TCP / gRPC / 管理端口（`/metrics`、`/readyz`） |
 
 - RTP 端口要求宿主端口与容器端口一致：设备按 SDP 中的端口推流，ZLMediaKit 只知道容器内的端口。修改这两个变量会同时作用于端口映射和 ZLMediaKit 配置。
 - exporter、Collector 自身指标（8888）、taosAdapter `/metrics` 不映射到宿主，只在 compose 网络内被 Prometheus 抓取。
@@ -829,3 +832,42 @@ flowchart LR
 | 传输加密 | 无（apigw 调用 `ResolveAccessKey` 时 SK 以明文 gRPC 传输，apigw 设计 §13 R-4） | 服务网格 mTLS / 组件 TLS |
 | apigw | 单副本；北向直连宿主端口，没有可信代理；Valkey 单节点，`state_store.durable_replicas` 为 0 | 多副本经 Ingress；`gateway.trusted_proxies` 配置为 Ingress 地址；`durable_replicas` ≥ 1（等于每个分片的副本数） |
 | 密钥注入 | 基础设施组件读 `.env` 环境变量；本仓库构建的服务读 `make env` 生成的 secret 文件（`*_FILE`），密钥对本地生成，KEK 为固定开发值（`kms.provider=local`） | ExternalSecrets 挂载的 Secret 文件（`*_FILE`）；KEK 在 OpenBao / Vault Transit，开发值按指纹拒绝 |
+
+## 13. 本机压测环境
+
+使用 [压测与故障验收手册](load-test.md) 中的场景和前置检查。日常项目执行 `make up`、`make seed` 后可直接运行 `make load SCENARIO=smoke`。其他场景先执行 `make down`（保留日常卷），再执行 `make load-up`、`make load SCENARIO=p2-baseline`。测试结束后执行 `make load-down` 和 `make up` 恢复日常项目。压测项目名默认为 `starling-load`，与日常项目共用宿主端口，各自使用独立的数据卷。确认无需保留报告和凭据后，`make load-clean` 删除压测卷与 `tmp/load/`，并回收演示租户的临时压测应用密钥。
+
+- simulator 在宿主机运行。4 个宿主网络的 connector-load 节点仅开启第 5 节所列端口，依赖使用宿主机的本地映射。日常的两个 connector 不参加压测。这样避免端口代理将设备来源合并成网桥地址，保留按来源 IP 的准入控制。4 个 MQTT 端口均低于默认临时端口范围。
+- 独立压测项目内，4 个 connector 的 gRPC 只绑定宿主机回环，apigw 无法访问设备会话管理接口。网关就绪检查不覆盖此连接。会话查询和主动断开的端到端测试请在日常环境运行，压测的在线集合经 device 核对。
+- 单个节点上限 5 万条连接，任一个退出后其余三个按 85% 容量仍可接纳 10 万台。processor、command、scheduler、data-writer、data-api、device 与每个脚本池各 2 个副本，只有第一个 device 对宿主机映射端口。约 3400 条/秒的状态尖峰需要这两个 device 副本。JetStream 三节点三副本，每节点文件存储 64 GB，建议为 NATS 预留约 200 GB 磁盘。
+- Linux 默认回环可直接使用 `127.0.64.0/26` 的 62 个设备源地址。每个进程的文件描述符上限至少为连接数乘以 1.1 再加 1024。十万连接场景要求 `net.netfilter.nf_conntrack_max` 至少 262144。默认 `net.ipv4.tcp_max_tw_buckets` 约 13 万，断开一次会产生大量 TIME_WAIT，两次大规模运行间隔至少两分钟。
+- 默认每秒建连 1000 台。重连尖峰约 1700 台/秒，分布在 62 个源地址与 2 个租户上，平均约 28 台/秒/地址、850 台/秒/租户，低于每地址 100 和每租户 1000 的准入阈值。接入节点被终止后集中重连，预计会有约 1.1 万次 0x89 或 0x9F，通常约 36 秒恢复，验收上限为 120 秒。
+- 北向请求来自同一来源 IP，上限 200 次/秒。基线下发 100 次/秒，在线核对和时钟抽样总计不超过 10 次/秒。压测按租户配置应用，应用限流 200 次/秒，突发 400。准备阶段建立含 `open_api` 的租户，按保留档位选择 `storage_db`，按路由函数筛选满足同池和异池要求的租户。
+- 压测期间仅临时静默 `IotCommandReplyUnmatchedSpike` 和 `IotMqStreamBufferLow{stream="AUDIT"}`。前者由补齐应答流量的约 200 次/秒无匹配应答触发，后者由每秒约 100 条指令审计使缓冲降至约 6 小时触发。其他流告警保留。
+
+### 推送专项
+
+先按本手册准备独立压测项目并执行 `make load-up`。在仓库根目录运行下列命令，每次只运行一个场景。把 `baseline` 换成表中的场景名即可。运行 `slow` 前先在相同配置下运行 `control`。
+
+```bash
+bash test/load/pipeline/environment.sh exec bash test/load/push/run.sh baseline
+```
+
+脚本使用 iproute2 的 `ss` 检查端口占用，核对压测项目名与工作目录，暂停该项目的 Compose push，使用同一镜像、4 核、1536 MiB 内存和 `GOMEMLIMIT=1228MiB` 在宿主网络启动临时副本。默认使用回环地址的 TCP 18083～18085 和 Docker 宿主网关的 TCP 19096～19098。`IOT_LOAD_PUSH_HTTP_PORT`、`IOT_LOAD_PUSH_ADMIN_PORT` 分别设置两组端口的起点，每组需预留 3 个连续端口。黑洞场景还使用回环上的 `IOT_LOAD_TOXIPROXY_PORT`（管理端口，默认 18474）和 `IOT_LOAD_TOXIPROXY_PROXY_PORT`（代理端口，默认管理端口加一）。进程的文件描述符软上限至少为 65536。临时抓取目标写入 `deploy/observability/prometheus/file_sd/load-push.local.yaml`，退出时脚本删除该文件、回收临时副本并重新启动原 push。若脚本被强制中止，请先检查独立压测项目中带 `starling.push.run` 标签的容器和抓取文件，确认原 push 恢复再继续。
+
+基线使用两个专属租户、10 万台模拟设备和每秒 1 万条上行。每租户 250 个用户，各半使用全部数据和本部门及下级范围。后者订阅分配给测试部门的 500 台设备中的一部分。每个用户登录一次，用同一会话建立 20 个连接。客户端从 `127.0.64.1` 至 `127.0.64.62` 轮流绑定源地址。单连接默认订阅 20 台设备，收到确认后回读属性基线，每 5 分钟复核。登录阶段按 IAM 每 IP 每分钟 30 次的默认限额安排，500 次登录约需 17 分钟，在模拟器的 3 分钟预热前完成。较早取得且即将到期的令牌在预热时先轮换，基线与停止 taosAdapter 的推送观测窗口为 30 分钟，connector 宕机场景按 SIM-6 同场观测 15 分钟。
+
+| 场景名 | 负载或故障 | 主要核对项 |
+|---|---|---|
+| `baseline` | 两租户、单副本、1 万个 WebSocket 连接 | G1 写出和端到端时延、内存、共享令牌刷新 |
+| `single` | 10 万台设备集中在一个租户，按默认租户上限建立 5000 个连接 | 单租户回调处理能力与 G1 时延 |
+| `control`、`slow` | 两次运行各有 100 个连接订阅 500 台设备。第二次将其限速至每秒 30 KB，另让 900 个连接停止读取 | G4 正常端时延增量、丢弃提示或慢读关闭、心跳关闭与内存 |
+| `overload` | 向第一个租户的实时属性主题额外发压，短暂收回第二个租户角色的状态日志读取权后恢复 | 上游丢弃、另一租户的端到端时延和换令牌通知 |
+| `rolling` | 两个副本依次替换，先启动新副本，等就绪再关闭旧副本 | G5 连接恢复和全部重订阅用时 |
+| `revoke` | 两个副本，临时停用一个租户并强制下线另一租户的 10 个用户 | G7 的 5200 个连接及时关闭，相关会话停止刷新，其余连接的 G1 时延 |
+| `adapter`、`connector` | 与 SIM-6 同场停止 taosAdapter 30 分钟或杀死一个 connector | 推送类型、时延、上游丢弃，或 `node_down` 与重连后的状态 |
+| `kill`、`pause` | 对两个 push 副本之一发送 SIGKILL 或 SIGSTOP | 主链路验收、NATS 摘除中断副本的耗时 |
+| `device`、`nats` | 停止两个 device 副本 10 分钟或停止 NATS 集群 10 秒后恢复 | 可见集合到期暂停和恢复，或丢失通知、恢复投递与吊销漏收告警 |
+| `blackhole` | 双副本下使用临时 Toxiproxy 容器丢弃一条连接双向数据，另一副本接手重连 | 断开检测、重连、重新订阅与服务端关闭时间 |
+
+脚本通过额外的 NATS 订阅按 `mid` 将客户端实际收到的属性更新与 `receive_time` 对齐，从 Prometheus 读取写出时延、上游丢弃、关闭原因和进程驻留内存。通过后将聚合结果写入 `tmp/load/push/<场景名>.json`。账号清单保存在对应场景设备凭据文件旁的 `push-load_a.json` 和 `push-load_b.json`，权限为 0600，含测试口令，禁止上传。清理压测卷和凭据前先保留所需的聚合报告。

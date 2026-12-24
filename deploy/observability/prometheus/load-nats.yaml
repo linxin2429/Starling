@@ -1,0 +1,2 @@
+# 仅压测叠加文件挂载。第一台已在 nats 任务中静态登记，保留每台独立的 instance。
+- targets: ["nats-exporter-2:7777", "nats-exporter-3:7777"]

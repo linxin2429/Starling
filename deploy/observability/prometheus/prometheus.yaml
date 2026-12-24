@@ -64,6 +64,10 @@ scrape_configs:
   - job_name: nats
     static_configs:
       - targets: ["nats-exporter:7777"]
+    # 日常栈没有匹配文件。三副本压测栈按节点补齐抓取目标，沿用 job=nats 和同一套 leader 规则。
+    file_sd_configs:
+      - files: ["/etc/prometheus/load-nats*.yaml"]
+        refresh_interval: 30s
   - job_name: seaweedfs
     static_configs:
       - targets: ["seaweedfs:9327"]

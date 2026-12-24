@@ -1511,9 +1511,9 @@ test/integration/sdk/    SDK 与 mochi fork 的集成测试
 
   | 部分 | 叠加的内容 |
   |---|---|
-  | NATS | `nats` 改用 `deploy/nats/nats-cluster.conf`，并增加 `nats-2`、`nats-3`。该配置以 `include` 引入 `nats-server.conf`，用户与授权只在后者维护；另设节点名、`cluster` 段与 64 GB 的 `max_file_store`。`nats-init` 以三副本与压测容量建流。各服务仍连接 `nats:4222`，地址不变 |
+  | NATS | `nats` 改用 `deploy/nats/nats-cluster.conf`，并增加 `nats-2`、`nats-3`。该配置以 `include` 引入 `nats-server.conf`，用户与授权只在后者维护；另设节点名、`cluster` 段与 64 GiB 的 `max_file_store`。三个节点均通过完整的 `/healthz` 探针，且 `/jsz?streams=true` 表明元数据和已有流全部完成选主后，`nats-init` 以三副本与压测容量建流。集群关闭客户端地址通告，压测业务服务同时配置 `nats:4222`、`nats-2:4222` 和 `nats-3:4222` 三个入口，宿主网络使用对应的三个回环端口。每个节点配独立的 exporter，Prometheus 同时抓取三个目标后按 leader 统计每个流和消费者 |
   | connector | 4 个节点 `connector-load-1`～`4`，使用宿主网络，参数见下表；`connector-1`、`connector-2` 不启动。经容器端口映射时，全部连接在 connector 看来都来自网桥地址 |
-  | 副本数 | processor、command、scheduler、data-writer、data-api 与每个脚本池各 2 个，不映射宿主端口。device 2 个（[device 设计](device.md)第 12 节的部署规模，D-N-16 的判定以它为前提）：`device` 保留宿主端口，供宿主网络上的 connector 与 push 访问；增加的 `device-2` 以网络别名 `device` 加入，不映射宿主端口。其余服务 1 个 |
+  | 副本数 | processor、command、scheduler、data-writer、data-api 与每个脚本池各 2 个，不映射宿主端口。device 2 个（[device 设计](device.md)第 12 节的部署规模，D-N-16 的判定以它为前提）：`device` 保留宿主端口。`device-2` 以网络别名 `device` 加入，额外映射一个仅限宿主回环的 gRPC 端口。四个接入节点均分到两台副本，避免认证全部落到同一实例。其余服务 1 个 |
   | 容量 | Valkey `maxmemory` 1 GiB，各服务的资源限额取其设计的 P2 压测值 |
 
   `connector-load-1`～`4` 共用宿主的网络命名空间，监听与依赖地址逐项设置（依赖端口取 `.env` 中映射到宿主的端口，下表为默认值）：
@@ -1525,8 +1525,9 @@ test/integration/sdk/    SDK 与 mochi fork 的集成测试
   | `mqtt.tls_addr`、`mqtt.ws_addr`、`mqtt.wss_addr` | 空串，关闭监听 |
   | `grpc.addr` | `127.0.0.1` 的 19021～19024，压测不调用管理 API |
   | `app.admin.addr` | compose 网关（`host-gateway`）对应的宿主地址，端口 19121～19124；健康检查使用同一地址 |
-  | `nats.servers`、`cache.addrs` | `nats://127.0.0.1:4222`、`127.0.0.1:6379` |
-  | `iam`、`product`、`device`、`pki` 的 `target` | `dns:///127.0.0.1` 的 19001、19003、19004、19005 |
+  | `nats.servers`、`cache.addrs` | 三个 NATS 节点分别使用 `nats://127.0.0.1` 的 4222、14222、24222 端口。Valkey 使用 `127.0.0.1:6379` |
+  | `iam`、`product`、`pki` 的 `target` | `dns:///127.0.0.1` 的 19001、19003、19005 |
+  | `device.target` | 节点 1、3 使用 `dns:///127.0.0.1:19004`，节点 2、4 使用 `dns:///127.0.0.1:19025`。本机静态分组不支持认证副本故障自动切换 |
   | `app.telemetry.endpoint` | `127.0.0.1:4317` |
 
 - **执行**：

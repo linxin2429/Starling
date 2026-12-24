@@ -41,11 +41,13 @@ const testPartitions = 2
 
 // env 是一组测试依赖：NATS（JetStream）与 Valkey。每个测试用独立的 key 前缀与 stream。
 type env struct {
-	natsURL string
-	rdb     redis.UniversalClient
-	js      jetstream.JetStream
-	prefix  string
-	quiet   *slog.Logger
+	natsURL      string
+	rdb          redis.UniversalClient
+	js           jetstream.JetStream
+	prefix       string
+	quiet        *slog.Logger
+	replicas     int
+	clientOption mq.Option
 }
 
 var envSeq atomic.Int64
@@ -75,19 +77,47 @@ func (e *env) resetStreams(t testing.TB) {
 		if err := e.js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 			require.NoError(t, err)
 		}
-		cfgs = append(cfgs, mq.UplinkStream(p, mq.StreamOptions{}))
+		cfgs = append(cfgs, mq.UplinkStream(p, mq.StreamOptions{Replicas: e.replicas}))
 	}
 	require.NoError(t, mq.EnsureStreams(ctx, e.js, cfgs...))
+	if e.replicas == 3 {
+		for i := range cfgs {
+			cfg := &cfgs[i]
+			require.Eventually(t, func() bool {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				stream, err := e.js.Stream(ctx, cfg.Name)
+				if err != nil {
+					return false
+				}
+				info := stream.CachedInfo()
+				cluster := info.Cluster
+				if info.Config.Replicas != 3 || cluster == nil || cluster.Leader == "" || len(cluster.Replicas) != 2 {
+					return false
+				}
+				for _, peer := range cluster.Replicas {
+					if peer.Offline || !peer.Current {
+						return false
+					}
+				}
+				return true
+			}, 30*time.Second, 100*time.Millisecond, "等待 %s 三副本同步", cfg.Name)
+		}
+	}
 }
 
 // connect 建立 NATS 连接（url 可以指向故障代理），测试结束时关闭。
 func (e *env) connect(t testing.TB, url string) *mq.Conn {
 	t.Helper()
+	opts := []mq.Option{mq.WithLogger(e.quiet)}
+	if e.clientOption != nil {
+		opts = append(opts, e.clientOption)
+	}
 	conn, err := mq.Connect(context.Background(), mq.Config{
 		Servers: []string{url}, Name: "spike-mqtt", ReconnectWait: 50 * time.Millisecond,
 		ReconnectJitter: time.Millisecond, ConnectTimeout: time.Second, PingInterval: time.Second,
 		MaxPingsOut: 2, Partitions: testPartitions,
-	}, mq.WithLogger(e.quiet))
+	}, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

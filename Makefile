@@ -575,6 +575,29 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz,scheduler=http://$$h:$${IOT_SCHEDULER_ADMIN_PORT}/readyz,script-p0=http://$$h:$${IOT_SCRIPT_P0_ADMIN_PORT}/readyz,script-p1=http://$$h:$${IOT_SCRIPT_P1_ADMIN_PORT}/readyz,processor=http://$$h:$${IOT_PROCESSOR_ADMIN_PORT}/readyz,command=http://$$h:$${IOT_COMMAND_ADMIN_PORT}/readyz,data-api=http://$$h:$${IOT_DATA_API_ADMIN_PORT}/readyz,data-writer=http://$$h:$${IOT_DATA_WRITER_ADMIN_PORT}/readyz,connector-1=http://$$h:$${IOT_CONNECTOR1_ADMIN_PORT}/readyz,connector-2=http://$$h:$${IOT_CONNECTOR2_ADMIN_PORT}/readyz,push=http://$$h:$${IOT_PUSH_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
+##@ 本地压测
+
+.PHONY: load-up load load-down load-clean
+load-up: $(COMPOSE_ENV) ## 启动独立的三副本压测环境（须先停止日常环境）
+	@test/load/pipeline/environment.sh check
+	@$(MAKE) --no-print-directory env
+	@set -a; . ./$(COMPOSE_ENV); set +a; \
+	IMAGE_TAG="$${IOT_LOAD_PROJECT:-starling-load}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
+		./scripts/docker-build.sh $(DEMO_IMAGES)
+	@IOT_LOAD_TIMEOUT="$(UP_TIMEOUT)" IOT_LOAD_INIT_SERVICES="$(COMPOSE_INIT_SERVICES)" \
+		test/load/pipeline/environment.sh up
+
+load: $(COMPOSE_ENV) ## 执行本机压测与故障注入（SCENARIO=smoke 使用日常环境）
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/simulator ./apps/simulator/cmd/simulator
+	@GO="$(GO)" test/load/pipeline/environment.sh run
+
+load-down: $(COMPOSE_ENV) ## 停止压测项目并保留其数据卷
+	@test/load/pipeline/environment.sh down
+
+load-clean: $(COMPOSE_ENV) ## 清理压测卷、tmp/load/ 和演示租户的 smoke 应用密钥
+	@GO="$(GO)" test/load/pipeline/environment.sh clean
+
 ##@ 改动记录
 
 .PHONY: next-change-id

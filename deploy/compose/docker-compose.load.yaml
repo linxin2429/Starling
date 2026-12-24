@@ -1,0 +1,260 @@
+# SIM-6 压测项目。请通过 make load-up 生成路由凭据并检查是否与日常项目冲突。
+name: starling-load
+
+x-cluster: &cluster
+  command: ["nats-server", "--config", "/etc/nats/nats-cluster.conf"]
+  env_file:
+    - ../../tmp/load/nats.env
+  # 日常单节点只检查 JetStream 开关。三副本建流前等待元数据、已有流和消费者恢复。
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+
+x-nats-replica: &nats-replica
+  extends: {file: docker-compose.yaml, service: nats}
+  <<: *cluster
+
+# 路由节点关闭客户端地址通告，初次连接和切换节点都使用显式地址列表。
+x-nats-servers: &nats-servers nats://nats:4222,nats://nats-2:4222,nats://nats-3:4222
+
+x-scaled: &scaled
+  ports: !reset []
+  deploy:
+    replicas: 2
+
+x-device: &device
+  cpus: 1
+  mem_limit: 512m
+  environment:
+    IOT_DEVICE_NATS__SERVERS: *nats-servers
+    IOT_DEVICE_QUOTA__DEVICES_PER_TENANT: 120000
+    GOMEMLIMIT: 400MiB
+
+x-data: &data
+  <<: *scaled
+  cpus: 2
+  mem_limit: 1g
+  environment:
+    GOMEMLIMIT: 800MiB
+    IOT_DATA_NATS__SERVERS: *nats-servers
+
+x-script: &script
+  <<: *scaled
+  cpus: 4
+  mem_limit: 2g
+  environment:
+    GOMEMLIMIT: 640MiB
+
+x-connector: &connector
+  extends: {file: docker-compose.yaml, service: connector-1}
+  network_mode: host
+  networks: !reset {}
+  ports: !reset []
+  profiles: [demo]
+  mem_limit: 4g
+  ulimits:
+    nofile: {soft: 131072, hard: 131072}
+
+x-connector-env: &connector-env
+  GOMEMLIMIT: 3584MiB
+  IOT_CONNECTOR_MQTT__TLS_ADDR: ""
+  IOT_CONNECTOR_MQTT__WS_ADDR: ""
+  IOT_CONNECTOR_MQTT__WSS_ADDR: ""
+  IOT_CONNECTOR_NATS__SERVERS: nats://127.0.0.1:${IOT_NATS_PORT:-4222},nats://127.0.0.1:${IOT_LOAD_NATS2_PORT:-14222},nats://127.0.0.1:${IOT_LOAD_NATS3_PORT:-24222}
+  IOT_CONNECTOR_CACHE__ADDRS: 127.0.0.1:${IOT_VALKEY_PORT:-6379}
+  IOT_CONNECTOR_IAM__TARGET: dns:///127.0.0.1:${IOT_IAM_GRPC_PORT:-19001}
+  IOT_CONNECTOR_PRODUCT__TARGET: dns:///127.0.0.1:${IOT_PRODUCT_GRPC_PORT:-19003}
+  IOT_CONNECTOR_DEVICE__TARGET: dns:///127.0.0.1:${IOT_DEVICE_GRPC_PORT:-19004}
+  IOT_CONNECTOR_PKI__TARGET: dns:///127.0.0.1:${IOT_PKI_GRPC_PORT:-19005}
+  IOT_CONNECTOR_APP__TELEMETRY__ENDPOINT: 127.0.0.1:${IOT_OTLP_GRPC_PORT:-4317}
+
+services:
+  nats:
+    <<: *cluster
+    environment:
+      IOT_NATS_SERVER_NAME: nats
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+
+  nats-2:
+    <<: *nats-replica
+    ports: !override ["127.0.0.1:${IOT_LOAD_NATS2_PORT:-14222}:4222"]
+    environment:
+      IOT_NATS_SERVER_NAME: nats-2
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+    volumes:
+      - nats-data-2:/data
+
+  nats-3:
+    <<: *nats-replica
+    ports: !override ["127.0.0.1:${IOT_LOAD_NATS3_PORT:-24222}:4222"]
+    environment:
+      IOT_NATS_SERVER_NAME: nats-3
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+    volumes:
+      - nats-data-3:/data
+
+  # 每台只导出本节点。流和消费者独立选主，单抓 nats 会漏掉其他节点上的 leader。
+  nats-exporter:
+    depends_on:
+      nats: {condition: service_healthy}
+
+  nats-exporter-2:
+    extends: {file: docker-compose.yaml, service: nats-exporter}
+    command: ["-varz", "-connz", "-healthz", "-jsz=all", "-accstatz", "-port=7777", "http://nats-2:8222"]
+    depends_on:
+      nats-2: {condition: service_healthy}
+
+  nats-exporter-3:
+    extends: {file: docker-compose.yaml, service: nats-exporter}
+    command: ["-varz", "-connz", "-healthz", "-jsz=all", "-accstatz", "-port=7777", "http://nats-3:8222"]
+    depends_on:
+      nats-3: {condition: service_healthy}
+
+  prometheus:
+    volumes:
+      - ../observability/prometheus/load-nats.yaml:/etc/prometheus/load-nats.yaml:ro
+
+  nats-init:
+    command: ["nats", "init", "--replicas=3"]
+    depends_on:
+      nats-2: {condition: service_healthy}
+      nats-3: {condition: service_healthy}
+    # 每副本 52.5 GiB，分区流填写单分区字节数（jetstream.md §5）。
+    environment:
+      IOT_IOTCTL_NATS__SERVERS: *nats-servers
+      IOT_IOTCTL_STREAM_BUDGET_BYTES: "56371445760"
+      IOT_IOTCTL_DOMAIN_MAX_BYTES: "2147483648"
+      IOT_IOTCTL_AUDIT_MAX_BYTES: "2684354560"
+      IOT_IOTCTL_DLQ_MAX_BYTES: "536870912"
+      IOT_IOTCTL_TASKS_MAX_BYTES: "536870912"
+      IOT_IOTCTL_EVENTS_MAX_BYTES: "3758096384"
+      IOT_IOTCTL_UPLINK_MAX_BYTES: "1610612736"
+      IOT_IOTCTL_TRACE_MAX_BYTES: "536870912"
+      IOT_IOTCTL_TIMERS_MAX_BYTES: "1073741824"
+      IOT_IOTCTL_SCRIPT_RETRY_MAX_BYTES: "2147483648"
+
+  valkey:
+    environment:
+      IOT_VALKEY_MAXMEMORY: 1gb
+    mem_limit: 1536m
+
+  iam:
+    environment:
+      IOT_IAM_NATS__SERVERS: *nats-servers
+  product:
+    environment:
+      IOT_PRODUCT_NATS__SERVERS: *nats-servers
+  pki:
+    environment:
+      IOT_PKI_NATS__SERVERS: *nats-servers
+  device:
+    <<: *device
+  device-2:
+    extends: {file: docker-compose.yaml, service: device}
+    <<: *device
+    # 宿主网络的接入节点无法使用 Compose 内部 DNS，在回环上为第二个认证副本单独映射端口。
+    ports: !override ["127.0.0.1:${IOT_LOAD_DEVICE2_GRPC_PORT:-19025}:9000"]
+    networks:
+      default: {aliases: [device]}
+
+  processor:
+    <<: *scaled
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      IOT_PROCESSOR_NATS__SERVERS: *nats-servers
+      GOMEMLIMIT: 1600MiB
+  scheduler:
+    <<: *scaled
+    cpus: 1
+    mem_limit: 512m
+    environment:
+      IOT_SCHEDULER_NATS__SERVERS: *nats-servers
+      GOMEMLIMIT: 400MiB
+  command:
+    <<: *scaled
+    mem_limit: 512m
+    environment:
+      IOT_COMMAND_NATS__SERVERS: *nats-servers
+      GOMEMLIMIT: 400MiB
+  data-writer:
+    <<: *data
+  data-api:
+    <<: *data
+  script-p0:
+    <<: *script
+  script-p1:
+    <<: *script
+  push:
+    cpus: 4
+    mem_limit: 1536m
+    environment:
+      IOT_PUSH_NATS__SERVERS: *nats-servers
+      GOMEMLIMIT: 1228MiB
+
+  # 网关沿用日常启动依赖，仅把对应的接入节点切换为四个压测副本。
+  apigw:
+    environment:
+      IOT_APIGW_NATS__SERVERS: *nats-servers
+    depends_on:
+      connector-1: !reset null
+      connector-2: !reset null
+      connector-load-1: {condition: service_healthy}
+      connector-load-2: {condition: service_healthy}
+      connector-load-3: {condition: service_healthy}
+      connector-load-4: {condition: service_healthy}
+
+  # 压测只运行下面四个宿主网络节点，日常两节点不参与租约与建连速率分配。
+  connector-1:
+    profiles: !override [daily-only]
+  connector-2:
+    profiles: !override [daily-only]
+
+  connector-load-1:
+    <<: *connector
+    environment:
+      <<: *connector-env
+      IOT_CONNECTOR_NODE__NAME: connector-load-1
+      IOT_CONNECTOR_MQTT__TCP_ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR1_MQTT_PORT:-1883}
+      IOT_CONNECTOR_GRPC__ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR1_GRPC_PORT:-19021}
+      IOT_CONNECTOR_APP__ADMIN__ADDR: ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR1_ADMIN_PORT:-19121}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR1_ADMIN_PORT:-19121}/readyz"]
+
+  connector-load-2:
+    <<: *connector
+    environment:
+      <<: *connector-env
+      IOT_CONNECTOR_NODE__NAME: connector-load-2
+      IOT_CONNECTOR_DEVICE__TARGET: dns:///127.0.0.1:${IOT_LOAD_DEVICE2_GRPC_PORT:-19025}
+      IOT_CONNECTOR_MQTT__TCP_ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR2_MQTT_PORT:-11883}
+      IOT_CONNECTOR_GRPC__ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR2_GRPC_PORT:-19022}
+      IOT_CONNECTOR_APP__ADMIN__ADDR: ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR2_ADMIN_PORT:-19122}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR2_ADMIN_PORT:-19122}/readyz"]
+
+  connector-load-3:
+    <<: *connector
+    environment:
+      <<: *connector-env
+      IOT_CONNECTOR_NODE__NAME: connector-load-3
+      IOT_CONNECTOR_MQTT__TCP_ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR3_MQTT_PORT:-21883}
+      IOT_CONNECTOR_GRPC__ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR3_GRPC_PORT:-19023}
+      IOT_CONNECTOR_APP__ADMIN__ADDR: ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR3_ADMIN_PORT:-19123}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR3_ADMIN_PORT:-19123}/readyz"]
+
+  connector-load-4:
+    <<: *connector
+    environment:
+      <<: *connector-env
+      IOT_CONNECTOR_NODE__NAME: connector-load-4
+      IOT_CONNECTOR_DEVICE__TARGET: dns:///127.0.0.1:${IOT_LOAD_DEVICE2_GRPC_PORT:-19025}
+      IOT_CONNECTOR_MQTT__TCP_ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR4_MQTT_PORT:-31883}
+      IOT_CONNECTOR_GRPC__ADDR: 127.0.0.1:${IOT_LOAD_CONNECTOR4_GRPC_PORT:-19024}
+      IOT_CONNECTOR_APP__ADMIN__ADDR: ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR4_ADMIN_PORT:-19124}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR4_ADMIN_PORT:-19124}/readyz"]
+
+volumes:
+  nats-data-2:
+  nats-data-3:

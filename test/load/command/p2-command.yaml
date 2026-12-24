@@ -1,0 +1,11 @@
+# C9 专项只用 SIM-6 的 provision 与 validate。下发由八个独立应用驱动。
+version: 1
+name: p2-command
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [cmd_a, cmd_b, cmd_c, cmd_d, cmd_e, cmd_f, cmd_g, cmd_h]
+groups:
+  - {name: command, profile: json4, count: 512}
+connect: {rate: 50}
+phases:
+  - {name: ready, duration: 1m, measure: true}

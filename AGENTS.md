@@ -158,6 +158,9 @@ configs/  docs/  scripts/
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） |
 | `make ci` | 本地等价于 CI 门禁，**提交前必跑** |
 | `make up` / `make down` | 启动 / 停止本地全栈（deploy/compose） |
+| `make load-up` / `make load-down` | 启动 / 停止本机压测环境，与日常环境不能同时运行 |
+| `make load` | 本机压测或故障场景（`SCENARIO=<场景名>`，除 `smoke` 外依赖压测环境） |
+| `make load-clean` | 清理压测数据卷、`tmp/load/` 下的凭据和运行记录及 `smoke` 创建的应用密钥 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` |
 | `make next-change-id` | 输出下一个改动记录编号 |
 

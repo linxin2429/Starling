@@ -1,0 +1,16 @@
+# 只供独立压测项目的 docker compose run 使用，复用镜像、资源上限、挂载与服务凭据。
+services:
+  push:
+    network_mode: host
+    networks: !reset {}
+    ports: !reset []
+    healthcheck:
+      disable: true
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    environment:
+      IOT_PUSH_NATS__SERVERS: nats://127.0.0.1:${IOT_NATS_PORT:-4222},nats://127.0.0.1:${IOT_LOAD_NATS2_PORT:-14222},nats://127.0.0.1:${IOT_LOAD_NATS3_PORT:-24222}
+      IOT_PUSH_JWKS__URL: http://127.0.0.1:${IOT_IAM_HTTP_PORT:-18081}/.well-known/jwks.json
+      IOT_PUSH_IAM__TARGET: dns:///127.0.0.1:${IOT_IAM_GRPC_PORT:-19001}
+      IOT_PUSH_DEVICE__TARGET: dns:///127.0.0.1:${IOT_DEVICE_GRPC_PORT:-19004}
+      IOT_PUSH_APP__TELEMETRY__ENDPOINT: 127.0.0.1:${IOT_OTLP_GRPC_PORT:-4317}

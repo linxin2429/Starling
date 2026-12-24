@@ -31,7 +31,7 @@
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
 | e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | P1 夜间与手动验收，主干合并后自动运行仍在规划中 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |
-| 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | 场景脚本（后续阶段提供） | P2、P5 验收；发布前 |
+| 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | `make load SCENARIO=<场景名>` | P2、P5 验收；发布前 |
 | 混沌 | `test/chaos` | `e2e` | compose 全栈 + toxiproxy | 场景脚本（后续阶段提供） | P5 演练；重大变更前 |
 | 安全 | `test/e2e/security` + 扫描工具 | `e2e` | compose 全栈、ZAP | 越权矩阵用例；ZAP（CI 规划） | P1、P4 验收；发布前 |
 | 技术验证 | `test/spike` | `spike`（依赖 Docker 或外部对端的用例） | 视验证内容 | `make spike-<名称>`（如 `make spike-tdengine`、`make spike-gb28181`），按目录运行 | P0；结论写入 ADR |
