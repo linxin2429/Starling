@@ -25,7 +25,7 @@ source "$ENV_FILE"
 set +a
 
 read -r -a compose <<<"$COMPOSE"
-compose_obs=("${compose[@]}" --profile infra --profile observability)
+compose_obs=("${compose[@]}" --profile infra --profile observability --profile demo)
 
 host=${IOT_BIND_ADDR:-127.0.0.1}
 [[ $host == 0.0.0.0 ]] && host=127.0.0.1
@@ -83,14 +83,14 @@ prom_value() {
 # ---------------------------------------------------------------------------
 # 1. 容器状态
 # ---------------------------------------------------------------------------
-# 一次性服务（*-init、*-migrate、*-bootstrap）须成功退出，其余须 running 且 healthy。
+# 一次性服务（*-init、*-migrate、*-bootstrap、data-consumers-ready）须成功退出，其余须 running 且 healthy。
 check_containers() {
   local rows bad
   rows=$("${compose_obs[@]}" ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
   echo "$rows"
   [[ -n $rows ]] || return 1
   bad=$(awk -F'|' '
-    $1 ~ /-(init|migrate|bootstrap)$/ { if ($2 != "exited" || $4 != "0") print; next }
+    $1 == "data-consumers-ready" || $1 ~ /-(init|migrate|bootstrap)$/ { if ($2 != "exited" || $4 != "0") print; next }
     { if ($2 != "running" || $3 != "healthy") print }
   ' <<<"$rows")
   [[ -z $bad ]]
@@ -100,7 +100,9 @@ check_containers() {
 check_loopback_ports() {
   local fails=0 svc port got
   for pair in seaweedfs:9333 seaweedfs:8888 nats:8222 otel-collector:4317 otel-collector:4318 \
-    prometheus:9090 alertmanager:9093 loki:3100 tempo:3200 mailpit:8025 mailpit:1025; do
+    prometheus:9090 alertmanager:9093 loki:3100 tempo:3200 mailpit:8025 mailpit:1025 \
+    {iam,product,device,pki,script-p0,script-p1,scheduler,processor,command,data-api,connector-1,connector-2}:{9000,9090} \
+    data-writer:9090 push:8080 push:9090 apigw:8080 apigw:9090; do
     svc=${pair%%:*} port=${pair##*:}
     got=$("${compose_obs[@]}" port "$svc" "$port" 2>&1) || true
     if [[ $got == 127.0.0.1:* ]]; then
@@ -532,6 +534,7 @@ for principal in shared iam pki product device apigw connector writer cmdsvc sch
   deny_publish "$principal" iot.scriptretry.p0
 done
 deny_publish connector iot.up.0.sim
+deny_publish connector audit.iam.smoke
 deny_publish device iot.up.0
 deny_publish processor iot.up.0
 deny_publish writer iot.evt.0.prop.smoke

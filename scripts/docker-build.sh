@@ -2,7 +2,7 @@
 # 构建服务 / 应用镜像（make docker、make docker SVC=<名称>；文档见 docs/ops/container-images.md）。
 #
 # 用法：scripts/docker-build.sh [名称或目录 ...]
-#   无参数            构建 services/* 与 apps/* 中全部带 cmd/<目录名> 入口的模块，以及 test/cmd/* 中的示例服务
+#   无参数            构建 services/* 与 apps/* 中带 cmd/<目录名> 入口的模块（宿主机运行的 simulator 除外），以及 test/cmd/* 中的示例服务
 #                     （PUSH=1 时默认不含示例服务，见 INCLUDE_DEMO）
 #   iotctl            按名称依次在 services/、apps/、test/cmd/ 中查找
 #   apps/iotctl       直接指定模块目录（入口为 cmd/<目录名>）
@@ -91,6 +91,7 @@ all_targets() {
   local d
   for d in services/*/ apps/*/; do
     d=${d%/}
+    [[ $d == apps/simulator ]] && continue
     [[ -f "$d/go.mod" && -d "$d/cmd/$(basename "$d")" ]] && echo "${d}|./cmd/$(basename "$d")|$(basename "$d")"
   done
   [[ "$INCLUDE_DEMO" == 1 ]] || return 0

@@ -19,6 +19,7 @@ flowchart TB
   G --> H["校验：--read-only --cap-drop ALL<br/>运行 version，检查运行用户"]
 ```
 
+- **模拟器**在 P2 只用 `make build` 构建宿主机二进制，默认镜像列表不包含 `apps/simulator`。
 - **构建目标**：服务与应用的入口固定为 `<模块>/cmd/<模块目录名>`；`test` 模块中的示例服务（如 `test/cmd/obsdemo`）由脚本向上找到所属模块，以 `--build-arg MAIN=./cmd/<名称>` 指定入口，镜像名取入口目录名。Dockerfile 的 `MAIN` 参数默认为 `./cmd/<SVC 目录名>`。构建阶段不预先执行 `go mod download`，`go build` 只下载入口实际用到的模块（`test` 模块带有大量测试依赖）。
 - **最小上下文**：只把目标模块及其依赖的本地模块传给 Docker；文件清单取自 `git ls-files --cached --others --exclude-standard`，被 `.gitignore` 忽略的本地文件（`.env`、`*.local.yaml`、开发时生成的 `*.key` / `*.pem`、覆盖率文件等）不会进入构建上下文与 BuildKit 缓存，因此脚本必须在 git 工作区中执行。构建在 `GOWORK=off` 下进行，同时验证模块可以脱离工作区独立构建（AGENTS.md §3.1 的 replace 规则）。也可以直接以仓库根目录为上下文构建（`.dockerignore` 排除无关内容），结果相同：
 

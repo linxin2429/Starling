@@ -50,3 +50,29 @@ if ! grep -Fqx "IOT_VALKEY_PROCESSOR_PASSWORD=$new" "$dir/valkey-p2.env"; then
   fail "broker 没有使用新口令"
 fi
 echo "✓ 已有口令兼容、隔离、幂等与错误输入检查通过"
+
+[[ $(<"$dir/data_pagination_key") != "$(<"$dir/command_pagination_key")" ]]
+sha256sum "$dir"/* >"$work/latest"
+if generate IOT_COMMAND_PAGINATION_KEY="$new" IOT_DATA_PAGINATION_KEY="$new" 2>"$work/err"; then
+  fail "两个服务复用分页密钥未被拒绝"
+fi
+if generate IOT_COMMAND_PAGINATION_KEY="$(openssl rand -hex 32)" IOT_DATA_PAGINATION_KEY=short 2>>"$work/err"; then
+  fail "过短分页密钥未被拒绝"
+fi
+sha256sum --status -c "$work/latest" || fail "无效的分页密钥不应导致部分更新"
+for name in nats-data-api.env nats_connector_password data_pagination_key; do
+  mv "$dir/$name" "$work/regular"
+  mkfifo "$dir/$name"
+  rc=0
+  env -i PATH="$PATH" timeout 5s ./deploy/compose/init-data-plane.sh "$dir" 2>"$work/fifo.err" || rc=$?
+  [[ $rc == 1 && -p $dir/$name ]] || fail "读取 $name 前未拒绝命名管道"
+  grep -Fq '须为普通文件' "$work/fifo.err" || fail "缺少异常文件类型提示"
+  rm -- "$dir/$name"
+  mv "$work/regular" "$dir/$name"
+done
+sha256sum --status -c "$work/latest" || fail "异常文件类型导致部分更新"
+mv "$dir/data_pagination_key" "$work/key"
+ln -s "$PWD/$work/key" "$dir/data_pagination_key"
+if generate IOT_DATA_PAGINATION_KEY="$new" 2>>"$work/err"; then fail "写入符号链接未被拒绝"; fi
+sha256sum --status -c "$work/latest" || fail "符号链接指向的文件被改动"
+echo "✓ 分页密钥隔离和异常输入检查通过"

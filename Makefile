@@ -53,6 +53,9 @@ COMPOSE_SECRETS := $(COMPOSE_DIR)/data/secrets
 # secret 文件名=.env 变量名（文件内容为变量值，不含换行）
 COMPOSE_SECRET_VARS := \
 	obsdemo_api_token=IOT_DEMO_API_TOKEN \
+	tdengine_root_password=IOT_TDENGINE_ROOT_PASSWORD \
+	tdengine_writer_password=IOT_TDENGINE_WRITER_PASSWORD \
+	tdengine_reader_password=IOT_TDENGINE_READER_PASSWORD \
 	pg_superuser_password=IOT_PG_SUPERUSER_PASSWORD \
 	pg_app_password=IOT_PG_APP_PASSWORD \
 	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
@@ -83,25 +86,27 @@ COMPOSE_SECRET_VARS := \
 	s3_device_secret_key=IOT_S3_DEVICE_SECRET_KEY
 # 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
 # iamdev1 为用户令牌签名密钥。服务只挂载自己的签名私钥和可信签发方公钥；e2e 用相应私钥模拟下游调用。
-COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1
+COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam device product pki apigw iotctl
+DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
 # healthy，再用 run 逐个执行。被常驻服务以 service_completed_successfully 依赖的一次性服务（nats-init、iam-migrate、
 # iam-bootstrap、device-migrate、product-migrate、pki-pg-init、pki-migrate、pki-ca-init）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
-COMPOSE_INIT_SERVICES := tdengine-init s3-init
+# 只有 infra 单独运行时需要另起 tdengine-init。全栈由 tdengine-db-init 等待它。
+COMPOSE_INIT_SERVICES := s3-init
+compose_jobs = $(COMPOSE_INIT_SERVICES) $(if $(findstring --profile demo,$(1)),,tdengine-init)
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
 define compose_up
-	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); \
+	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); \
 	echo ">> 启动并等待 healthy：$$(echo $$services)"; \
 	$(COMPOSE) $(1) up -d --wait --wait-timeout $(UP_TIMEOUT) $$services
-	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); do \
+	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); do \
 		echo ">> 初始化：$$s"; $(COMPOSE) $(1) run --rm --no-TTY $$s; done
 endef
 
@@ -365,7 +370,7 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 ci: lint docs-lint test test-third-party test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
 .PHONY: ci-e2e ci-e2e-clean
-ci-e2e: ## GitHub 托管运行器上的 P1 全栈验收（本地复现见 docs/ops/p1-e2e.md）
+ci-e2e: ## GitHub 托管运行器上的 P1、P2 全栈验收（本地复现见 docs/ops/p1-e2e.md）
 	@./scripts/ci-e2e.sh run
 
 ci-e2e-clean: ## 回收本次 CI 作业创建的全栈环境
@@ -455,6 +460,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 		printf '%s' "$${!var}" >$(COMPOSE_SECRETS)/$$file; chmod 0644 $(COMPOSE_SECRETS)/$$file; \
 	done
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
+	@$(COMPOSE_DIR)/init-mqtt.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \
 		if [ -f $(COMPOSE_SECRETS)/keys/$$kid.key ] && [ -f $(COMPOSE_SECRETS)/keys/$$kid.pub ]; then continue; fi; \
@@ -550,7 +556,21 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_KEYS_DIR="$(CURDIR)/$(COMPOSE_SECRETS)/keys" IOT_E2E_PRODUCT_GRPC_ADDR="$$h:$${IOT_PRODUCT_GRPC_PORT}" \
 		IOT_E2E_DEVICE_GRPC_ADDR="$$h:$${IOT_DEVICE_GRPC_PORT}" IOT_E2E_PKI_GRPC_ADDR="$$h:$${IOT_PKI_GRPC_PORT}" \
 		IOT_E2E_PKI_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/pki/ca/trust-bundle.pem" IOT_E2E_S3_ENDPOINT="http://$$h:$${IOT_S3_PORT}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz"; \
+		IOT_E2E_MQTT_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/mqtt/trust.pem" \
+		IOT_E2E_PUSH_URL="http://$$h:$${IOT_PUSH_HTTP_PORT}" \
+		IOT_E2E_CONNECTOR1_MQTT_PORT="$${IOT_CONNECTOR1_MQTT_PORT}" IOT_E2E_CONNECTOR1_MQTTS_PORT="$${IOT_CONNECTOR1_MQTTS_PORT}" \
+		IOT_E2E_CONNECTOR1_WS_PORT="$${IOT_CONNECTOR1_WS_PORT}" IOT_E2E_CONNECTOR1_WSS_PORT="$${IOT_CONNECTOR1_WSS_PORT}" \
+		IOT_E2E_CONNECTOR2_MQTT_PORT="$${IOT_CONNECTOR2_MQTT_PORT}" IOT_E2E_CONNECTOR2_MQTTS_PORT="$${IOT_CONNECTOR2_MQTTS_PORT}" \
+		IOT_E2E_CONNECTOR2_WS_PORT="$${IOT_CONNECTOR2_WS_PORT}" IOT_E2E_CONNECTOR2_WSS_PORT="$${IOT_CONNECTOR2_WSS_PORT}" \
+		IOT_E2E_SCHEDULER_GRPC_ADDR="$$h:$${IOT_SCHEDULER_GRPC_PORT}" \
+		IOT_E2E_COMMAND_GRPC_ADDR="$$h:$${IOT_COMMAND_GRPC_PORT}" \
+		IOT_E2E_PROCESSOR_GRPC_ADDR="$$h:$${IOT_PROCESSOR_GRPC_PORT}" \
+		IOT_E2E_DATA_API_GRPC_ADDR="$$h:$${IOT_DATA_API_GRPC_PORT}" \
+		IOT_E2E_CONNECTOR1_GRPC_ADDR="$$h:$${IOT_CONNECTOR1_GRPC_PORT}" \
+		IOT_E2E_CONNECTOR2_GRPC_ADDR="$$h:$${IOT_CONNECTOR2_GRPC_PORT}" \
+		IOT_E2E_SCRIPT_P0_GRPC_ADDR="$$h:$${IOT_SCRIPT_P0_GRPC_PORT}" \
+		IOT_E2E_SCRIPT_P1_GRPC_ADDR="$$h:$${IOT_SCRIPT_P1_GRPC_PORT}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz,scheduler=http://$$h:$${IOT_SCHEDULER_ADMIN_PORT}/readyz,script-p0=http://$$h:$${IOT_SCRIPT_P0_ADMIN_PORT}/readyz,script-p1=http://$$h:$${IOT_SCRIPT_P1_ADMIN_PORT}/readyz,processor=http://$$h:$${IOT_PROCESSOR_ADMIN_PORT}/readyz,command=http://$$h:$${IOT_COMMAND_ADMIN_PORT}/readyz,data-api=http://$$h:$${IOT_DATA_API_ADMIN_PORT}/readyz,data-writer=http://$$h:$${IOT_DATA_WRITER_ADMIN_PORT}/readyz,connector-1=http://$$h:$${IOT_CONNECTOR1_ADMIN_PORT}/readyz,connector-2=http://$$h:$${IOT_CONNECTOR2_ADMIN_PORT}/readyz,push=http://$$h:$${IOT_PUSH_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
 
 ##@ 改动记录
