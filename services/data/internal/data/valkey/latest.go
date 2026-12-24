@@ -1,0 +1,85 @@
+// Package valkey 通过 pkg/latest 的受限读写句柄访问最新值键。
+package valkey
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/latest"
+	"github.com/linxin2429/Starling/services/data/internal/biz/circuit"
+	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
+	backfill "github.com/linxin2429/Starling/services/data/internal/biz/latest"
+)
+
+// Store 只在 writer 单元装配。
+type Store struct{ Writer *latest.Writer }
+
+func toPoints(points []ingest.Point) ([]*eventv1.PropertyPoint, error) {
+	out := make([]*eventv1.PropertyPoint, 0, len(points))
+	for _, p := range points {
+		value := new(eventv1.PropertyValue)
+		switch v := p.Value.(type) {
+		case int64:
+			value.Value = &eventv1.PropertyValue_IntValue{IntValue: v}
+		case float64:
+			value.Value = &eventv1.PropertyValue_DoubleValue{DoubleValue: v}
+		case string:
+			value.Value = &eventv1.PropertyValue_StringValue{StringValue: v}
+		case ingest.JSON:
+			value.Value = &eventv1.PropertyValue_JsonValue{JsonValue: string(v)}
+		case bool:
+			value.Value = &eventv1.PropertyValue_BoolValue{BoolValue: v}
+		default:
+			return nil, ingest.ErrInvalid
+		}
+		out = append(out, &eventv1.PropertyPoint{PropertyId: p.ID, SampleTime: timestamppb.New(p.Time), Value: value})
+	}
+	return out, nil
+}
+
+func classifyLatest(err error) error {
+	if errors.Is(err, latest.ErrUnavailable) {
+		return errors.Join(backfill.ErrUnavailable, err)
+	}
+	return err
+}
+
+// Apply 按属性采样时间原子合并实时值。
+func (s Store) Apply(ctx context.Context, d ingest.Device, values []ingest.Point) (bool, error) {
+	points, err := toPoints(values)
+	if err != nil {
+		return false, err
+	}
+	complete, err := s.Writer.Apply(ctx, d.TenantID, d.DeviceID, points)
+	if err != nil {
+		return false, fmt.Errorf("写入 Valkey: %w", classifyLatest(err))
+	}
+	return complete, nil
+}
+
+// MarkBackfilled 合并最新值，并在同一脚本内置完整标记。
+func (s Store) MarkBackfilled(ctx context.Context, d ingest.Device, values []ingest.Point) error {
+	points, err := toPoints(values)
+	if err != nil {
+		return err
+	}
+	if err := s.Writer.MarkBackfilled(ctx, d.TenantID, d.DeviceID, points); err != nil {
+		return fmt.Errorf("回填 Valkey: %w", classifyLatest(err))
+	}
+	return nil
+}
+
+// Probe 写到最近失败设备的相同 slot，探测键由独立 TTL 回收。
+func (s Store) Probe(ctx context.Context, target circuit.Target) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.Writer.Probe(ctx, target.TenantID, target.ID); err != nil {
+		return fmt.Errorf("探测最新值写入: %w", err)
+	}
+	return nil
+}

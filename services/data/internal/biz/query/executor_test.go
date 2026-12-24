@@ -1,0 +1,127 @@
+package query
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/services/data/internal/biz"
+)
+
+func TestExecutorIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var abandoned atomic.Int64
+		b := NewBreaker(BreakerOptions{Clock: clock.Real(), Failures: 5})
+		e := NewExecutor(3, 2, b, func(n int) { abandoned.Add(int64(n)) })
+		one, two := idgen.New(), idgen.New()
+		release := make(chan struct{})
+		entered := make(chan int, 4)
+		var group sync.WaitGroup
+		var first []error
+		group.Go(func() {
+			first = e.Run(t.Context(), one, 4, func(_ context.Context, i int, _ Pending) error {
+				entered <- i
+				<-release
+				return nil
+			})
+		})
+		synctest.Wait()
+		require.Len(t, entered, 2)
+		var running, handled atomic.Int64
+		fast := func(context.Context, int, Pending) error {
+			if running.Add(1) > 1 {
+				t.Error("名额不足时未顺序执行")
+			}
+			handled.Add(1)
+			running.Add(-1)
+			return nil
+		}
+		require.NoError(t, FirstError(e.Run(t.Context(), one, 6, fast)))
+		require.EqualValues(t, 6, handled.Load())
+		// 模拟 adapter 超时但驱动仍在等待网络，唯一空闲的名额必须保留。
+		done := make(chan struct{})
+		deferRelease := func(_ context.Context, _ int, track Pending) error {
+			track(done)
+			return context.DeadlineExceeded
+		}
+		for _, err := range e.Run(t.Context(), one, 2, deferRelease) {
+			require.ErrorIs(t, err, biz.ErrTimeout)
+		}
+		require.EqualValues(t, 1, abandoned.Load())
+		require.ErrorIs(t, FirstError(e.Run(t.Context(), one, 1, fast)), biz.ErrRateLimited)
+		require.NoError(t, FirstError(e.Run(t.Context(), two, 1, fast)))
+		close(done)
+		synctest.Wait()
+		require.Zero(t, abandoned.Load())
+		require.NoError(t, FirstError(e.Run(t.Context(), one, 1, fast)))
+		close(release)
+		group.Wait()
+		require.NoError(t, FirstError(first))
+		require.Len(t, entered, 4)
+		require.Empty(t, e.Run(t.Context(), one, 0, fast))
+		e.Close()
+		require.ErrorIs(t, FirstError(e.Run(t.Context(), two, 1, fast)), biz.ErrUnavailable)
+	})
+}
+
+func TestIndependentProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := clock.NewFake(time.Now())
+		var probes int
+		var fault error
+		var transitions []bool
+		b := NewBreaker(BreakerOptions{
+			Clock: clk, Failures: 5, OpenDuration: 10 * time.Second, ProbeTimeout: time.Second,
+			Probe:    func(context.Context) error { probes++; return fault },
+			OnChange: func(open bool) { transitions = append(transitions, open) },
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var group sync.WaitGroup
+		group.Go(func() { _ = b.Run(ctx) })
+		for range 10 {
+			b.observe(context.DeadlineExceeded)
+		}
+		synctest.Wait()
+		require.False(t, b.IsOpen())
+		require.Equal(t, 1, probes)
+		fault = biz.ErrUnavailable
+		for range 5 {
+			b.observe(context.DeadlineExceeded)
+		}
+		synctest.Wait()
+		require.Equal(t, 1, probes)
+		clk.Advance(time.Second)
+		synctest.Wait()
+		require.True(t, b.IsOpen())
+		require.Equal(t, 2, probes)
+		b.observe(nil)
+		e := NewExecutor(8, 4, b, nil)
+		tenant := idgen.New()
+		require.ErrorIs(t, FirstError(e.Run(ctx, tenant, 2, nil)), biz.ErrUnavailable)
+		clk.Advance(10 * time.Second)
+		synctest.Wait()
+		require.True(t, b.IsOpen())
+		require.Equal(t, 3, probes)
+		fault = nil
+		clk.Advance(10 * time.Second)
+		synctest.Wait()
+		require.False(t, b.IsOpen())
+		require.Equal(t, 4, probes)
+		disconnect := func(context.Context, int, Pending) error { return ErrDisconnected }
+		errs := e.Run(ctx, tenant, 5, disconnect)
+		require.ErrorIs(t, FirstError(errs), biz.ErrUnavailable)
+		require.True(t, b.IsOpen())
+		require.Equal(t, []bool{true, false, true}, transitions)
+		cancel()
+		group.Wait()
+		require.ErrorIs(t, FirstError(e.Run(ctx, tenant, 1, disconnect)), context.Canceled)
+		e.Close()
+	})
+}

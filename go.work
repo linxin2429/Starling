@@ -10,6 +10,7 @@ use (
 	./services/apigw
 	./services/command
 	./services/connector
+	./services/data
 	./services/device
 	./services/iam
 	./services/pki

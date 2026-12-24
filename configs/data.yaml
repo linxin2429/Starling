@@ -1,0 +1,44 @@
+# data-writer 和 data-api 共用此配置。部署时以 IOT_DATA_UNITS=writer 或 api 选择一个单元，
+# 同时提供 NATS__USER、CACHE__USERNAME、TDENGINE__USER 和 TDENGINE__ENDPOINTS（均带 IOT_DATA_ 前缀）。
+# 所有口令与密钥用 *_FILE 单独注入。writer 不需要平台池口令、分页密钥或 apigw 公钥。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    timeout: 45s
+    drain_delay: 1s
+grpc:
+  addr: ":9000"
+db:
+  dsn: postgres://data_app@postgres:5432/iot_data?sslmode=disable
+  max_conns: 10
+db_platform:
+  dsn: postgres://data_platform@postgres:5432/iot_data?sslmode=disable
+  max_conns: 2
+migrate:
+  dsn: postgres://data_migrator@postgres:5432/iot_data?sslmode=disable
+nats:
+  servers: ["nats://nats:4222"]
+cache:
+  addrs: ["valkey:6379"]
+tdengine:
+  read_timeout: 12s
+  write_conns_per_db: 16
+  max_stmts_per_conn: 256
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+service_token:
+  active: datadev1
+iam:
+  target: dns:///iam:9000
+product:
+  target: dns:///product:9000
+device:
+  target: dns:///device:9000

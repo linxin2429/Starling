@@ -1,0 +1,28 @@
+// Package biz 定义 data 的领域错误；各子包独立定义其用例需要的端口。
+package biz
+
+import "github.com/linxin2429/Starling/pkg/errorx"
+
+// 领域错误与 DataErrorReason 一一对应，元数据由用例补齐。
+var (
+	ErrDeviceNotFound          = errorx.NotFound("DATA_DEVICE_NOT_FOUND", "设备不存在")
+	ErrPropertyNotFound        = errorx.InvalidArgument("DATA_PROPERTY_NOT_FOUND", "产品物模型中没有该属性")
+	ErrAggregationUnsupported  = errorx.InvalidArgument("DATA_AGGREGATION_UNSUPPORTED", "属性不支持该聚合或填充方式")
+	ErrQueryRangeExceeded      = errorx.OutOfRange("DATA_QUERY_RANGE_EXCEEDED", "查询起点早于数据保留期")
+	ErrQueryPointsExceeded     = errorx.ResourceExhausted("DATA_QUERY_POINTS_EXCEEDED", "查询点数超过上限，请缩短时间范围或增大窗口")
+	ErrResponseSizeExceeded    = errorx.ResourceExhausted("DATA_RESPONSE_SIZE_EXCEEDED", "响应超过大小上限，请减少设备或属性数")
+	ErrMessageTraceNotFound    = errorx.NotFound("MESSAGE_TRACE_NOT_FOUND", "报文跟踪不存在")
+	ErrDLQMessageNotFound      = errorx.NotFound("DLQ_MESSAGE_NOT_FOUND", "死信不存在")
+	ErrDLQMessageNotReplayable = errorx.FailedPrecondition("DLQ_MESSAGE_NOT_REPLAYABLE", "该死信不允许重放")
+	ErrDLQReplayTaskNotFound   = errorx.NotFound("DLQ_REPLAY_TASK_NOT_FOUND", "死信重放任务不存在")
+	ErrDLQReplayTaskFinished   = errorx.FailedPrecondition("DLQ_REPLAY_TASK_FINISHED", "任务已结束，不能取消")
+)
+
+// 公共原因由 errorx 统一定义。
+var (
+	ErrQuotaExceeded    = errorx.ResourceExhausted(errorx.ReasonQuotaExceeded, "配额已用尽")
+	ErrRateLimited      = errorx.ResourceExhausted(errorx.ReasonRateLimited, "请求过于频繁，请稍后重试")
+	ErrTimeout          = errorx.DeadlineExceeded(errorx.ReasonTimeout, "查询超时，请缩小查询条件")
+	ErrPermissionDenied = errorx.PermissionDenied(errorx.ReasonPermissionDenied, "没有执行该操作的权限")
+	ErrUnavailable      = errorx.Unavailable(errorx.ReasonUnavailable, "服务暂不可用，请稍后重试")
+)
