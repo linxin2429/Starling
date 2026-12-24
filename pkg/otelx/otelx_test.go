@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/linxin2429/Starling/pkg/otelx"
 )
@@ -40,12 +42,18 @@ func TestSetupDisabled(t *testing.T) {
 }
 
 func TestSetupEnabled(t *testing.T) {
-	cfg := otelx.Config{Enabled: true, Endpoint: "127.0.0.1:4317", Insecure: true, SampleRatio: 1, ExportTimeout: time.Second}
+	t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", "0")
+	// 目标端口 0 不会连接到本机正在运行的 Collector。
+	cfg := otelx.Config{Enabled: true, Endpoint: "127.0.0.1:0", Insecure: true, SampleRatio: 1, ExportTimeout: time.Second}
 	stop, err := otelx.Setup(context.Background(), cfg, otelx.Resource{Service: "svc", Version: "v1", Env: "test", Instance: "i1"})
 	require.NoError(t, err)
 
-	_, span := otelx.Tracer("test").Start(context.Background(), "op")
+	linked := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}})
+	_, span := otelx.Tracer("test").Start(t.Context(), "op", trace.WithLinks(trace.Link{SpanContext: linked}))
 	assert.True(t, span.SpanContext().IsSampled())
+	recorded, ok := span.(sdktrace.ReadOnlySpan)
+	require.True(t, ok)
+	assert.Empty(t, recorded.Links(), "Setup 应保留显式零上限")
 	span.End()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

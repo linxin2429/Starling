@@ -523,6 +523,10 @@ SLO 燃烧率告警（OBS-81），以及积压、outbox（MQ-73）、分区（PG
 | 管理面（北向 API、服务间 gRPC，低频） | `app.telemetry.sample_ratio = 1.0`（父级采样 + 比例采样）：全部送到 Collector | 错误全保留、慢请求（默认 > 1s）全保留、其余按比例保留（默认 10%） |
 | 设备数据面（10 万 msg/s 级） | connector 为设备消息开启 root trace 时按比例采样（默认 1%，可配置）；产品或设备开启调试时强制采样；下游服务 `ParentBased` 跟随 | 同上，作用于已采样的部分 |
 
+- 按 OBS-43，`pkg/mq` 给 NATS 批次建立独立追踪，通过 span link 关联每条有效输入。`pkg/otelx` 只对启动时同时具备 `SpanKindConsumer`、`messaging.system=nats`、`messaging.operation.type=process` 和正整数 `messaging.batch.message_count` 的根 span 应用批次策略。这些属性由消费端设置。
+- 有效链接中任意一条已采样，就采样整个批次，并按上限保留所有有效输入链接，包括未采样的输入。若有效链接全部未采样，就跳过该批次。忽略无效链接，缺少有效来源或其他带链接的根沿用本地比例。批次根使用新的 trace ID，不从某条链接继承父级或 `tracestate`。有真实父级时始终由 `ParentBased` 决策。
+- 批次越大，包含已采样消息的概率越高。评估 Collector 容量时要包含混合批次及其子调用。为覆盖 data-writer 单批最多 1,000 条消息，`otelx.Setup` 将每个 span 默认保留的链接上限从 SDK 的 128 调至 1,000，采样大批次时会增加内存与 OTLP 导出量。
+- 显式整数配置 `OTEL_SPAN_LINK_COUNT_LIMIT` 优先，`0` 表示不记录链接，负数沿用 SDK 的无限制语义。缺省、空值、非整数或溢出时使用 1,000。SDK 先检查完整输入并决定采样，再按上限保留链接。缩小上限会丢失部分关联。
 - 默认比例以压测结果校准，在配置中调整，不改代码。
 - 未被采样的设备消息仍可通过指标、日志和产品功能「按 mid 查全链路」（TDengine `msg_log`）排查。
 

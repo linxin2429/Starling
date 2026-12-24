@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"go.opentelemetry.io/otel/baggage"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -27,25 +26,4 @@ func StartDeviceMessage(
 	ctx, span := tracer.Start(context.WithValue(ctx, debugSampleKey{}, true), name, opts...)
 	// 子 span 正常继承父级。之后在同一上下文开启其他根追踪时重新按比例决策。
 	return context.WithValue(ctx, debugSampleKey{}, false), span
-}
-
-type rootSampler struct {
-	ratio sdktrace.Sampler
-}
-
-func sampler(ratio float64) sdktrace.Sampler {
-	return sdktrace.ParentBased(rootSampler{ratio: sdktrace.TraceIDRatioBased(ratio)})
-}
-
-// ShouldSample 只对可信代码标记的根请求强制头部采样，不读取 span 属性或传播字段。
-func (s rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
-	if p.ParentContext != nil && p.ParentContext.Value(debugSampleKey{}) == true {
-		return sdktrace.SamplingResult{Decision: sdktrace.RecordAndSample}
-	}
-	return s.ratio.ShouldSample(p)
-}
-
-// Description 返回采样器名称和普通请求的采样策略。
-func (s rootSampler) Description() string {
-	return "DeviceDebugOr(" + s.ratio.Description() + ")"
 }
