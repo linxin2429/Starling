@@ -178,3 +178,81 @@ func TestCorruptionThroughResolver(t *testing.T) {
 		})
 	}
 }
+
+func TestCompiledReloadsCorruptVersion(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t)
+	var versionOneCalls atomic.Int32
+	e.res.models = func(_ context.Context, v int64) (*productv1.ResolveThingModelResponse, error) {
+		if v == 1 && versionOneCalls.Add(1) == 1 {
+			return modelOf(v, "corrupt"), nil
+		}
+		return modelOf(v, "fixed"), nil
+	}
+	cc := NewCompiledCache(e.cache, func(doc string) (string, int64, error) {
+		if doc == "corrupt" {
+			return "", 0, errors.New("物模型解析失败")
+		}
+		return doc, int64(len(doc)), nil
+	}, CompiledOptions{})
+	other, err := e.cache.ThingModel(t.Context(), tenantA, productA, 2)
+	require.NoError(t, err)
+	_, err = cc.Get(t.Context(), tenantA, productA, 1)
+	require.ErrorIs(t, err, ErrDataCorrupted)
+	assert.Equal(t, int32(1), versionOneCalls.Load(), "解析失败不会触发即时重试")
+	gotOther, err := e.cache.ThingModel(t.Context(), tenantA, productA, 2)
+	require.NoError(t, err)
+	assert.Same(t, other, gotOther, "不应移除其他版本")
+	for range 2 {
+		got, err := cc.Get(t.Context(), tenantA, productA, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "fixed", got)
+	}
+	assert.Equal(t, int32(2), versionOneCalls.Load())
+	assert.Equal(t, 3, e.res.modelCalls)
+}
+
+func TestLateCompilationFailureKeepsReloadedVersion(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t, func(o *Options) { o.MaxThingModels = 1 })
+	old, fixed := modelOf(1, "corrupt"), modelOf(1, "repaired")
+	var loads atomic.Int32
+	e.res.models = func(_ context.Context, v int64) (*productv1.ResolveThingModelResponse, error) {
+		if v != 1 {
+			return modelOf(v, "other"), nil
+		}
+		if loads.Add(1) == 1 {
+			return old, nil
+		}
+		return fixed, nil
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	cc := NewCompiledCache(e.cache, func(doc string) (string, int64, error) {
+		if doc == old.Content {
+			close(started)
+			<-release
+			return "", 0, errors.New("编译失败")
+		}
+		return doc, int64(len(doc)), nil
+	}, CompiledOptions{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := cc.Get(t.Context(), tenantA, productA, 1)
+		done <- err
+	}()
+	<-started
+	// 旧编译尚未完成，容量淘汰后另一个读者已回源读到修复后的同版本文档。
+	_, err := e.cache.ThingModel(t.Context(), tenantA, productA, 2)
+	require.NoError(t, err)
+	reloaded, err := e.cache.ThingModel(t.Context(), tenantA, productA, 1)
+	require.NoError(t, err)
+	require.Same(t, fixed, reloaded)
+	resume()
+	require.ErrorIs(t, <-done, ErrDataCorrupted)
+	got, err := cc.Get(t.Context(), tenantA, productA, 1)
+	require.NoError(t, err)
+	assert.Equal(t, fixed.Content, got)
+	assert.Equal(t, int32(2), loads.Load(), "迟到的失败不应导致新文档被重复加载")
+}

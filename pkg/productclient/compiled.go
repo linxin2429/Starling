@@ -97,6 +97,7 @@ func (c *CompiledCache[T]) build(ctx context.Context, k modelKey) (compiled[T], 
 	}
 	value, size, err := c.compile(m.GetContent())
 	if err != nil {
+		c.models.discardCorruptModel(k, m)
 		return compiled[T]{}, fmt.Errorf("%w: 编译物模型: %w", ErrDataCorrupted, err)
 	}
 	if size < 0 {

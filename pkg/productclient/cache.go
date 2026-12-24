@@ -82,7 +82,7 @@ type Options struct {
 	MaxEntries int
 	// MaxNegativeEntries 为负缓存（产品不存在）的条目上限，与 MaxEntries 分别计算。
 	MaxNegativeEntries int
-	// MaxThingModels 为物模型文档的条目上限（版本不可变，只按条目数与字节上限淘汰）。
+	// MaxThingModels 为物模型文档的条目上限。有效版本不可变，按条目数与字节上限淘汰。
 	MaxThingModels int
 	// MaxThingModelBytes 为物模型文档按内容长度累计的字节上限，不小于 MinThingModelBytes。
 	MaxThingModelBytes int
@@ -494,8 +494,8 @@ func refreshResult(err error) string {
 	return refreshError
 }
 
-// ThingModel 返回已发布物模型版本 version（> 0）的规范文档：按（租户, 产品, 版本）缓存，版本不可变，只按条目数与字节上限淘汰。
-// 回源结果的版本号与摘要须与请求一致，否则返回错误且不缓存。
+// ThingModel 返回已发布物模型版本 version（> 0）的规范文档，按（租户, 产品, 版本）缓存。
+// 回源时核对版本号与摘要。有效文档按容量淘汰，CompiledCache 发现编译失败时移除损坏的文档。
 func (c *Cache) ThingModel(ctx context.Context, tenantID, productID uuid.UUID, version int64,
 ) (*productv1.ResolveThingModelResponse, error) {
 	if err := ByID(tenantID, productID).validate(); err != nil {
@@ -538,6 +538,15 @@ func (c *Cache) cachedModel(k modelKey) (*productv1.ResolveThingModelResponse, b
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.models.get(k)
+}
+
+func (c *Cache) discardCorruptModel(k modelKey, failed *productv1.ResolveThingModelResponse) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// 编译在锁外进行，期间同一版本可能已被淘汰并重新加载。仅移除这次编译实际读到的文档。
+	if current, ok := c.models.peek(k); ok && current == failed {
+		c.models.remove(k)
+	}
 }
 
 func (c *Cache) fetchThingModel(ctx context.Context, k modelKey) (*productv1.ResolveThingModelResponse, error) {
