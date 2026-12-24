@@ -235,10 +235,14 @@ func (m *Message) Type() string { return m.header(HeaderType) }
 // Source 返回 ce-source。
 func (m *Message) Source() string { return m.header(HeaderSource) }
 
-// Tenant 返回 ce-tenant；平台级事件或格式非法时返回 uuid.Nil。
+// Tenant 返回唯一且为标准格式的 ce-tenant。平台级事件、重复头和非法值均返回 uuid.Nil。
 func (m *Message) Tenant() uuid.UUID {
-	id, err := uuid.Parse(m.header(HeaderTenant))
-	if err != nil {
+	values := m.Header[HeaderTenant]
+	if len(values) != 1 {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(values[0])
+	if err != nil || id.String() != values[0] {
 		return uuid.Nil
 	}
 	return id

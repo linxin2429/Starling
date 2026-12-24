@@ -113,6 +113,11 @@ func (p *Publisher) PublishMsg(ctx context.Context, msg *nats.Msg) (PubAck, erro
 		p.recordError(trace.SpanFromContext(ctx), msg.Subject, errKindInvalid, err)
 		return PubAck{}, err
 	}
+	return p.publishMsg(ctx, msg)
+}
+
+// publishMsg 只负责传输和记录结果。来源只能是通过校验的 PublishMsg 或消费端构造的死信。
+func (p *Publisher) publishMsg(ctx context.Context, msg *nats.Msg) (PubAck, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, p.conn.cfg.PublishTimeout)

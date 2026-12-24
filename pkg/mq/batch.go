@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/linxin2429/Starling/pkg/log"
@@ -48,17 +47,20 @@ func (c *Consumer) processBatch(ctx context.Context, q *msgQueue, items []*queue
 	// 先放回需续期的消息，避免前序死信的同步发布拖延后续消息的续期。
 	held := c.holdBatch(ctx, q, items, results)
 	histogram := c.conn.metrics.handlerSeconds.WithLabelValues(c.spec.Durable)
+	var pending []settlement
 	for i, d := range ds {
 		metrics.ObserveCtx(ctx, histogram, elapsed)
 		if held && isHold(results[i]) {
 			continue
 		}
-		result := c.finish(d.Context(ctx), d, results[i])
-		if result != ResultAck && result != ResultSkipped {
-			span.RecordError(results[i])
-			span.SetStatus(codes.Error, result)
+		s := c.decide(ctx, d, results[i])
+		if s.result == ResultDLQ && !c.spec.DisableDLQ {
+			pending = append(pending, s)
+			continue
 		}
+		c.finishBatchItem(ctx, span, s)
 	}
+	c.finishDeadLetters(ctx, span, pending)
 }
 
 // invokeBatch 将 panic 或长度不匹配视为整批暂时失败，不能凭猜测确认其中一部分。
