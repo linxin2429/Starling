@@ -3,11 +3,13 @@ package mqttspike
 import (
 	"context"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/eclipse/paho.golang/paho"
 	mqtt "github.com/mochi-mqtt/server/v2"
+	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -40,6 +42,10 @@ func TestDownlinkResults(t *testing.T) {
 	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, ack.GetResult())
 	assert.Equal(t, DetailTopicNotAllowed, ack.GetDetail())
 
+	missing := downlink("", "pk.dn", 1)
+	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, n.Deliver(missing).GetResult())
+	invalid := downlink("bad", "pk.dn", -1)
+	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, n.Deliver(invalid).GetResult())
 	expired := downlink("m3", "pk.dn", 1)
 	expired.ExpireTime = timestamppb.New(time.Now().Add(-time.Second))
 	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_EXPIRED, n.Deliver(expired).GetResult())
@@ -242,4 +248,99 @@ func TestDownlinkPendingAcknowledged(t *testing.T) {
 	require.NoError(t, vc.Ack(vc.receivedCopy()[2]))
 	require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick)
 	assert.Equal(t, []string{"d1", "d3"}, got.mids())
+}
+
+// TestDownlinkConcurrentSessions 让两台设备各自使用报文标识符 1，倒序确认仍只回执给正确会话。
+func TestDownlinkConcurrentSessions(t *testing.T) {
+	t.Parallel()
+	e := newUnitEnv(t)
+	var got receipts
+	n := e.startNode(t, Config{Node: "a"}, "", got.add)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	ids := []string{"pk.first", "pk.second"}
+	clients := make([]*v5Client, len(ids))
+	for i, id := range ids {
+		vc, err := dialV5(t, n.Addr(), id, v5Config{manualAck: true, receiveMaximum: 1})
+		require.NoError(t, err)
+		_, err = vc.Subscribe(ctx, subscribe(subFilter(id), 1))
+		require.NoError(t, err)
+		clients[i] = vc
+	}
+	var wg sync.WaitGroup
+	acks := make([]*eventv1.DeliveryAck, len(ids))
+	for i, id := range ids {
+		wg.Go(func() {
+			acks[i] = n.Deliver(downlink("cmd-"+id, id, 1))
+		})
+	}
+	wg.Wait()
+	for i, vc := range clients {
+		require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, acks[i].GetResult())
+		require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 1 }, waitFor, tick)
+		require.Equal(t, "cmd-"+ids[i], requestID(vc.receivedCopy()[0].Payload))
+		require.Equal(t, uint16(1), vc.receivedCopy()[0].PacketID)
+	}
+	require.Empty(t, got.mids())
+	for _, i := range []int{1, 0} {
+		require.NoError(t, clients[i].Ack(clients[i].receivedCopy()[0]))
+		require.Eventually(t, func() bool { return len(got.mids()) == 2-i }, waitFor, tick)
+		got.mu.Lock()
+		rc := got.list[1-i]
+		got.mu.Unlock()
+		assert.Equal(t, Receipt{Mid: "cmd-" + ids[i], ClientID: ids[i], Epoch: 1, Node: "a", PacketID: 1}, rc)
+	}
+}
+
+// TestDirectQuotaExhausted 模拟其他发布路径占用配额，预检通过但引擎拒绝的下行不能稍后写出。
+func TestDirectQuotaExhausted(t *testing.T) {
+	t.Parallel()
+	e := newUnitEnv(t)
+	var got receipts
+	n := e.startNode(t, Config{Node: "a"}, "", got.add)
+	vc, err := dialV5(t, n.Addr(), "pk.dn", v5Config{manualAck: true, receiveMaximum: 1})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	_, err = vc.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	cl := sessionClient(t, n, "pk.dn")
+	cl.State.Inflight.DecreaseSendQuota()
+	ack := n.Deliver(downlink("rejected", "pk.dn", 1))
+	require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, ack.GetResult())
+	require.Equal(t, DetailSendQuotaExhausted, ack.GetDetail())
+	assert.Equal(t, int64(1), n.Stats().QuotaStalls)
+	assert.Zero(t, cl.State.Inflight.Len())
+	require.Empty(t, got.mids())
+	cl.State.Inflight.IncreaseSendQuota()
+	ack = n.Deliver(downlink("accepted", "pk.dn", 1))
+	require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ack.GetResult())
+	require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 1 }, waitFor, tick)
+	pub := vc.receivedCopy()[0]
+	assert.Equal(t, "accepted", requestID(pub.Payload))
+	require.NoError(t, vc.Ack(pub))
+	require.Eventually(t, func() bool { return len(got.mids()) == 1 }, waitFor, tick)
+	assert.Equal(t, []string{"accepted"}, got.mids())
+}
+
+// TestDirectResult 验证断开和写队列满的不同结果，并忽略会话离开后的钩子。
+func TestDirectResult(t *testing.T) {
+	t.Parallel()
+	n := newUnitEnv(t).startNode(t, Config{Node: "a"}, "", nil)
+	s := new(localSession)
+	result, detail := n.publishTo(s, downlink("stale", "pk.dn", 1))
+	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_NO_SESSION, result)
+	assert.Empty(t, detail)
+	for _, err := range []error{packets.CodeDisconnect, packets.ErrNotAuthorized} {
+		result, detail = n.directResult(s, 0, err)
+		assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_NO_SESSION, result)
+		assert.Empty(t, detail)
+	}
+	result, detail = n.directResult(s, 0, packets.ErrPendingClientWritesExceeded)
+	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, result)
+	assert.Equal(t, DetailPublishFailed, detail)
+	gone := &mqtt.Client{ID: "pk.dn#1"}
+	n.qosPublished(gone, packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Publish}, PacketID: 1, SourceID: "stale"})
+	n.qosCompleted(gone, packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Puback}, PacketID: 1})
+	assert.Zero(t, n.Stats().Receipts)
 }

@@ -73,7 +73,7 @@ type Stats struct {
 	Receipts      int64 // 产生的「已送达」回执数
 	Collisions    int64 // 检测到入站报文标识符与在途下行冲突的次数
 	QuotaRejected int64 // 预检发现设备 Receive Maximum 已用尽而拒绝的下行数（未交给 mochi）
-	QuotaStalls   int64 // 预检放行但 mochi 仍暂存（发送配额已泄漏）而撤回的下行数
+	QuotaStalls   int64 // 预检放行后引擎仍因发送配额耗尽拒绝的下行数
 }
 
 type counters struct {
@@ -100,7 +100,6 @@ type Node struct {
 	subs []*mq.Subscription
 
 	sessions *sessionTable
-	down     *downlinks
 	pipes    *pipelines
 	stats    counters
 
@@ -140,7 +139,6 @@ func NewNode(cfg Config, deps Deps) (*Node, error) {
 		ids:       deps.IDs,
 		onReceipt: deps.OnReceipt,
 		sessions:  newSessionTable(),
-		down:      newDownlinks(),
 		stop:      make(chan struct{}),
 	}
 	n.pipes = newPipelines(n)
@@ -153,9 +151,10 @@ func (n *Node) Start(ctx context.Context) error {
 	caps.RetainAvailable = 0              // 平台不支持 retained 消息（协议规范 2.3 节）
 	caps.MaximumSessionExpiryInterval = 0 // 会话不跨连接保持（设计文档 §5.7）
 	caps.ReceiveMaximum = n.cfg.ReceiveMaximum
+	caps.MaximumMessageExpiryInterval = 0 // 等待设备确认，保留在途记录
 	srv := mqtt.New(&mqtt.Options{
 		Capabilities:           caps,
-		InlineClient:           true, // 下行经内联客户端发布
+		InlineClient:           true, // 仅用于引擎暂存路径的回归测试
 		Logger:                 n.log.With(slog.String("component", "mochi")),
 		SysTopicResendInterval: sysTopicInterval,
 	})

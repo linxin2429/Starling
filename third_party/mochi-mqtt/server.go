@@ -1043,8 +1043,34 @@ func (s *Server) publishToSubscribers(pk packets.Packet) {
 	}
 }
 
+// PublishToClient 将 PUBLISH 仅投递到指定的连接。调用方负责匹配和合并该连接上的订阅。
+// 直接投递不暂存，配额或写队列不足时分别返回 ErrQuotaExceeded 或 ErrPendingClientWritesExceeded。
+// OnQosPublish 在加入写队列前同步触发，钩子可用 SourceID 关联本次投递。
+// 入队钩子不得在同一调用栈中再次向该连接投递。
+func (s *Server) PublishToClient(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
+	if cl == nil || cl.Closed() || cl.Net.Conn == nil {
+		return packets.Packet{}, packets.CodeDisconnect
+	}
+	if pk.FixedHeader.Type != packets.Publish {
+		return packets.Packet{}, packets.ErrNoValidPacketAvailable
+	}
+	pk.ProtocolVersion = cl.Properties.ProtocolVersion
+	// Message Expiry 传给设备，不能据此提前移除本地在途记录，接入层要等到设备确认。
+	if pk.Created == 0 {
+		pk.Created = time.Now().Unix()
+	}
+	return s.deliverToClient(cl, sub, pk, true)
+}
+
 func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
+	return s.deliverToClient(cl, sub, pk, false)
+}
+
+func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packets.Packet, direct bool) (packets.Packet, error) {
 	if sub.NoLocal && pk.Origin == cl.ID {
+		if direct {
+			return pk, packets.ErrNotAuthorized
+		}
 		return pk, nil // [MQTT-3.8.3-3]
 	}
 
@@ -1072,17 +1098,22 @@ func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packet
 		out.FixedHeader.Qos = s.Options.Capabilities.MaximumQos // [MQTT-3.2.2-9]
 	}
 
-	if cl.Properties.Props.TopicAliasMaximum > 0 {
-		var aliasExists bool
-		out.Properties.TopicAlias, aliasExists = cl.State.TopicAliases.Outbound.Set(pk.TopicName)
-		if out.Properties.TopicAlias > 0 {
-			out.Properties.TopicAliasFlag = true
-			if aliasExists {
-				out.TopicName = ""
-			}
+	// 所有向该连接写队列投递的路径都在此串行化。写循环只会移出报文，
+	// 故入队前可以先确认存在空位，再登记在途记录和来源，不持有网络写锁。
+	cl.State.publishMu.Lock()
+	defer cl.State.publishMu.Unlock()
+	if direct {
+		if cl.Closed() {
+			return out, packets.CodeDisconnect
+		}
+		if len(cl.State.outbound) == cap(cl.State.outbound) {
+			atomic.AddInt64(&s.Info.MessagesDropped, 1)
+			cl.ops.hooks.OnPublishDropped(cl, pk)
+			return out, packets.ErrPendingClientWritesExceeded
 		}
 	}
 
+	reserved := true
 	if out.FixedHeader.Qos > 0 {
 		if cl.State.Inflight.Len() >= int(s.Options.Capabilities.MaximumInflight) {
 			// add hook?
@@ -1099,11 +1130,28 @@ func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packet
 			return out, packets.ErrQuotaExceeded
 		}
 
-		out.PacketID = uint16(i) // [MQTT-2.2.1-4]
-		reserved := cl.State.Inflight.tryReserveSendQuota()
+		reserved = cl.State.Inflight.tryReserveSendQuota()
 		if !reserved {
+			if direct {
+				return out, packets.ErrQuotaExceeded
+			}
 			out.Expiry = -1
 		}
+		out.PacketID = uint16(i) // [MQTT-2.2.1-4]
+	}
+
+	if cl.Properties.Props.TopicAliasMaximum > 0 {
+		var aliasExists bool
+		out.Properties.TopicAlias, aliasExists = cl.State.TopicAliases.Outbound.Set(pk.TopicName)
+		if out.Properties.TopicAlias > 0 {
+			out.Properties.TopicAliasFlag = true
+			if aliasExists {
+				out.TopicName = ""
+			}
+		}
+	}
+
+	if out.FixedHeader.Qos > 0 {
 		if cl.State.Inflight.Set(out) { // [MQTT-4.3.2-3] [MQTT-4.3.3-3]
 			atomic.AddInt64(&s.Info.Inflight, 1)
 			s.hooks.OnQosPublish(cl, out, out.Created, 0)
@@ -1113,7 +1161,7 @@ func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packet
 		}
 	}
 
-	if cl.Net.Conn == nil || cl.Closed() {
+	if !direct && (cl.Net.Conn == nil || cl.Closed()) {
 		return out, packets.CodeDisconnect
 	}
 
@@ -1124,8 +1172,10 @@ func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packet
 		atomic.AddInt64(&s.Info.MessagesDropped, 1)
 		cl.ops.hooks.OnPublishDropped(cl, pk)
 		if out.FixedHeader.Qos > 0 {
-			cl.State.Inflight.Delete(out.PacketID) // packet was dropped due to irregular circumstances, so rollback inflight.
-			cl.State.Inflight.IncreaseSendQuota()
+			if cl.State.Inflight.Delete(out.PacketID) {
+				atomic.AddInt64(&s.Info.Inflight, -1)
+				cl.State.Inflight.IncreaseSendQuota()
+			}
 		}
 		return out, packets.ErrPendingClientWritesExceeded
 	}

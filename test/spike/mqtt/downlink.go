@@ -2,9 +2,8 @@ package mqttspike
 
 import (
 	"context"
+	"errors"
 	"log/slog"
-	"sync"
-	"sync/atomic"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
@@ -35,67 +34,6 @@ type Receipt struct {
 	PacketID uint16
 }
 
-// delivery 是一次进行中的投递：OnQosPublish 在 srv.Publish 的同一个协程中回填报文标识符。
-type delivery struct {
-	mochiID  string
-	pending  pendingDownlink
-	packetID uint16
-	assigned bool
-}
-
-type pendingDownlink struct {
-	mid      string
-	clientID string
-	epoch    int64
-}
-
-// downlinks 记录「mochi 客户端 ID + 报文标识符 → 下行 mid」，供 OnQosComplete 产生回执。
-type downlinks struct {
-	mu      sync.Mutex // 串行化投递，使 OnQosPublish 能关联到当前投递
-	current atomic.Pointer[delivery]
-
-	pmu     sync.Mutex
-	pending map[string]map[uint16]pendingDownlink
-}
-
-func newDownlinks() *downlinks {
-	return &downlinks{pending: map[string]map[uint16]pendingDownlink{}}
-}
-
-func (d *downlinks) put(mochiID string, id uint16, p pendingDownlink) {
-	d.pmu.Lock()
-	defer d.pmu.Unlock()
-	m := d.pending[mochiID]
-	if m == nil {
-		m = map[uint16]pendingDownlink{}
-		d.pending[mochiID] = m
-	}
-	m[id] = p
-}
-
-func (d *downlinks) take(mochiID string, id uint16) (pendingDownlink, bool) {
-	d.pmu.Lock()
-	defer d.pmu.Unlock()
-	p, ok := d.pending[mochiID][id]
-	if ok {
-		delete(d.pending[mochiID], id)
-	}
-	return p, ok
-}
-
-// outstanding 返回该连接已写出、尚未确认的 QoS1 / QoS2 下行数。
-func (d *downlinks) outstanding(mochiID string) int {
-	d.pmu.Lock()
-	defer d.pmu.Unlock()
-	return len(d.pending[mochiID])
-}
-
-func (d *downlinks) dropClient(mochiID string) {
-	d.pmu.Lock()
-	defer d.pmu.Unlock()
-	delete(d.pending, mochiID)
-}
-
 // Deliver 把下行写给本节点上该设备 epoch 最大的会话（iot.down.{node} 的处理逻辑）。
 // 返回 WRITTEN 只表示已写入连接（「已投递」）；设备确认后经 Deps.OnReceipt 产生「已送达」回执。
 func (n *Node) Deliver(dl *eventv1.DownlinkMessage) *eventv1.DeliveryAck {
@@ -108,83 +46,93 @@ func (n *Node) Deliver(dl *eventv1.DownlinkMessage) *eventv1.DeliveryAck {
 		ack.Result, ack.Detail = eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailTopicNotAllowed
 	case dl.GetExpireTime() != nil && !n.clock.Now().Before(dl.GetExpireTime().AsTime()):
 		ack.Result = eventv1.DeliveryResult_DELIVERY_RESULT_EXPIRED
-	case !n.subscribed(s.mochiID, dl.GetTopic()):
-		ack.Result = eventv1.DeliveryResult_DELIVERY_RESULT_NOT_SUBSCRIBED
+	case dl.GetMid() == "" || dl.GetQos() < 0 || dl.GetQos() > 2:
+		ack.Result, ack.Detail = eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailPublishFailed
 	default:
 		ack.Result, ack.Detail = n.publishTo(s, dl)
 	}
 	return ack
 }
 
-func (n *Node) subscribed(mochiID, topic string) bool {
-	_, ok := n.srv.Topics.Subscribers(topic).Subscriptions[mochiID]
-	return ok
-}
-
-// publishTo 经内联客户端发布，并处理设备 Receive Maximum（mochi 的发送配额）耗尽的情况。
-//
-// 设备确认下行时，引擎先归还配额，再触发 OnQosComplete。原型按该钩子维护未确认数并预检。
-// 兜底撤回只针对尚未被写协程取走的暂存消息，已开始写出的消息继续等待回执。
+// publishTo 仅在同一会话内串行化额度预检与入队。钩子在写出前按 SourceID 记录回执来源。
 func (n *Node) publishTo(s *localSession, dl *eventv1.DownlinkMessage) (eventv1.DeliveryResult, string) {
-	if limit := int(s.cl.Properties.Props.ReceiveMaximum); dl.GetQos() > 0 && limit > 0 &&
-		n.down.outstanding(s.mochiID) >= limit {
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+	cl, _, established, superseded := s.snapshot()
+	if !established || superseded || cl == nil || cl.Closed() {
+		return eventv1.DeliveryResult_DELIVERY_RESULT_NO_SESSION, ""
+	}
+	sub, ok := n.srv.Topics.Subscribers(dl.GetTopic()).Subscriptions[s.mochiID]
+	if !ok {
+		return eventv1.DeliveryResult_DELIVERY_RESULT_NOT_SUBSCRIBED, ""
+	}
+	limit := int(cl.Properties.Props.ReceiveMaximum)
+	if dl.GetQos() > 0 && sub.Qos > 0 && limit > 0 && s.outstanding() >= limit {
 		n.stats.quotaRejected.Add(1)
 		return eventv1.DeliveryResult_DELIVERY_RESULT_RATE_LIMITED, DetailSendQuotaExhausted
 	}
-	d := &delivery{
-		mochiID: s.mochiID,
-		pending: pendingDownlink{mid: dl.GetMid(), clientID: s.id.ClientID, epoch: s.epoch},
-	}
-	n.down.mu.Lock()
-	n.down.current.Store(d)
-	err := n.srv.Publish(dl.GetTopic(), dl.GetPayload(), false, byte(dl.GetQos())) //nolint:gosec // QoS 取值 0～2
-	n.down.current.Store(nil)
-	n.down.mu.Unlock()
-	if err != nil {
+	out, err := n.srv.PublishToClient(cl, sub, packets.Packet{
+		FixedHeader: packets.FixedHeader{Type: packets.Publish, Qos: byte(dl.GetQos())}, //nolint:gosec // 已校验 QoS
+		TopicName:   dl.GetTopic(),
+		Payload:     dl.GetPayload(),
+		SourceID:    dl.GetMid(),
+	})
+	return n.directResult(s, out.PacketID, err)
+}
+
+func (n *Node) directResult(s *localSession, packetID uint16, err error) (eventv1.DeliveryResult, string) {
+	switch {
+	case errors.Is(err, packets.ErrQuotaExceeded):
+		n.stats.quotaStalls.Add(1)
+		return eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailSendQuotaExhausted
+	case errors.Is(err, packets.CodeDisconnect), errors.Is(err, packets.ErrNotAuthorized):
+		return eventv1.DeliveryResult_DELIVERY_RESULT_NO_SESSION, ""
+	case err != nil:
 		n.log.Warn("下行发布失败", slog.String("client", s.id.ClientID), iotlog.Err(err))
 		return eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailPublishFailed
-	}
-	if !d.assigned {
+	case packetID == 0:
 		return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, DetailNoPacketIDAssigned
+	default:
+		return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ""
 	}
-	if s.cl.State.Inflight.WithdrawPending(d.packetID) {
-		n.stats.quotaStalls.Add(1)
-		n.down.take(s.mochiID, d.packetID)
-		atomic.AddInt64(&n.srv.Info.Inflight, -1)
-		return eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailSendQuotaExhausted
-	}
-	return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ""
 }
 
-// qosPublished 是 OnQosPublish 钩子：记录当前投递分配到的报文标识符。
+// qosPublished 在进入连接写队列前登记报文标识符，不跟踪入站确认或无来源的引擎消息。
 func (n *Node) qosPublished(cl *mqtt.Client, pk packets.Packet) {
-	if pk.FixedHeader.Type != packets.Publish {
-		return // 入站 QoS 流程中 mochi 也会以 PUBACK / PUBREC 调用本钩子
-	}
-	d := n.down.current.Load()
-	if d == nil || d.mochiID != cl.ID {
+	if pk.FixedHeader.Type != packets.Publish || pk.SourceID == "" {
 		return
 	}
-	d.packetID, d.assigned = pk.PacketID, true
-	n.down.put(cl.ID, pk.PacketID, d.pending)
+	s := n.sessions.byMochiID(cl.ID)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil {
+		s.pending = make(map[uint16]string)
+	}
+	s.pending[pk.PacketID] = pk.SourceID
 }
 
-// qosCompleted 是 OnQosComplete 钩子：设备确认下行时产生「已送达」回执。
-// mochi 对入站 QoS1 的完成同样以 PUBACK 调用本钩子，需要与出站确认区分（否则报文标识符相同时产生错误回执）。
+// qosCompleted 只在出站 QoS1 或 QoS2 完成时产生「已送达」回执。
 func (n *Node) qosCompleted(cl *mqtt.Client, pk packets.Packet) {
-	if pk.FixedHeader.Type != packets.Puback && pk.FixedHeader.Type != packets.Pubcomp {
+	if pk.InboundPublish || (pk.FixedHeader.Type != packets.Puback && pk.FixedHeader.Type != packets.Pubcomp) {
 		return
 	}
-	if pk.InboundPublish {
+	s := n.sessions.byMochiID(cl.ID)
+	if s == nil {
 		return
 	}
-	p, ok := n.down.take(cl.ID, pk.PacketID)
+	s.mu.Lock()
+	mid, ok := s.pending[pk.PacketID]
+	delete(s.pending, pk.PacketID)
+	s.mu.Unlock()
 	if !ok {
 		return
 	}
 	n.stats.receipts.Add(1)
 	if n.onReceipt != nil {
-		n.onReceipt(Receipt{Mid: p.mid, ClientID: p.clientID, Epoch: p.epoch, Node: n.cfg.Node, PacketID: pk.PacketID})
+		n.onReceipt(Receipt{Mid: mid, ClientID: s.id.ClientID, Epoch: s.epoch, Node: n.cfg.Node, PacketID: pk.PacketID})
 	}
 }
 

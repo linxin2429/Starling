@@ -31,11 +31,19 @@ type localSession struct {
 	epoch   int64
 	mochiID string // 改写后的 mochi 客户端 ID：{clientId}#{epoch}，节点内唯一
 
+	deliveryMu  sync.Mutex // 同一会话的投递顺序
 	mu          sync.Mutex
+	pending     map[uint16]string // 在途报文标识符到下行 mid，受 mu 保护
 	cl          *mqtt.Client
 	claimed     bool // Lua CAS 写入成功
 	established bool // CONNACK 已发送（OnSessionEstablished 已执行）
 	superseded  bool // 已被更大的 epoch 取代（踢线或对账）
+}
+
+func (s *localSession) outstanding() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pending)
 }
 
 // snapshot 返回会话的可变状态。
@@ -339,9 +347,10 @@ func (n *Node) disconnected(cl *mqtt.Client) {
 
 // forget 移除本地会话，并删除注册表中仍属于该 epoch 的会话。
 func (n *Node) forget(ctx context.Context, s *localSession) {
+	s.deliveryMu.Lock()
 	n.sessions.remove(s)
+	s.deliveryMu.Unlock()
 	n.pipes.drop(s.mochiID)
-	n.down.dropClient(s.mochiID)
 	if _, err := n.reg.Release(ctx, s.id.ClientID, s.epoch); err != nil {
 		// 删除失败会留下指向已断开连接的会话：由节点租约过期后的 leader 回收（P2），这里只记录。
 		n.log.WarnContext(ctx, "删除会话失败", slog.String("client", s.id.ClientID), iotlog.Err(err))
