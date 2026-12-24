@@ -390,7 +390,8 @@ P2 数据面告警（名称按 OBS-70；`for` 与处置见各服务设计的「�
 
 | 告警 | 触发条件 | severity | 所属服务 |
 |---|---|---|---|
-| `IotDataEventsBufferLow` | EVENTS 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream=~"EVENTS_[0-9]+"}`）低于 30 分钟（TD-36）；EVENTS 只由本告警负责，`IotMqStreamBufferLow` 排除 EVENTS（规则修改由 T2-17 完成） | `warning` | data |
+| `IotMqDataPlaneBufferLow` | UPLINK 有效缓冲低于 15 分钟，或 TIMERS、TRACE 低于 10 分钟，持续 2 分钟 | `warning` | mq |
+| `IotDataEventsBufferLow` | EVENTS 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream=~"EVENTS_[0-9]+"}`）低于 30 分钟（TD-36）；EVENTS 只由本告警负责，`IotMqStreamBufferLow` 排除 EVENTS | `warning` | data |
 | `IotDataWriterCircuitOpen` | TDengine 熔断未关闭（打开或恢复中）超过 5 分钟：`min_over_time(iot_data_tdengine_circuit_state[5m]) > 0`；磁盘空间不足时熔断在两个状态之间往复，只看「打开」会漏报 | `warning` | data |
 | `IotDataWriterDependencyCircuitOpen` | `iot_data_product_circuit_open` 或 `iot_data_schema_request_circuit_open` 为 1 超过 5 分钟，`data-writer-tdengine` 已暂停 | `warning` | data |
 | `IotDataWriterLagHigh` | `data-writer-tdengine` 未暂停而积压超过 10 万条持续 5 分钟 | `warning` | data |

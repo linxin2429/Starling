@@ -20,6 +20,7 @@ func testPlan() natsinit.Plan {
 		Partitions: 2, BudgetBytes: 128 << 20,
 		DomainMaxBytes: 16 << 20, AuditMaxBytes: 12 << 20,
 		DLQMaxBytes: 4 << 20, TasksMaxBytes: 2 << 20, EventsMaxBytes: 8 << 20,
+		UplinkMaxBytes: 4 << 20, TraceMaxBytes: 2 << 20, TimersMaxBytes: 3 << 20, ScriptRetryMaxBytes: 6 << 20,
 	}
 }
 
@@ -53,15 +54,19 @@ func failed(results []natsinit.Result) []string {
 func TestStreamsAndBucket(t *testing.T) {
 	t.Parallel()
 	streams := natsinit.Streams(3, testPlan())
-	require.Len(t, streams, 6)
+	require.Len(t, streams, 12)
 	assert.Equal(t, []string{mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ},
 		[]string{streams[0].Name, streams[1].Name, streams[2].Name})
 	assert.Equal(t, mq.DomainStream(mq.StreamOptions{Replicas: 3, MaxBytes: 16 << 20}), streams[0])
 	assert.Equal(t, mq.AuditStream(mq.StreamOptions{Replicas: 3, MaxBytes: 12 << 20}), streams[1])
 	assert.Equal(t, mq.DLQStream(mq.StreamOptions{Replicas: 3, MaxBytes: 4 << 20}), streams[2])
 	assert.Equal(t, mq.TasksStream(mq.StreamOptions{Replicas: 3, MaxBytes: 2 << 20}), streams[3])
+	assert.Equal(t, mq.TimerStream(mq.StreamOptions{Replicas: 3, MaxBytes: 3 << 20}), streams[4])
+	assert.Equal(t, mq.ScriptRetryStream(mq.StreamOptions{Replicas: 3, MaxBytes: 6 << 20}), streams[5])
 	for p := range testPlan().Partitions {
-		assert.Equal(t, mq.EventsStream(p, mq.StreamOptions{Replicas: 3, MaxBytes: 8 << 20}), streams[4+p])
+		assert.Equal(t, mq.UplinkStream(p, mq.StreamOptions{Replicas: 3, MaxBytes: 4 << 20}), streams[6+3*p])
+		assert.Equal(t, mq.TraceStream(p, mq.StreamOptions{Replicas: 3, MaxBytes: 2 << 20}), streams[8+3*p])
+		assert.Equal(t, mq.EventsStream(p, mq.StreamOptions{Replicas: 3, MaxBytes: 8 << 20}), streams[7+3*p])
 	}
 	b := natsinit.Bucket(3)
 	assert.Equal(t, leader.Config{Bucket: leader.DefaultBucket, TTL: leader.DefaultTTL, Replicas: 3}, b)
@@ -89,15 +94,16 @@ func TestInitAndStatus(t *testing.T) {
 	require.Error(t, err, "尚未初始化")
 	assert.Equal(t, []string{
 		mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, mq.StreamTasks,
-		"EVENTS_0", "EVENTS_1", leader.DefaultBucket,
+		mq.StreamTimers, mq.StreamScriptRetry, "UPLINK_0", "EVENTS_0", "TRACE_0",
+		"UPLINK_1", "EVENTS_1", "TRACE_1", leader.DefaultBucket,
 	}, failed(results))
 
 	for range 2 { // 幂等
 		results, err = natsinit.Init(ctx, js, 1, testPlan())
 		require.NoError(t, err)
-		require.Len(t, results, 7)
+		require.Len(t, results, 13)
 		assert.Empty(t, failed(results))
-		assert.Equal(t, natsinit.KindKV, results[6].Kind)
+		assert.Equal(t, natsinit.KindKV, results[12].Kind)
 	}
 	results, err = natsinit.Status(ctx, js, testPlan())
 	require.NoError(t, err)
@@ -166,6 +172,16 @@ func TestInitRepairsAndRejects(t *testing.T) {
 	}
 }
 
+func TestStreamBudgetBoundary(t *testing.T) {
+	t.Parallel()
+	plan := testPlan()
+	// 六个独立流共 43 MiB，两个分区各计入 UPLINK、EVENTS 和 TRACE 共 14 MiB。
+	plan.BudgetBytes = (43 + 2*14) << 20
+	require.NoError(t, plan.Validate())
+	plan.BudgetBytes--
+	require.Error(t, plan.Validate())
+}
+
 func TestEventsCapacityAndPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -179,6 +195,11 @@ func TestEventsCapacityAndPartitions(t *testing.T) {
 		func(p *natsinit.Plan) { p.DLQMaxBytes = 0 },
 		func(p *natsinit.Plan) { p.TasksMaxBytes = 0 },
 		func(p *natsinit.Plan) { p.EventsMaxBytes = 0 },
+		func(p *natsinit.Plan) { p.UplinkMaxBytes = 0 },
+		func(p *natsinit.Plan) { p.TraceMaxBytes = -1 },
+		func(p *natsinit.Plan) { p.TimersMaxBytes = 0 },
+		func(p *natsinit.Plan) { p.ScriptRetryMaxBytes = 0 },
+		func(p *natsinit.Plan) { p.TraceMaxBytes = 1 << 62 },
 		func(p *natsinit.Plan) { p.EventsMaxBytes = 1 << 62 },
 	} {
 		bad := testPlan()
@@ -196,7 +217,7 @@ func TestEventsCapacityAndPartitions(t *testing.T) {
 	want.Partitions++
 	results, err := natsinit.Status(ctx, js, want)
 	require.ErrorIs(t, err, mq.ErrStreamMismatch)
-	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1", "EVENTS_2"}, failed(results))
+	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1", "UPLINK_2", "EVENTS_2", "TRACE_2"}, failed(results))
 	_, err = natsinit.Status(ctx, js, testPlan())
 	require.NoError(t, err, "status 不改变现有容量")
 	_, err = natsinit.Init(ctx, js, 1, want)

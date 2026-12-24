@@ -7,7 +7,7 @@
 | 值班组 | 平台值班 |
 | 看板 | [IoT 平台 / 基础设施](http://127.0.0.1:3000/d/iot-infra)，UID `iot-infra` |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-17，promtool 触发与恢复测试，未进行生产故障演练 |
+| 最后验证 | 2026-12-25，promtool 触发与恢复测试，未进行生产故障演练 |
 
 ## 1. 告警定义
 
@@ -16,6 +16,9 @@
   expr: |
     (stream_consumer:iot_mq_backlog_messages:max > 0)
     and (delta(stream_consumer:iot_mq_backlog_messages:max[2m]) > 0)
+    unless on (consumer_name) (
+      label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
+    )
   for: 10m
   labels:
     severity: warning
@@ -39,6 +42,8 @@
 warning 在 30 分钟内确认，目标 4 小时内缓解。出现拒写或数据丢失风险时立即升级。
 
 ## 5. 排查步骤
+
+先检查 `max by (consumer) (iot_mq_consumer_paused)`。同一 durable 任一副本因熔断暂停时，这条告警停止计时。按对应服务的熔断告警恢复依赖，恢复拉取后再次观察 10 分钟。
 
 在看板对比同一 durable 的各分区，核对发布、处理耗时、重投和数据库余量。
 

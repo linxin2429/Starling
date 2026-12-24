@@ -2,9 +2,11 @@
 # Valkey 启动脚本：根据环境变量生成口令与 ACL 用户配置，然后交给官方入口脚本降权启动。
 #
 # ACL 按 key 前缀授权（设计文档 §5.5「Valkey key 归属」）：
-#   connector     读写 iot:sess:*、iot:node:*（会话、节点）
+#   connector     读写 iot:sess:*、iot:node:*、iot:rl:connector:*（会话、节点、限流）
+#   processor     读写 iot:proc:*（去重与熔断），只读会话
 #   data-writer   读写 iot:dp:*（最新值）
-#   command       读写 iot:cq:*（离线指令队列），只读会话与节点
+#   data-api      只读 iot:dp:*（最新值）
+#   command       读写 iot:cq:*、iot:rl:command:*（离线指令队列与限流），只读会话与节点
 #   rule          读写 iot:rs:*（规则状态），只读最新值
 #   scheduler     读写 iot:sch:*（定时器）
 #   reader        只读会话、节点、最新值（其他服务经 pkg/session、pkg/latest 访问）
@@ -19,7 +21,9 @@ set -eu
 
 : "${IOT_VALKEY_PASSWORD:?缺少 IOT_VALKEY_PASSWORD}"
 : "${IOT_VALKEY_CONNECTOR_PASSWORD:?缺少 IOT_VALKEY_CONNECTOR_PASSWORD}"
+: "${IOT_VALKEY_PROCESSOR_PASSWORD:?缺少 IOT_VALKEY_PROCESSOR_PASSWORD}"
 : "${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}"
+: "${IOT_VALKEY_DATA_API_PASSWORD:?缺少 IOT_VALKEY_DATA_API_PASSWORD}"
 : "${IOT_VALKEY_COMMAND_PASSWORD:?缺少 IOT_VALKEY_COMMAND_PASSWORD}"
 : "${IOT_VALKEY_RULE_PASSWORD:?缺少 IOT_VALKEY_RULE_PASSWORD}"
 : "${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}"
@@ -27,6 +31,16 @@ set -eu
 : "${IOT_VALKEY_MONITOR_PASSWORD:?缺少 IOT_VALKEY_MONITOR_PASSWORD}"
 : "${IOT_VALKEY_IAM_PASSWORD:?缺少 IOT_VALKEY_IAM_PASSWORD}"
 : "${IOT_VALKEY_APIGW_PASSWORD:?缺少 IOT_VALKEY_APIGW_PASSWORD}"
+
+# 禁止在配置值中追加其他指令。零表示不限内存，不适合 noeviction 的本地验证环境。
+: "${IOT_VALKEY_MAXMEMORY:=512mb}"
+case "$IOT_VALKEY_MAXMEMORY" in
+  *[!0-9kKmMgGbB]*|'') echo 'IOT_VALKEY_MAXMEMORY 格式错误' >&2; exit 1 ;;
+esac
+if ! printf '%s\n' "$IOT_VALKEY_MAXMEMORY" | grep -Eiq '^[1-9][0-9]*([kmg]b?)?$'; then
+  echo 'IOT_VALKEY_MAXMEMORY 应为正整数，可带 kb、mb、gb 后缀' >&2
+  exit 1
+fi
 
 # 业务用户的命令集合：全部命令去掉管理类与危险类（KEYS、FLUSHALL、CONFIG、DEBUG 等），不允许 pub/sub 频道。
 # key 模式只约束带 key 参数的命令；SCAN、KEYS、RANDOMKEY 遍历的是整个 keyspace，会泄露其他前缀的 key 名
@@ -38,10 +52,13 @@ out_dir=/run/iot-valkey
 mkdir -p "$out_dir"
 umask 0077
 cat >"$out_dir/users.conf" <<CONF
+maxmemory ${IOT_VALKEY_MAXMEMORY}
 requirepass ${IOT_VALKEY_PASSWORD}
-user connector on >${IOT_VALKEY_CONNECTOR_PASSWORD} resetkeys ~iot:sess:* ~iot:node:* ${APP_CMDS}
+user connector on >${IOT_VALKEY_CONNECTOR_PASSWORD} resetkeys ~iot:sess:* ~iot:node:* ~iot:rl:connector:* ${APP_CMDS}
+user processor on >${IOT_VALKEY_PROCESSOR_PASSWORD} resetkeys ~iot:proc:* %R~iot:sess:* ${APP_CMDS}
 user data-writer on >${IOT_VALKEY_DATA_WRITER_PASSWORD} resetkeys ~iot:dp:* ${APP_CMDS}
-user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* %R~iot:sess:* %R~iot:node:* ${APP_CMDS}
+user data-api on >${IOT_VALKEY_DATA_API_PASSWORD} resetkeys %R~iot:dp:* resetchannels -@all +@read +@connection -@dangerous ${NO_KEYSPACE_SCAN}
+user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* ~iot:rl:command:* %R~iot:sess:* %R~iot:node:* ${APP_CMDS}
 user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* %R~iot:dp:* ${APP_CMDS}
 user scheduler on >${IOT_VALKEY_SCHEDULER_PASSWORD} resetkeys ~iot:sch:* ${APP_CMDS}
 user iam on >${IOT_VALKEY_IAM_PASSWORD} resetkeys ~iot:iam:* ~iot:rl:iam:* ${APP_CMDS}

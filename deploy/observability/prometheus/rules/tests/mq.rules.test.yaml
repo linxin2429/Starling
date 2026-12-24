@@ -86,6 +86,64 @@ tests:
         eval_time: 6m15s
         exp_samples: []
 
+  - name: 各流在阈值处保持静默，低于阈值只由对应负责人接收，恢复后解除
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_stream_buffer_seconds{stream="EVENTS_0"}'
+        values: '1800x9 1799x9 1801x2'
+      - series: 'iot_mq_stream_buffer_seconds{stream="UPLINK_1"}'
+        values: '900x9 899x9 901x2'
+      - series: 'iot_mq_stream_buffer_seconds{stream="TRACE_2"}'
+        values: '600x9 599x9 601x2'
+      - series: 'iot_mq_stream_buffer_seconds{stream="TIMERS"}'
+        values: '600x9 599x9 601x2'
+      - series: 'iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"}'
+        values: '5x9 4x9 6x2'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing",alertname=~".*BufferLow"})
+        eval_time: 2m15s
+        exp_samples: []
+      - expr: count by (alertname,service,stream) (ALERTS{alertstate="firing",alertname=~".*BufferLow"})
+        eval_time: 4m45s
+        exp_samples:
+          - labels: '{alertname="IotDataEventsBufferLow",service="data",stream="EVENTS_0"}'
+            value: 1
+          - labels: '{alertname="IotMqDataPlaneBufferLow",service="mq",stream="UPLINK_1"}'
+            value: 1
+          - labels: '{alertname="IotMqDataPlaneBufferLow",service="mq",stream="TRACE_2"}'
+            value: 1
+          - labels: '{alertname="IotMqDataPlaneBufferLow",service="mq",stream="TIMERS"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",alertname=~".*BufferLow"})
+        eval_time: 5m
+        exp_samples: []
+
+  - name: 同一消费者任一副本因熔断暂停 15 分钟，恢复后持续积压且 10 分钟未确认才触发两条告警
+    interval: 15s
+    input_series:
+      - series: 'stream_consumer:iot_mq_backlog_messages:max{stream_name="EVENTS_2",consumer_name="data-writer-tdengine"}'
+        values: '1+1x105'
+      - series: 'stream_consumer:iot_mq_ack_floor:max{stream_name="EVENTS_2",consumer_name="data-writer-tdengine"}'
+        values: '0x105'
+      - series: 'iot_mq_consumer_paused{consumer="data-writer-tdengine",instance="a"}'
+        values: '1x59 0x45'
+      - series: 'iot_mq_consumer_paused{consumer="data-writer-tdengine",instance="b"}'
+        values: '0x105'
+    promql_expr_test:
+      - expr: count(ALERTS{service="mq",alertname=~"IotMqConsumer.*"})
+        eval_time: 14m45s
+        exp_samples: []
+      - expr: count(ALERTS{service="mq",alertstate="firing"})
+        eval_time: 24m45s
+        exp_samples: []
+      - expr: count by (alertname,consumer_name) (ALERTS{service="mq",alertstate="firing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{alertname="IotMqConsumerBacklogGrowing",consumer_name="data-writer-tdengine"}'
+            value: 1
+          - labels: '{alertname="IotMqConsumerNoAck",consumer_name="data-writer-tdengine"}'
+            value: 1
+
   - name: 同名消费者按分区隔离，初次投递未确认、正常确认、乱序确认与空闲分别处理
     interval: 15s
     input_series:

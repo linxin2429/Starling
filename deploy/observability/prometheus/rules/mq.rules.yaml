@@ -1,4 +1,4 @@
-# P1 业务流（MQ-10 / MQ-61 / MQ-73）。只取 IOT 账号的 leader，先合并采集副本再计算变化，
+# P2 业务流（MQ-10 / MQ-61 / MQ-73）。只取 IOT 账号的 leader，先合并采集副本再计算变化，
 # 不把 server_id、租户、subject 或选主 KV 的临时 consumer 带到记录规则。
 # outbox 延迟和隔离由各服务各自告警，值班入口见 docs/ops/runbooks/mq/README.md。
 groups:
@@ -8,22 +8,22 @@ groups:
       - record: stream:iot_mq_limit_bytes:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
       - record: stream:iot_mq_stored_bytes:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
       - record: stream:iot_mq_stored_messages:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
       - record: stream:iot_mq_last_sequence:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
 
       # last_seq 只在重建流时回退，按计数器求速率；消费、过期、删除不会抵销入流。
@@ -61,7 +61,7 @@ groups:
           runbook_url: "docs/ops/runbooks/mq/iot-mq-stream-unbounded.md"
 
       - alert: IotMqStreamBufferLow
-        expr: iot_mq_stream_buffer_seconds < 86400
+        expr: iot_mq_stream_buffer_seconds{stream=~"DOMAIN|AUDIT|TASKS|DLQ"} < 86400
         for: 2m
         labels:
           severity: warning
@@ -71,22 +71,50 @@ groups:
           description: "{{ $labels.stream }} 按近 5 分钟入流估算仅余 {{ $value | humanizeDuration }}，连续 2 分钟低于维护窗口"
           runbook_url: "docs/ops/runbooks/mq/iot-mq-stream-buffer-low.md"
 
+      - alert: IotDataEventsBufferLow
+        expr: iot_mq_stream_buffer_seconds{stream=~"EVENTS_[0-9]+"} < 1800
+        for: 2m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "EVENTS 分区预计缓冲不足 30 分钟"
+          description: "{{ $labels.stream }} 仅余 {{ $value | humanizeDuration }}，无法覆盖 TDengine 维护窗口，请优先恢复写入"
+          runbook_url: "docs/ops/runbooks/data/iot-data-events-buffer-low.md"
+
+      # SCRIPT_RETRY 在 processor.rules.yaml 结合剩余容量比例单独告警。
+      - alert: IotMqDataPlaneBufferLow
+        expr: |
+          iot_mq_stream_buffer_seconds{stream=~"UPLINK_[0-9]+"} < 900
+          or iot_mq_stream_buffer_seconds{stream=~"TIMERS|TRACE_[0-9]+"} < 600
+        for: 2m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "数据面流预计缓冲低于安全窗口"
+          description: "{{ $labels.stream }} 仅余 {{ $value | humanizeDuration }}，上行需要 15 分钟，追踪和定时器需要 10 分钟"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-data-plane-buffer-low.md"
+
       # 使用服务端 durable 状态，业务进程停机时仍可区分未投递、在途和从未 ack 的消费者。
       - record: stream_consumer:iot_mq_backlog_messages:max
         expr: |
           max by (stream_name, consumer_name) (
-            jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
-            + jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            + jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
       - record: stream_consumer:iot_mq_ack_floor:max
         expr: |
           max by (stream_name, consumer_name) (
-            jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|EVENTS_[0-9]+"}
+            jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
           )
       - alert: IotMqConsumerBacklogGrowing
         expr: |
           (stream_consumer:iot_mq_backlog_messages:max > 0)
           and (delta(stream_consumer:iot_mq_backlog_messages:max[2m]) > 0)
+          unless on (consumer_name) (
+            label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
+          )
         for: 10m
         labels:
           severity: warning
@@ -107,6 +135,9 @@ groups:
               jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true"}
             ) < 30
           )
+          unless on (consumer_name) (
+            label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
+          )
         for: 10m
         labels:
           severity: critical
@@ -124,7 +155,7 @@ groups:
         expr: |
           (stream:iot_mq_dlq_messages:increase5m < 10)
           > scalar(
-            round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*"}[5m])))
+            round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*|data-writer-tdengine|data-writer-cmdlog|data-writer-latest|data-dom-.*|data-task-.*|command-.*|connector-dom-(device|tenant)"}[5m])))
             or vector(0)
           )
         for: 30s

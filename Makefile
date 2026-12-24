@@ -57,6 +57,10 @@ COMPOSE_SECRET_VARS := \
 	pg_app_password=IOT_PG_APP_PASSWORD \
 	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
 	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
+	valkey_connector_password=IOT_VALKEY_CONNECTOR_PASSWORD \
+	valkey_command_password=IOT_VALKEY_COMMAND_PASSWORD \
+	valkey_scheduler_password=IOT_VALKEY_SCHEDULER_PASSWORD \
+	valkey_data_writer_password=IOT_VALKEY_DATA_WRITER_PASSWORD \
 	valkey_iam_password=IOT_VALKEY_IAM_PASSWORD \
 	nats_iam_password=IOT_NATS_IAM_PASSWORD \
 	valkey_apigw_password=IOT_VALKEY_APIGW_PASSWORD \
@@ -449,11 +453,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 		if [ -z "$${!var:-}" ]; then echo "✗ $(COMPOSE_ENV) 中 $$var 为空"; exit 1; fi; \
 		printf '%s' "$${!var}" >$(COMPOSE_SECRETS)/$$file; chmod 0644 $(COMPOSE_SECRETS)/$$file; \
 	done
-	@umask 077; file="$(COMPOSE_SECRETS)/nats-data-api.env"; \
-	if [ ! -s "$$file" ]; then \
-		pw=$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
-		printf 'IOT_NATS_DATA_API_PASSWORD=%s\n' "$$pw" >"$$file"; \
-	fi
+	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \
 		if [ -f $(COMPOSE_SECRETS)/keys/$$kid.key ] && [ -f $(COMPOSE_SECRETS)/keys/$$kid.pub ]; then continue; fi; \

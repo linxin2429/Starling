@@ -30,7 +30,7 @@
 
 ## 2. 含义
 
-- 触发条件：JetStream 文件存储用量超过上限（`max_file_store`，本地 10GB）的 80%，持续 10 分钟。
+- 触发条件：JetStream 文件存储用量超过上限（`max_file_store`，本地 12GB，其中业务流预算为 10 GiB）的 80%，持续 10 分钟。
 - 阈值依据：WorkQueue / Interest 流在消费者积压时持续增长，满后 `Discard: new` 的流会拒绝发布并把背压传回上游（MQ-08）。
 - 常见原因：消费者停止或处理过慢导致积压、某个 stream 的 MaxBytes / MaxAge 设置过大、测试数据未清理。
 

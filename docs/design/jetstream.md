@@ -4,7 +4,7 @@
 
 ## 1. 单副本容量评估
 
-下表按流量假设 × 时间 × 1.5 估算并向上取整，合计 9.5 GiB。加上 P2 数据面流在本地默认环境的 480 MiB（第 5 节），业务流共 10,208 MiB，单副本业务流预算取 10 GiB，本地 NATS 的 `max_file_store` 取 12GB（对应 exporter 的 12,884,901,888 字节），余下 2 GiB 给选主 KV、存储开销和波动。现有部署文件为 `max_file_store` 10GB、预算 8 GiB、AUDIT 1 GiB，没有 UPLINK、TRACE、TIMERS、SCRIPT_RETRY，由 T2-17 改为本文取值。假设用于开发环境配置，生产上线前需用实际消息大小、突发流量和最长停机时间重新计算。
+下表按流量假设 × 时间 × 1.5 估算并向上取整，合计 9.5 GiB。加上 P2 数据面流在本地默认环境的 480 MiB（第 5 节），业务流共 10,208 MiB，单副本业务流预算取 10 GiB，本地 NATS 的 `max_file_store` 取 12GB（对应 exporter 的 12,884,901,888 字节），余下 2 GiB 给选主 KV、存储开销和波动。假设用于开发环境配置，生产上线前需用实际消息大小、突发流量和最长停机时间重新计算。
 
 | 流 | 规划入流 | 覆盖时间 | 估算所需 | 默认 MaxBytes | 达到上限的行为 |
 |---|---|---|---|---|---|
@@ -43,7 +43,7 @@ flowchart TD
 1. 剩余容量取 `max(MaxBytes - total_bytes, 0)`。零或负上限单独告警。
 2. 每秒入流条数按最近 5 分钟的 `last_seq` 计算。该序号随写入增长，消息过期、确认和删除都不会回退。重建流时按计数器重置处理。
 3. 估算的单条字节数取同一时间窗各次采集的 `total_bytes` 之和除以 `total_messages` 之和。采集间隔内全部消息都已消费时按 1 KiB/条估算。入流条数乘以上述大小得到估算字节速率。
-4. `iot_mq_stream_buffer_seconds{stream}` 为剩余字节除以估算字节速率。有空间且零入流时为 `+Inf`，写满时始终为 0，Grafana 仅绘制有限值。持续 2 分钟低于阈值时告警：EVENTS 为 1,800 秒（第 5 节），DOMAIN、AUDIT、TASKS、DLQ 为 86,400 秒，窗口依据[总体设计的 TDengine 维护安排](../architecture/platform-design.md)。告警分工：`IotMqStreamBufferLow` 只负责 DOMAIN、AUDIT、TASKS、DLQ 等 P1 业务流，EVENTS 只由 `IotDataEventsBufferLow`（service: data）告警。EVENTS 的 1,800 秒是目标阈值，现有规则仍以 86,400 秒覆盖 EVENTS；规则的修改、单元测试与 runbook 由 T2-17 完成（[P2 数据面共享契约](data-plane.md) §16.17）。
+4. `iot_mq_stream_buffer_seconds{stream}` 为剩余字节除以估算字节速率。有空间且零入流时为 `+Inf`，写满时始终为 0，Grafana 仅绘制有限值。持续 2 分钟低于阈值时告警：EVENTS 为 1,800 秒（第 5 节），DOMAIN、AUDIT、TASKS、DLQ 为 86,400 秒，窗口依据[总体设计的 TDengine 维护安排](../architecture/platform-design.md)。告警分工：`IotMqStreamBufferLow` 只负责 DOMAIN、AUDIT、TASKS、DLQ 等 P1 业务流，EVENTS 只由 `IotDataEventsBufferLow`（service: data）告警。
 
 该指标假设消费者完全停顿。nats-exporter 缺少逐流入站字节计数，留存小消息偏多、突发大消息或快速确认会使估算偏差增大。维护前还需核对消息实际大小、最老消息年龄、MaxAge 和节点余量。例如已发布的旧消息可能先达到 MaxAge。没有采集样本时先检查 exporter 和流是否存在。
 
@@ -66,8 +66,9 @@ P2 验收在本机压测环境运行 10 万连接、1 万 msg/s，数据面流�
 | SCRIPT_RETRY | 平时为 0；一个 script-runner 池不可用时约 500 条/秒，约 0.5 MiB/s；租户过载时另有该租户的转存 | 2 GiB | 单池不可用 30 分钟约 1 GiB（含 1.2 倍余量）；没有租户过载时，两个池同时不可用也覆盖约 30 分钟；租户过载的转存不超过容量的一半（[processor 设计](processor.md) 第 6.8 节） | 拒绝新的转存，processor 按整体故障暂停拉取 UPLINK，全部租户停顿 |
 
 - 连同第 1 节的 DOMAIN、AUDIT、TASKS、DLQ，业务流合计约 52.5 GiB，压测环境 NATS 的 `max_file_store` 至少 64 GB；三副本时每个副本同样预留（MQ-07）。
-- 有效缓冲时长告警阈值按流区分：EVENTS 为 1,800 秒（TD-36，低于 30 分钟即无法覆盖 TDengine 宕机验收），由 `IotDataEventsBufferLow` 单独告警，`IotMqStreamBufferLow` 排除 EVENTS；DOMAIN、AUDIT、TASKS、DLQ 沿用 86,400 秒。UPLINK、TRACE、TIMERS、SCRIPT_RETRY 纳入记录规则时的阈值由 T2-17 按上表的设计停顿时长确定，不沿用 86,400 秒：
-  - TIMERS 建议 600 秒：规则按 5 分钟平均入流估算，60 秒的重连尖峰下估算值仍在 3,000 秒以上，只有持续以接近尖峰的速率写入，或积压占去大部分容量时才触发；
+- 有效缓冲时长告警阈值按流区分：EVENTS 为 1,800 秒（TD-36，低于 30 分钟即无法覆盖 TDengine 宕机验收），由 `IotDataEventsBufferLow` 单独告警，`IotMqStreamBufferLow` 排除 EVENTS；DOMAIN、AUDIT、TASKS、DLQ 沿用 86,400 秒。UPLINK、TRACE、TIMERS、SCRIPT_RETRY 按设计停顿时长分别告警。
+  - `IotMqDataPlaneBufferLow` 在 UPLINK 低于 900 秒、TRACE 或 TIMERS 低于 600 秒持续 2 分钟时告警，给峰值入流和分区倾斜预留余量。
+  - TIMERS 取 600 秒。规则按 5 分钟平均入流估算，60 秒的重连尖峰下估算值仍在 3,000 秒以上，只有持续以接近尖峰的速率写入，或积压占去大部分容量时才触发；
   - SCRIPT_RETRY 由 `IotProcessorScriptRetryBufferLow` 告警，阈值 10 分钟且剩余容量低于 45%。
 - 本地默认环境为单副本，用于开发、e2e 与 `smoke` 场景（约 6 条/秒）。DOMAIN、AUDIT、TASKS、DLQ、EVENTS 取第 1 节的值；数据面流按 100 条/秒估算，合计 480 MiB：
 

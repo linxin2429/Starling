@@ -6,6 +6,8 @@
 |---|---|---|
 | [IotMqStreamUnbounded](iot-mq-stream-unbounded.md) | warning | 核对历史上限和当前用量，制定迁移计划 |
 | [IotMqStreamBufferLow](iot-mq-stream-buffer-low.md) | warning | 推迟维护，判断拒写或淘汰历史消息的风险 |
+| [IotMqDataPlaneBufferLow](iot-mq-data-plane-buffer-low.md) | warning | 核对上行背压、到期投递和追踪保留时间 |
+| [IotDataEventsBufferLow](../data/iot-data-events-buffer-low.md) | warning | 确认 TDengine 可写，评估分区补写窗口 |
 | [IotMqConsumerBacklogGrowing](iot-mq-consumer-backlog-growing.md) | warning | 区分分区倾斜、入流增加与处理变慢 |
 | [IotMqConsumerNoAck](iot-mq-consumer-no-ack.md) | critical | 保留消费位置，恢复拉取和依赖 |
 | [IotMqDlqMessages](iot-mq-dlq-messages.md) | warning / critical | 确认转入来源，保护死信，判断是否有审计或吊销缺口 |
@@ -22,7 +24,7 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 docker compose --project-directory deploy/compose --env-file deploy/compose/.env run --rm --no-deps -T nats-box nats stream report
 ```
 
-在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P1 默认 8 个分区，一共应有 12 个限容业务流。
+在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。默认每个分区流族有 8 个分区，共有 30 个限容业务流。
 
 ```promql
 up{job="nats"}

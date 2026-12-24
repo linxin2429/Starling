@@ -26,6 +26,7 @@ func TestNATS(t *testing.T) {
 	assert.Contains(t, out, "副本数 1")
 	for _, name := range []string{
 		mq.StreamDomain, mq.StreamAudit, mq.StreamDLQ, mq.StreamTasks, "EVENTS_0", "EVENTS_7",
+		mq.StreamTimers, mq.StreamScriptRetry, "UPLINK_0", "UPLINK_7", "TRACE_0", "TRACE_7",
 		leader.DefaultBucket,
 	} {
 		assert.Contains(t, out, name)
@@ -33,6 +34,10 @@ func TestNATS(t *testing.T) {
 	assert.NotContains(t, out, "失败")
 	h.mustRun("nats", "init", "--replicas", "1") // 幂等
 	out = h.mustRun("nats", "status")
+	assert.Contains(t, out, "MaxBytes=33554432 subjects=iot.up.7,iot.up.7.sim")
+	assert.Contains(t, out, "MaxBytes=67108864 subjects=iot.scriptretry.>")
+	assert.Contains(t, out, "MaxBytes=33554432 subjects=timer.>")
+	assert.Contains(t, out, "MaxBytes=2684354560 subjects=audit.>")
 	assert.Regexp(t, `kv\s+`+leader.DefaultBucket+`\s+就绪`, out)
 	assert.NotContains(t, out, "失败")
 
@@ -113,7 +118,7 @@ func TestNATSStreamBudget(t *testing.T) {
 	defaultPlan.mustRun("nats", "init")
 	const larger = "IOT_IOTCTL_DOMAIN_MAX_BYTES=3221225472"
 	assert.Contains(t, newHarness(t, server, larger).mustFail("nats", "init"), "stream_budget_bytes")
-	expanded := newHarness(t, server, larger, "IOT_IOTCTL_STREAM_BUDGET_BYTES=9663676416")
+	expanded := newHarness(t, server, larger, "IOT_IOTCTL_STREAM_BUDGET_BYTES=11811160064")
 	assert.Contains(t, expanded.mustFail("nats", "status"), "DOMAIN MaxBytes 期望 3221225472，实际 2147483648")
 	expanded.mustRun("nats", "init")
 	assert.Contains(t, defaultPlan.mustFail("nats", "init"), "不能下调")

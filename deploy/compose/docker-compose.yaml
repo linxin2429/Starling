@@ -244,7 +244,9 @@ services:
     restart: unless-stopped
     logging: *logging
     command: ["sh", "/etc/valkey/start.sh"]
+    env_file: [./data/secrets/valkey-p2.env]
     environment:
+      IOT_VALKEY_MAXMEMORY: ${IOT_VALKEY_MAXMEMORY:-512mb}
       IOT_VALKEY_PASSWORD: ${IOT_VALKEY_PASSWORD:?缺少 IOT_VALKEY_PASSWORD}
       IOT_VALKEY_CONNECTOR_PASSWORD: ${IOT_VALKEY_CONNECTOR_PASSWORD:?缺少 IOT_VALKEY_CONNECTOR_PASSWORD}
       IOT_VALKEY_DATA_WRITER_PASSWORD: ${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}
@@ -271,7 +273,7 @@ services:
     restart: unless-stopped
     logging: *logging
     command: ["nats-server", "--config", "/etc/nats/nats-server.conf"]
-    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/pki/nats.env]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env]
     environment:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -1053,7 +1055,7 @@ services:
     image: natsio/nats-box:0.20.2
     profiles: [tools]
     logging: *logging
-    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/pki/nats.env]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env]
     environment:
       NATS_URL: nats://nats:4222
       NATS_USER: iotctl

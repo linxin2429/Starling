@@ -277,6 +277,25 @@ expect '^OK$' connector "$P_CONNECTOR" SET iot:sess:smoke 1 EX 60
 expect 'NOPERM' connector "$P_CONNECTOR" SET iot:dp:smoke 1 EX 60
 expect '^OK$' data-writer "$P_DATA" SET iot:dp:smoke 1 EX 60
 expect 'NOPERM' data-writer "$P_DATA" GET iot:sess:smoke
+# 真实会话按代标记写入，processor 与 command 只能读取，data-api 只能读取最新值。
+expect '^OK$' connector "$P_CONNECTOR" SET iot:rl:connector:smoke 1 EX 60
+expect '^1$' connector "$P_CONNECTOR" EVAL "return redis.call('EXISTS', KEYS[1])" 1 iot:sess:smoke
+expect '^[0-9]{10}$' connector "$P_CONNECTOR" TIME
+expect '^1$' connector "$P_CONNECTOR" WAITAOF 1 0 1000
+expect 'NOPERM' connector "$P_CONNECTOR" GET iot:proc:smoke
+expect '^OK$' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SET iot:proc:smoke 1 EX 60
+expect '^1$' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" GET iot:sess:smoke
+expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SET iot:sess:smoke 2
+expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" GET iot:node:smoke
+expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SCAN 0
+expect '^OK$' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:rl:command:smoke 1 EX 60
+expect '^1$' command "$IOT_VALKEY_COMMAND_PASSWORD" GET iot:sess:smoke
+expect 'NOPERM' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:node:smoke 1
+expect 'NOPERM' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:rl:connector:smoke 1
+expect '^1$' data-api "$IOT_VALKEY_DATA_API_PASSWORD" GET iot:dp:smoke
+expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" SET iot:dp:smoke 2
+expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" GET iot:sess:smoke
+expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" KEYS '*'
 expect '^1$' reader "$P_READER" GET iot:sess:smoke
 expect 'NOPERM' reader "$P_READER" SET iot:sess:smoke 2
 expect 'NOPERM' connector "$P_CONNECTOR" FLUSHALL
@@ -310,7 +329,7 @@ expect 'NOPERM' apigw "$P_APIGW" SCAN 0
 expect 'NOPERM' apigw "$P_APIGW" FLUSHALL
 expect '^yes$' default "$P_DEFAULT" CONFIG GET appendonly
 valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke \
-  iot:apigw:smoke iot:rl:apigw:smoke iot:nonce:apigw:smoke >/dev/null
+  iot:proc:smoke iot:rl:connector:smoke iot:rl:command:smoke iot:apigw:smoke iot:rl:apigw:smoke iot:nonce:apigw:smoke >/dev/null
 exit "$fails"
 SH
 }
@@ -339,16 +358,16 @@ msgs=$(nats stream info "$stream" --json | grep -oE '"messages": *[0-9]+' | grep
 [ "$msgs" = "1" ] || { echo "FAIL 期望去重后 1 条消息，实际 ${msgs}"; exit 1; }
 echo "ok   iotctl: 建流、发布、Nats-Msg-Id 去重正常"
 
-# 选用尚未单独部署的 push 代表共用口令账号。
-shared() { nats --user push --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+# 选用尚未单独部署的 rule 代表共用口令账号。
+shared() { nats --user rule --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
 pki() { nats --user pki --password "$IOT_NATS_PKI_PASSWORD" "$@"; }
 device() { nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" "$@"; }
 replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
-shared pub "$subject" "from-push" >/dev/null 2>&1
+shared pub "$subject" "from-rule" >/dev/null 2>&1
 shared stream get "$stream" 2 >/dev/null
 device req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 replay req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
-echo "ok   push、device、data-api 连接成功"
+echo "ok   rule、device、data-api 连接成功"
 
 # 只发送烟测消息。即使错误放行，租约键上的发布也会因期望的序号不匹配被 JetStream 拒绝。
 deny_publish() {
@@ -473,6 +492,74 @@ if product stream rm -f "$stream" >/dev/null 2>&1; then
   echo "FAIL product 用户竟然可以删除 stream"; exit 1
 fi
 echo "ok   product: 删除 stream 被拒绝"
+
+# 数据面与控制面凭据分开。授权正例指定不匹配的目标流，收到 JetStream 的拒绝应答说明发布已通过 ACL，
+# 消息不会落入真实业务流。实时广播使用随机的烟测租户。
+connector() { nats --user connector --password "$IOT_NATS_CONNECTOR_PASSWORD" "$@"; }
+processor() { nats --user processor --password "$IOT_NATS_PROCESSOR_PASSWORD" "$@"; }
+writer() { nats --user data-writer --password "$IOT_NATS_DATA_WRITER_PASSWORD" "$@"; }
+cmdsvc() { nats --user command --password "$IOT_NATS_COMMAND_PASSWORD" "$@"; }
+scheduler() { nats --user scheduler --password "$IOT_NATS_SCHEDULER_PASSWORD" "$@"; }
+push() { nats --user push --password "$IOT_NATS_PUSH_PASSWORD" "$@"; }
+allows_stream() {
+  out=$("$1" req "$2" smoke --raw --header "Nats-Expected-Stream:$stream" 2>&1 || true)
+  case "$out" in
+    *"expected stream does not match"*|*'"err_code":10060'*) ;;
+    *) echo "FAIL $1 发布 $2 未到达预期流：$out"; exit 1 ;;
+  esac
+}
+for principal in connector processor writer cmdsvc scheduler push; do
+  "$principal" req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+done
+allows_stream device iot.up.0.sim
+allows_stream connector iot.up.7
+allows_stream connector iot.trace.0
+allows_stream processor iot.scriptretry.p0.sim
+allows_stream processor iot.evt.7.prop.smoke
+allows_stream replay iot.scriptretry.p1
+allows_stream replay iot.up.0.sim
+allows_stream writer task.data.smoke
+allows_stream cmdsvc iot.evt.0.cmd.smoke
+allows_stream scheduler timer.command.smoke
+device pub "rt.smoke-${S}.task" smoke >/dev/null 2>&1
+for principal in shared iam pki product device apigw connector processor cmdsvc scheduler push; do
+  deny_publish "$principal" task.data.smoke
+  deny_publish "$principal" '$JS.API.CONSUMER.MSG.NEXT.TASKS.data-task-dlq-replay'
+done
+deny_publish replay task.data.smoke
+deny_publish writer '$JS.API.CONSUMER.MSG.NEXT.TASKS.data-task-dlq-replay'
+for principal in shared iam pki product device apigw connector writer cmdsvc scheduler push; do
+  deny_publish "$principal" iot.scriptretry.p0
+done
+deny_publish connector iot.up.0.sim
+deny_publish device iot.up.0
+deny_publish processor iot.up.0
+deny_publish writer iot.evt.0.prop.smoke
+deny_publish cmdsvc iot.evt.0.reply.smoke
+deny_publish push rt.smoke.task
+deny_publish shared '$JS.ACK.EVENTS_7.data-writer-cmdlog.1.1.1.1.1'
+deny_publish shared '$KV.iot_leader.shard-15.scheduler'
+deny_publish writer '$KV.iot_leader.task-cleanup.data'
+for principal in shared connector processor writer replay cmdsvc scheduler push; do
+  topic="iot.down.smoke"
+  if [ "$principal" = connector ]; then topic='rt.>'; fi
+  case "$principal" in
+    shared) user=rule; password=$IOT_NATS_SERVICE_PASSWORD ;;
+    writer) user=data-writer; password=$IOT_NATS_DATA_WRITER_PASSWORD ;;
+    replay) user=data-api; password=$IOT_NATS_DATA_API_PASSWORD ;;
+    cmdsvc) user=command; password=$IOT_NATS_COMMAND_PASSWORD ;;
+    connector) user=connector; password=$IOT_NATS_CONNECTOR_PASSWORD ;;
+    processor) user=processor; password=$IOT_NATS_PROCESSOR_PASSWORD ;;
+    scheduler) user=scheduler; password=$IOT_NATS_SCHEDULER_PASSWORD ;;
+    push) user=push; password=$IOT_NATS_PUSH_PASSWORD ;;
+  esac
+  out=$(timeout 5 nats --user "$user" --password "$password" sub "$topic" 2>&1 || true)
+  case "$out" in
+    *"Permissions Violation for Subscription"*) ;;
+    *) echo "FAIL $user 越权订阅 $topic 未被拒绝"; exit 1 ;;
+  esac
+done
+echo "ok   真实与模拟上行、脚本重试、重放、下行、广播与选主授权边界"
 
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"

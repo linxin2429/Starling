@@ -29,7 +29,7 @@ flowchart LR
   KEK --> KMS["本地 keyring 文件 / OpenBao Transit"]
   CA --> KMS
   TD --> TDE["TDengine（taosAdapter）"]
-  NATS --> JS["NATS JetStream<br/>DOMAIN · AUDIT · DLQ · TASKS · EVENTS · iot_leader"]
+  NATS --> JS["NATS JetStream<br/>DOMAIN · AUDIT · DLQ · TASKS · EVENTS<br/>UPLINK · TRACE · TIMERS · SCRIPT_RETRY · iot_leader"]
   HC --> DEPS["服务 /readyz · PostgreSQL · Valkey · NATS · TDengine · HTTP"]
   MIG --> BIN["服务二进制 migrate 子命令"]
 ```
@@ -45,7 +45,7 @@ flowchart LR
 | `pg init --service 服务名` | 准备单个服务的 PostgreSQL 库、角色与默认权限 | `pg`（直连主库） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `tdengine accounts` | 核对业务账号身份并补建缺失账号，保留已有口令 | `tdengine`、`td_accounts` |
-| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS 与分区 EVENTS stream 和选主租约 bucket | `nats`（iotctl 账号） |
+| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS / TIMERS / SCRIPT_RETRY 与 UPLINK、EVENTS、TRACE 分区流 和选主租约 bucket | `nats`（iotctl 账号） |
 | `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
 | `health` | 探测服务与依赖 | `health` |
@@ -73,12 +73,16 @@ nats:                     # 管理连接（pkg/mq.Config），iotctl 账号；�
   user: iotctl
   partitions: 8
 # 以下为本地容量示例，按单份副本计，生产按 MQ-10 另行测算。
-stream_budget_bytes: 8589934592
+stream_budget_bytes: 10737418240
 domain_max_bytes: 2147483648
-audit_max_bytes: 1073741824
+audit_max_bytes: 2684354560
 dlq_max_bytes: 536870912
 tasks_max_bytes: 536870912
-events_max_bytes: 536870912 # 每个分区
+events_max_bytes: 536870912 # EVENTS、UPLINK 和 TRACE 分别按分区计算
+uplink_max_bytes: 33554432
+trace_max_bytes: 16777216
+timers_max_bytes: 33554432
+script_retry_max_bytes: 67108864
 health:
   timeout: 5s
   services:
@@ -278,9 +282,13 @@ iotctl tdengine status
 | stream `DLQ` | `pkg/mq.DLQStream` | `dlq.>`，Limits，14d，满时丢弃最旧，去重窗口 2m |
 | stream `TASKS` | `pkg/mq.TasksStream` | `task.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
 | stream `EVENTS_{p}` | `pkg/mq.EventsStream` | `iot.evt.{p}.>`，Interest，24h，满时拒绝新消息，去重窗口 2m |
+| stream `UPLINK_{p}` | `pkg/mq.UplinkStream` | `iot.up.{p}` 与 `iot.up.{p}.sim`，WorkQueue，24h，满时拒绝新消息，去重窗口 2m |
+| stream `TRACE_{p}` | `pkg/mq.TraceStream` | `iot.trace.{p}`，WorkQueue，24h，满时丢弃最旧，去重窗口 2m |
+| stream `TIMERS` | `pkg/mq.TimerStream` | `timer.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
+| stream `SCRIPT_RETRY` | `pkg/mq.ScriptRetryStream` | `iot.scriptretry.>`，WorkQueue，24h，满时拒绝新消息，去重窗口 2m |
 | KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
 
-stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和各流容量。所有字节数必须为正，DOMAIN、AUDIT、DLQ、TASKS 加上分区数乘以 `events_max_bytes` 不能超过 `stream_budget_bytes`。本地每副本预算为 8 GiB，详见[容量评估与告警](../design/jetstream.md)。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
+stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和各流容量。所有字节数必须为正，DOMAIN、AUDIT、DLQ、TASKS、TIMERS、SCRIPT_RETRY 六个单流上限之和，加上分区数乘以 `uplink_max_bytes + events_max_bytes + trace_max_bytes`， 不能超过 `stream_budget_bytes`。本地共 30 个业务流，合计 10,208 MiB，每副本预算为 10 GiB，详见[容量评估与告警](../design/jetstream.md)。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
 
 ```bash
 iotctl nats init                  # 副本数默认：env=prod 为 3，其余为 1
@@ -289,7 +297,7 @@ iotctl nats status                # 只校验；不一致时逐项报告，退�
 ```
 
 - **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
-- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，另校验所有业务流及每个 EVENTS 分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
+- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，逐个显示 subject、检查各流及分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
 - **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
 
 升级已有环境前，先运行 `iotctl nats status` 和 `nats stream report`，保存已有上限、已用量和副本配置。历史上限为 -1 的流可以迁入有限容量。迁移前暂停相关写入并确认有足够磁盘余量。复核与更新之间存在并发窗口，JetStream 不提供跨流事务。中途失败时用 `status` 复查，修复后幂等重试，不删除业务流。
