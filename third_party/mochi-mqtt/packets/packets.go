@@ -137,6 +137,7 @@ type Packet struct {
 	SessionPresent  bool          // session existed for connack
 	ReasonCode      byte          // reason code for a packet response (acks, etc)
 	ReservedBit     byte          // reserved, do not use (except in testing)
+	InboundPublish  bool          `json:"-" yaml:"-"` // 本地钩子用，标记设备发起的 PUBLISH 流程中的确认
 	Ignore          bool          // if true, do not perform any message forwarding operations
 }
 
@@ -214,6 +215,7 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 		Created:        pk.Created,
 		Expiry:         pk.Expiry,
 		Origin:         pk.Origin,
+		InboundPublish: pk.InboundPublish,
 	}
 
 	if allowTransfer {

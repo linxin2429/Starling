@@ -101,7 +101,6 @@ type Node struct {
 
 	sessions *sessionTable
 	down     *downlinks
-	guard    *collisionGuard
 	pipes    *pipelines
 	stats    counters
 
@@ -142,7 +141,6 @@ func NewNode(cfg Config, deps Deps) (*Node, error) {
 		onReceipt: deps.OnReceipt,
 		sessions:  newSessionTable(),
 		down:      newDownlinks(),
-		guard:     newCollisionGuard(),
 		stop:      make(chan struct{}),
 	}
 	n.pipes = newPipelines(n)

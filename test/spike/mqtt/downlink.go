@@ -16,12 +16,11 @@ import (
 
 // 投递结果的说明（DeliveryAck.detail）。
 const (
-	DetailTopicNotAllowed     = "topic_not_allowed"
-	DetailSendQuotaExhausted  = "send_quota_exhausted"
-	DetailPublishFailed       = "publish_failed"
-	DetailNoPacketIDAssigned  = "qos0_or_downgraded"
-	DetailWrittenNoReceipt    = "written_without_receipt"
-	detailCollisionUnresolved = "qos2_packet_id_collision"
+	DetailTopicNotAllowed    = "topic_not_allowed"
+	DetailSendQuotaExhausted = "send_quota_exhausted"
+	DetailPublishFailed      = "publish_failed"
+	DetailNoPacketIDAssigned = "qos0_or_downgraded"
+	DetailWrittenNoReceipt   = "written_without_receipt"
 )
 
 // Receipt 是 QoS1 / QoS2 下行的「已送达」回执：设备回 PUBACK（QoS1）或 PUBCOMP（QoS2）。
@@ -189,7 +188,7 @@ func (n *Node) qosCompleted(cl *mqtt.Client, pk packets.Packet) {
 	if pk.FixedHeader.Type != packets.Puback && pk.FixedHeader.Type != packets.Pubcomp {
 		return
 	}
-	if !n.cfg.DisableCollisionGuard && n.guard.isInbound(cl.ID, pk.PacketID) {
+	if pk.InboundPublish {
 		return
 	}
 	p, ok := n.down.take(cl.ID, pk.PacketID)
@@ -218,77 +217,4 @@ func (n *Node) handleDownlink(ctx context.Context, m *mq.Message) {
 	if err := n.pub.Reply(ctx, m, mq.Event{Type: typeDeliveryAck, Payload: ack}); err != nil {
 		n.log.WarnContext(ctx, "发送投递回执失败", iotlog.Err(err))
 	}
-}
-
-// collisionGuard 规避 mochi v2.7.9 的报文标识符冲突：入站与出站报文标识符本应是两个独立空间
-// （MQTT 2.2.1 节），mochi 却用同一个 inflight 表。设备发来的 QoS1 PUBLISH 与在途下行同号时，
-// processPublish 会删除在途下行（之后设备的 PUBACK 被忽略，回执丢失、发送配额泄漏 1）。
-// 规避方法：OnPacketRead 中把同号的在途下行暂存，OnPacketProcessed 中放回。QoS2 入站会在
-// inflight 中留下 PUBREC 直到 PUBREL，无法用钩子规避，只计数并记录日志。
-type collisionGuard struct {
-	mu      sync.Mutex
-	inbound map[string]uint16
-	stash   map[string]packets.Packet
-}
-
-func newCollisionGuard() *collisionGuard {
-	return &collisionGuard{inbound: map[string]uint16{}, stash: map[string]packets.Packet{}}
-}
-
-func (g *collisionGuard) isInbound(mochiID string, id uint16) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	cur, ok := g.inbound[mochiID]
-	return ok && cur == id
-}
-
-// packetRead 是 OnPacketRead 钩子：入站 QoS1 / QoS2 PUBLISH 进入 mochi 处理之前执行（读循环协程）。
-func (n *Node) packetRead(cl *mqtt.Client, pk packets.Packet) {
-	if pk.FixedHeader.Type != packets.Publish || pk.FixedHeader.Qos == 0 {
-		return
-	}
-	out, collided := cl.State.Inflight.Get(pk.PacketID)
-	collided = collided && out.FixedHeader.Type == packets.Publish
-	if collided {
-		n.stats.collisions.Add(1)
-	}
-	if n.cfg.DisableCollisionGuard {
-		return
-	}
-	g := n.guard
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.inbound[cl.ID] = pk.PacketID
-	if !collided {
-		return
-	}
-	if pk.FixedHeader.Qos == 2 {
-		n.log.Warn("入站 QoS2 与在途下行报文标识符冲突，无法规避", slog.String("client", cl.ID),
-			slog.Int("packet_id", int(pk.PacketID)), slog.String("detail", detailCollisionUnresolved))
-		return
-	}
-	cl.State.Inflight.Delete(pk.PacketID)
-	g.stash[cl.ID] = out
-}
-
-// packetProcessed 是 OnPacketProcessed 钩子：入站 PUBLISH 处理完成后放回暂存的在途下行。
-func (n *Node) packetProcessed(cl *mqtt.Client, pk packets.Packet) {
-	if n.cfg.DisableCollisionGuard || pk.FixedHeader.Type != packets.Publish || pk.FixedHeader.Qos == 0 {
-		return
-	}
-	g := n.guard
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.inbound, cl.ID)
-	if out, ok := g.stash[cl.ID]; ok {
-		delete(g.stash, cl.ID)
-		cl.State.Inflight.Set(out)
-	}
-}
-
-func (g *collisionGuard) drop(mochiID string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.inbound, mochiID)
-	delete(g.stash, mochiID)
 }

@@ -18,7 +18,7 @@ func (h *hook) ID() string { return "iot-connector-spike" }
 func (h *hook) Provides(b byte) bool {
 	switch b {
 	case mqtt.OnConnect, mqtt.OnConnectAuthenticate, mqtt.OnACLCheck, mqtt.OnSessionEstablished, mqtt.OnDisconnect,
-		mqtt.OnPacketRead, mqtt.OnPacketProcessed, mqtt.OnPublish, mqtt.OnQosPublish, mqtt.OnQosComplete:
+		mqtt.OnPacketRead, mqtt.OnPublish, mqtt.OnQosPublish, mqtt.OnQosComplete:
 		return true
 	default:
 		return false
@@ -56,15 +56,14 @@ func (h *hook) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) { h.n.est
 // OnDisconnect 删除会话。
 func (h *hook) OnDisconnect(cl *mqtt.Client, _ error, _ bool) { h.n.disconnected(cl) }
 
-// OnPacketRead 在入站报文进入 mochi 处理之前执行报文标识符冲突检查。
+// OnPacketRead 统计实际发生的双向同号，不干预在途记录。
 func (h *hook) OnPacketRead(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
-	h.n.packetRead(cl, pk)
+	if pk.FixedHeader.Type == packets.Publish && pk.FixedHeader.Qos > 0 {
+		if out, ok := cl.State.Inflight.Get(pk.PacketID); ok && out.FixedHeader.Type == packets.Publish {
+			h.n.stats.collisions.Add(1)
+		}
+	}
 	return pk, nil
-}
-
-// OnPacketProcessed 在入站报文处理完成后放回暂存的在途下行。
-func (h *hook) OnPacketProcessed(cl *mqtt.Client, pk packets.Packet, _ error) {
-	h.n.packetProcessed(cl, pk)
 }
 
 // OnPublish 提交上行。

@@ -97,8 +97,6 @@ type Config struct {
 	ReconcileInterval time.Duration
 	// ReceiveMaximum 为服务端 Receive Maximum（MQTT 5 CONNACK 通告），默认 1024。
 	ReceiveMaximum uint16
-	// DisableCollisionGuard 为 true 时关闭报文标识符冲突的钩子规避，用于复现 mochi v2.7.9 的问题。
-	DisableCollisionGuard bool
 }
 
 // withDefaults 返回填充缺省值后的配置。

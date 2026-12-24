@@ -2,6 +2,7 @@ package mqttspike
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -91,26 +92,19 @@ func TestDownlinkReceiptViaNATS(t *testing.T) {
 	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, ack.GetResult(), "无法解码的下行")
 }
 
-// TestPacketIDCollision 复现 mochi v2.7.9 入站 / 出站报文标识符共用 inflight 表的问题，并验证钩子规避：
-// 设备未确认下行（报文标识符 2）时发布 QoS1 上行，客户端分配的报文标识符同样是 2。
-//   - 不规避：mochi 删除在途下行，入站完成被误当作下行确认（错误回执），设备随后真正的 PUBACK 被忽略，
-//     发送配额泄漏；客户端 Receive Maximum 为 1 时之后的下行再也写不出去。
-//   - 规避：回执只在设备确认后产生，配额正常归还。
+// TestPacketIDCollision 验证客户端发起的 QoS1、QoS2 上行与在途下行同号时，只有设备确认才产生回执。
+// 下行窗口只有 1，若错误地移除在途记录或未归还配额，下一条投递必然失败。
 func TestPacketIDCollision(t *testing.T) {
 	t.Parallel()
-	for _, guard := range []bool{true, false} {
-		name := "规避"
-		if !guard {
-			name = "不规避"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, qos := range []byte{1, 2} {
+		t.Run("上行QoS"+strconv.Itoa(int(qos)), func(t *testing.T) {
 			t.Parallel()
 			e := newUnitEnv(t)
 			var got receipts
-			n := e.startNode(t, Config{Node: "a", DisableCollisionGuard: !guard}, "", got.add)
+			n := e.startNode(t, Config{Node: "a"}, "", got.add)
 			vc, err := dialV5(t, n.Addr(), "pk.dn", v5Config{manualAck: true, receiveMaximum: 1})
 			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+			ctx, cancel := context.WithTimeout(t.Context(), waitFor)
 			defer cancel()
 			_, err = vc.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
 			require.NoError(t, err)
@@ -124,31 +118,25 @@ func TestPacketIDCollision(t *testing.T) {
 			require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, n.Deliver(downlink("d1", "pk.dn", 1)).GetResult())
 			require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 2 }, waitFor, tick)
 			require.Equal(t, uint16(2), vc.receivedCopy()[1].PacketID)
-			_, err = vc.Publish(ctx, &paho.Publish{Topic: postTopic("pk.dn"), QoS: 1, Payload: payload("u1", 0)})
+			_, err = vc.Publish(ctx, &paho.Publish{Topic: postTopic("pk.dn"), QoS: qos, Payload: payload("u1", 0)})
 			require.NoError(t, err)
-			// 客户端收到 PUBACK 时，服务端的碰撞计数与回执回调可能尚未执行完，先等待再断言。
-			require.Eventually(t, func() bool { return n.Stats().Collisions == 1 }, waitFor, tick)
-			if guard {
-				assert.Equal(t, []string{"d0"}, got.mids(), "入站完成不产生回执")
-			} else {
-				require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick, "错误回执：设备尚未确认 d1")
-				assert.Equal(t, []string{"d0", "d1"}, got.mids())
-			}
+			require.Equal(t, int64(1), n.Stats().Collisions)
+			cl := sessionClient(t, n, "pk.dn")
+			require.Equal(t, 1, cl.State.Inflight.Len())
+			assert.Equal(t, []string{"d0"}, got.mids(), "上行完成不产生下行回执")
 
 			require.NoError(t, vc.Ack(vc.receivedCopy()[1]))
-			if guard {
-				require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick)
-				ack := n.Deliver(downlink("d2", "pk.dn", 1))
-				assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ack.GetResult(), "配额已归还")
-				require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 3 }, waitFor, tick)
-				return
-			}
+			require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick)
+			assert.Equal(t, []string{"d0", "d1"}, got.mids())
 			ack := n.Deliver(downlink("d2", "pk.dn", 1))
-			assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, ack.GetResult())
-			assert.Equal(t, DetailSendQuotaExhausted, ack.GetDetail(), "发送配额泄漏后下行停滞")
-			assert.Equal(t, int64(1), n.Stats().QuotaStalls, "预检认为有余量，mochi 仍暂存：撤回")
-			assert.Zero(t, n.Stats().QuotaRejected)
-			assert.Zero(t, sessionClient(t, n, "pk.dn").State.Inflight.Len(), "暂存的下行已从 inflight 删除，之后不会被写出")
+			assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ack.GetResult(), "配额已归还")
+			require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 3 }, waitFor, tick)
+			require.NoError(t, vc.Ack(vc.receivedCopy()[2]))
+			require.Eventually(t, func() bool { return len(got.mids()) == 3 }, waitFor, tick)
+			assert.Equal(t, []string{"d0", "d1", "d2"}, got.mids())
+			assert.Zero(t, n.Stats().QuotaStalls)
+			assert.Zero(t, cl.State.Inbound.Len())
+			assert.Zero(t, cl.State.Inflight.Len())
 		})
 	}
 }

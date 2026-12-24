@@ -342,7 +342,6 @@ func (n *Node) forget(ctx context.Context, s *localSession) {
 	n.sessions.remove(s)
 	n.pipes.drop(s.mochiID)
 	n.down.dropClient(s.mochiID)
-	n.guard.drop(s.mochiID)
 	if _, err := n.reg.Release(ctx, s.id.ClientID, s.epoch); err != nil {
 		// 删除失败会留下指向已断开连接的会话：由节点租约过期后的 leader 回收（P2），这里只记录。
 		n.log.WarnContext(ctx, "删除会话失败", slog.String("client", s.id.ClientID), iotlog.Err(err))

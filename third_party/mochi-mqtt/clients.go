@@ -145,7 +145,8 @@ type Will struct {
 type ClientState struct {
 	TopicAliases    TopicAliases         // a map of topic aliases
 	stopCause       atomic.Value         // reason for stopping
-	Inflight        *Inflight            // a map of in-flight qos messages
+	Inflight        *Inflight            // 出站报文及连接的双向流量配额
+	Inbound         *Inflight            // 入站报文，标识符与出站报文相互独立（MQTT 2.2.1）
 	Subscriptions   *Subscriptions       // a map of the subscription filters a client maintains
 	disconnected    int64                // the time the client disconnected in unix time, for calculating expiry
 	outbound        chan *packets.Packet // queue for pending outbound packets
@@ -166,6 +167,7 @@ func newClient(c net.Conn, o *ops) *Client {
 	cl := &Client{
 		State: ClientState{
 			Inflight:      NewInflights(),
+			Inbound:       NewInflights(),
 			Subscriptions: NewSubscriptions(),
 			TopicAliases:  NewTopicAliases(o.options.Capabilities.TopicAliasMaximum),
 			open:          ctx,
@@ -302,38 +304,37 @@ func (cl *Client) NextPacketID() (i uint32, err error) {
 
 // ResendInflightMessages attempts to resend any pending inflight messages to connected clients.
 func (cl *Client) ResendInflightMessages(force bool) error {
-	if cl.State.Inflight.Len() == 0 {
-		return nil
-	}
+	for _, table := range []*Inflight{cl.State.Inflight, cl.State.Inbound} {
+		for _, tk := range table.GetAll(false) {
+			if tk.FixedHeader.Type == packets.Publish {
+				tk.FixedHeader.Dup = true // [MQTT-3.3.1-1] [MQTT-3.3.1-3]
+			}
 
-	for _, tk := range cl.State.Inflight.GetAll(false) {
-		if tk.FixedHeader.Type == packets.Publish {
-			tk.FixedHeader.Dup = true // [MQTT-3.3.1-1] [MQTT-3.3.1-3]
-		}
+			cl.ops.hooks.OnQosPublish(cl, tk, tk.Created, 0)
+			err := cl.WritePacket(tk)
+			if err != nil {
+				return err
+			}
 
-		cl.ops.hooks.OnQosPublish(cl, tk, tk.Created, 0)
-		err := cl.WritePacket(tk)
-		if err != nil {
-			return err
-		}
-
-		if tk.FixedHeader.Type == packets.Puback || tk.FixedHeader.Type == packets.Pubcomp {
-			if ok := cl.State.Inflight.Delete(tk.PacketID); ok {
-				cl.ops.hooks.OnQosComplete(cl, tk)
-				atomic.AddInt64(&cl.ops.info.Inflight, -1)
+			if tk.FixedHeader.Type == packets.Puback || tk.FixedHeader.Type == packets.Pubcomp {
+				if ok := table.Delete(tk.PacketID); ok {
+					cl.ops.hooks.OnQosComplete(cl, tk)
+					atomic.AddInt64(&cl.ops.info.Inflight, -1)
+				}
 			}
 		}
 	}
-
 	return nil
 }
 
 // ClearInflights deletes all inflight messages for the client, e.g. for a disconnected user with a clean session.
 func (cl *Client) ClearInflights() {
-	for _, tk := range cl.State.Inflight.GetAll(false) {
-		if ok := cl.State.Inflight.Delete(tk.PacketID); ok {
-			cl.ops.hooks.OnQosDropped(cl, tk)
-			atomic.AddInt64(&cl.ops.info.Inflight, -1)
+	for _, table := range []*Inflight{cl.State.Inflight, cl.State.Inbound} {
+		for _, tk := range table.GetAll(false) {
+			if ok := table.Delete(tk.PacketID); ok {
+				cl.ops.hooks.OnQosDropped(cl, tk)
+				atomic.AddInt64(&cl.ops.info.Inflight, -1)
+			}
 		}
 	}
 }
@@ -341,22 +342,23 @@ func (cl *Client) ClearInflights() {
 // ClearExpiredInflights deletes any inflight messages which have expired.
 func (cl *Client) ClearExpiredInflights(now, maximumExpiry int64) []uint16 {
 	deleted := []uint16{}
-	for _, tk := range cl.State.Inflight.GetAll(false) {
-		expired := tk.ProtocolVersion == 5 && tk.Expiry > 0 && tk.Expiry < now // [MQTT-3.3.2-5]
+	for _, table := range []*Inflight{cl.State.Inflight, cl.State.Inbound} {
+		for _, tk := range table.GetAll(false) {
+			expired := tk.ProtocolVersion == 5 && tk.Expiry > 0 && tk.Expiry < now // [MQTT-3.3.2-5]
 
-		// If the maximum message expiry interval is set (greater than 0), and the message
-		// retention period exceeds the maximum expiry, the message will be forcibly removed.
-		enforced := maximumExpiry > 0 && now-tk.Created > maximumExpiry
+			// If the maximum message expiry interval is set (greater than 0), and the message
+			// retention period exceeds the maximum expiry, the message will be forcibly removed.
+			enforced := maximumExpiry > 0 && now-tk.Created > maximumExpiry
 
-		if expired || enforced {
-			if ok := cl.State.Inflight.Delete(tk.PacketID); ok {
-				cl.ops.hooks.OnQosDropped(cl, tk)
-				atomic.AddInt64(&cl.ops.info.Inflight, -1)
-				deleted = append(deleted, tk.PacketID)
+			if expired || enforced {
+				if ok := table.Delete(tk.PacketID); ok {
+					cl.ops.hooks.OnQosDropped(cl, tk)
+					atomic.AddInt64(&cl.ops.info.Inflight, -1)
+					deleted = append(deleted, tk.PacketID)
+				}
 			}
 		}
 	}
-
 	return deleted
 }
 
