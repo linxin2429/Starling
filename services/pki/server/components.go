@@ -12,7 +12,12 @@ import (
 	"github.com/linxin2429/Starling/services/pki/internal/data"
 )
 
-// components 逐副本接收权限变更，选主后分别发布 outbox 和执行到期统计。
+const (
+	signerCheckInterval = 30 * time.Second
+	signerCheckTimeout  = 5 * time.Second
+)
+
+// components 逐副本接收权限变更、检查签发材料，选主后分别发布 outbox 和执行到期统计。
 func (w *wireCtx) components(ctx context.Context) ([]app.Component, error) {
 	a, cfg, in := w.app, w.cfg, w.infra
 	outboxElector, err := in.elector(ctx, a, cfg.Leader, "outbox."+biz.ServiceName)
@@ -38,7 +43,41 @@ func (w *wireCtx) components(ctx context.Context) ([]app.Component, error) {
 	expiry := app.ComponentFunc("expiry", func(ctx context.Context) error {
 		return e.Run(ctx, func(ctx context.Context) error { return expiryLoop(ctx, a, w.store, cfg.ExpiryInterval) })
 	})
-	return []app.Component{relay, broadcast, expiry}, nil
+	signer := app.ComponentFunc("signer-check", func(ctx context.Context) error {
+		return signerLoop(ctx, a, w.store.SignerReady, in.metrics)
+	})
+	return []app.Component{relay, broadcast, expiry, signer}, nil
+}
+
+// signerLoop 立即检查并按固定周期复核。签发材料只影响本副本的签发与 CRL 出具，状态变化才记录日志。
+func signerLoop(ctx context.Context, a *app.App, check func(context.Context) error, m *data.Metrics) error {
+	ticker := a.Clock().NewTicker(signerCheckInterval)
+	defer ticker.Stop()
+	var known, previous bool
+	for {
+		probe, cancel := context.WithTimeout(ctx, signerCheckTimeout)
+		err := check(probe)
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
+		ready := err == nil
+		m.SetSignerReady(ready)
+		if !known || previous != ready {
+			if ready {
+				a.Logger().InfoContext(ctx, "PKI 签发材料可用")
+			} else {
+				// 不传出 KMS 返回内容，避免底层错误夹带密钥或证书材料。
+				a.Logger().ErrorContext(ctx, "PKI 签发材料不可用", "reason", "签发链校验或私钥解封检查失败")
+			}
+			known, previous = true, ready
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C():
+		}
+	}
 }
 
 // expiryLoop 领导权转移后立即刷新一次。一次巡检失败不影响在线核验，过旧结果由独立告警提示。

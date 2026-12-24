@@ -29,6 +29,7 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -366,7 +367,10 @@ func (e *testEnv) startBackends(t *testing.T, pkiPub string) string {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	s := grpc.NewServer()
+	// 与 grpcx 服务端的探活约束一致。长时间只调用 PKI 时，IAM 和 device 连接会空闲。
+	s := grpc.NewServer(grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+		MinTime: 10 * time.Second, PermitWithoutStream: true,
+	}))
 	iamv1.RegisterInternalServiceServer(s, e.iam)
 	devicev1.RegisterInternalServiceServer(s, e.device)
 	done := make(chan error, 1)
@@ -405,6 +409,12 @@ func startServer(t *testing.T) *testEnv {
 	require.NoError(t, cfg.Validate())
 	h, err := New(t.Context(), &cfg, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
 	require.NoError(t, err)
+	e.serve(t, h)
+	return e
+}
+
+func (e *testEnv) serve(t *testing.T, h *Handle) {
+	t.Helper()
 	e.handle = h
 	run, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -431,24 +441,29 @@ func startServer(t *testing.T) *testEnv {
 	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
 	e.api = pkiv1.NewDeviceCertificateServiceClient(conn)
 	e.internal = pkiv1.NewInternalServiceClient(conn)
-	return e
 }
 
 func (e *testEnv) adminGet(t *testing.T, path string) string {
+	t.Helper()
+	code, body := e.adminResponse(t, path)
+	if code != http.StatusOK {
+		return ""
+	}
+	return body
+}
+
+func (e *testEnv) adminResponse(t *testing.T, path string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+e.handle.AdminAddr()+path, http.NoBody)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return ""
+		return 0, ""
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-	return string(body)
+	return resp.StatusCode, string(body)
 }
 
 func (e *testEnv) startFailures(t *testing.T) {
@@ -459,7 +474,7 @@ func (e *testEnv) startFailures(t *testing.T) {
 		fp := caFingerprint(t, e.dir, "root-ca-g1.crt")
 		cfg.App.DevSecretSHA256 = pkgconf.Fingerprints(fp)
 		_, err := New(t.Context(), &cfg, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
-		require.ErrorContains(t, err, "启动时签发材料检查失败")
+		require.ErrorContains(t, err, "启动时签发链检查失败")
 		assert.NotContains(t, err.Error(), fp)
 	})
 	for _, tc := range []struct {

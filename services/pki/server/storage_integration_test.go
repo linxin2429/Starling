@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
@@ -220,7 +222,7 @@ func (e *testEnv) rewrap(t *testing.T, first *pkiv1.DeviceCertificate) {
 	require.NoError(t, err)
 	store, err := data.New(e.app, e.platform, kms, clock.Real(), nil, nil)
 	require.NoError(t, err)
-	require.NoError(t, store.Ready(ctx))
+	require.NoError(t, store.SignerReady(ctx))
 	ctx = principal.WithPrincipal(ctx, &principal.Principal{Type: principal.TypeService, ID: "connector"})
 	issuer, err := uuid.Parse(first.GetIssuerId())
 	require.NoError(t, err)
@@ -243,4 +245,70 @@ func (e *testEnv) rewrap(t *testing.T, first *pkiv1.DeviceCertificate) {
 		seen = append(seen, n)
 	}
 	require.ElementsMatch(t, []int64{4, 5, 6, 7, 8, 9}, seen)
+}
+
+// rollback 按值班手册恢复丢失的吊销与 CRL 水位，仅在独立的 PostgreSQL 测试容器执行。
+func (e *testEnv) rollback(t *testing.T) *pkiv1.DeviceCertificate {
+	t.Helper()
+	ctx := t.Context()
+	target, active, other := e.generated(t), e.generated(t), e.generated(t)
+	_, err := e.api.RevokeDeviceCertificate(e.clientContext(t, principal.ScopeAll), &pkiv1.RevokeDeviceCertificateRequest{Name: target.GetName()})
+	require.NoError(t, err)
+	crl := func() *pkiv1.ResolveCertificateRevocationListResponse {
+		t.Helper()
+		r, err := e.internal.ResolveCertificateRevocationList(e.backend(t), &pkiv1.ResolveCertificateRevocationListRequest{IssuerId: target.GetIssuerId()})
+		require.NoError(t, err)
+		verifyCRL(t, target, r, r.GetNumber())
+		return r
+	}
+	previous := crl().GetNumber()
+	// 保存唯一已吊销证书的权威时间，再模拟主库回退。
+	id := strings.TrimPrefix(target.GetName(), "deviceCertificates/")
+	var revokedAt time.Time
+	require.NoError(t, e.admin.QueryRow(ctx, "SELECT revoked_at FROM device_certificate WHERE tenant_id=$1 AND id=$2", e.tenant, id).Scan(&revokedAt))
+	_, err = e.admin.Exec(ctx, "UPDATE device_certificate SET revoked_at=NULL, revision=1 WHERE tenant_id=$1 AND id=$2", e.tenant, id)
+	require.NoError(t, err)
+	_, err = e.admin.Exec(ctx, "UPDATE pki_ca SET crl_number=0")
+	require.NoError(t, err)
+	_, err = e.binding(t, target, e.tenant)
+	require.NoError(t, err, "回退后绑定重新有效，恢复时必须保持流量隔离")
+
+	for _, want := range []int64{1, 0} {
+		tx, err := e.admin.Begin(ctx)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			if err := tx.Rollback(context.WithoutCancel(ctx)); !errors.Is(err, pgx.ErrTxClosed) {
+				assert.NoError(t, err)
+			}
+		})
+		_, err = tx.Exec(ctx, `CREATE TEMPORARY TABLE revoked (
+          tenant_id uuid NOT NULL, certificate_id uuid NOT NULL, revoked_at timestamptz NOT NULL,
+          PRIMARY KEY (tenant_id, certificate_id)) ON COMMIT DROP`)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO revoked (tenant_id,certificate_id,revoked_at)
+            VALUES ($1,$2,$3),($4,$5,$3)`, e.tenant, id, revokedAt, idgen.NewString(), strings.TrimPrefix(other.GetName(), "deviceCertificates/"))
+		require.NoError(t, err)
+		tag, err := tx.Exec(ctx, `UPDATE device_certificate c
+SET revoked_at = r.revoked_at, revision = 2, updated_at = now(), updated_by = 'system:pki'
+FROM revoked r
+WHERE c.tenant_id = r.tenant_id AND c.id = r.certificate_id AND c.revoked_at IS NULL`)
+		require.NoError(t, err)
+		require.Equal(t, want, tag.RowsAffected())
+		_, err = tx.Exec(ctx, `UPDATE pki_ca
+SET crl_number = GREATEST(crl_number, extract(epoch FROM now())::bigint), updated_at = now(), updated_by = 'system:pki'`)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
+		var recovered time.Time
+		require.NoError(t, e.admin.QueryRow(ctx, `SELECT revoked_at FROM device_certificate
+            WHERE tenant_id=$1 AND id=$2 AND revision=2 AND updated_by='system:pki'`, e.tenant, id).Scan(&recovered))
+		require.True(t, recovered.Equal(revokedAt))
+		_, err = e.binding(t, target, e.tenant)
+		reason(t, err, "PKI_CERTIFICATE_NOT_FOUND")
+		_, err = e.binding(t, other, e.tenant)
+		require.NoError(t, err, "其他租户的记录不匹配")
+		next := crl().GetNumber()
+		require.Greater(t, next, previous)
+		previous = next
+	}
+	return active
 }

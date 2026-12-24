@@ -147,8 +147,22 @@ func (s *Store) active(ctx context.Context, now time.Time) (*signer, error) {
 	return signer, nil
 }
 
-// Ready 检查签发链和密钥能否使用。只返回脱敏的依赖错误。
-func (s *Store) Ready(ctx context.Context) error {
+// ChainReady 只校验当前代的公开签发链。就绪探针不读取密封材料，KMS 故障时仍可核验和吊销。
+func (s *Store) ChainReady(ctx context.Context) error {
+	var ca caRow
+	err := s.pool.Conn(ctx).Table("pki_ca").Select("fingerprint, chain_pem, expire_time").
+		Where("active").Take(&ca).Error
+	if err != nil {
+		return biz.ErrUnavailable
+	}
+	if _, err := ca.verifyChain(s.clock.Now(), s.checkCA); err != nil {
+		return biz.ErrUnavailable
+	}
+	return nil
+}
+
+// SignerReady 在校验当前代公开链的基础上解封中间 CA 私钥并核对公钥。只返回脱敏的依赖错误。
+func (s *Store) SignerReady(ctx context.Context) error {
 	if _, err := s.active(ctx, s.clock.Now()); err != nil {
 		return biz.ErrUnavailable
 	}

@@ -7,6 +7,7 @@
 | [IotPkiInternalCallsDenied](iot-pki-internal-calls-denied.md) | warning | 安全值班 | 内部证书接口出现越权请求 |
 | [IotPkiKeyGenerationBurst](iot-pki-key-generation-burst.md) | warning | 安全值班 | 代生成设备私钥的请求量突增 |
 | [IotPkiRevocationFailures](iot-pki-revocation-failures.md) | critical | 安全值班 | 设备证书吊销请求出现服务错误 |
+| [IotPkiSignerUnavailable](iot-pki-signer-unavailable.md) | warning | 安全值班 | 副本连续 2 分钟签发材料不可用 |
 | [IotPkiCrlSigningFailures](iot-pki-crl-signing-failures.md) | critical | 安全值班 | 签发吊销列表失败 |
 | [IotPkiIssuerExpiring](iot-pki-issuer-expiring.md) | warning / critical | 安全值班 | 当前中间 CA 的剩余有效期不足 120 天 |
 | [IotPkiExpiryCheckStale](iot-pki-expiry-check-stale.md) | warning | 平台值班 | 证书到期巡检未按时返回 |
@@ -25,6 +26,7 @@
 ## 发布与回滚
 
 - 先停止异常的签发入口，保留必要的查询、核验和吊销能力。撤回有问题的应用版本时保留数据、密钥环、各代中间 CA、吊销历史和已签署 CRL 的编号。迁移只前滚。
-- 数据库恢复后，在确认吊销历史完整、CRL 编号单调且新签名可验证之前，保持连接侧拒绝不确定的绑定。禁止以回放授权结果、清空隔离事件、恢复旧授权快照或跳过证书验证作为缓解手段。
+- 按[数据回退恢复手册](pki-data-rollback.md)停止服务并恢复数据库。在确认吊销历史完整、CRL 编号单调且新签名可验证之前，保持连接侧拒绝不确定的绑定。禁止以回放授权结果、清空隔离事件、恢复旧授权快照或跳过证书验证作为缓解手段。
+- P2 起 `/readyz` 保证绑定核验与吊销的依赖就绪，外部监控判断签发能力请使用 `iot_pki_signer_ready`。
 - 巡检默认每 15 分钟执行，读数按 `expiry.pki` 当选实例筛选。调整巡检周期或签发时长时同步复核监控阈值。代生成私钥的 50 次每 5 分钟是 P1 初始告警线，生产前按受控批量申请计划校准。
 - 可用性以 30 天为窗口。critical 要求 1h 与 5m 同超 14.4 倍，或 6h 与 30m 同超 6 倍预算。warning 要求 1d 与 2h 同超 3 倍，或 3d 与 6h 同超 1 倍。无请求时不消耗预算。Alertmanager 抑制同服务同名的低级别告警。

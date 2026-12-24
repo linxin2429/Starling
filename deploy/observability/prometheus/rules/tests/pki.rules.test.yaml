@@ -191,3 +191,30 @@ tests:
         exp_samples:
           - labels: '{alertname="IotPkiExpiryCheckStale",service="pki",severity="warning"}'
             value: 1
+
+  # 逐副本检查。b 在 1 分钟后恢复，a 持续失败 2 分钟后触发，恢复后解除。
+  - interval: 15s
+    input_series:
+      - series: 'iot_pki_signer_ready{instance="a"}'
+        values: '0x10 1x8'
+      - series: 'iot_pki_signer_ready{instance="b"}'
+        values: '0x3 1x15'
+    alert_rule_test:
+      - alertname: IotPkiSignerUnavailable
+        eval_time: 1m45s
+        exp_alerts: []
+      - alertname: IotPkiSignerUnavailable
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels:
+              service: pki
+              severity: warning
+              team: security
+              instance: a
+            exp_annotations:
+              summary: "证书签发材料不可用"
+              description: "实例 a 已连续 2 分钟未通过签发检查，当前可用标志为 0。请核对 KMS 和中间 CA。"
+              runbook_url: "docs/ops/runbooks/pki/iot-pki-signer-unavailable.md"
+      - alertname: IotPkiSignerUnavailable
+        eval_time: 3m
+        exp_alerts: []

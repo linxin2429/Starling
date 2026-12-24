@@ -126,6 +126,18 @@ groups:
           description: "5 分钟内约 {{ $value | humanize }} 次吊销操作未正常完成。立即核实权威状态和设备停用措施。"
           runbook_url: "docs/ops/runbooks/pki/iot-pki-revocation-failures.md"
 
+      - alert: IotPkiSignerUnavailable
+        expr: iot_pki_signer_ready == 0
+        for: 2m
+        labels:
+          service: pki
+          severity: warning
+          team: security
+        annotations:
+          summary: "证书签发材料不可用"
+          description: "实例 {{ $labels.instance }} 已连续 2 分钟未通过签发检查，当前可用标志为 {{ $value }}。请核对 KMS 和中间 CA。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-signer-unavailable.md"
+
       - alert: IotPkiCrlSigningFailures
         expr: |
           sum(increase(iot_pki_operations_total{method="ResolveCertificateRevocationList",result="error"}[5m])) > 0
