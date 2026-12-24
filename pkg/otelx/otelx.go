@@ -1,7 +1,7 @@
 // Package otelx 初始化 OpenTelemetry 追踪（详见 ADR-0011 与 docs/standards/observability.md）。
 //
 // 追踪数据经 OTLP gRPC 发送到 OpenTelemetry Collector，由 Collector 做尾部采样后写入 Tempo。
-// 进程内采用 ParentBased(TraceIDRatioBased) 采样：继承上游采样决策，根 span 按比例采样。
+// 进程内采用 ParentBased(TraceIDRatioBased) 采样：继承上游采样决策，根 span 按比例采样，服务端开启调试的设备消息强制头部采样。
 // 传播格式为 W3C TraceContext + Baggage，适用于 gRPC、HTTP 与 NATS 消息头。
 //
 // OpenTelemetry 的全局 TracerProvider / Propagator 是社区约定的进程级单例，
@@ -84,7 +84,7 @@ func Setup(ctx context.Context, cfg Config, res Resource) (ShutdownFunc, error) 
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exp),
 		sdktrace.WithResource(newResource(res)),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
+		sdktrace.WithSampler(sampler(cfg.SampleRatio)),
 	)
 	otel.SetTracerProvider(tp)
 	return tp.Shutdown, nil
