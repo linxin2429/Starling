@@ -11,9 +11,12 @@
 //     按任务表固定的列直接查询；
 //   - 执行：为每种任务实现 Step（事务外的 Prepare 与事务内的 Apply）与可选的收尾步骤，
 //     NewRunner(conn, store, NewTransactor(pool), RunnerOptions{...}) 作为 app.Component 运行
-//     （durable <svc>-task-<kind>）；
+//     （durable <svc>-task-<kind>，kind 中的下划线换成连字符）；
 //   - 清理：NewCleaner(store, NewPlatformLister(platformPool), NewTransactor(pool), CleanerOptions{...})
 //     作为 leader 组件运行（task-cleanup.<svc>）。
+//
+// 实时推送：设置 StoreOptions.Publisher 与 Collections 后，仅在状态或进度变化的事务提交后，经
+// rt.{tenant}.task 发布 TaskUpdate（至多一次）。推送失败只增加 iot_lro_push_errors_total，客户端可读任务资源补齐。
 //
 // 终态钩子：任务经任何路径进入终态（步骤结果、排队中取消、永久错误、最后一次投递失败、清理置失败）时，在同一事务内
 // 调用 OnTerminal，事务提交后调用 AfterTerminal（回滚时不调用）。指标为 iot_lro_*。
