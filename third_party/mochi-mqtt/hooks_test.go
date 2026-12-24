@@ -5,7 +5,10 @@
 package mqtt
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -664,4 +667,37 @@ func TestHookBaseStoreSysInfo(t *testing.T) {
 	v, err := h.StoredSysInfo()
 	require.NoError(t, err)
 	require.Equal(t, "", v.Version)
+}
+
+func TestHooksOnPublishLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		level string
+	}{
+		{"延迟确认", packets.ErrRejectPacket, "DEBUG"},
+		{"服务不可用", packets.ErrImplementationSpecificError, "DEBUG"},
+		{"包装原因码", fmt.Errorf("wrapped: %w", packets.ErrQuotaExceeded), "DEBUG"},
+		{"忽略", packets.CodeSuccessIgnore, ""},
+		{"意外错误", errTestHook, "ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := &Hooks{Log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+			require.NoError(t, h.Add(&modifiedHookBase{fail: true, err: tc.err}, nil))
+			buf.Reset()
+			in := packets.Packet{TopicName: "private/topic", Payload: []byte("payload")}
+			pk, err := h.OnPublish(new(Client), in)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, in, pk)
+			if tc.level == "" {
+				require.Empty(t, buf.String())
+				return
+			}
+			require.Contains(t, buf.String(), "level="+tc.level)
+			require.Contains(t, buf.String(), "hook=modified")
+			require.NotContains(t, buf.String(), "packet=")
+			require.NotContains(t, buf.String(), in.TopicName)
+		})
+	}
 }

@@ -399,19 +399,15 @@ func (h *Hooks) OnPublish(cl *Client, pk packets.Packet) (pkx packets.Packet, er
 		if hook.Provides(OnPublish) {
 			npk, err := hook.OnPublish(cl, pkx)
 			if err != nil {
-				if errors.Is(err, packets.ErrRejectPacket) {
-					h.Log.Debug("publish packet rejected",
-						"error", err,
-						"hook", hook.ID(),
-						"packet", pkx)
-					return pk, err
-				} else if errors.Is(err, packets.CodeSuccessIgnore) {
-					return pk, err
+				// 异步确认及 MQTT 拒绝是预期控制流，由接入层采样记录。日志中不展开报文内容。
+				var code packets.Code
+				switch {
+				case errors.Is(err, packets.CodeSuccessIgnore):
+				case errors.As(err, &code):
+					h.Log.Debug("publish packet rejected", "hook", hook.ID(), "code", code.Code)
+				default:
+					h.Log.Error("publish packet error", "hook", hook.ID(), "error", err)
 				}
-				h.Log.Error("publish packet error",
-					"error", err,
-					"hook", hook.ID(),
-					"packet", pkx)
 				return pk, err
 			}
 			pkx = npk

@@ -7,6 +7,7 @@ package mqtt
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -1561,7 +1562,7 @@ func TestServerProcessPublishOnPublishAckErrorContinue(t *testing.T) {
 	s := newServer()
 	hook := new(modifiedHookBase)
 	hook.fail = true
-	hook.err = packets.ErrPayloadFormatInvalid
+	hook.err = fmt.Errorf("wrapped: %w", packets.ErrPayloadFormatInvalid)
 	err := s.AddHook(hook, nil)
 	require.NoError(t, err)
 	_ = s.Serve()
