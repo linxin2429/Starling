@@ -16,6 +16,7 @@ iam 的告警规则在 `deploy/observability/prometheus/rules/iam.rules.yaml`（
 | [IotIamOutboxQuarantined](iot-iam-outbox-quarantined.md) | critical | 平台值班 | outbox 有被隔离的记录 |
 | [IotIamPartitionShortage](iot-iam-partition-shortage.md) | critical | 平台值班 | 未来分区 < 2 |
 | [IotIamPartmanStalled](iot-iam-partman-stalled.md) | warning | 平台值班 | 分区维护 3 小时内没有成功运行 |
+| [IotIamAccessKeyResolveBurst](iot-iam-access-key-resolve-burst.md) | info | 安全值班 | 访问密钥解析超过每十分钟 6000 次且超过基线十倍 |
 | [IotIamAccessKeyResolveDenied](iot-iam-access-key-resolve-denied.md) | critical | 平台值班（由值班人通知安全值班） | 内部接口越权调用（可能的横向移动） |
 | [IotIamPlatformAdminLogin](iot-iam-platform-admin-login.md) | info | 安全值班（`team: security`） | 平台超级管理员登录 |
 | [IotIamPlatformLoginFailures](iot-iam-platform-login-failures.md) | warning | 安全值班（`team: security`） | 平台租户登录失败或锁定 |

@@ -949,7 +949,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 平台专用节点只在请求的租户是平台租户时返回。控制台以平台租户加载菜单，进入脚本熔断页签后只在调用熔断接口时携带 `X-Tenant-Id`（附录 B.3）。
 
-各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 各服务接入时继续递增，取合入时的最大值加 1。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
+各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 数据面目录统一升级到 7（0148）。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`、`iot.scheduler.v1`、`iot.script.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
 
 P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
 
@@ -1281,6 +1281,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `IotIamPartitionShortage` | `max by (table) (iot_db_partman_future_partitions{table=~"audit_log\|login_log"}) < 2` | 1h | critical |
 | `IotIamPartmanStalled` | `sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log\|login_log",result="ok"}[3h])) == 0`，或某张表的 `result="ok"` 序列不存在 | 2h | warning |
 | `IotIamAccessKeyResolveDenied` | `iot_iam_access_key_resolves_total{result="denied"}` 或 `iot_iam_internal_calls_total{result="denied"}` 增长 | 0m | critical（可能的横向移动） |
+| `IotIamAccessKeyResolveBurst` | 近 10 分钟 `found` 与 `not_found` 总数超过 6000 次且高于此前 1 小时均值的 10 倍，按相同长度的窗口折算，详见附录 B.6 | 0m | info，带标签 `team: security` |
 | `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info，带标签 `team: security`（MFA 补偿控制） |
 | `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed\|locked"}` 增长 | 0m | warning，带标签 `team: security`（MFA 补偿控制） |
 | `IotIamAuditTenantMismatch` | `iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}` 增长 | 0m | warning |
@@ -1289,7 +1290,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - outbox 指标在非 leader 副本上为 0、consumer 积压由各副本上报同值，因此按 `max` 聚合。
 - partman 指标只由 `partman.iam` 的 leader 写入，前任 leader 与维护失败时 `iot_db_partman_future_partitions` 停在旧值，`IotIamPartitionShortage` 因此可能不触发；维护停止由 `IotIamPartmanStalled` 发现（列出分区或预建分区出错都计为 `result="error"`）。
 - 「增长」类告警只用 `increase(...) > 0`：所用的固定标签组合在启动时预先输出为 0（iam：平台租户的 `failed` / `locked` 登录、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`、登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`pkg/mq`：消费者的 DLQ 原因 `permanent`、`max_deliver`、`max_deliver_advisory`），首次事件、进程重启后的计数与单次抓取失败都能正确判断。
-- 带 `team: security` 的两条平台登录告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
+- 带 `team: security` 的平台登录及访问密钥解析突增告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
 
 **SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中按 Sloth 默认窗口（google-30d）手写多窗口燃烧率告警；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
 
@@ -1473,7 +1474,7 @@ flowchart LR
 | N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
 | N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |
-| N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | P2。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |
+| N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | 已完成（0148）。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |
 
 ## 附录 B P2 配套任务
 
@@ -1673,14 +1674,14 @@ P2 各服务接入时 iam 需要的代码、配置与文档修改。每项随「
 
 ### B.5 吊销与停用事件的契约
 
-push 订阅 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 判定令牌是否失效（ADR-0045）。它依赖两条事实，现有代码都已满足，proto 注释也已写明，需要以测试固定：
+push 订阅 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 判定令牌是否失效（ADR-0045）。它依赖两条事实，0148 已用 PostgreSQL 与 outbox 集成测试固定：
 
 | 事实 | 现有实现 | 用例 |
 |---|---|---|
-| 停用事件的 `change_time` 等于 `tenant.sessions_not_before` | `internal/biz/tenant.go` 的停用流程以同一个时间写库与事件 | data 集成测试：停用后读取 `sessions_not_before` 与 outbox 中的事件，两者相等 |
+| 停用事件的 `change_time` 等于 `tenant.sessions_not_before` | `internal/biz/tenant.go` 的停用流程以仓储写入后返回的会话下限作为事件时间，避免时钟纳秒精度与 PostgreSQL 微秒精度产生差异 | data 集成测试：停用后读取 `sessions_not_before` 与 outbox 中的事件，两者相等 |
 | 每条 `token.revoked` 都带 `user_id` | `internal/data/outbox.go` 构造吊销事件时填写 | 对 `TokenRevokedPayload.Reason` 的每个取值（`UNSPECIFIED` 除外）各触发一次，断言事件的 `user_id` 非空 |
 
-不修改事件字段与发布路径。
+保留既有事件字段与发布路径。
 
 ### B.6 `ResolveAccessKey` 读取突增告警
 

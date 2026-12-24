@@ -2,10 +2,10 @@
 # catalog_version 单调递增：模板内容（含权限与数据范围）有任何变化都必须递增，catalog_test.go 以「版本 → 内容摘要」登记表校验；
 # 目录同步只在租户库中的 catalog_version 小于本值时重写内置角色（旧版本副本不会回退）。
 # 权限模式不支持排除，只读类模板逐模块列举，不得写 *:*:<动作> 这类跨模块通配。
-# 业务模块的权限随各自服务落地追加（已有 product、device、pki），并递增 catalog_version。
+# command 的脚本熔断和 data 的死信管理归平台专用，租户模板不得使用模块级通配。
 # 普通租户模板逐资源列举业务模块权限，不写 product:*:*（会匹配平台专用的品类写权限码）、device:*:* 或 pki:*:*（会匹配内部权限码）
 # 与 <模块>:*:read（Pattern.Covers 要求通配段对通配段，tenant_admin 的逐资源通配覆盖不了资源段为通配的模式）。
-catalog_version: 6
+catalog_version: 7
 templates:
   - code: platform_super_admin
     scope: platform
@@ -17,10 +17,10 @@ templates:
   - code: platform_operator
     scope: platform
     name: {zh: 平台运营, en: "Platform operator"}
-    description: {zh: 租户、套餐与平台品类管理（不能代租户操作）, en: "Manages tenants, plans and platform categories"}
+    description: {zh: 租户、套餐、平台品类与死信管理（不能代租户操作）, en: "Manages tenants, plans, platform categories and dead letters without tenant impersonation"}
     data_scope: all
     assignable: true
-    permissions: ["iam:tenant:*", "iam:plan:read", "iam:menu:read", "product:category:*"]
+    permissions: ["iam:tenant:*", "iam:plan:read", "iam:menu:read", "product:category:*", "data:dlqMessage:*", "data:dlqReplayTask:*"]
   - code: platform_auditor
     scope: platform
     name: {zh: 平台审计员, en: "Platform auditor"}
@@ -31,7 +31,7 @@ templates:
   - code: tenant_admin
     scope: tenant
     name: {zh: 系统管理员, en: "System administrator"}
-    description: {zh: 租户内的用户、组织、角色、应用、会话、产品、设备与设备证书管理，受目标可管理性约束，不能管理安全管理员与审计管理员, en: "Manages users, organization, roles, apps, sessions, products, devices and device certificates"}
+    description: {zh: 租户内的用户、组织、角色、应用、会话、产品、设备、设备证书和指令管理及数据查询，受目标可管理性约束，不能管理安全管理员与审计管理员, en: "Manages users, organization, roles, apps, sessions, products, devices, device certificates and commands, and queries device data"}
     data_scope: all
     assignable: true
     permissions:
@@ -53,6 +53,18 @@ templates:
       - device:deviceImportTask:*
       - device:deviceExportTask:*
       - pki:deviceCertificate:*
+      - connector:deviceSession:*
+      - command:command:*
+      - command:property:*
+      - command:service:*
+      - command:message:*
+      - command:broadcast:*
+      - data:property:read
+      - data:eventLog:read
+      - data:statusLog:read
+      - data:messageLog:read
+      - data:connectionLog:read
+      - data:messageTrace:read
   - code: tenant_security_admin
     scope: tenant
     name: {zh: 安全管理员, en: "Security administrator"}
@@ -95,3 +107,8 @@ templates:
       - device:deviceImportTask:read
       - device:deviceExportTask:read
       - pki:deviceCertificate:read
+      - connector:deviceSession:read
+      - command:command:read
+      - data:property:read
+      - data:eventLog:read
+      - data:statusLog:read

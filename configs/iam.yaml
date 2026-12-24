@@ -85,8 +85,17 @@ principal_token:
     pkidev1:
       service: pki
       principal_types: [service]
+    connectordev1:
+      service: connector
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
     datadev1:
       service: data
+      principal_types: [service]
+    pushdev1:
+      service: push
       principal_types: [service]
 
 # 本地不要求平台租户登录 IP 白名单（生产环境强制开启，并在 bootstrap 时传入 --platform-login-cidrs）

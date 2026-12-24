@@ -53,7 +53,7 @@ sequenceDiagram
 - **SEC-24 必须**：在线环境中，中间 CA 私钥只由 pki 解封和使用，私钥不出服务；其他服务需要签发时调用 pki 的 API。平台根 CA 私钥只在离线 CA 运维流程（iotctl）中密封保管和使用，不得导入数据库或挂载到任何在线服务（ADR-0039）。
 - **SEC-25 必须**：设备密钥、AK secret 只在创建或重置时返回一次明文；之后的「查看密钥」操作需要单独的权限码并记录审计。
   - 验签所需的服务间解析接口（iam `ResolveAccessKey` 把 SK 交给 apigw，iam 设计 Q11；device `ResolveDeviceAuthContext` 把 `deviceSecret` 交给 connector，ADR-0035）不属于「查看密钥」，可以不逐次审计，但必须同时满足：单独的权限码；调用方白名单只含负责验签的服务，并由配置校验强制；只接受 SERVICE 主体；按调用方与结果计数，对被拒绝的调用与读取突增告警；结果只在调用方进程内存中缓存，有数量上限与过期时间，不落盘、不写 Valkey、不写日志。
-  - 两个接口的告警：device 为 `IotDeviceInternalCallsDenied`（拒绝）与 `IotDeviceAuthContextBurst`（读取突增）；iam 目前只有 `IotIamAccessKeyResolveDenied`（拒绝），`ResolveAccessKey` 的读取突增告警登记为 iam 设计附录 A N-17，在 P2 补齐。
+  - 两个接口的告警：device 为 `IotDeviceInternalCallsDenied`（拒绝）与 `IotDeviceAuthContextBurst`（读取突增）；iam 为 `IotIamAccessKeyResolveDenied`（拒绝）与 [IotIamAccessKeyResolveBurst](../ops/runbooks/iam/iot-iam-access-key-resolve-burst.md)（读取突增）。
 
 ## 4. 密码学
 

@@ -3,7 +3,7 @@
 # platform_only 的节点只对平台租户可见，其权限码不能授予普通租户的角色；feature 非空时租户未开通该功能则节点不可见。
 # 一致性由 catalog_test.go 保证：proto 中每个非内部方法的权限码都必须出现在某个节点上（iam:menu:read 除外，
 # 它是控制台加载菜单树所需的根节点隐式权限），节点上的每个权限码都必须能在 proto 中找到。
-# 已登记 iam、product、device 与 pki。其他服务的菜单随各自的实现任务以单独小提交追加。
+# 已登记 iam、product、device、pki、connector、processor、command 和 data。script 与 scheduler 仅提供内部方法。
 menus:
   - code: platform
     kind: directory
@@ -31,6 +31,26 @@ menus:
         path: /platform/plans
         icon: plan
         sort_order: 20
+      - code: platform-uplink-script-circuit
+        kind: page
+        name: {zh: 上行脚本熔断, en: "Uplink script circuits"}
+        permission: processor:scriptCircuit:read
+        path: /platform/products/:product/uplink-script-circuit
+        icon: circuit
+        sort_order: 30
+        children:
+          - {code: platform-uplink-script-circuit-open, kind: action, name: {zh: 打开, en: "Open"}, permission: processor:scriptCircuit:open, sort_order: 10}
+          - {code: platform-uplink-script-circuit-reset, kind: action, name: {zh: 重置, en: "Reset"}, permission: processor:scriptCircuit:reset, sort_order: 20}
+      - code: platform-downlink-script-circuit
+        kind: page
+        name: {zh: 下行脚本熔断, en: "Downlink script circuits"}
+        permission: command:scriptCircuit:read
+        path: /platform/products/:product/downlink-script-circuit
+        icon: circuit
+        sort_order: 40
+        children:
+          - {code: platform-downlink-script-circuit-open, kind: action, name: {zh: 打开, en: "Open"}, permission: command:scriptCircuit:open, sort_order: 10}
+          - {code: platform-downlink-script-circuit-reset, kind: action, name: {zh: 重置, en: "Reset"}, permission: command:scriptCircuit:reset, sort_order: 20}
   - code: system
     kind: directory
     name: {zh: 系统管理, en: "System"}
@@ -230,6 +250,26 @@ menus:
           - {code: device-device-reset-secret, kind: action, name: {zh: 重置密钥, en: "Reset secret"}, permission: device:device:resetSecret, sort_order: 60}
           - {code: device-device-reveal-secret, kind: action, name: {zh: 查看密钥, en: "Reveal secret"}, permission: device:device:revealSecret, sort_order: 70}
           - {code: device-device-debug, kind: action, name: {zh: 在线调试, en: "Debug"}, permission: device:device:debug, sort_order: 75}
+          - code: device-session
+            kind: page
+            name: {zh: 接入会话, en: "Connection session"}
+            permission: connector:deviceSession:read
+            path: /device/devices/:device/session
+            sort_order: 80
+            children:
+              - {code: device-session-disconnect, kind: action, name: {zh: 断开连接, en: "Disconnect"}, permission: connector:deviceSession:disconnect, sort_order: 10}
+          - code: device-command
+            kind: page
+            name: {zh: 指令记录, en: "Commands"}
+            permission: command:command:read
+            path: /device/devices/:device/commands
+            sort_order: 90
+            children:
+              - {code: device-command-set-property, kind: action, name: {zh: 设置属性, en: "Set properties"}, permission: command:property:set, sort_order: 10}
+              - {code: device-command-fetch-property, kind: action, name: {zh: 读取属性, en: "Fetch properties"}, permission: command:property:fetch, sort_order: 20}
+              - {code: device-command-invoke-service, kind: action, name: {zh: 调用服务, en: "Invoke service"}, permission: command:service:invoke, sort_order: 30}
+              - {code: device-command-send-message, kind: action, name: {zh: 发送自定义报文, en: "Send message"}, permission: command:message:send, sort_order: 40}
+              - {code: device-command-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: command:command:cancel, sort_order: 50}
       - code: device-group
         kind: page
         name: {zh: 分组, en: "Device groups"}
@@ -263,6 +303,15 @@ menus:
         children:
           - {code: device-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: device:deviceExportTask:create, sort_order: 10}
           - {code: device-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: device:deviceExportTask:cancel, sort_order: 20}
+      - code: device-broadcast
+        kind: page
+        name: {zh: 广播, en: "Broadcasts"}
+        permission: command:broadcast:read
+        path: /device/broadcasts
+        icon: broadcast
+        sort_order: 50
+        children:
+          - {code: device-broadcast-create, kind: action, name: {zh: 发起广播, en: "Create"}, permission: command:broadcast:create, sort_order: 10}
   - code: pki
     kind: directory
     name: {zh: 证书管理, en: "Certificate management"}
@@ -280,3 +329,40 @@ menus:
           - {code: pki-device-certificate-issue, kind: action, name: {zh: 签发, en: "Issue"}, permission: pki:deviceCertificate:issue, sort_order: 10}
           - {code: pki-device-certificate-generate, kind: action, name: {zh: 代生成, en: "Generate"}, permission: pki:deviceCertificate:generate, sort_order: 20}
           - {code: pki-device-certificate-revoke, kind: action, name: {zh: 吊销, en: "Revoke"}, permission: pki:deviceCertificate:revoke, sort_order: 30}
+  - code: data
+    kind: directory
+    name: {zh: 数据查询, en: "Data"}
+    icon: data
+    sort_order: 70
+    children:
+      - {code: data-property, kind: page, name: {zh: 设备数据, en: "Device data"}, permission: data:property:read, path: /device/devices/:device/properties, sort_order: 10}
+      - {code: data-event-log, kind: page, name: {zh: 事件记录, en: "Event logs"}, permission: data:eventLog:read, path: /data/event-logs, sort_order: 20}
+      - {code: data-status-log, kind: page, name: {zh: 上下线记录, en: "Status logs"}, permission: data:statusLog:read, path: /data/status-logs, sort_order: 30}
+      - {code: data-message-log, kind: page, name: {zh: 报文日志, en: "Message logs"}, permission: data:messageLog:read, path: /data/message-logs, sort_order: 40}
+      - {code: data-connection-log, kind: page, name: {zh: 连接日志, en: "Connection logs"}, permission: data:connectionLog:read, path: /data/connection-logs, sort_order: 50}
+      - {code: data-message-trace, kind: page, name: {zh: 消息追踪, en: "Message traces"}, permission: data:messageTrace:read, path: /data/message-traces, sort_order: 60}
+  - code: platform-ops
+    kind: directory
+    name: {zh: 平台运维, en: "Platform operations"}
+    icon: platform-ops
+    sort_order: 80
+    platform_only: true
+    children:
+      - code: platform-ops-dlq-message
+        kind: page
+        name: {zh: 死信, en: "Dead letters"}
+        permission: data:dlqMessage:read
+        path: /platform-ops/dlq-messages
+        sort_order: 10
+        children:
+          - {code: platform-ops-dlq-message-replay, kind: action, name: {zh: 重放, en: "Replay"}, permission: data:dlqMessage:replay, sort_order: 10}
+          - {code: platform-ops-dlq-message-discard, kind: action, name: {zh: 丢弃, en: "Discard"}, permission: data:dlqMessage:discard, sort_order: 20}
+      - code: platform-ops-dlq-replay-task
+        kind: page
+        name: {zh: 批量重放任务, en: "Replay tasks"}
+        permission: data:dlqReplayTask:read
+        path: /platform-ops/dlq-replay-tasks
+        sort_order: 20
+        children:
+          - {code: platform-ops-dlq-replay-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dlqReplayTask:create, sort_order: 10}
+          - {code: platform-ops-dlq-replay-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:dlqReplayTask:cancel, sort_order: 20}

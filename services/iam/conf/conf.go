@@ -344,7 +344,11 @@ func DefaultConfig() Config {
 			"product": {PermResolveRolePermissions},
 			"device":  {PermResolveRolePermissions, PermExpandDepartments},
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},
-			"data":    {PermListTenantStates},
+			// 数据面服务的部门范围交由 device 展开；仅 connector 与 data 需要全量租户状态。
+			"connector": {PermListTenantStates, PermResolveRolePermissions},
+			"command":   {PermResolveRolePermissions},
+			"data":      {PermListTenantStates, PermResolveRolePermissions},
+			"push":      {PermResolveRolePermissions},
 		}},
 		Refresh: RefreshConfig{ReuseGrace: 5 * time.Second},
 		Captcha: CaptchaConfig{TTL: 2 * time.Minute},

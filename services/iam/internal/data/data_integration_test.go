@@ -16,7 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -25,10 +28,12 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/principal"
 	pkgtestutil "github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
+	"github.com/linxin2429/Starling/services/iam/internal/service"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
@@ -268,9 +273,11 @@ func newEnv(t *testing.T) *env {
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk})
 	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(clk))
 	require.NoError(t, err)
+	codec := aip.NewCodec("审计值")
+	service.RegisterTenantAudit(codec)
 	e := &env{
 		d: d, data: dd, tx: data.NewTransactor(dd), events: data.NewEventPublisher(dd, writer),
-		auditor: data.NewAuditor(dd, rec, aip.NewCodec("审计值")), clk: clk,
+		auditor: data.NewAuditor(dd, rec, codec), clk: clk,
 	}
 	revoker := data.NewRevokerRepo(dd)
 	e.versions = biz.NewVersions(data.NewVersionRepo(dd), revoker, revoker, e.events, nil)
@@ -364,18 +371,103 @@ func TestVersionsRevokerAndEvents(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrTenantNotFound)
 }
 
-// TestScriptCatalogUpgrade 在已有内置角色的租户上验证目录升级（版本 5 追加解析脚本权限）及新旧副本并存时的权限版本。
-func TestScriptCatalogUpgrade(t *testing.T) {
+// TestTenantDisabledWatermark 验证 push 比较的事件水位与数据库中的会话失效时刻完全一致。
+func TestTenantDisabledWatermark(t *testing.T) {
+	e := newEnv(t)
+	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	tenants := data.NewTenantReader(e.data)
+	uc := biz.NewTenantUsecase(biz.TenantDeps{
+		Tx: e.tx, Tenants: tenants, Repo: data.NewTenantRepo(e.data), Catalog: cat,
+		Features: biz.NewFeatureGate(cat, tenants, nil), Events: e.events, Auditor: e.auditor, Clock: e.clk,
+	})
+	ctx := principal.WithPrincipal(t.Context(), &principal.Principal{
+		Type: principal.TypeUser, ID: idgen.NewString(), TenantID: biz.PlatformTenantID.String(),
+	})
+	e.clk.Advance(123456789 * time.Nanosecond)
+	_, err = uc.Disable(ctx, tenant, 0)
+	require.NoError(t, err)
+	var watermark time.Time
+	var payload []byte
+	require.NoError(t, e.d.App.Conn(ctx).Raw(`SELECT t.sessions_not_before, o.payload
+FROM tenant t JOIN mq_outbox o ON o.tenant_id = t.id
+WHERE t.id = ? AND o.subject = 'dom.iam.tenant.disabled'`, tenant).Row().Scan(&watermark, &payload))
+	ev := &eventv1.DomainEvent{}
+	require.NoError(t, proto.Unmarshal(payload, ev))
+	assert.Equal(t, tenant.String(), ev.GetTenantId())
+	state := &iamv1.TenantStateChangedPayload{}
+	require.NoError(t, ev.GetPayload().UnmarshalTo(state))
+	assert.True(t, state.GetDisabled())
+	assert.Equal(t, watermark.UTC(), state.GetChangeTime().AsTime())
+}
+
+// TestRevocationsIdentifyUser 覆盖两种失效路径。新增原因时按实际 proto 枚举扩展检查。
+func TestRevocationsIdentifyUser(t *testing.T) {
+	e := newEnv(t)
+	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
+	user := idgen.New()
+	reasons := iamv1.TokenRevokedPayload_REASON_UNSPECIFIED.Descriptor().Values()
+	var want []iamv1.TokenRevokedPayload_Reason
+	require.NoError(t, e.tx.InTx(t.Context(), tenant, func(ctx context.Context) error {
+		if err := insertRow(ctx, e.d, "iam_user", user, tenant); err != nil {
+			return err
+		}
+		for i := range reasons.Len() {
+			code := iamv1.TokenRevokedPayload_Reason(reasons.Get(i).Number())
+			if code == iamv1.TokenRevokedPayload_REASON_UNSPECIFIED {
+				continue
+			}
+			want = append(want, code)
+			reason := biz.TokenRevokeReason(code)
+			switch reason {
+			case biz.RevokeUserRolesChanged, biz.RevokeUserDepartmentChanged:
+				if _, err := e.versions.BumpUser(ctx, tenant, user, reason); err != nil {
+					return err
+				}
+			default:
+				session := idgen.New()
+				if err := insertRow(ctx, e.d, "session", session, tenant); err != nil {
+					return err
+				}
+				if err := e.d.App.Conn(ctx).Exec("UPDATE session SET user_id = ? WHERE tenant_id = ? AND id = ?", user, tenant, session).Error; err != nil {
+					return err
+				}
+				if _, err := e.versions.RevokeSessions(ctx, tenant, user, []uuid.UUID{session}, reason); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
+	var rows []struct{ Payload []byte }
+	require.NoError(t, e.d.App.Conn(t.Context()).Raw(`SELECT payload FROM mq_outbox
+WHERE tenant_id = ? AND subject = 'dom.iam.token.revoked'`, tenant).Scan(&rows).Error)
+	got := make([]iamv1.TokenRevokedPayload_Reason, 0, len(rows))
+	for _, row := range rows {
+		ev := &eventv1.DomainEvent{}
+		require.NoError(t, proto.Unmarshal(row.Payload, ev))
+		assert.Equal(t, tenant.String(), ev.GetTenantId())
+		revoke := &iamv1.TokenRevokedPayload{}
+		require.NoError(t, ev.GetPayload().UnmarshalTo(revoke))
+		assert.Equal(t, user.String(), revoke.GetUserId(), revoke.GetReason())
+		got = append(got, revoke.GetReason())
+	}
+	assert.ElementsMatch(t, want, got)
+}
+
+// TestDataPlaneCatalogUpgrade 验证版本 6 的租户一次取得数据面权限，旧副本不能重复递增或回退。
+func TestDataPlaneCatalogUpgrade(t *testing.T) {
 	e := newEnv(t)
 	current, err := catalog.Load()
 	require.NoError(t, err)
 	templates := current.Templates()
 	for i, tpl := range templates {
 		templates[i].Permissions = slices.DeleteFunc(slices.Clone(tpl.Permissions), func(code string) bool {
-			return strings.HasPrefix(code, "product:script:")
+			return strings.HasPrefix(code, "command:") || strings.HasPrefix(code, "connector:") || strings.HasPrefix(code, "data:")
 		})
 	}
-	previous, err := biz.NewCatalog(4, nil, templates, nil, nil)
+	previous, err := biz.NewCatalog(6, nil, templates, nil, nil)
 	require.NoError(t, err)
 	ctx := t.Context()
 	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
@@ -391,19 +483,23 @@ func TestScriptCatalogUpgrade(t *testing.T) {
 	syncCatalog(previous, true)
 	perms, version, err := resolver.Resolve(ctx, tenant, "tenant_viewer")
 	require.NoError(t, err)
-	assert.Contains(t, perms, "product:topicClass:read")
-	assert.NotContains(t, perms, "product:script:read")
+	assert.Contains(t, perms, "product:script:read")
+	assert.NotContains(t, perms, "connector:deviceSession:read")
+	assert.NotContains(t, perms, "command:command:read")
+	assert.NotContains(t, perms, "data:property:read")
 	syncCatalog(current, true)
 	syncCatalog(previous, false)
 	syncCatalog(current, false)
-	for role, want := range map[string]string{
-		"tenant_admin": "product:script:*", "tenant_viewer": "product:script:read",
+	for role, want := range map[string][]string{
+		"tenant_admin":  {"connector:deviceSession:*", "command:command:*", "command:broadcast:*", "data:messageTrace:read"},
+		"tenant_viewer": {"connector:deviceSession:read", "command:command:read", "data:property:read"},
 	} {
 		got, updated, err := resolver.Resolve(ctx, tenant, role)
 		require.NoError(t, err)
 		assert.Equal(t, version+1, updated, "新旧副本重跑都不能重复递增权限版本")
-		assert.Contains(t, got, want)
-		assert.NotContains(t, got, "product:*:*")
+		assert.Subset(t, got, want)
+		assert.NotContains(t, got, "command:*:*")
+		assert.NotContains(t, got, "data:*:*")
 	}
 }
 
