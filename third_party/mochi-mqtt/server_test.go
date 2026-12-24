@@ -1512,8 +1512,17 @@ func TestServerProcessPacketAndNextImmediate(t *testing.T) {
 	buf, err := io.ReadAll(r)
 	require.NoError(t, err)
 	require.Equal(t, packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).RawBytes, buf)
-	require.Equal(t, int64(0), atomic.LoadInt64(&s.Info.Inflight))
+	require.Equal(t, int64(1), atomic.LoadInt64(&s.Info.Inflight))
+	pending, ok := cl.State.Inflight.Get(next.PacketID)
+	require.True(t, ok)
+	require.Zero(t, pending.Expiry)
+	require.False(t, pending.FixedHeader.Dup)
+	require.False(t, cl.State.Inflight.WithdrawPending(next.PacketID))
 	require.Equal(t, int32(4), cl.State.Inflight.sendQuota)
+	require.NoError(t, s.processPacket(cl, *packets.TPacketData[packets.Puback].Get(packets.TPuback).Packet))
+	require.Equal(t, int32(5), cl.State.Inflight.sendQuota)
+	require.Zero(t, s.Info.Inflight)
+	require.Zero(t, cl.State.Inflight.Len())
 }
 
 func TestServerProcessPublishAckFailure(t *testing.T) {

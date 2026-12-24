@@ -197,3 +197,45 @@ func TestNextImmediate(t *testing.T) {
 	_, ok = cl.State.Inflight.NextImmediate()
 	require.False(t, ok)
 }
+
+// TestClaimOrWithdraw 验证一次暂存投递与并发撤回只有一方能成功。
+func TestClaimOrWithdraw(t *testing.T) {
+	for round := 0; round < 100; round++ {
+		i := NewInflights()
+		i.ResetSendQuota(1)
+		i.Set(packets.Packet{PacketID: 1, Expiry: -1})
+		withdrawn := make(chan bool, 1)
+		go func() { withdrawn <- i.WithdrawPending(1) }()
+		_, claimed := i.claimPending()
+		require.NotEqual(t, claimed, <-withdrawn)
+		_, ok := i.Get(1)
+		require.Equal(t, claimed, ok)
+		if claimed {
+			require.Zero(t, i.sendQuota)
+		} else {
+			require.Equal(t, int32(1), i.sendQuota)
+		}
+	}
+}
+
+func TestClaimPendingPreservesInflight(t *testing.T) {
+	i := NewInflights()
+	i.ResetSendQuota(1)
+	i.Set(packets.Packet{PacketID: 3, Created: 11, Expiry: -1})
+	i.Set(packets.Packet{PacketID: 2, Created: 10, Expiry: -1, FixedHeader: packets.FixedHeader{Dup: true}})
+	i.Set(packets.Packet{PacketID: 1, Created: 65537, Expiry: -1})
+	for _, id := range []uint16{2, 3, 1} {
+		next, ok := i.claimPending()
+		require.True(t, ok)
+		require.Equal(t, id, next.PacketID)
+		require.False(t, next.FixedHeader.Dup)
+		require.Zero(t, next.Expiry)
+		require.False(t, i.WithdrawPending(id))
+		_, ok = i.claimPending()
+		require.False(t, ok)
+		require.True(t, i.Delete(id))
+		i.IncreaseSendQuota()
+	}
+	require.Zero(t, i.Len())
+	require.Equal(t, int32(1), i.sendQuota)
+}

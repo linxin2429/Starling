@@ -95,13 +95,48 @@ func (i *Inflight) GetAll(immediate bool) []packets.Packet {
 func (i *Inflight) NextImmediate() (packets.Packet, bool) {
 	i.RLock()
 	defer i.RUnlock()
+	return i.firstPending()
+}
 
-	m := i.GetAll(true)
-	if len(m) > 0 {
-		return m[0], true
+// firstPending 的调用者须持有读锁或写锁。避免递归获取读锁与等待写入的协程互锁。
+func (i *Inflight) firstPending() (packets.Packet, bool) {
+	var next packets.Packet
+	found := false
+	for _, pk := range i.internal {
+		if pk.Expiry >= 0 {
+			continue
+		}
+		if !found || pk.Created < next.Created || (pk.Created == next.Created && pk.PacketID < next.PacketID) {
+			next, found = pk, true
+		}
 	}
+	return next, found
+}
 
-	return packets.Packet{}, false
+// claimPending 占用一个发送名额，将暂存的报文改为等待设备确认。第一次投递不带 DUP 标记。
+func (i *Inflight) claimPending() (packets.Packet, bool) {
+	i.Lock()
+	defer i.Unlock()
+	next, ok := i.firstPending()
+	if !ok || !i.tryReserveSendQuota() {
+		return packets.Packet{}, false
+	}
+	next.Expiry = 0
+	next.FixedHeader.Dup = false
+	i.internal[next.PacketID] = next
+	return next, true
+}
+
+// WithdrawPending 仅撤回尚未开始写出的暂存报文。已取走的报文必须继续等待设备确认。
+func (i *Inflight) WithdrawPending(id uint16) bool {
+	i.Lock()
+	defer i.Unlock()
+	pk, ok := i.internal[id]
+	if !ok || pk.Expiry >= 0 {
+		return false
+	}
+	delete(i.internal, id)
+	return true
 }
 
 // Delete removes an in-flight message from the map. Returns true if the message existed.
@@ -137,15 +172,29 @@ func (i *Inflight) ResetReceiveQuota(n int32) {
 
 // DecreaseSendQuota reduces the send quota by 1.
 func (i *Inflight) DecreaseSendQuota() {
-	if atomic.LoadInt32(&i.sendQuota) > 0 {
-		atomic.AddInt32(&i.sendQuota, -1)
+	i.tryReserveSendQuota()
+}
+
+// tryReserveSendQuota 与暂存报文写出和实时投递共享名额，零上限沿用上游的不限语义。
+func (i *Inflight) tryReserveSendQuota() bool {
+	for {
+		quota := atomic.LoadInt32(&i.sendQuota)
+		if quota <= 0 {
+			return atomic.LoadInt32(&i.maximumSendQuota) == 0
+		}
+		if atomic.CompareAndSwapInt32(&i.sendQuota, quota, quota-1) {
+			return true
+		}
 	}
 }
 
 // IncreaseSendQuota increases the send quota by 1.
 func (i *Inflight) IncreaseSendQuota() {
-	if atomic.LoadInt32(&i.sendQuota) < atomic.LoadInt32(&i.maximumSendQuota) {
-		atomic.AddInt32(&i.sendQuota, 1)
+	for {
+		quota := atomic.LoadInt32(&i.sendQuota)
+		if quota >= atomic.LoadInt32(&i.maximumSendQuota) || atomic.CompareAndSwapInt32(&i.sendQuota, quota, quota+1) {
+			return
+		}
 	}
 }
 

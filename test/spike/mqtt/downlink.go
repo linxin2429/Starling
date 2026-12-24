@@ -20,7 +20,6 @@ const (
 	DetailSendQuotaExhausted = "send_quota_exhausted"
 	DetailPublishFailed      = "publish_failed"
 	DetailNoPacketIDAssigned = "qos0_or_downgraded"
-	DetailWrittenNoReceipt   = "written_without_receipt"
 )
 
 // Receipt 是 QoS1 / QoS2 下行的「已送达」回执：设备回 PUBACK（QoS1）或 PUBCOMP（QoS2）。
@@ -124,15 +123,8 @@ func (n *Node) subscribed(mochiID, topic string) bool {
 
 // publishTo 经内联客户端发布，并处理设备 Receive Maximum（mochi 的发送配额）耗尽的情况。
 //
-// mochi v2.7.9 在发送配额为 0 时不写出报文，只把它以 Expiry=-1「暂存」在 inflight；之后任何入站报文
-// （PUBACK、PINGREQ……）处理完、配额大于 0 时，processPacket 末尾经 NextImmediate 写出一条暂存报文，
-// 随即把它从 inflight 删除并扣减配额。于是设备对这条报文的 PUBACK 被忽略：没有回执，配额永久泄漏 1。
-// 因此原型不让报文进入暂存：
-//  1. 预检：本连接未确认的 QoS1 / QoS2 下行数已达到设备的 Receive Maximum 时直接回 RATE_LIMITED，不调用 mochi；
-//     未确认数按 OnQosComplete 维护，mochi 先归还配额再回调，故预检不会比 mochi 更乐观。
-//  2. 兜底：配额已因其他缺陷泄漏（预检认为有余量而 mochi 仍暂存）时，立即从 inflight 删除暂存报文再回 ERROR。
-//
-// 两种情况都保证回 RATE_LIMITED / ERROR 的下行之后不会被写出（否则命令服务据此重试会让设备执行两次）。
+// 设备确认下行时，引擎先归还配额，再触发 OnQosComplete。原型按该钩子维护未确认数并预检。
+// 兜底撤回只针对尚未被写协程取走的暂存消息，已开始写出的消息继续等待回执。
 func (n *Node) publishTo(s *localSession, dl *eventv1.DownlinkMessage) (eventv1.DeliveryResult, string) {
 	if limit := int(s.cl.Properties.Props.ReceiveMaximum); dl.GetQos() > 0 && limit > 0 &&
 		n.down.outstanding(s.mochiID) >= limit {
@@ -155,16 +147,11 @@ func (n *Node) publishTo(s *localSession, dl *eventv1.DownlinkMessage) (eventv1.
 	if !d.assigned {
 		return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, DetailNoPacketIDAssigned
 	}
-	if pk, ok := s.cl.State.Inflight.Get(d.packetID); ok && pk.Expiry < 0 {
+	if s.cl.State.Inflight.WithdrawPending(d.packetID) {
 		n.stats.quotaStalls.Add(1)
 		n.down.take(s.mochiID, d.packetID)
-		if s.cl.State.Inflight.Delete(d.packetID) {
-			atomic.AddInt64(&n.srv.Info.Inflight, -1)
-			return eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailSendQuotaExhausted
-		}
-		// 删除失败说明连接的读协程刚经 NextImmediate 写出了它：已投递，但设备的确认会被 mochi 忽略，不会有回执。
-		// 删除成功与写出之间仍有极小的竞态窗口（NextImmediate 已取出、尚未删除），只能由 fork 补丁消除。
-		return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, DetailWrittenNoReceipt
+		atomic.AddInt64(&n.srv.Info.Inflight, -1)
+		return eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, DetailSendQuotaExhausted
 	}
 	return eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ""
 }

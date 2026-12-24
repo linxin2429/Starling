@@ -143,8 +143,6 @@ func TestPacketIDCollision(t *testing.T) {
 
 // TestDownlinkQuotaRecovers 验证设备 Receive Maximum 正常用尽（未泄漏）时的处理：回 RATE_LIMITED 的下行不交给 mochi，
 // 设备确认之前的下行后配额恢复，回 RATE_LIMITED 的下行之后也不会被写出（否则命令服务据此重试会让设备执行两次）。
-// mochi v2.7.9 若暂存了这条下行，会在设备的下一个 PUBACK 之后经 NextImmediate 写出并从 inflight 删除，
-// 设备对它的确认被忽略，配额永久泄漏 1。
 func TestDownlinkQuotaRecovers(t *testing.T) {
 	t.Parallel()
 	e := newUnitEnv(t)
@@ -205,4 +203,43 @@ func sessionClient(t *testing.T, n *Node, clientID string) *mqtt.Client {
 	s := n.sessions.latest(clientID)
 	require.NotNil(t, s)
 	return s.cl
+}
+
+// TestDownlinkPendingAcknowledged 验证窗口打开后第一次写出的暂存报文会一直留在在途表里，直到设备确认。
+func TestDownlinkPendingAcknowledged(t *testing.T) {
+	t.Parallel()
+	e := newUnitEnv(t)
+	var got receipts
+	n := e.startNode(t, Config{Node: "a"}, "", got.add)
+	vc, err := dialV5(t, n.Addr(), "pk.dn", v5Config{manualAck: true, receiveMaximum: 1})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	_, err = vc.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, n.Deliver(downlink("d1", "pk.dn", 1)).GetResult())
+	require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 1 }, waitFor, tick)
+
+	// 绕过业务层的配额预检，直接走引擎的暂存分支。这条消息没有关联平台命令。
+	msg := downlink("staged", "pk.dn", 1)
+	require.NoError(t, n.srv.Publish(msg.GetTopic(), msg.GetPayload(), false, 1))
+	cl := sessionClient(t, n, "pk.dn")
+	pk, pending := cl.State.Inflight.NextImmediate()
+	require.True(t, pending)
+	require.NoError(t, vc.Ack(vc.receivedCopy()[0]))
+	require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 2 }, waitFor, tick)
+	pub := vc.receivedCopy()[1]
+	require.Equal(t, pk.PacketID, pub.PacketID)
+	require.False(t, pub.Duplicate())
+	inflight, ok := cl.State.Inflight.Get(pk.PacketID)
+	require.True(t, ok)
+	require.Zero(t, inflight.Expiry)
+	require.NoError(t, vc.Ack(pub))
+	require.Eventually(t, func() bool { return cl.State.Inflight.Len() == 0 }, waitFor, tick)
+
+	require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, n.Deliver(downlink("d3", "pk.dn", 1)).GetResult())
+	require.Eventually(t, func() bool { return len(vc.receivedCopy()) == 3 }, waitFor, tick)
+	require.NoError(t, vc.Ack(vc.receivedCopy()[2]))
+	require.Eventually(t, func() bool { return len(got.mids()) == 2 }, waitFor, tick)
+	assert.Equal(t, []string{"d1", "d3"}, got.mids())
 }
