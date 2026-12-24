@@ -1,4 +1,5 @@
-// Package audit 构造统一的业务审计记录 iot.event.v1.AuditRecord，并在业务事务内经 outbox 写入（ADR-0028）。
+// Package audit 构造统一的业务审计记录 iot.event.v1.AuditRecord。
+// 业务事务内经 outbox 写入（ADR-0028），无业务事务的操作可按 ADR-0043 同步发布。
 //
 // 用法（data 层的 Auditor 适配器，在 biz 的 Transactor.InTx 内被调用）：
 //
@@ -128,10 +129,22 @@ type Recorder struct {
 
 // NewRecorder 创建记录器；service 为本服务名（记录的 source 与 subject 第 2 段）。
 func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, error) {
-	if !tokenPattern.MatchString(service) || w == nil {
-		return nil, errors.New("audit: 需要合法的服务名与事件写入器")
+	if w == nil {
+		return nil, errors.New("audit: 缺少事件写入器")
 	}
-	r := &Recorder{service: service, writer: w, clock: clock.Real()}
+	r, err := newRecorder(service, opts)
+	if err != nil {
+		return nil, err
+	}
+	r.writer = w
+	return r, nil
+}
+
+func newRecorder(service string, opts []Option) (*Recorder, error) {
+	if !tokenPattern.MatchString(service) {
+		return nil, errors.New("audit: 服务名不合法")
+	}
+	r := &Recorder{service: service, clock: clock.Real()}
 	for _, o := range opts {
 		o(r)
 	}
@@ -140,26 +153,35 @@ func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, erro
 
 // Record 构造审计记录并在 tx（业务事务）中写入 outbox，与业务数据一起提交或回滚。
 func (r *Recorder) Record(ctx context.Context, tx *gorm.DB, e Entry) error {
-	rec, err := r.Build(ctx, e)
+	ev, err := r.event(ctx, e)
 	if err != nil {
 		return err
 	}
+	return r.writer.Add(ctx, tx, ev)
+}
+
+func (r *Recorder) event(ctx context.Context, e Entry) (mq.Event, error) {
+	rec, err := r.Build(ctx, e)
+	if err != nil {
+		return mq.Event{}, err
+	}
 	id, err := uuid.Parse(rec.GetId())
 	if err != nil {
-		return fmt.Errorf("audit: %w", err)
+		return mq.Event{}, fmt.Errorf("audit: %w", err)
 	}
 	tenant, err := uuid.Parse(rec.GetTenantId())
 	if err != nil {
-		return fmt.Errorf("audit: %w", err)
+		return mq.Event{}, fmt.Errorf("audit: %w", err)
 	}
-	return r.writer.Add(ctx, tx, mq.Event{
+	return mq.Event{
 		Subject: mq.AuditSubject(r.service, e.Entity, e.Action),
+		Source:  mq.SourceOf(r.service),
 		Type:    CEType,
 		ID:      id,
 		Tenant:  tenant,
 		Time:    rec.GetOccurTime().AsTime(),
 		Payload: rec,
-	})
+	}, nil
 }
 
 // Build 构造审计记录（不写入）；Record 内部使用，也便于测试断言记录内容。
