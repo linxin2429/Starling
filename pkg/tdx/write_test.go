@@ -18,6 +18,7 @@ import (
 	commonstmt "github.com/taosdata/driver-go/v3/common/stmt"
 
 	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/errorx"
 )
 
 func propFields(labelLen int) []*commonstmt.StmtField {
@@ -123,8 +124,8 @@ func TestConvertValue(t *testing.T) {
 			got, err := convertValue(tt.v, tt.field)
 			if !tt.ok {
 				assert.ErrorIs(t, err, ErrInvalidData)
-				assert.Equal(t, strings.HasSuffix(tt.name, "_long"), errors.Is(err, errValueTooLong),
-					"只有超长归为 errValueTooLong")
+				assert.Equal(t, strings.HasSuffix(tt.name, "_long"), errors.Is(err, ErrValueTooLong),
+					"只有超长归为 ErrValueTooLong")
 				return
 			}
 			require.NoError(t, err)
@@ -201,6 +202,11 @@ func TestWriteBatchSuccessAndMetrics(t *testing.T) {
 	assert.Equal(t, before, w.execCount())
 	assert.InDelta(t, 2, testutil.ToFloat64(c.metrics.writeErrors.WithLabelValues("iot_d90", "invalid")), 0)
 
+	assert.NotErrorIs(t, res.Invalid[0].Err, ErrValueTooLong)
+	assert.InDelta(t, 1, testutil.ToFloat64(c.metrics.stmtCache.WithLabelValues("iot_d90", "miss")), 0)
+	assert.InDelta(t, 3, testutil.ToFloat64(c.metrics.stmtCache.WithLabelValues("iot_d90", "hit")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(c.metrics.stmtPrepare.WithLabelValues("iot_d90", "miss")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(c.metrics.stmtPrepare.WithLabelValues("iot_d90", "refresh")), 0)
 	_, err = c.WriteBatch(t.Context(), &Batch{DB: "Bad"})
 	assert.ErrorIs(t, err, ErrInvalidIdentifier)
 }
@@ -272,6 +278,7 @@ func TestWriteBatchRetriesTransientErrors(t *testing.T) {
 	}
 	require.NoError(t, <-done)
 	assert.Equal(t, 1, w.execCount())
+	assert.InDelta(t, 2, testutil.ToFloat64(c.metrics.stmtPrepare.WithLabelValues("iot_d90", "refresh")), 0)
 	assert.Zero(t, testutil.ToFloat64(c.metrics.writeErrors.WithLabelValues("iot_d90", "transient")),
 		"重试成功的瞬时错误不计数")
 }
@@ -362,7 +369,7 @@ func TestWriteBatchConcurrent(t *testing.T) {
 	cfg.Endpoints = []string{"127.0.0.1:6041"}
 	cfg.User = "root"
 	cfg.WriteConnsPerDB = 3
-	c, err := newClient(cfg, Deps{}, newFakeDB(), w.dial)
+	c, err := newInjectedClient(cfg, Deps{}, newFakeDB(), w.dial)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 
@@ -377,7 +384,8 @@ func TestWriteBatchConcurrent(t *testing.T) {
 		require.NoError(t, <-errs)
 	}
 	assert.Equal(t, 20, w.execCount())
-	assert.LessOrEqual(t, w.dials, 3, "连接数不超过 WriteConnsPerDB")
+	assert.Equal(t, 1, w.dials, "同一条语句的全部写入只取一条连接")
+	assert.Equal(t, 1, w.prepares)
 }
 
 func TestWriteBatchContextInterruptsExec(t *testing.T) {
@@ -420,7 +428,7 @@ func TestWriteBatchCachedStatementInvalidRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.Rows)
 	require.Len(t, res.Invalid, 1)
-	assert.ErrorIs(t, res.Invalid[0].Err, errValueTooLong)
+	assert.ErrorIs(t, res.Invalid[0].Err, ErrValueTooLong)
 	assert.Equal(t, 2, w.prepares, "超长时复核一次，列宽未变则仍判为非法")
 	assert.Equal(t, 3, w.execCount())
 }
@@ -433,10 +441,10 @@ func TestWriteBatchConcurrentInvalidRows(t *testing.T) {
 		bad         []any
 		maxPrepares int
 	}{
-		// 类型非法：每个会话只 prepare 一次
-		{"type_mismatch", []any{t0, 1.0, "bad", "ok"}, 4},
+		// 类型非法：同一条语句只 prepare 一次
+		{"type_mismatch", []any{t0, 1.0, "bad", "ok"}, 1},
 		// 超长：每批最多在当前会话上复核一次
-		{"too_long", []any{t0, 1.0, 1, "this value is far too long"}, 4 + 200},
+		{"too_long", []any{t0, 1.0, 1, "this value is far too long"}, 200},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -446,7 +454,7 @@ func TestWriteBatchConcurrentInvalidRows(t *testing.T) {
 			cfg.Endpoints = []string{"127.0.0.1:6041"}
 			cfg.User = "root"
 			cfg.WriteConnsPerDB = 4
-			c, err := newClient(cfg, Deps{}, newFakeDB(), w.dial)
+			c, err := newInjectedClient(cfg, Deps{}, newFakeDB(), w.dial)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
 
@@ -475,8 +483,7 @@ func TestWriteBatchConcurrentInvalidRows(t *testing.T) {
 	}
 }
 
-// TestWriteBatchRefreshForcesFreshStatement 断言：缓存语句执行失败后，下一次尝试即使取到另一个仍缓存旧语句的会话，
-// 也会强制重新 prepare，因此刷新次数有上界、不会以 internal 错误整批失败。
+// TestWriteBatchRefreshForcesFreshStatement 验证固定会话中的过期语句会刷新，刷新次数有上界。
 func TestWriteBatchRefreshForcesFreshStatement(t *testing.T) {
 	t.Parallel()
 	w := &fakeWriter{fields: propFields(16)}
@@ -484,26 +491,14 @@ func TestWriteBatchRefreshForcesFreshStatement(t *testing.T) {
 	cfg.Endpoints = []string{"127.0.0.1:6041"}
 	cfg.User = "root"
 	cfg.WriteConnsPerDB = 2
-	c, err := newClient(cfg, Deps{}, newFakeDB(), w.dial)
+	c, err := newInjectedClient(cfg, Deps{}, newFakeDB(), w.dial)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 
-	// 让两个会话都缓存语句：同时持有两个会话各执行一次
-	p, err := c.pool("iot_d90")
-	require.NoError(t, err)
 	b := propBatch([]any{t0, 1.0, 1, "a"})
-	sql := b.insertSQL()
-	s1, err := p.acquire(t.Context())
+	_, err = c.WriteBatch(t.Context(), b)
 	require.NoError(t, err)
-	s2, err := p.acquire(t.Context())
-	require.NoError(t, err)
-	for _, s := range []*session{s1, s2} {
-		_, _, err := s.stmt(sql)
-		require.NoError(t, err)
-	}
-	p.release(s1, false)
-	p.release(s2, false)
-	require.Equal(t, 2, w.prepares)
+	require.Equal(t, 1, w.prepares)
 
 	// 缓存语句返回服务端拒绝：刷新一次后用新语句成功
 	w.mu.Lock()
@@ -511,7 +506,7 @@ func TestWriteBatchRefreshForcesFreshStatement(t *testing.T) {
 	w.mu.Unlock()
 	_, err = c.WriteBatch(t.Context(), b)
 	require.NoError(t, err)
-	assert.Equal(t, 3, w.prepares)
+	assert.Equal(t, 2, w.prepares)
 
 	// 新语句同样被拒绝：返回真实类别，不再刷新
 	w.mu.Lock()
@@ -519,5 +514,20 @@ func TestWriteBatchRefreshForcesFreshStatement(t *testing.T) {
 	w.mu.Unlock()
 	_, err = c.WriteBatch(t.Context(), b)
 	require.ErrorIs(t, err, ErrInvalidData)
-	assert.Equal(t, 4, w.prepares)
+	assert.Equal(t, 3, w.prepares)
+}
+
+func TestValueTooLongBytes(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, Deps{}, newFakeDB(), &fakeWriter{fields: propFields(3)})
+	result, err := c.WriteBatch(t.Context(), propBatch([]any{t0, 1, 1, "温度"}))
+	require.NoError(t, err)
+	require.Len(t, result.Invalid, 1)
+	cause := result.Invalid[0].Err
+	require.ErrorIs(t, cause, ErrValueTooLong)
+	require.ErrorIs(t, cause, ErrInvalidData)
+	fields := errorx.From(cause).Metadata()
+	require.Equal(t, "c_label", fields["column"])
+	require.Equal(t, "6", fields["length"])
+	require.Equal(t, "3", fields["width"])
 }

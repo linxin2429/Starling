@@ -36,11 +36,13 @@ type TDengine struct {
 }
 
 type tdOptions struct {
-	nw          *testcontainers.DockerNetwork
-	hostname    string
-	adapterOnly bool
-	firstEP     string
-	env         map[string]string
+	nw            *testcontainers.DockerNetwork
+	hostname      string
+	adapterOnly   bool
+	firstEP       string
+	env           map[string]string
+	dataMiB       int
+	adapterConfig string
 }
 
 // TDengineOption 定制 TDengine 容器。
@@ -63,6 +65,17 @@ func WithTDengineEnv(env map[string]string) TDengineOption {
 			o.env[k] = v
 		}
 	}
+}
+
+// WithTDengineDataTmpfs 把数据目录置于指定容量（MiB）的独立 tmpfs，用于隔离空间不足测试。
+// 分配实际内存前，测试应再次确认文件系统类型和大小。
+func WithTDengineDataTmpfs(sizeMiB int) TDengineOption {
+	return func(o *tdOptions) { o.dataMiB = sizeMiB }
+}
+
+// WithTaosAdapterConfig 把 hostPath 的 TOML 配置复制给测试容器中的 taosAdapter。
+func WithTaosAdapterConfig(hostPath string) TDengineOption {
+	return func(o *tdOptions) { o.adapterConfig = hostPath }
 }
 
 // StartTDengine 启动 TDengine 容器，等待 taosAdapter 能执行 SQL 后返回。宿主机端口随机分配，不占用默认端口。
@@ -101,6 +114,16 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 			network.WithNetwork([]string{hostname}, o.nw),
 			testcontainers.WithConfigModifier(func(c *container.Config) { c.Hostname = hostname }),
 		)
+	}
+	if o.dataMiB > 0 {
+		req = append(req, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Tmpfs = map[string]string{"/var/lib/taos": fmt.Sprintf("rw,nosuid,nodev,size=%dm", o.dataMiB)}
+		}))
+	}
+	if o.adapterConfig != "" {
+		req = append(req, testcontainers.WithFiles(testcontainers.ContainerFile{
+			HostFilePath: o.adapterConfig, ContainerFilePath: "/etc/taos/taosadapter.toml", FileMode: 0o644,
+		}))
 	}
 	ctr, err := testcontainers.Run(ctx, TDengineImage, req...)
 	if err != nil {

@@ -17,6 +17,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/tdx"
@@ -24,30 +26,48 @@ import (
 )
 
 var (
-	tdEndpoint string
-	dbSeq      atomic.Int64
+	tdNode    *pkgtestutil.TDengine
+	tdNetwork *testcontainers.DockerNetwork
+	dbSeq     atomic.Int64
 )
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
-	td, err := pkgtestutil.StartTDengine(ctx)
+	nw, err := network.New(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "启动 TDengine 失败:", err)
+		fmt.Fprintln(os.Stderr, "创建 TDengine 容器网络失败:", err)
 		os.Exit(1)
 	}
-	tdEndpoint = td.Endpoint
+	td, err := pkgtestutil.StartTDengine(ctx, pkgtestutil.WithTDengineNetwork(nw, "td-main"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "启动 TDengine 失败:", errors.Join(err, nw.Remove(ctx)))
+		os.Exit(1)
+	}
+	tdNode, tdNetwork = td, nw
 	code := m.Run()
-	_ = td.Terminate(ctx)
+	if err := errors.Join(td.Terminate(ctx), nw.Remove(ctx)); err != nil {
+		fmt.Fprintln(os.Stderr, "清理 TDengine 容器失败:", err)
+		code = 1
+	}
 	os.Exit(code)
 }
 
 // newClient 创建客户端，并为测试创建独立的库（TEST-26）。
 func newClient(t *testing.T, reg prometheus.Registerer) (*tdx.Client, string) {
 	t.Helper()
+	return newClientWithConfig(t, reg, testConfig(tdNode.Endpoint))
+}
+
+func testConfig(endpoint string) tdx.Config {
 	cfg := tdx.DefaultConfig()
-	cfg.Endpoints = []string{tdEndpoint}
+	cfg.Endpoints = []string{endpoint}
 	cfg.User, cfg.Password = pkgtestutil.TDengineUser, pkgtestutil.TDenginePassword
 	cfg.RetryBackoff = 10 * time.Millisecond
+	return cfg
+}
+
+func newClientWithConfig(t *testing.T, reg prometheus.Registerer, cfg tdx.Config) (*tdx.Client, string) {
+	t.Helper()
 	c, err := tdx.Open(t.Context(), cfg, tdx.Deps{Registerer: reg})
 	require.NoError(t, err)
 	db := fmt.Sprintf("it_%d_%d", time.Now().UnixNano()%1_000_000, dbSeq.Add(1))
@@ -244,6 +264,7 @@ func TestWriteBatchAutoCreateAndQuery(t *testing.T) {
 	assert.Equal(t, 180, res.Rows)
 	require.Len(t, res.Invalid, 1)
 	require.ErrorIs(t, res.Invalid[0].Err, tdx.ErrInvalidData)
+	require.ErrorIs(t, res.Invalid[0].Err, tdx.ErrValueTooLong)
 	assert.Equal(t, devs[0].table, res.Invalid[0].Table)
 
 	assert.Equal(t, 180, count(ctx, t, c, db, "prop_p1", base, base.Add(3*time.Hour)))
@@ -446,7 +467,8 @@ func TestCompositeCursorAcrossDevices(t *testing.T) {
 		var cursor *tdx.Cursor
 		for range 10 {
 			q := tdx.NewQuery(db, "event").Select(tdx.Col("ts"), tdx.Col("mid")).Tenant(tenantID).
-				Devices(a.id, b.id).TimeRange(ts, ts.Add(time.Second)).OrderBy(order).Limit(2)
+				Devices(a.id, b.id).TimeRange(ts, ts.Add(time.Second)).WhereIn("event_id", "e", "f").
+				OrderByKey(order, "mid").Limit(2)
 			if cursor != nil {
 				q.After(*cursor)
 			}
@@ -568,7 +590,7 @@ func TestCheckerAndErrors(t *testing.T) {
 	require.NoError(t, c.Checker().Check(t.Context()))
 
 	cfg := tdx.DefaultConfig()
-	cfg.Endpoints = []string{tdEndpoint}
+	cfg.Endpoints = []string{tdNode.Endpoint}
 	cfg.User, cfg.Password = pkgtestutil.TDengineUser, "wrong-password"
 	cfg.ReconnectRetries = 1
 	cfg.ReconnectInterval = 10 * time.Millisecond

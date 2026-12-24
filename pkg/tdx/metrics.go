@@ -20,6 +20,8 @@ type clientMetrics struct {
 	batchRows     *prometheus.HistogramVec
 	queryDuration *prometheus.HistogramVec
 	schemaDDL     *prometheus.CounterVec
+	stmtCache     *prometheus.CounterVec
+	stmtPrepare   *prometheus.CounterVec
 }
 
 func newClientMetrics(reg prometheus.Registerer) (*clientMetrics, error) {
@@ -48,6 +50,14 @@ func newClientMetrics(reg prometheus.Registerer) (*clientMetrics, error) {
 			Help:    "TDengine 查询耗时（含结果读取），query_kind 取 raw、agg、state、interp、meta。",
 			Buckets: metrics.DurationBuckets,
 		}, []string{"query_kind"}),
+		stmtCache: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: subsystem, Name: "stmt_cache_total",
+			Help: "STMT2 写入语句缓存查找次数，result 取 hit、miss。",
+		}, []string{"db", "result"}),
+		stmtPrepare: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: subsystem, Name: "stmt_prepare_total",
+			Help: "STMT2 prepare 次数，reason 取 miss、refresh。",
+		}, []string{"db", "reason"}),
 		schemaDDL: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: metrics.Namespace, Subsystem: subsystem, Name: "schema_ddl_total",
 			Help: "执行 DDL 的次数，op 取 create、add_column、modify_column、drop，result 取 ok、error。",
@@ -58,6 +68,7 @@ func newClientMetrics(reg prometheus.Registerer) (*clientMetrics, error) {
 	}
 	for _, c := range []prometheus.Collector{
 		m.writeDuration, m.writeRows, m.writeErrors, m.batchRows, m.queryDuration, m.schemaDDL,
+		m.stmtCache, m.stmtPrepare,
 	} {
 		if err := register(reg, c); err != nil {
 			return nil, err

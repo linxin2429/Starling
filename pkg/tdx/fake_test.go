@@ -236,8 +236,17 @@ func newTestClient(t *testing.T, deps Deps, db *fakeDB, w *fakeWriter) *Client {
 	cfg.User = "root"
 	cfg.WriteConnsPerDB = 1 // 单连接使语句缓存行为确定；多连接见 TestWriteBatchConcurrent
 	cfg.MaxStmtsPerConn = 2
-	c, err := newClient(cfg, deps, db, w.dial)
+	c, err := newInjectedClient(cfg, deps, db, w.dial)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// newInjectedClient 注入假数据库和写连接拨号函数，复用正常的连接池与指标装配。
+func newInjectedClient(cfg Config, deps Deps, connector driver.Connector, dial dialFunc) (*Client, error) {
+	engine, err := newQueryEngine(cfg, deps, connector)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(cfg, engine, dial), nil
 }

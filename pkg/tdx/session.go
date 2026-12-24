@@ -3,6 +3,7 @@ package tdx
 import (
 	"container/list"
 	"context"
+	"hash/maphash"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -108,6 +109,7 @@ type cachedStmt struct {
 
 // session 是一条写连接及其语句缓存。同一时刻只被一个写入持有，因此无需加锁。
 type session struct {
+	slot     chan *session // 来自所属写会话池，一条连接固定归还到原槽。
 	conn     writeConn
 	maxStmts int
 	stmts    map[string]*cachedStmt
@@ -165,12 +167,14 @@ func (s *session) close() {
 	s.conn.close()
 }
 
-// writePool 是单个库的写会话池。槽位数固定，空槽（nil）在取用时才建立连接。
+// writePool 为每个库保存固定数量的槽。用语句而非子表名选槽，同一 SQL 每个进程只缓存一份。
+// 槽内有一条空闲连接，nil 表示需要下次取用时拨号；取空期间，其他命中该槽的调用可取消地等待。
 type writePool struct {
 	db       string
 	maxStmts int
 	dial     dialFunc
-	slots    chan *session
+	seed     maphash.Seed
+	slots    []chan *session
 	done     chan struct{}
 	once     sync.Once
 }
@@ -178,61 +182,67 @@ type writePool struct {
 func newWritePool(db string, size, maxStmts int, dial dialFunc) *writePool {
 	p := &writePool{
 		db: db, maxStmts: maxStmts, dial: dial,
-		slots: make(chan *session, size),
+		seed:  maphash.MakeSeed(),
+		slots: make([]chan *session, size),
 		done:  make(chan struct{}),
 	}
-	for range size {
-		p.slots <- nil
+	for i := range p.slots {
+		p.slots[i] = make(chan *session, 1)
+		p.slots[i] <- nil
 	}
 	return p
 }
 
-// acquire 取得一个会话；没有空闲会话时等待，ctx 取消或池关闭时返回错误。
-func (p *writePool) acquire(ctx context.Context) (*session, error) {
-	select {
-	case <-p.done:
-		return nil, ErrClosed
-	default:
+// acquire 取得语句所在槽的会话，ctx 取消或池关闭时结束等待。
+func (p *writePool) acquire(ctx context.Context, sql string) (*session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	slot := p.slots[maphash.String(p.seed, sql)%uint64(len(p.slots))]
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-p.done:
 		return nil, ErrClosed
-	case s := <-p.slots:
+	case s := <-slot:
 		if p.isClosed() {
 			if s != nil {
 				s.close()
 			}
-			p.slots <- nil
 			return nil, ErrClosed
 		}
-		if s != nil && s.conn.alive() {
-			return s, nil
-		}
-		if s != nil {
+		if s != nil && !s.conn.alive() {
 			s.close()
+			s = nil
 		}
-		conn, err := p.dial(p.db)
-		if err != nil {
-			p.slots <- nil
-			return nil, err
+		if s == nil {
+			conn, err := p.dial(p.db)
+			if err != nil {
+				slot <- nil
+				return nil, err
+			}
+			s = newSession(conn, p.maxStmts)
+			s.slot = slot
 		}
-		return newSession(conn, p.maxStmts), nil
+		if p.isClosed() {
+			s.close()
+			return nil, ErrClosed
+		}
+		return s, nil
 	}
 }
 
-// release 归还会话；broken 为 true 时关闭连接并归还空槽，下次取用时重建。
+// release 归还会话。先归还再检查关闭状态，防止关池与归还交错时遗漏空闲连接。
 func (p *writePool) release(s *session, broken bool) {
+	slot := s.slot
 	if broken || !s.conn.alive() {
 		s.close()
 		s = nil
 	}
-	if p.isClosed() && s != nil {
-		s.close()
-		s = nil
+	slot <- s
+	if p.isClosed() {
+		closeIdle(slot)
 	}
-	p.slots <- s
 }
 
 func (p *writePool) isClosed() bool {
@@ -244,17 +254,22 @@ func (p *writePool) isClosed() bool {
 	}
 }
 
-// close 关闭池：拒绝新的取用，并关闭全部空闲会话；进行中的会话在归还时关闭。
-func (p *writePool) close() {
-	p.once.Do(func() { close(p.done) })
-	for {
-		select {
-		case s := <-p.slots:
-			if s != nil {
-				s.close()
-			}
-		default:
-			return
+func closeIdle(slot chan *session) {
+	select {
+	case s := <-slot:
+		if s != nil {
+			s.close()
 		}
+	default:
 	}
+}
+
+// close 拒绝新的取用并关闭全部空闲会话；进行中的会话在归还时关闭。
+func (p *writePool) close() {
+	p.once.Do(func() {
+		close(p.done)
+		for _, slot := range p.slots {
+			closeIdle(slot)
+		}
+	})
 }
