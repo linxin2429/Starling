@@ -240,13 +240,19 @@ type Client struct {
 }
 
 type settings struct {
-	name       string
-	registerer prometheus.Registerer
-	tracer     trace.TracerProvider
+	contextTimeout bool
+	name           string
+	registerer     prometheus.Registerer
+	tracer         trace.TracerProvider
 }
 
 // Option 定制 Open。
 type Option func(*settings)
+
+// WithContextTimeout 使每次网络读写使用调用方 ctx 的截止时间与客户端超时中更早的一个。
+// 连接池等待、退避与重试共享传入命令的 ctx。调用方应在整个操作外设置截止时间。
+// 仅取消 ctx 不会打断已经阻塞的网络读写。非幂等写入应禁用自动重试，超时后按结果未知处理。
+func WithContextTimeout() Option { return func(s *settings) { s.contextTimeout = true } }
 
 // WithName 指定客户端名称，用作指标标签 pool 与检查项名称，默认 valkey。
 func WithName(name string) Option { return func(s *settings) { s.name = name } }
@@ -274,6 +280,7 @@ func Open(cfg Config, opts ...Option) (*Client, error) {
 	if s.tracer == nil {
 		s.tracer = otel.GetTracerProvider()
 	}
+	o.ContextTimeoutEnabled = s.contextTimeout
 	rdb := redis.NewUniversalClient(o)
 	// 不记录命令参数：value 中可能包含会话令牌等敏感数据。
 	if err := redisotel.InstrumentTracing(rdb, redisotel.WithTracerProvider(s.tracer),

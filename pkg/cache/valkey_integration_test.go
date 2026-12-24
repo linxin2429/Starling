@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -123,4 +124,49 @@ func TestValkeyACL(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = wrong.Close() })
 	require.Error(t, wrong.Checker().Check(ctx), "错误口令时就绪检查失败")
+}
+
+// TestValkeyOperationDeadline 使用高于请求时限的服务端阻塞时长、连接池等待时间和重试上限，
+// 确认执行时间受同一请求的剩余时长限制。仅访问本用例的键，不暂停服务器。
+func TestValkeyOperationDeadline(t *testing.T) {
+	cfg := config("", vk.Password)
+	cfg.PoolSize, cfg.MaxActiveConns, cfg.PoolTimeout = 1, 1, 5*time.Second
+	cfg.MaxRetries = 100
+	c, err := cache.Open(cfg, cache.WithContextTimeout())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, c.Close()) })
+	ctx := t.Context()
+	key := "it:" + randomHex(t) + ":deadline"
+	require.NoError(t, c.Ping(ctx).Err())
+	check := func(t *testing.T, call func(context.Context) error) {
+		t.Helper()
+		const limit = 250 * time.Millisecond
+		short, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		start := time.Now()
+		err := call(short)
+		elapsed := time.Since(start)
+		require.Error(t, err)
+		assert.Equal(t, errorx.CodeDeadlineExceeded, errorx.CodeOf(cache.MapError(err)), err)
+		assert.Less(t, elapsed, time.Second, "操作不应等到客户端或服务端的独立时限")
+	}
+	t.Run("网络读", func(t *testing.T) {
+		check(t, func(short context.Context) error { return c.BLPop(short, 3*time.Second, key).Err() })
+	})
+	t.Run("连接池已满", func(t *testing.T) {
+		// WATCH 在回调期间独占池中唯一的连接。
+		err := c.Watch(ctx, func(*redis.Tx) error {
+			check(t, func(short context.Context) error { return c.Get(short, key).Err() })
+			return nil
+		}, key)
+		require.NoError(t, err)
+	})
+	t.Run("跨重试共享时限", func(t *testing.T) {
+		const script = "redis.call('INCR', KEYS[1]); return redis.error_reply('TRYAGAIN retry')"
+		check(t, func(short context.Context) error { return c.Eval(short, script, []string{key}).Err() })
+		attempts, err := c.GetDel(ctx, key).Int()
+		require.NoError(t, err)
+		assert.Greater(t, attempts, 1)
+		assert.Less(t, attempts, cfg.MaxRetries)
+	})
 }

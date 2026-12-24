@@ -233,3 +233,33 @@ func TestMapError(t *testing.T) {
 	assert.True(t, IsNil(fmt.Errorf("x: %w", redis.Nil)))
 	assert.False(t, IsNil(errors.New("x")))
 }
+
+func TestWithContextTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		mode string
+		opts []Option
+		want bool
+	}{
+		{"未启用", ModeStandalone, nil, false},
+		{"单节点", ModeStandalone, []Option{WithContextTimeout()}, true},
+		{"集群", ModeCluster, []Option{WithContextTimeout()}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig("processor")
+			cfg.Mode = tt.mode
+			client, err := Open(cfg, tt.opts...)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			switch c := client.UniversalClient.(type) {
+			case *redis.Client:
+				assert.Equal(t, tt.want, c.Options().ContextTimeoutEnabled)
+			case *redis.ClusterClient:
+				assert.Equal(t, tt.want, c.Options().ContextTimeoutEnabled)
+			default:
+				t.Fatalf("意外的客户端类型 %T", c)
+			}
+		})
+	}
+}
