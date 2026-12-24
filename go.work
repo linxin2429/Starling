@@ -12,6 +12,7 @@ use (
 	./services/device
 	./services/iam
 	./services/pki
+	./services/processor
 	./services/product
 	./services/scheduler
 	./services/script
