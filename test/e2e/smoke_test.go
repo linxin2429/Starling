@@ -72,14 +72,19 @@ func testPostgres(t *testing.T) {
 
 func testValkey(t *testing.T) {
 	t.Parallel()
+	require.NoError(t, valkeyClient(t).Checker().Check(probeCtx(t)))
+}
+
+func valkeyClient(t *testing.T) *cache.Client {
+	t.Helper()
 	e := requireEnv(t, "HOST", "VALKEY_PORT", "VALKEY_PASSWORD")
 	cfg := cache.DefaultConfig("iot-e2e")
 	cfg.Addrs = []string{net.JoinHostPort(e["HOST"], e["VALKEY_PORT"])}
 	cfg.Password = e["VALKEY_PASSWORD"]
 	c, err := cache.Open(cfg)
 	require.NoError(t, err)
-	defer func() { _ = c.Close() }()
-	require.NoError(t, c.Checker().Check(probeCtx(t)))
+	t.Cleanup(func() { assert.NoError(t, c.Close()) })
+	return c
 }
 
 func testNATS(t *testing.T) {

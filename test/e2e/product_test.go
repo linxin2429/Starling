@@ -419,3 +419,16 @@ func TestProductOverGateway(t *testing.T) {
 		assert.Len(t, got.GetThingModel().GetProperties(), productLargeProperties)
 	})
 }
+
+// publishScript 保存并发布指定产品的解析脚本，返回版本摘要。
+func (p tenantAPI) publishScript(t *testing.T, product, source string) *productv1.ScriptVersion {
+	t.Helper()
+	path := "/api/v1/" + product + "/scriptDraft"
+	var draft productv1.ScriptDraft
+	p.compute(t, http.MethodPatch, path+"?updateMask=source", &productv1.ScriptDraft{Source: source}).decode(t, &draft)
+	var version productv1.ScriptVersion
+	p.compute(t, http.MethodPost, path+":publish", &productv1.PublishScriptDraftRequest{Etag: draft.GetEtag()}).decode(t, &version)
+	assert.Equal(t, draft.GetSourceSha256(), version.GetSourceSha256())
+	assert.Empty(t, version.GetSource())
+	return &version
+}

@@ -1,0 +1,335 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+
+	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
+	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/protocol/alink"
+	"github.com/linxin2429/Starling/protocol/topic"
+	device "github.com/linxin2429/Starling/sdk/device-go"
+)
+
+const (
+	commandWriter = "data-writer-cmdlog"
+	commandDLQ    = "dlqConsumers/data." + commandWriter
+)
+
+// TestDataReplayOverGateway 用同一测试租户核对设备重发和旧指令事件重放后的实际写入。
+func TestDataReplayOverGateway(t *testing.T) {
+	g := newGateway(t)
+	tenant, owner := g.tenantAdmin(t)
+	s := sdkProduct(t, owner, false)
+	d, cfg := s.device(t, "data-replay")
+	bus := dataBus(t)
+	replies := make(chan device.Ignored, 4)
+	// Publish 只等待 PUBACK。系统应答没有对应的 SDK 待办，从未匹配应答回调中单独确认。
+	c, err := device.New(cfg, device.WithHooks(device.Hooks{DownlinkIgnored: func(msg device.Ignored) {
+		if msg.Reason == "unmatched_reply" {
+			select {
+			case replies <- msg:
+			default:
+				t.Error("收到意外的额外上行应答")
+			}
+		}
+	}}))
+	require.NoError(t, err)
+	var executions atomic.Int32
+	require.NoError(t, c.HandleService("echo", func(_ context.Context, req device.ServiceCall) (any, error) {
+		executions.Add(1)
+		return req.Params, nil
+	}))
+	start := clock.Real().Now().Add(-time.Second)
+	stop := sdkRun(t, c)
+	s.state(t, d, devicev1.Device_STATE_ONLINE)
+	s.checkDataConnection(t, d, start)
+	s.resendBatch(t, d, c, replies, stop)
+	s.replayCommand(t, bus, tenant.id, d)
+	require.EqualValues(t, 1, executions.Load())
+}
+
+func (s *sdkTestProduct) resendBatch(t *testing.T, d *devicev1.Device, c *device.Client,
+	replies <-chan device.Ignored, stop func(),
+) {
+	t.Helper()
+	now := clock.Real().Now().Truncate(time.Millisecond)
+	sample := dataPoint{at: now, seq: 71, v1: 2.5}
+	id := idgen.NewString()
+	params := fmt.Sprintf(`{"properties":{"seq":[{"value":71,"time":%[1]d}],"v1":[{"value":2.5,"time":%[1]d}]},
+        "events":{"sample":[{"value":{"n":17},"time":%[1]d}]}}`, now.UnixMilli())
+	body, err := alink.EncodeRequest(alink.Request{ID: id, Timestamp: alink.NewTimestamp(now), Params: []byte(params)})
+	require.NoError(t, err)
+	name := topic.Build(topic.KindBatchPost, d.GetProductKey(), d.GetDeviceName(), "")
+	send := func() {
+		t.Helper()
+		receipt, err := c.Publish(probeCtx(t), name, body)
+		require.NoError(t, err)
+		require.True(t, receipt.Committed)
+		require.Equal(t, 1, receipt.Attempts)
+		reply := sdkNext(t, replies)
+		require.Equal(t, name+"_reply", reply.Topic)
+		require.Equal(t, id, reply.ID)
+		require.Equal(t, 200, reply.Code)
+	}
+	send()
+	s.checkDataLatest(t, d, sample)
+	s.events(t, d, now.Add(-time.Second), "17")
+	// 原消息已收到业务应答并落库，更换连接后使用完全相同的字节重发。
+	stop()
+	s.state(t, d, devicev1.Device_STATE_OFFLINE)
+	sdkRun(t, c)
+	s.state(t, d, devicev1.Device_STATE_ONLINE)
+	require.Less(t, clock.Real().Since(now), 10*time.Minute)
+	send()
+	q := dataRange(now.Add(-time.Second), clock.Real().Now().Add(time.Minute))
+	q.Set("sortDirection", datav1.SortDirection_SORT_DIRECTION_ASCENDING.String())
+	var messages datav1.ListMessageLogsResponse
+	path := "/api/v1/" + d.GetName()
+	s.poll(t, path+"/messageLogs?"+q.Encode(), &messages, func() bool { return len(messages.GetMessageLogs()) >= 2 })
+	rows := messages.GetMessageLogs()
+	require.Len(t, rows, 2)
+	require.NotEqual(t, rows[0].GetMid(), rows[1].GetMid())
+	for i, msg := range rows {
+		require.Equal(t, id, msg.GetDeviceMessageId())
+		require.Equal(t, name, msg.GetTopic())
+		require.EqualValues(t, len(body), msg.GetPayloadSizeBytes())
+		require.EqualValues(t, 200, msg.GetCode())
+		require.Equal(t, i == 1, msg.GetDuplicate())
+		require.EqualValues(t, []int{2, 0}[i], msg.GetEventCount())
+	}
+	s.checkDataLatest(t, d, sample)
+	s.events(t, d, now.Add(-time.Second), "17")
+	var history datav1.ListPropertyRecordsResponse
+	q["propertyIds"] = []string{"seq", "v1"}
+	s.owner.call(t, http.MethodGet, path+"/propertyRecords?"+q.Encode(), nil).decode(t, &history)
+	require.Len(t, history.GetPropertyRecords(), 1)
+	row := history.GetPropertyRecords()[0]
+	require.Equal(t, now.UnixMilli(), row.GetTs())
+	require.Equal(t, sample.seq, row.GetValues()["seq"].GetIntValue())
+	require.Equal(t, sample.v1, row.GetValues()["v1"].GetDoubleValue())
+}
+
+// 单独订阅本次产品的 cmd，保留 JetStream 给出的确切流序号，不拉取或改动业务消费者。
+func watchCommands(t *testing.T, bus *mq.Conn, stream, subject string) jetstream.Consumer {
+	t.Helper()
+	js := bus.JetStream()
+	name := "e2e-" + idgen.NewString()
+	watch, err := js.CreateConsumer(probeCtx(t), stream, jetstream.ConsumerConfig{
+		Name: name, FilterSubject: subject, DeliverPolicy: jetstream.DeliverNewPolicy,
+		AckPolicy: jetstream.AckExplicitPolicy, InactiveThreshold: 3 * time.Minute,
+	})
+	require.NoError(t, err)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+		defer cancel()
+		assert.NoError(t, js.DeleteConsumer(cleanup, stream, name))
+	})
+	return watch
+}
+
+type commandEvent struct {
+	seq     uint64
+	header  nats.Header
+	payload []byte
+	command *eventv1.CommandRecord
+}
+
+func nextCommandEvent(t *testing.T, watch jetstream.Consumer, mid string) commandEvent {
+	t.Helper()
+	ctx := probeCtx(t)
+	m, err := watch.Next(jetstream.FetchContext(ctx))
+	require.NoError(t, err)
+	meta, err := m.Metadata()
+	require.NoError(t, err)
+	var e eventv1.DeviceEvent
+	require.NoError(t, proto.Unmarshal(m.Data(), &e))
+	require.Equal(t, mq.CETypeCommandStateChanged, m.Headers().Get(mq.HeaderType))
+	require.Equal(t, e.GetMid(), m.Headers().Get(mq.HeaderID))
+	require.Equal(t, mid, e.GetCommand().GetCommandMid())
+	require.NoError(t, m.DoubleAck(ctx))
+	return commandEvent{seq: meta.Sequence.Stream, header: m.Headers(), payload: m.Data(), command: e.GetCommand()}
+}
+
+func waitCommandWriter(t *testing.T, bus *mq.Conn, stream string, sequence uint64) {
+	t.Helper()
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		floor, err := bus.ConsumerAckFloor(ctx, stream, commandWriter)
+		require.NoError(check, err)
+		require.GreaterOrEqual(check, floor, sequence)
+	}, sdkWait, iamPollInterval, "等待指令归档消费者确认 %s/%d", stream, sequence)
+}
+
+func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string, d *devicev1.Device) {
+	t.Helper()
+	deviceID := uuid.MustParse(strings.TrimPrefix(d.GetName(), "devices/"))
+	pid := uuid.MustParse(strings.TrimPrefix(s.product.GetName(), "products/"))
+	partition := mq.Partition(deviceID, mq.DefaultPartitions)
+	stream := mq.PartitionStreamName(mq.StreamEvents, partition)
+	subject := mq.EventSubject(partition, mq.EventTypeCmd, uuid.MustParse(tenant), pid)
+	watch := watchCommands(t, bus, stream, subject)
+	trace := s.checkDataCommand(t, d)
+	mid := strings.TrimPrefix(trace, "messageTraces/")
+	cmd := s.commandRecord(t, "commands/"+mid)
+	require.Greater(t, cmd.GetRevision(), int64(1))
+	seen := make(map[int64]commandEvent)
+	var last uint64
+	for range cmd.GetRevision() {
+		e := nextCommandEvent(t, watch, mid)
+		v := e.command.GetRevision()
+		require.Positive(t, v)
+		require.LessOrEqual(t, v, cmd.GetRevision())
+		require.NotContains(t, seen, v)
+		require.Empty(t, e.header.Get(mq.HeaderReplay))
+		seen[v] = e
+		last = e.seq
+	}
+	require.Equal(t, eventv1.CommandState_COMMAND_STATE_CREATED, seen[1].command.GetState())
+	require.Equal(t, eventv1.CommandState_COMMAND_STATE_SUCCEEDED, seen[cmd.GetRevision()].command.GetState())
+	waitCommandWriter(t, bus, stream, last)
+	s.checkArchivedCommand(t, tenant, cmd)
+
+	// 已确认 N+1 落库，再用真实 N 的原始事件身份重新发布。仅换流去重键。
+	older := seen[cmd.GetRevision()-1]
+	original := seen[1]
+	admin := s.owner.g.padm(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, e := range []commandEvent{older, original} {
+				s.owner.g.cleanupConsumerDLQ(t, admin, commandDLQ, e.header.Get(mq.HeaderID))
+			}
+		}
+	})
+	h := maps.Clone(older.header)
+	h.Set(mq.HeaderMsgID, h.Get(mq.HeaderID)+"-dup")
+	ack, err := bus.JetStream().PublishMsg(probeCtx(t), &nats.Msg{Subject: subject, Header: h, Data: older.payload})
+	require.NoError(t, err)
+	require.False(t, ack.Duplicate)
+	require.Equal(t, stream, ack.Stream)
+	duplicate := nextCommandEvent(t, watch, mid)
+	require.Equal(t, ack.Sequence, duplicate.seq)
+	require.Greater(t, duplicate.seq, last)
+	require.Equal(t, older.payload, duplicate.payload)
+	waitCommandWriter(t, bus, stream, duplicate.seq)
+	s.owner.g.requireCommandAccepted(t, admin, older)
+	s.checkArchivedCommand(t, tenant, cmd)
+
+	// 选取最早的 CREATED，从实际死信流经网关重放，核对原始事件身份和新流序号。
+	s.owner.g.replayOldCommand(t, admin, bus, stream, subject, original)
+	replay := nextCommandEvent(t, watch, mid)
+	require.Greater(t, replay.seq, duplicate.seq)
+	require.Equal(t, original.payload, replay.payload)
+	require.Equal(t, original.header.Get(mq.HeaderID), replay.header.Get(mq.HeaderID))
+	require.Equal(t, original.header.Get(mq.HeaderID)+"-r1", replay.header.Get(mq.HeaderMsgID))
+	require.Equal(t, "1", replay.header.Get(mq.HeaderReplay))
+	require.Empty(t, replay.header.Get(mq.HeaderDLQSubject))
+	waitCommandWriter(t, bus, stream, replay.seq)
+	s.owner.g.requireCommandAccepted(t, admin, original)
+	s.checkArchivedCommand(t, tenant, cmd)
+}
+
+// 转死信后确认位置也会推进，必须排除旧版本被判为永久错误的情况。
+func (g *gateway) requireCommandAccepted(t *testing.T, admin map[string]string, event commandEvent) {
+	t.Helper()
+	mid := event.header.Get(mq.HeaderID)
+	letter, err := g.findDLQ(probeCtx(t), admin, commandDLQ, mid)
+	require.NoError(t, err)
+	require.Nil(t, letter, "合法的旧修订号不应进入死信，mid=%s", mid)
+}
+
+func (g *gateway) replayOldCommand(t *testing.T, admin map[string]string, bus *mq.Conn,
+	stream, subject string, old commandEvent,
+) {
+	t.Helper()
+	h := maps.Clone(old.header)
+	seq := strconv.FormatUint(old.seq, 10)
+	h.Set(mq.HeaderMsgID, "dlq-"+stream+"-"+seq+"-"+commandWriter)
+	h.Set(mq.HeaderDLQSubject, subject)
+	h.Set(mq.HeaderDLQStream, stream)
+	h.Set(mq.HeaderDLQSequence, seq)
+	h.Set(mq.HeaderDLQConsumer, commandWriter)
+	h.Set(mq.HeaderDLQDelivered, "1")
+	h.Set(mq.HeaderDLQReason, mq.DLQReasonPermanent+":E2E_REPLAY")
+	h.Set(mq.HeaderDLQTime, clock.Real().Now().UTC().Format(mq.TimeLayout))
+	ack, err := bus.JetStream().PublishMsg(probeCtx(t), &nats.Msg{
+		Subject: mq.DLQSubject("data", commandWriter), Header: h, Data: old.payload,
+	})
+	require.NoError(t, err)
+	require.Equal(t, mq.StreamDLQ, ack.Stream)
+	require.False(t, ack.Duplicate)
+	path := "/api/v1/dlqMessages/" + strconv.FormatUint(ack.Sequence, 10)
+	var detail datav1.DlqMessage
+	g.call(t, http.MethodGet, path, nil, admin).decode(t, &detail)
+	require.True(t, detail.GetReplayable())
+	require.Equal(t, stream+"/"+seq, detail.GetOrigin())
+	require.Equal(t, old.header.Get(mq.HeaderID), detail.GetMid())
+	require.Equal(t, commandDLQ, detail.GetConsumer())
+	var replay datav1.ReplayDlqMessageResponse
+	g.call(t, http.MethodPost, path+":replay", &datav1.ReplayDlqMessageRequest{}, admin).decode(t, &replay)
+	require.False(t, replay.GetDuplicate())
+	require.EqualValues(t, 1, replay.GetReplayCount())
+	g.requireDLQGone(t, admin, path)
+}
+
+// 比较前先等待业务水位。重放后不轮询旧结果，否则可能在消息尚未消费时误判成功。
+func (s *sdkTestProduct) checkArchivedCommand(t *testing.T, tenant string, cmd *commandv1.Command) {
+	t.Helper()
+	e := requireEnv(t, "HOST", "PG_PORT", "PG_APP_PASSWORD")
+	cfg := db.DefaultConfig("iot-e2e")
+	cfg.DSN = (&url.URL{
+		Scheme: "postgres", User: url.User("command_app"), Host: net.JoinHostPort(e["HOST"], e["PG_PORT"]),
+		Path: "iot_command", RawQuery: "sslmode=disable",
+	}).String()
+	cfg.Password = e["PG_APP_PASSWORD"]
+	ctx := db.WithTenant(probeCtx(t), tenant)
+	conn, err := db.Open(ctx, cfg, db.WithName("iot_command"))
+	require.NoError(t, err)
+	defer conn.Close()
+	mid := strings.TrimPrefix(cmd.GetName(), "commands/")
+	did := strings.TrimPrefix(cmd.GetDevice(), "devices/")
+	var revision int64
+	var state string
+	var replyCode int32
+	err = conn.InTx(ctx, func(ctx context.Context) error {
+		return conn.Conn(ctx).Raw(`SELECT revision, state, reply_code FROM command
+			WHERE tenant_id=? AND device_id=? AND id=? AND created_at=?`,
+			tenant, did, mid, cmd.GetCreateTime().AsTime()).Row().Scan(&revision, &state, &replyCode)
+	}, db.ReadOnly())
+	require.NoError(t, err)
+	require.Equal(t, cmd.GetRevision(), revision)
+	require.Equal(t, "succeeded", state)
+	require.Equal(t, cmd.GetReplyCode(), replyCode)
+	var trace datav1.MessageTrace
+	s.owner.call(t, http.MethodGet, "/api/v1/messageTraces/"+mid, nil).decode(t, &trace)
+	archive := trace.GetCommandLog()
+	require.Equal(t, mid, archive.GetMid())
+	require.Equal(t, revision, archive.GetRevision())
+	checkCommandArchive(t, cmd, archive)
+}

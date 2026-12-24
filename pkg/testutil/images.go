@@ -19,4 +19,6 @@ const (
 	SeaweedFSImage = "chrislusf/seaweedfs:4.52"
 	// PrometheusImage 为告警和抓取验证使用的 Prometheus 镜像，含 promtool。
 	PrometheusImage = "prom/prometheus:v3.16.0"
+	// BusyBoxImage 是网络探针镜像，与部署中的探针版本一致。
+	BusyBoxImage = "busybox:1.38.0-musl"
 )
