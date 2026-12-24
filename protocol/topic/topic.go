@@ -1,4 +1,7 @@
-// Package topic 是 Topic 名称规则（设备协议 §3）：P1 提供自定义 Topic 类的校验与模板，P2 增加过滤匹配。
+// Package topic 是设备协议第 3 章的 Topic 规则：
+//   - 自定义 Topic 类的校验与模板（ValidateUserClass、UserTopicTemplate）；
+//   - Topic 的分类与构造（Classify、Build），含 method 与应答 Topic 的推导；
+//   - 过滤器匹配（MatchFilter）与设备的发布、订阅权限（ACL）。
 package topic
 
 import (
