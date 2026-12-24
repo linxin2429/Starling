@@ -1304,6 +1304,7 @@ func SlotTag(slot int) string
   - 「平台管理 `platform`」目录增加下行脚本熔断页签（`command:scriptCircuit:read`，位于产品详情内，须先代入目标租户），其下的操作为打开（`command:scriptCircuit:open`）与重置（`command:scriptCircuit:reset`）。processor 的上行脚本熔断页签放在同一处。
 - `catalog_test.go`：`catalogPackages` 追加 `iot.command.v1`，并空导入其生成代码；「任何普通租户模板都不匹配平台专用权限码」的单测覆盖 `command:scriptCircuit:*`。
 - 缺少这些权限的自定义管理角色不能再分配 `tenant_admin`、`tenant_viewer`，写入发布说明。
+- 节点的编码、路径与排序，以及需要同时修改的测试夹具，见 [iam 设计](iam.md)附录 B.3、B.4。
 
 ### C.4 C8 apigw
 
@@ -1326,8 +1327,8 @@ func SlotTag(slot int) string
 **按后端的截止时间**：不完成时，超时超过约 4 秒的同步调用，包括默认的 5 秒，都会被 command 直接拒绝。
 
 - HTTP 链的 `service.Deadline` 删除 `Grpc-Timeout`，设置全部后端中最长的截止时间；`httpx` 路由回填之后增加中间件 `service.BackendDeadline`（`runtime.WithMiddlewares`），按路由表查到后端，把截止时间收紧为该后端的取值，幂等占位的租期随之计算。
-- `services/apigw/conf` 增加 `backends.<名>.request_timeout`（duration，默认同 `gateway.request_timeout`，1s～35s）；校验 `http.write_timeout` 与 `app.shutdown.timeout` 大于全部后端的最大值。
-- `configs/apigw.yaml`：`backends.command.target: dns:///command:9000`、`backends.command.request_timeout: 33s`，`app.shutdown.timeout` 由 30s 改为 40s。
+- `services/apigw/conf` 增加 `backends.<名>.request_timeout`（duration，默认同 `gateway.request_timeout`，1s～35s）；退出时限写在 `DefaultConfig`：`http.shutdown_timeout` 36s、`app.shutdown.timeout` 40s；校验 `http.write_timeout` 大于全部后端截止时间的最大值，且该最大值 < `http.shutdown_timeout` < `app.shutdown.timeout`。
+- `configs/apigw.yaml`：`backends.command.target: dns:///command:9000`、`backends.command.request_timeout: 33s`，删除其中的 `app.shutdown.timeout`，不覆盖上述默认值。compose 的 apigw 设置 `stop_grace_period: 50s`，否则 Docker 在 10 秒后强制结束，中断同步等待的请求。
 - 单测：慢后端在 33 秒内返回不超时，其他后端仍在 5 秒返回 `TIMEOUT`；幂等租期大于该后端的截止时间。
 
 **SLI 排除同步等待设备的两条路由**：`:fetchProperties` 与 `:invokeService` 最长等待设备 30 秒。不排除时，设备应答超过 1 秒即计为慢请求，不应答即计为 5xx，少量这样的设备就会触发 apigw 的两条燃烧率告警。
@@ -1352,6 +1353,7 @@ func SlotTag(slot int) string
 
 - `http.go` 中 `northboundBuckets` 的注释改为：「除 command 外的后端截止时间为 5 秒（G10），command 同步等待设备的两条路由不计入本直方图，因此不设 10s / 30s 两个桶」。
 - runbook `iot-apigw-availability-budget-burn.md`、`iot-apigw-latency-budget-burn.md` 的指标口径同步；前者 504 一行的原因改为「后端处理超过其截止时间（默认 5s）；command 两条同步路由的 504 由设备不应答造成，不计入」。
+- 规则与代码排除的路由必须相同：`services/apigw/server` 的单测取出规则与 SLO 规格中排除 504 的 `route` 正则，对完整路由表逐条匹配，命中的集合恰好等于传给 `WithDurationSkipRoutes` 的模板（apigw 设计附录 B.4）。
 - 规则单测：只有这两条路由返回 504 时可用性告警不触发，返回 503 时照常触发。`server_integration_test.go`：对这两条路由的请求只增加 `iot_http_requests_total`，不增加耗时直方图。
 
 ### C.5 C8 本机环境文档与凭据

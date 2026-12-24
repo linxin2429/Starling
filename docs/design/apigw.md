@@ -21,13 +21,13 @@
   - 吊销表、租户封禁表、幂等记录、AK 缓存、客户端 IP 还原、分层限流的组合都没有实现，Valkey 前缀与 NATS 订阅的细节「由 apigw 设计确认」（messaging-nats.md 第 9 节、iam.md §8.5）。
   - ADR-0026 约定的吊销表重建方式（`DeliverByStartTime(now − 20m)`）需要临时 consumer 与额外授权，与 MQ-44 和已落地的 NATS 授权冲突；两张状态表都没有丢失检测（本设计以 ADR-0031 解决）。
   - 幂等去重位置（API-82、iam Q6）、OpenAPI 聚合方式（L-07）、「需刷新」与「会话已吊销」的错误原因都待本设计决定。
-- **与其他服务的关系**：上游是 Ingress / 负载均衡与客户端；下游是 iam（11 个对外 gRPC 服务、65 条路由，以及只供 apigw 调用的 `ResolveAccessKey`、`ListTenantStates`）、product（4 个对外服务、29 条路由，0054）、device（4 个对外服务、29 条路由，0069）与 pki（1 个对外服务、5 条路由，0078）；P2 追加 connector（1 个对外服务、2 条路由，0101）、processor（1 个对外服务、3 条路由，0102）、data（5 个对外服务、18 条路由，0103）与 command（3 个对外服务、13 条路由，0104）。路由表合计 P1 为 128 条，P2 全部接入后为 164 条。apigw 消费 iam 的三类领域事件（第 9 节），不发布领域事件；业务审计只为后端不审计的代租户请求补写一条（第 5.4 节，ADR-0032），其余由后端审计（总体设计 §7.4、ADR-0028）。
+- **与其他服务的关系**：上游是 Ingress / 负载均衡与客户端；下游是 iam（11 个对外 gRPC 服务、65 条路由，以及只供 apigw 调用的 `ResolveAccessKey`、`ListTenantStates`）、product（4 个对外服务、29 条路由，0054）、device（4 个对外服务、29 条路由，0069）与 pki（1 个对外服务、5 条路由，0078）；P2 追加 connector（1 个对外服务、2 条路由，0101）、processor（1 个对外服务、3 条路由，0102）、data（5 个对外服务、18 条路由，0103）与 command（3 个对外服务、13 条路由，0104），另为 product 追加 `ScriptService`（7 条路由，0117），device 增加在线调试注入（1 条路由，0118）。路由表合计 P1 为 128 条，P2 全部接入后为 172 条。apigw 消费 iam 的三类领域事件（第 9 节），不发布领域事件；业务审计只为后端不审计的代租户请求补写一条（第 5.4 节，ADR-0032），其余由后端审计（总体设计 §7.4、ADR-0028）。
 
 ## 2. 目标
 
 | 编号 | 目标 | 验收标准 |
 |---|---|---|
-| G1 | 路由转码：按「后端登记表」注册各服务的 grpc-gateway handler；`internal` 方法、流式方法、未声明 `AuthRule` 的方法与缺少 `google.api.http` 的方法启动即失败 | 单测断言 mux 中每条路由都能解析到预期的 RPC 与 AuthRule，且与 proto 描述符导出的路由集合完全一致（iam 65 条、product 29 条、device 29 条、pki 5 条，共 128 条；P2 接入 connector 2 条、processor 3 条、data 18 条、command 13 条后共 164 条）；`InternalService` 与 `testing.v1` 不可达（404） |
+| G1 | 路由转码：按「后端登记表」注册各服务的 grpc-gateway handler；`internal` 方法、流式方法、未声明 `AuthRule` 的方法与缺少 `google.api.http` 的方法启动即失败 | 单测断言 mux 中每条路由都能解析到预期的 RPC 与 AuthRule，且与 proto 描述符导出的路由集合完全一致（iam 65 条、product 29 条、device 30 条、pki 5 条，共 129 条；P2 接入 connector 2 条、processor 3 条、data 18 条、command 13 条与 product 的 `ScriptService` 7 条后共 172 条）；`InternalService` 与 `testing.v1` 不可达（404） |
 | G2 | 认证：用户访问令牌（JWKS）、AK/SK 签名、匿名方法；北向凭据不到达后端 | bufconn 后端断言收到的 metadata 只含白名单键（第 8.3 节），不含 `authorization`、`x-forwarded-*`、`idempotency-key`、`x-tenant-id`；匿名方法也带 apigw 服务令牌 |
 | G3 | 内部主体令牌：按目标后端签发受众（iam 为 `iot-internal-iam`，其余 `iot-internal`），60 秒；用户主体不含 `uv`，应用主体 `ID = app_id`、`pv = 0` | 后端（真实 iam）按 kid 策略验签通过；受众错配的令牌被 iam 拒绝的用例通过 |
 | G4 | 会话吊销、用户授权版本、租户封禁：iam 提交到 apigw 拒绝 P99 ≤ 5 秒；Valkey 数据丢失后不放行已吊销会话与已停用租户 | 集成测试：强制下线、改密、分配角色、停用 / 启用租户的旧令牌判定；删除吊销表与封禁表后的强制刷新与 503 → 重建；Valkey 停机超过 8 分钟恢复后被吊销的令牌仍被拒、停机期间的租户停用在恢复后生效。e2e：强制下线、停用租户后在 5 秒期限内轮询到拒绝；P99 ≤ 5 秒由 `iot_apigw_revocation_lag_seconds`、`iot_apigw_tenant_state_lag_seconds` 及对应告警持续观测（看板） |
@@ -628,7 +628,7 @@ apigw 没有自己的 gRPC 服务与 RPC；北向接口全部来自后端 proto�
 
 | 端口 | 方法与路径 | 来源 | 认证 | 说明 |
 |---|---|---|---|---|
-| 北向 `http.addr`（`:8080`） | `/api/v1/...`（P2 全部接入后 164 条，iam 65 条见下表，其余见各服务设计的 API 一节） | 后端 proto 的 `google.api.http` | 按 AuthRule：匿名 / 已认证 | grpc-gateway 转码 |
+| 北向 `http.addr`（`:8080`） | `/api/v1/...`（P2 全部接入后 172 条，iam 65 条见下表，其余见各服务设计的 API 一节） | 后端 proto 的 `google.api.http` | 按 AuthRule：匿名 / 已认证 | grpc-gateway 转码 |
 | 北向 | `GET /.well-known/jwks.json` | `RemoteJWKS` 缓存（P-B 的 `authn.RemoteJWKSHandler`） | 匿名 | `Cache-Control: public, max-age=300`；同 iam 的同路径内容 |
 | 北向 | `GET /docs/openapi.json` | 合并后的 OpenAPI 2.0 | 匿名 | `features.api_docs = true` 时注册 |
 | 北向 | `GET /docs/` | Swagger UI（swgui `v5emb`） | 匿名 | 同上；只提供 Bearer 调试，AK/SK 不可在线签名 |
@@ -651,6 +651,8 @@ iam 路由（`api/proto/iot/iam/v1/*_service.proto`，全部一元 RPC）：
 | `AuditService` | 4 | `auditLogs`、`{name=auditLogs/*}`、`loginLogs`、`{name=loginLogs/*}` | 权限码，USER + APP |
 
 `InternalService` 没有 `google.api.http`、没有生成 `*.pb.gw.go`（`buf.gen.yaml` 的 `generate_unbound_methods=false`），也不在登记表中；`testing.v1.EchoService` 只在测试中登记。
+
+PATCH 请求的掩码只取自查询参数 `updateMask`（`buf.gen.yaml` 的 `allow_patch_feature=false`）：省略时网关不从请求体推断，由后端按 API-31 只更新有值的字段，请求体因此可以携带 `etag` 与只读字段。聚合的 OpenAPI 文档为每个 PATCH 接口列出该参数。
 
 ### 8.2 后端登记表与路由表
 
@@ -679,6 +681,9 @@ P2 的登记项，受众都是 `iot-internal`：
 | `processor` | `iot.processor.v1.ProcessorScriptCircuitService` | 3 | `dns:///processor:9000` |
 | `data` | `iot.data.v1` 的 `PropertyService`、`DeviceLogService`、`MessageTraceService`、`DlqMessageService`、`DlqReplayTaskService` | 18 | `dns:///data-api:9000` |
 | `command` | `iot.command.v1` 的 `CommandService`、`BroadcastService`、`CommandScriptCircuitService` | 13 | `dns:///command:9000`，`request_timeout` 33s |
+| `product`（追加） | `iot.product.v1.ScriptService` | 7 | 不变 |
+
+device 的在线调试注入 `DebugDevice` 属于已登记的 `DeviceService`，路由随 0118 的生成代码出现，不需要登记；DR-3 实现之前返回 `UNIMPLEMENTED`。
 
 - 四个后端的响应都不含 `SENSITIVITY_SECRET` 字段，不可回放集合不变。
 - 单个响应不超过 apigw 的 4 MiB 接收上限：data 以 2 MiB 为上限，分页接口提前结束本页，最新值与聚合接口返回 `DATA_RESPONSE_SIZE_EXCEEDED`；command 的 List 在约 3 MiB 时结束本页（command 设计第 9.2 节）。
@@ -827,9 +832,48 @@ P2 的登记项，受众都是 `iot-internal`：
 
 - handler 经 `mq.Route` 按 ce-type 分发，未知类型 `ErrSkip`（MQ-51）；`DomainEvent.tenant_id` 必须非空且等于 `ce-tenant`，解码失败或字段缺失 `mq.Permanent` 进 DLQ 并告警（`IotApigwConsumerDLQ`）。
 - Valkey 写失败或 `WAITAOF` 计数不足返回普通错误（退避重投）；消息转入 DLQ 时（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转，经 `ConsumerSpec.OnDeadLetter`，P-B）自动覆盖纪元（吊销）或在已同步的表上触发全量重建（租户），Valkey 不可用时持续重试直到成功。进入 DLQ 的 `tenant.disabled` 在重建完成前不生效，`tenant.enabled` 在重建完成前租户保持封禁。runbook 只保留排查原因与 DLQ 消息的处置（丢弃或重放）。
-- durable 确保（P-B）：在组件 `Run` 内执行，先 `Stream.Consumer(ctx, durable)` 查询；返回 `jetstream.ErrConsumerNotFound`（将新建），或已存在但 `AckFloor.Stream + 1 < DOMAIN.State.FirstSeq`（未消费的消息已按保留期过期）时视为「有缺口」，先调用 `ConsumerSpec.OnGap`，成功后才创建 durable 或开始拉取；回调失败不创建、不拉取。确保阶段的任何失败（获取 stream、查询 durable、回调、创建）都按 1s 起、上限 30s 退避重试，每次失败记日志与 `iot_mq_consumer_ensure_errors_total{consumer}`，直到成功或 ctx 取消，不让进程退出。进程在任何时刻退出，下次启动仍能查到缺口，回调会再次执行；并发启动或「回调成功、创建失败」只会多覆盖一次纪元（或多删除一次标记），属于安全方向。带过滤条件时缺口判断会误报：保留期内没有匹配的事件、而其他事件已过期时，ack floor 停在旧位置（NATS 2.15.2 实测），此后每次确保 durable 都会再触发一次重置或重建，直到有新的匹配事件被确认（R-8）。
+- durable 确保（P-B）：在组件 `Run` 内执行，先 `Stream.Consumer(ctx, durable)` 查询；返回 `jetstream.ErrConsumerNotFound`（将新建），或已存在但按下文「缺口判定」有消息在消费之前被删除时，视为「有缺口」（本文各处的「序号缺口」含义相同），先调用 `ConsumerSpec.OnGap`，成功后才创建 durable 或开始拉取；回调失败不创建、不拉取。确保阶段的任何失败（获取 stream、查询 durable、读取覆盖时刻、回调、创建）都按 1s 起、上限 30s 退避重试，每次失败记日志与 `iot_mq_consumer_ensure_errors_total{consumer}`，直到成功或 ctx 取消，不让进程退出。进程在任何时刻退出，下次启动仍能查到缺口，回调会再次执行；并发启动或「回调成功、创建失败」只会多覆盖一次纪元（或多删除一次标记），属于安全方向。
 - **顺序与时间语义**：吊销按 sid 集合与 uv 下限判定，重复与乱序都安全；租户状态按版本单调；`app.changed` 天然幂等。吊销生效延迟 = iam outbox 发布延迟（200ms 轮询）+ 消费延迟（含 `WAITAOF`，everysec 下最多约 1 秒），目标 P99 ≤ 5 秒，以 `iot_apigw_revocation_lag_seconds`（`now − occur_time`）观测；租户状态生效延迟目标同样是 P99 ≤ 5 秒，以 `iot_apigw_tenant_state_lag_seconds` 观测。
 - **NATS 授权**（`deploy/nats/nats-server.conf` 的 `APIGW_PERMISSIONS`，messaging-nats.md 第 13 节）：`audit.apigw.>` 发布（代租户审计，ADR-0032）、`dlq.apigw.>`、`$JS.API.INFO`、DOMAIN 与 DLQ 的 stream 查询、两个 durable 的查询、创建、拉取与 ack、`$JS.API.STREAM.MSG.GET.DOMAIN`、MAX_DELIVERIES 通告与 `dom.iam.app.changed` 订阅；不含 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅（T6 删除，ADR-0031，部分取代 ADR-0026 约定 6）；不使用 leader，不需要 KV 授权。
+
+**缺口判定**（ADR-0031 约定 3，由 `pkg/mq` 实现）
+
+DOMAIN 流含全部领域事件，而 durable 只订阅其中几个 subject。处理完全部匹配的消息之后其他消息过期，与匹配的消息尚未投递就过期，这两种情形的 `ConsumerInfo` 完全相同；已投递而未确认的消息过期后，服务器把它按已终止处理，`AckFloor` 照常前移（均为 NATS 2.15.2 实测）。因此只看消费者状态既会误报也会漏报。判定改由派生状态给出「不晚于哪个时刻发布的事件，即使没有消费也不影响正确性」，再与被删除消息的发布时间比较：
+
+```go
+// CoveredUntil 可选，只能与 OnGap 一起使用。返回时刻 w：派生状态已覆盖 w 及之前发布的全部事件，
+// 这些事件即使没有被消费，也不影响正确性。返回零值表示没有任何覆盖。返回错误时不创建、不拉取，退避重试。
+CoveredUntil func(ctx context.Context) (time.Time, error)
+```
+
+```mermaid
+flowchart TD
+  A["读取 durable，再读取流状态"] --> B{"durable 存在"}
+  B -->|否| G["有缺口：OnGap 成功后创建"]
+  B -->|是| C{"FirstSeq 大于 1"}
+  C -->|否| N["没有缺口"]
+  C -->|是| D{"设置了 CoveredUntil"}
+  D -->|否| E{"AckFloor + 1 小于 FirstSeq"}
+  E -->|是| G2["有缺口：OnGap 成功后拉取"]
+  E -->|否| N
+  D -->|是| F["R = 流中最早消息的时间<br/>流为空时取 LastTime"]
+  F --> H{"R 非零且不晚于 w"}
+  H -->|是| N
+  H -->|否| G2
+```
+
+- 流的上限（MaxAge、MaxBytes、MaxMsgs）与按序号清除都从最旧的消息开始删除，因此全部被删除消息的发布时间都不晚于 R。`R ≤ w` 时，被删除的消息都已被派生状态覆盖，不论是否投递、是否确认。
+- `R > w` 时一律按有缺口处理，可能误报，不会漏报，符合 ADR-0031 约定 3。
+- 不设置 `CoveredUntil` 的 durable 以 `AckFloor` 判定。设置 `CoveredUntil` 而没有 `OnGap` 时，`NewConsumer` 返回错误。
+- 日志的原因写明 R 与 w，便于核对。
+
+| durable | w | 依据 |
+|---|---|---|
+| `apigw-dom-token` | 当前时间 − `revocation.entry_ttl`（20 分钟）− 1 分钟 | 吊销条目只需保留到访问令牌的最长寿命，更早的吊销事件本来就按已过期跳过；1 分钟吸收 apigw 与 NATS 的时钟偏差 |
+| `apigw-dom-tenant` | `_synced`（Valkey 毫秒时间）− 1 小时；`_synced` 缺失时为零值；读取失败时返回错误 | 一次全量重建读取了 iam 当时的全部租户状态，早于重建开始时刻的事件都已包含在内；1 小时大于一次重建的耗时与时钟偏差之和 |
+
+- DOMAIN 保留 7 天，正常运行时 R 约为 7 天前，两个 w 都远晚于它，重启不触发回调。MaxBytes 提前写满时 R 变近：实际保留时间短于约 21 分钟（吊销），或短于 1 小时加一个对账周期（租户）时，按有缺口处理。
+- `_synced` 随周期对账更新。对账持续失败 7 天以上时 w 早于 R，下次启动按有缺口处理，这是预期行为。
 
 ## 10. 配置
 
@@ -873,6 +917,7 @@ P2 的登记项，受众都是 `iot-internal`：
 
 - 生产检查：`conf.CheckSecrets` 覆盖全部 secret；`DevSecretFingerprints` 登记 `.env.example` 中 apigw 用到的固定开发值（`IOT_NATS_APIGW_PASSWORD`、`IOT_VALKEY_APIGW_PASSWORD`），由 `conf_test` 与 `.env.example` 双向比对；`apigwdev1.key` 由 `make env` 随机生成，不登记。
 - 本地端口：北向 `127.0.0.1:18082 → 8080`、管理 `127.0.0.1:19092 → 9090`（宿主 8080 / 9090 已被 ZLMediaKit / Prometheus 占用）；没有 gRPC 端口。
+- 退出时限：`http.shutdown_timeout` 36s、`app.shutdown.timeout` 40s，写在 `DefaultConfig` 中（`pkg/httpx` 与 `pkg/app` 的默认值为 15s、30s，小于 command 后端的截止时间）。校验：全部后端截止时间的最大值 < `http.shutdown_timeout` < `app.shutdown.timeout`。依据见第 12 节「退出」。
 - 协议常量（不设配置）：幂等键格式、租期余量 5 秒、XFF 最多检查 20 项、AK 格式预检、封禁哈希的保留字段名、Valkey 单次调用上限 200ms（`stateValkeyCallTimeout`）、匿名限流类别中的刷新类方法集合。
 
 ## 11. 容量评估
@@ -889,7 +934,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | Valkey 内存 | 幂等记录常驻量上限 ≤ 2 × `idempotency.global_budget`（默认 256 MiB），单租户 ≤ 2 × `tenant_budget`（32 MiB）；其余 apigw 状态合计约 12 MiB（吊销条目 < 1 万键 < 1 MB、封禁哈希 1 万租户约 0.5 MB、限流键约 10 万约 10 MB、nonce 约 1 MB） | 用上限代替估算：正常负载按 0.5 / 秒 × 2 KiB 约 85 MiB / 天，低于全局预算的稳态速率（128 MiB / 天）。生产 maxmemory 按「apigw 份额 + 各服务在各自设计中给出的上限 + 30% 余量」规划；本地 compose 的 512 MB 共享实例在 `configs/apigw.yaml` 把 `global_budget` 设为 32 MiB | — |
 | 下游放大 | 每个北向请求 1 次后端 gRPC；AK 未命中另加 1 次 `ResolveAccessKey`（命中率预计 > 99%，< 20 / 秒），受每副本全局回源令牌桶限制（≤ 60 / 秒 / 副本） | AK 缓存 60 秒；随机 AK 由预过滤挡在 iam 之前 | — |
 | 纪元重置时的刷新尖峰 | 刷新 IP 桶突发 300、稳态 20 / 秒，单个出口 IP 可在 30 秒内放行约 900 个会话；平时每个 IP 可支撑约 1200 × 15 = 1.8 万个会话。iam 刷新 QPS 峰值：5 万个活跃会话在约 30 秒（客户端轮询周期 10～30 秒）内集中刷新，约 1700 / 秒，而不是平时的约 60 / 秒 | 刷新在 iam 中为一次会话行加锁更新（iam §6.2，无 argon2id），按 iam §12 的规格估算可以承受；不能承受时由客户端对 429 / 503 按 `Retry-After` 退避把尖峰摊平（G-N-8），P5 压测确认 | P5 |
-| 指标序列 | `iot_http_requests_total{method,route,code}`：P2 全部接入后约 167 个 (method, route)（路由表 164 条，iam 65、product 29、device 29、pki 5、connector 2、processor 3、data 18、command 13，另加 JWKS、`/docs`、`unmatched`）× 约 4 个状态码 ≈ 668。`iot_http_request_duration_seconds{method,route}`：每个组合 = 桶数 + 3 条（`+Inf`、`_sum`、`_count`），若按路由区分，按标准 14 个桶为 167 × 17 = 2839，超过 OBS-12。处置：耗时 histogram 不按路由区分（`route` 固定为 `*`，附录 A G-N-6 方案 (b)），组合数只取决于 `method`（归一后至多 10 个取值），并改用北向专用桶 `{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}`，每个组合 13 条，至多 10 × 13 = 130 | OBS-12 单指标 ≤ 1000。依据：除 command 外的后端截止时间为 5 秒（G10），command 同步等待设备的两条路由不计入本直方图（第 14 节），因此不设 10s / 30s 两个桶；1ms 与 2.5ms 两个桶对含网络与认证往返的网关没有意义；保留 `le="1"` 供延迟 SLO 使用。这是对「HTTP 标准指标使用 `DurationBuckets`」的偏差，按 OBS-14 在帮助文本中说明原因；`method` 标签归一到已知方法集合，集合外记为 `OTHER`（OBS-10）。`iot_http_requests_total` 的 (method, route) 组合数超过约 250 时，按 G-N-6 次要项评估把 `code` 聚合为状态码类别 | — |
+| 指标序列 | `iot_http_requests_total{method,route,code}`：P2 全部接入后约 175 个 (method, route)（路由表 172 条，iam 65、product 36、device 30、pki 5、connector 2、processor 3、data 18、command 13，另加 JWKS、`/docs`、`unmatched`）× 约 4 个状态码 ≈ 700。`iot_http_request_duration_seconds{method,route}`：每个组合 = 桶数 + 3 条（`+Inf`、`_sum`、`_count`），若按路由区分，按标准 14 个桶为 175 × 17 = 2975，超过 OBS-12。处置：耗时 histogram 不按路由区分（`route` 固定为 `*`，附录 A G-N-6 方案 (b)），组合数只取决于 `method`（归一后至多 10 个取值），并改用北向专用桶 `{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}`，每个组合 13 条，至多 10 × 13 = 130 | OBS-12 单指标 ≤ 1000。依据：除 command 外的后端截止时间为 5 秒（G10），command 同步等待设备的两条路由不计入本直方图（第 14 节），因此不设 10s / 30s 两个桶；1ms 与 2.5ms 两个桶对含网络与认证往返的网关没有意义；保留 `le="1"` 供延迟 SLO 使用。这是对「HTTP 标准指标使用 `DurationBuckets`」的偏差，按 OBS-14 在帮助文本中说明原因；`method` 标签归一到已知方法集合，集合外记为 `OTHER`（OBS-10）。`iot_http_requests_total` 的 (method, route) 组合数超过约 250 时，按 G-N-6 次要项评估把 `code` 聚合为状态码类别 | — |
 | 实例 | 3 副本 × 2 核 / 512 MiB | CPU 主要在 TLS 之后的 JSON 编解码与签名 | — |
 
 **瓶颈与扩展**：apigw 无本地状态，水平扩展副本即可；首个瓶颈是 Valkey 的每请求往返数（约 5 次，幂等请求另加约 6 次）——超过单实例能力时把限流改为 Cluster 部署（限流键按租户 / 用户分散，单键操作兼容 Cluster），或把 IP 层改为纯进程内限流。吊销 slot `{rev}` 与封禁哈希是每个请求都要读的固定 slot，Cluster 扩容不会分散这部分读取；按 2000 QPS 估算远低于单分片能力，超出时再评估进程内短 TTL 缓存纪元。
@@ -933,6 +978,16 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 
 **一致性**：apigw 的状态全部由 iam 的事件与 `ListTenantStates` 最终一致地派生；吊销表丢失由 iam 的刷新判定兜底，封禁表丢失由全量重建兜底。
 
+**退出**：收到停止信号后，先摘流，再等待在途请求。各时限须逐级放宽，否则外层先到时会断开仍在执行的请求：
+
+| 时限 | 取值 | 作用 |
+|---|---|---|
+| `app.shutdown.drain_delay` | 5s | 就绪置为不可用，等待负载均衡摘流，期间照常处理新请求 |
+| 在途请求的截止时间 | 最长 33s（command），其他后端 5s | 摘流结束后停止接收，在途请求各自等到结果或截止时间 |
+| `http.shutdown_timeout` | 36s | 从摘流结束算起，到时 `pkg/httpx` 强制断开仍在处理的连接，客户端得不到响应而后端可能已经执行；比最长的截止时间多 3 秒，用于写回响应 |
+| `app.shutdown.timeout` | 40s | 与上一项同时起算，留 4 秒关闭 gRPC 连接、NATS、Valkey 与追踪导出 |
+| 编排系统的强制结束时限 | compose `stop_grace_period` 50s，Kubernetes `terminationGracePeriodSeconds` 60s | 大于摘流与 `app.shutdown.timeout` 之和 45 秒 |
+
 ## 13. 安全
 
 | 方面 | 设计 |
@@ -972,7 +1027,7 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 | R-5 | apigw 崩溃，或 complete / mark_unknown 写入 Valkey 失败时，占位在租期（截止时间 + 5 秒）后消失，此后的重试可能重复执行；Valkey 宕机或切换丢失最近约 1 秒的幂等记录同理 | `record_failed` 告警；后端对自然唯一键（名称等）的约束兜底；AK 签发受每应用 2 个有效密钥上限约束 |
 | R-6 | Valkey 数据丢失后，客户端时钟偏快的已截获签名请求（时间戳晚于纪元 + 余量）在 ≤ 5 分钟内可重放一次；Valkey 宕机或主从切换丢失最近约 1 秒的 nonce 记录时（纪元仍在），这些签名请求在时间窗内同样可再重放一次 | 纪元判定（第 6.1 节）；写请求使用 `Idempotency-Key`；暴露量受客户端时钟超前量与 1 秒的丢失窗口限定；Q1 |
 | R-7 | data-api（DLQ 重放方）被攻破后可以伪造吊销事件和租户状态事件（iam §14、messaging-nats.md 第 13 节）。伪造的 sid 吊销只会让会话下线；伪造一个极大的 uv 会让该用户之后的令牌全部被拒；租户事件由跳变上限拦截 | 依靠 data-api 的访问控制、重放审计和 `Iot-Replay` 头告警；runbook 增加两项恢复操作：删除单个用户的 uv 键；删除整个 `iot:apigw:tenant:states` 哈希（不只是 `_synced`），让表经 503 → 全量重建回到 iam 的值 |
-| R-8 | DOMAIN 保留期（7 天）内没有租户事件时，`apigw-dom-tenant` 的缺口判断误报：每个副本每次确保 durable（启动、组件重建）都会删除 `_synced`，全部副本的已认证请求返回 503，直到重建完成（通常 1 秒内，最长约 5 秒）；`apigw-dom-token` 同理会要求用户刷新令牌 | 结果偏保守，不会放行；后续收窄判定条件（ADR-0031 约定 3 允许收窄，不得漏报），完成之前在低峰期滚动发布 |
+| R-8 | 缺口判定（第 9 节）发现不了按 subject 清除消息或删除单条消息：它们不从最旧的消息开始，`FirstSeq` 可能不变 | 服务账号没有这两项权限；管理员对 `dom.iam.token.revoked`、`dom.iam.tenant.*` 执行之后，须运行 `apigw revocation reset-epoch`，并删除 `iot:apigw:tenant:states` 的 `_synced` 字段（[JetStream 值班手册](../ops/runbooks/mq/README.md)） |
 | R-9 | Cluster 下 nonce 键分散在各分片，只丢失不含 `{rev}` 的分片时纪元仍在，该分片上的 nonce 丢失不会被发现，时间窗内的签名可重放一次 | P5 拓扑评审；写请求使用 `Idempotency-Key` |
 
 ## 14. 监控告警
@@ -1179,3 +1234,159 @@ flowchart LR
 | G-N-7 | iam 配置 `internal.callers.apigw` 去掉 apigw 不使用的 `iam:rolePermission:resolve`、`iam:department:expand`（最小权限） | **已完成（0044）**：iam conf 默认值、conf_test 与 iam.md §9.2 / §11 |
 | G-N-8 | 控制台与 SDK 按第 8.4 节区分「刷新」与「重新登录」，并对连续的 `TOKEN_REFRESH_REQUIRED` 退避；刷新端点返回 429 时按 `Retry-After` 重试刷新，不转去重新登录；幂等请求得到 409 `outcome_unknown` 时先查询资源 | 控制台 / SDK |
 | G-N-9 | 共用 Valkey 的隔离或各服务内存上限（Q7） | P5 |
+
+## 附录 B P2 配套任务
+
+P2 各服务接入时 apigw 需要的代码、配置与文档修改。每项随「触发方」所列任务合入；没有列出的行为不需要修改。
+
+### B.1 任务清单
+
+| 编号 | 内容 | 依赖 | 验收 | 触发方 |
+|---|---|---|---|---|
+| GW-P2-1 | 按后端的请求截止时间（B.3），连同退出时限（第 12 节「退出」） | 无 | B.3 的用例 | command C8，在登记 command 后端之前完成 |
+| GW-P2-2 | 同步等待路由的 SLI 口径与 `httpx.WithDurationSkipRoutes`（B.4） | GW-P2-7 的路由模板 | B.4 的用例 | command C8 |
+| GW-P2-3 | 缺口判定：`mq.ConsumerSpec.CoveredUntil` 与两个 durable 的取值（第 9 节「缺口判定」、B.5） | T2-1 已合入（同样修改 `pkg/mq`） | B.5 的用例 | connector C6 使用同一机制，在它之前完成 |
+| GW-P2-4 | 登记 connector 后端，2 条路由（B.2） | connector C9 的服务实现 | B.2 的验收 | connector C9 |
+| GW-P2-5 | 登记 processor 后端，3 条路由（B.2） | processor PR-6 的服务实现 | B.2 的验收 | processor PR-6 |
+| GW-P2-6 | 登记 data 后端，18 条路由（B.2） | data DA-6～DA-8 | B.2 的验收 | data DA-9 |
+| GW-P2-7 | 登记 command 后端，13 条路由（B.2） | GW-P2-1 | B.2 的验收 | command C8 |
+| GW-P2-8 | product 后端追加 `ScriptService`，7 条路由（B.2） | product PS-4 的服务实现 | B.2 的验收 | product PS-4 |
+| GW-P2-9 | device 后端的路由数由 29 改为 30（`POST /api/v1/{name=devices/*}:debug`）。`DeviceService` 已登记，不需要修改登记表，但新增方法的生成代码合入后路由立即出现 | 无 | 路由数与 OpenAPI 的断言更新并通过，与生成代码同一次提交；实现之前该路由返回 `UNIMPLEMENTED` | device DR-3 |
+| GW-P2-10 | 客户端 IP 还原移入 `pkg/httpx`；保留 `/api/v1/realtime/` 前缀（B.6） | T2-1 | B.6 的用例 | push PU-1 |
+| GW-P2-11 | 核对同步等待期间的在途请求内存（B.7） | GW-P2-1、command 可用 | B.7 的核对结果写入改动记录 | command C8 的压测 |
+
+`services/apigw/server/backends.go`、`configs/apigw.yaml` 与三处路由数断言会被多个任务修改，后合入的一方先整合主线，再更新计数。
+
+### B.2 后端登记
+
+登记项（服务、受众、地址）见第 8.2 节。代码片段见 [connector 设计](connector.md)附录 C.5、[processor 设计](processor.md)附录 D.3、[command 设计](command.md)附录 C.4、[data 设计](data.md)附录 C.3。每个后端修改以下位置：
+
+| 位置 | 修改 |
+|---|---|
+| `services/apigw/server/backends.go` | 登记项，受众为 `iot-internal` |
+| `services/apigw/conf/conf.go` | `DefaultConfig` 的 `Backends` 增加该后端的地址 |
+| `configs/apigw.yaml` | `backends.<名>.target` |
+| `services/apigw/server/backends_test.go` | 每个后端的路由数与合计；`validTestBackends`、受众映射与缺失后端的用例 |
+| `services/apigw/server/register_docs_test.go`、`register_docs_integration_test.go` | OpenAPI 的服务清单与每个后端的操作数 |
+| `services/apigw/conf/conf_test.go`、`services/apigw/server/server_integration_test.go` | 后端键集合。两处以 `command` 作为未登记后端的用例，改用不会登记的名称 `unregistered` |
+| `deploy/compose/docker-compose.yaml` | `apigw.depends_on` 增加该服务（`service_healthy`）；connector 只依赖 `connector-1` |
+| `deploy/helm/starling/templates/network.yaml` | `$calls` 的 `apigw` 一项追加该服务 |
+| 该后端自己的配置 | `principal_token.keys.apigwdev1`，主体类型 `user`、`app`、`service`（G-N-1），由该服务的骨架任务完成 |
+
+- **不可回放集合**：四个新后端与 `ScriptService` 的响应都没有 `SENSITIVITY_SECRET` 字段，第 8.2 节第 7 步的集合不变。device 的在线调试注入只返回 `mid`。集合发生变化即测试失败，由设计评审处理。
+- **指标序列**：路由表在 P2 全部接入后为 172 条（现有 128、四个新后端 36、`ScriptService` 7、在线调试注入 1），加上 JWKS、`/docs`、`unmatched` 为 175 个组合，乘约 4 个状态码为 700 条，低于 OBS-12 的 1000 条，也低于附录 A G-N-6 中 250 个组合的复核线。耗时直方图的 `route` 固定为 `*`，不随路由增加。两处都不需要新的方案；后续阶段使组合数超过 250 时，再按 G-N-6 把 `code` 聚合为状态码类别。
+- **验收**：`TestBackendRoutes`、`TestRouteTableConsistency`、`TestRegisterDocs` 通过；经 apigw 以租户管理员访问该后端的一个 GET 与一个写方法成功；缺少权限返回 403；该后端停止时其路由返回 503，其他后端不受影响。
+
+### B.3 按后端的截止时间
+
+**配置**：`Backends` 的值类型改为以下结构，其余 gRPC 客户端字段位置不变，现有配置文件不需要修改。
+
+```go
+// BackendConfig 是一个后端的 gRPC 客户端配置与北向请求截止时间。
+type BackendConfig struct {
+    grpcx.ClientConfig `koanf:",squash"`
+    // RequestTimeout 为该后端北向请求的截止时间，1s～35s；省略时取该后端的内置默认值（command 33s），
+    // 没有内置默认值时取 gateway.request_timeout。
+    RequestTimeout time.Duration `koanf:"request_timeout"`
+}
+```
+
+- YAML 中出现 `backends.command` 时，整个条目替换默认值，只写 `target` 会丢掉默认的截止时间。因此默认值不写在 `DefaultConfig` 中，由 `Config.Backend(name)` 在读取时补齐，与现有的 `timeout`、`keepalive_time` 相同。内置默认值是包内常量表，只有 `command: 33s` 一项。
+- `Config.MaxRequestTimeout()` 返回全部后端补齐后的最大值。校验：每个后端在 1s～35s 内；`http.write_timeout`（60s）大于该最大值；该最大值 < `http.shutdown_timeout` < `app.shutdown.timeout`（第 10 节）。
+
+**处理顺序**
+
+```mermaid
+flowchart LR
+  A["service.Deadline<br/>删除 Grpc-Timeout<br/>截止时间 = 全部后端的最大值"] --> B["grpc-gateway 匹配路由<br/>httpx 回填 route"]
+  B --> C["service.BackendDeadline<br/>按路由表查后端<br/>收紧为该后端的截止时间"]
+  C --> D["认证 · 限流 · 幂等 · 转码"]
+```
+
+- `BackendDeadline` 是 `runtime.WithMiddlewares` 中的第一个中间件，位于认证之前，因此认证、限流与幂等的耗时都计入同一个截止时间。它只能缩短截止时间，查不到路由时按 `ErrRouteMissing` 处理，与认证中间件相同。
+- 匹配路由之前没有阻塞操作，读取请求体的时间由 `http.read_timeout` 限制，最大值不会延长其他后端的请求。
+- 幂等占位的租期取请求剩余时间加 5 秒，随截止时间自动变化，不需要修改；同步等待的两条路由最长约 38 秒。
+- **退出**：时限见第 12 节。`DefaultConfig` 把 `http.shutdown_timeout` 设为 36s、`app.shutdown.timeout` 设为 40s，`configs/apigw.yaml` 不覆盖。`deploy/compose/docker-compose.yaml` 的 apigw 增加 `stop_grace_period: 50s`，不设置时 Docker 在 10 秒后强制结束。Helm 的 `terminationGracePeriodSeconds` 已是 60 秒。
+
+**用例**
+
+| 用例 | 预期 |
+|---|---|
+| 替身后端 `command` 阻塞 6 秒后返回 | 200；同样的阻塞在其他后端得到 504 `TIMEOUT`，耗时约 5 秒 |
+| 请求带 `Grpc-Timeout: 1n` 或 `1H` | 后端看到的截止时间仍为该后端的取值 |
+| YAML 只写 `backends.command.target` | `Backend("command").RequestTimeout` 为 33 秒 |
+| `request_timeout` 为 0.5s 或 36s；`http.write_timeout` 不大于最大值；`http.shutdown_timeout` 为 `pkg/httpx` 默认的 15s；`http.shutdown_timeout` 等于 `app.shutdown.timeout` | 配置校验失败，错误指明字段 |
+| 带 `Idempotency-Key` 的请求在后端阻塞期间重复提交 | 占位租期大于该后端的截止时间，第二个请求得到 409 |
+| 以默认配置运行，替身后端 `command` 在停止信号发出 20 秒后才返回（大于 `pkg/httpx` 默认的 15 秒） | 在途请求得到 200 与后端的结果，之后进程正常退出，日志没有「HTTP 优雅停止超时」 |
+
+### B.4 同步等待路由的 SLI 口径
+
+表达式、选项签名与 runbook 修改见 [command 设计](command.md)附录 C.4。取值与边界如下：
+
+- 只有两条路由：`POST /api/v1/{device=devices/*}:fetchProperties`、`POST /api/v1/{device=devices/*}:invokeService`。`services/apigw/server` 的 `syncWaitRoutes()` 返回这两个模板，作为 `WithDurationSkipRoutes` 的参数。增加新的同步等待路由时，同时修改它、7 条记录规则与 SLO 规格中的正则。
+- 可用性只排除这两条路由的 504，不排除其他 5xx。设备不应答时，command 在请求的超时到达时返回 `TIMEOUT`，即 504，早于 apigw 的 33 秒。command 自身停滞时同样得到 504，也不计入 apigw 的错误预算，由 command 自己的可用性 SLO 与同步等待名额指标发现。
+- 延迟直方图不记录这两条路由，`iot_http_requests_total` 照常计数。
+
+**用例**
+
+| 层级 | 用例 | 预期 |
+|---|---|---|
+| Go 单测（`services/apigw/server`） | 路由集合一致：从 `apigw.rules.yaml` 与 `slo/apigw.yaml` 取出每个 `code="504"` 选择器中的 `route` 正则，按 Prometheus 的规则整串匹配完整路由表的每个模板 | 分别取到 7 处与 1 处，每个正则命中的模板集合都恰好等于 `syncWaitRoutes()` |
+| `promtool` 规则测试 | 只有这两条路由持续返回 504 | 可用性告警不触发 |
+| 同上 | 这两条路由持续返回 503；其他路由持续返回 504 | 触发 |
+| `pkg/httpx` 单测 | `WithDurationSkipRoutes` 列出与未列出的路由各请求一次 | 列出的只增加 `iot_http_requests_total`，未列出的两项都增加 |
+| apigw 集成测试（`server_integration_test.go`） | 经完整处理链请求这两条路由 | 只增加 `iot_http_requests_total` |
+
+### B.5 缺口判定
+
+**修改位置**：`pkg/mq/consumer.go`（`ConsumerSpec`、`checkGap`、`OnGap` 的注释）；`services/apigw/server/register_revocation.go` 传入第 9 节的两个取值；`internal/data` 增加读取 `_synced` 的方法。完成之前 `pkg/mq` 只看 `AckFloor`：保留期内没有租户事件或吊销事件时，每个副本启动都会删除 `_synced` 或覆盖纪元，已认证请求在重建完成前返回 503（通常 1 秒内），滚动发布安排在低峰期。
+
+**connector 的取值**，由 connector C6 实施：
+
+| durable | w | 依据 |
+|---|---|---|
+| `connector-dom-tenant` | `iot:node:tenants` 的 `_synced` − 1 小时；`_synced` 缺失时为零值；读取失败时返回错误 | 与 `apigw-dom-tenant` 相同 |
+| `connector-dom-device` | 当前时间 − 10 分钟 | P2 只有 MQTT，漏掉的吊销只影响仍在使用旧认证上下文的连接与会话。认证上下文最长使用 5.5 分钟（TTL 5 分钟 ± 10%），到期后重新回源，在线会话在同一期限内主动复核；余下 4.5 分钟吸收时钟偏差与回源排队 |
+
+- `connector-dom-device` 不能按吊销水位的 TTL（7 天 + 10 分钟）推算：它长于 DOMAIN 的 7 天保留期，R 始终晚于 w，每个节点每次启动都会改写全部代标记，使整个集群的认证上下文重新回源。
+- P6 引入 HTTP / CoAP 令牌后，漏掉的吊销在令牌有效期（最长 7 天）内都有影响，10 分钟不再成立，由 P6 的设计重新核定。
+- ADR-0035 约定 4 以 `AckFloor.Stream + 1 < FirstSeq` 描述 `connector-dom-device` 的缺口，并注明与 ADR-0031 约定 3 相同。约定 3 允许在不漏报的前提下收窄条件，这里的判定在该约定的范围内，不需要新的 ADR。
+- `connector-dom-pki` 没有 `OnGap`，不设置。
+
+**用例**：以 `MaxMsgs` 使旧消息立即被删除，不等待 MaxAge。
+
+| 层级 | 用例 | 预期 |
+|---|---|---|
+| `pkg/mq` 集成测试（文件与内存存储各一遍） | 没有删除过消息 | 不调用回调 |
+| 同上 | 全部匹配消息已确认，之后其他消息把它们挤出，w 晚于 R | 不调用回调 |
+| 同上 | 未投递的匹配消息被删除，w 早于 R / 晚于 R | 调用 / 不调用 |
+| 同上 | 已投递未确认的匹配消息被删除，w 早于 R | 调用（只看 `AckFloor` 时漏报的情形） |
+| 同上 | 流被清空，w 早于 / 晚于 `LastTime` | 调用 / 不调用 |
+| 同上 | `CoveredUntil` 返回错误后恢复 | 期间不创建、不拉取，恢复后按结果处理 |
+| `pkg/mq` 现有用例 | `TestConsumerOnGap*` 不设置 `CoveredUntil` | 断言不变 |
+| apigw 单测（时钟替身） | 两个取值函数：`entry_ttl` 边界、`_synced` 存在、缺失、读取失败 | 分别为第 9 节的取值、零值、错误 |
+| apigw 集成测试 | `TestConsumerGapOnStart`：`_synced` 为 1970 年，删除的是刚发布的消息 | 断言不变：纪元被覆盖，`_synced` 被删除 |
+| apigw 集成测试（新增） | 同样的删除，`_synced` 设为当前时间加 2 小时 | `_synced` 与 `_gen` 保留，已认证请求不返回 503 |
+
+runbook 同步：`iot-apigw-revocation-epoch-reset.md` 中 `consumer_gap` 的含义改为「durable 将新建，或流中被删除的消息晚于派生状态的覆盖时刻」；`state-table-recovery.md` 与 `iot-apigw-tenant-state-rebuild-failing.md` 中的「有缺口」按同一含义说明；`docs/ops/runbooks/mq/README.md` 的变更步骤增加按 subject 清除 DOMAIN 消息之后的恢复操作：`dom.iam.*` 按第 13 节 R-8，`dom.device.device.access_revoked` 执行 `connector reset-generations`，`dom.iam.tenant.*` 另删除 `iot:node:tenants` 的 `_synced` 字段。
+
+### B.6 客户端 IP 还原与保留路径
+
+- `services/apigw/internal/service/clientip.go` 的 `ClientIP`、`ParseTrustedProxies`、`ClientAddrFrom` 连同单测与 `FuzzClientIP` 移入 `pkg/httpx`，还原规则与行为不变，apigw 改用新位置，不保留旧名称。push 是另一个北向入口，两处必须使用同一份实现（SEC-67、LAY-45）。
+- `/api/v1/realtime/` 由 Ingress 优先转发到 push。`service.BuildRoutes` 增加一项校验：路由模板以 `/api/v1/realtime/` 开头时启动失败，错误写明该前缀归 push。否则这样的路由能通过全部单测，部署后却无法访问。
+- 用例：迁移后的单测与 fuzz 通过；apigw 的限流与登录 IP 集成用例断言不变；替身服务声明 `/api/v1/realtime/x` 时 `BuildRoutesFrom` 返回错误。
+
+### B.7 同步等待的在途请求
+
+command 的同步等待名额为每副本 2000 个、每租户每副本 200 个，最多 4 个副本，因此 apigw 的在途请求最多增加 8000 个，3 个副本时每个约 2700 个。每个在途请求占用一个 goroutine、一条 HTTP 连接和一个 gRPC 流，请求体与响应体都很小，按每个约 50 KiB 估算为 135 MiB。
+
+- command 压测使名额达到上限时，核对 apigw 的常驻内存、goroutine 数与其他路由的 P99 延迟，结果写入 command C8 的改动记录。
+- 判定：常驻内存不超过容器上限的 70%，其他路由的 P99 与没有同步等待时相比增加不超过 20%。不满足时先降低 command 每副本的名额，再考虑增加 apigw 副本。
+- 限流保持不变：同步等待的请求与其他写请求一样按用户、租户与 IP 计数，等待时间不影响令牌桶。
+
+### B.8 开放问题
+
+| 编号 | 问题 | 当前方案 | 状态 |
+|---|---|---|---|
+| GW-PQ1 | 33 秒比同步等待的最长 30 秒多 3 秒，是否足够 command 写库并返回 | 按 command 设计的耗时估算足够；不足时，已完成的指令会以网关超时返回，调用方须按 metadata 查询 | P2 压测核对 P99.9 后关闭 |
+| GW-PQ2 | B.7 中每个在途请求 50 KiB 的内存估算 | 没有实测数据，按 goroutine 栈、HTTP 与 gRPC 流缓冲估算 | P2 压测核对后关闭 |

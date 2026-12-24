@@ -947,6 +947,8 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 | 数据查询 `data` | 设备数据（`data:property:read`，设备详情内的页签）；事件记录（`data:eventLog:read`）；上下线记录（`data:statusLog:read`）；报文日志（`data:messageLog:read`）；连接日志（`data:connectionLog:read`）；消息追踪（`data:messageTrace:read`） | 否 |
 | 平台运维 `platform-ops` | 死信（`data:dlqMessage:read`）→ 重放 / 丢弃；批量重放任务（`data:dlqReplayTask:read`）→ 新建 / 取消 | 是 |
 
+平台专用节点只在请求的租户是平台租户时返回。控制台以平台租户加载菜单，进入脚本熔断页签后只在调用熔断接口时携带 `X-Tenant-Id`（附录 B.3）。
+
 各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 各服务接入时继续递增，取合入时的最大值加 1。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
 
 P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
@@ -1472,3 +1474,252 @@ flowchart LR
 | N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |
 | N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | P2。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |
+
+## 附录 B P2 配套任务
+
+P2 各服务接入时 iam 需要的代码、配置与文档修改。每项随「触发方」所列任务合入，单独小提交；没有列出的 iam 行为不需要修改。例外是 IAM-P2-10 与 IAM-P2-11：所属的 proto 包已在对账扫描范围内，新增权限码的生成代码一合入，`TestMenusReconcileWithProto` 就要求它们有菜单，因此这两项与契约的生成代码在同一次提交中合入。
+
+### B.1 任务清单
+
+| 编号 | 内容 | 依赖 | 验收 | 触发方 |
+|---|---|---|---|---|
+| IAM-P2-1 | 登记 connector：`internal.callers` 与 `connectordev1`（B.2） | 无 | B.2 的验收 | connector C6 登记 kid 与 `iam:tenantState:read`；C9 增加 `iam:rolePermission:resolve` |
+| IAM-P2-2 | 登记 command：`internal.callers` 与 `commanddev1`（B.2） | 无 | 同上 | command C1 |
+| IAM-P2-3 | data 增加 `iam:rolePermission:resolve`；`datadev1` 已登记，不需要修改（B.2） | 无 | 同上 | data DA-9 |
+| IAM-P2-4 | 登记 push：`internal.callers` 与 `pushdev1`（B.2） | 无 | 同上 | push PU-7 |
+| IAM-P2-5 | 目录对账扫描增加 `iot.scheduler.v1`、`iot.script.v1`（B.3） | 两个包的生成代码已在 `api/gen` | `TestMenusReconcileWithProto` 扫描这两个包并通过；内部权限码不在菜单与模板中 | scheduler S1 与 script-runner S5 中先开工的一方，一次提交加入两个包 |
+| IAM-P2-6 | connector 的菜单与角色模板（B.3、B.4） | IAM-P2-1 | B.4 的验收 | connector C9 |
+| IAM-P2-7 | processor 的菜单（B.3），角色模板不变 | 无 | 目录单测通过 | processor PR-6 |
+| IAM-P2-8 | command 的菜单与角色模板（B.3、B.4） | IAM-P2-2 | B.4 的验收 | command C8 |
+| IAM-P2-9 | data 的菜单与角色模板（B.3、B.4） | IAM-P2-3 | B.4 的验收 | data DA-9 |
+| IAM-P2-10 | product 解析脚本的菜单与角色模板，取值见 [product 设计](product.md) 第 9.4 节；`product` 包已在扫描范围内 | 无 | B.4 的验收 | 已完成：随 [0117](../0117-product-p2-revision-design.md) 契约合入；PS-4 不修改 iam |
+| IAM-P2-11 | device 在线调试注入的菜单操作节点（B.3），角色模板不变：`tenant_admin` 的 `device:device:*` 已包含 `device:device:debug` | 无 | 目录单测通过 | 已完成：随 [0118](../0118-device-p2-revision-design.md) 契约合入 |
+| IAM-P2-12 | 吊销与停用事件的契约测试（B.5） | 无 | B.5 的用例通过 | push PU-4 |
+| IAM-P2-13 | `IotIamAccessKeyResolveBurst` 告警（B.6，N-17） | 无 | B.6 的规则测试通过 | 不依赖 P2 服务，在 P2 压测（connector C11、command C8）之前完成 |
+| IAM-P2-14 | 核对第 12 节的审计容量（B.7） | command C8 | B.7 的核对结果写入改动记录 | command C8 的压测 |
+
+`services/iam/internal/data/catalog/` 与 `services/iam/conf/conf.go` 会被多个任务修改。后合入的一方先整合主线，`catalog_version` 取合入时的最大值加 1，并重新生成 `templateDigests` 中该版本的摘要。目录同步只在库中版本较小时重写内置角色，版本号重复会使后合入的模板不生效，`catalog_test.go` 对此已有校验。
+
+### B.2 调用方与签发方
+
+`internal.callers` 写在 `services/iam/conf/conf.go` 的默认值中，`conf_test.go` 同步。`configs/iam.yaml` 没有覆盖它。
+
+| 调用方 | 取值 | kid | 用途 |
+|---|---|---|---|
+| connector | `[iam:tenantState:read, iam:rolePermission:resolve]` | `connectordev1`（新增） | 租户状态全量对账；管理接口的功能级授权 |
+| command | `[iam:rolePermission:resolve]` | `commanddev1`（新增） | 北向接口的功能级授权 |
+| data | `[iam:tenantState:read, iam:rolePermission:resolve]` | `datadev1`（已有） | 租户档位对账（data-writer）；北向接口的功能级授权（data-api） |
+| push | `[iam:rolePermission:resolve]` | `pushdev1`（新增） | 按更新类型授权；核对租户权限版本 |
+
+- processor、scheduler、script-runner 不调用 iam，不登记。`iam:department:expand` 没有新的调用方：P2 各服务把令牌中的部门原值交给 device，由 device 展开。
+- 每个新增 kid 修改以下位置，签发方只取 `service` 主体：
+
+  | 位置 | 修改 |
+  |---|---|
+  | `configs/iam.yaml` | `principal_token.keys.<kid>`：`service: <服务名>`、`principal_types: [service]` |
+  | `deploy/compose/docker-compose.yaml` 的 iam | 环境变量 `IOT_IAM_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE`，secret `principal_<kid>_pub` |
+  | `Makefile` 的 `COMPOSE_KEY_IDS` | `commanddev1`、`pushdev1`（`connectordev1`、`datadev1` 已有） |
+  | `deploy/helm/starling/templates/_helpers.tpl` 的 `$issuers` | iam 一项追加 connector、command、push |
+
+- 验收：`conf_test.go` 核对全部调用方的取值；装配集成测试以每个新增服务的令牌调用获授权的方法成功，调用未授权的方法得到 `PERMISSION_DENIED`，且 `iot_iam_internal_calls_total{result="denied"}` 按该调用方预先出现；以 connector 的 kid 签发 `sub` 为 command 的令牌被拒绝。
+- 生产发布顺序沿用第 18 节：先发布 iam 的公钥与白名单，再启用调用方的签发。
+
+### B.3 菜单节点
+
+以下为 `menus.yaml` 的增量，编码满足 `^[a-z][a-z0-9-]{1,63}$`，层级不超过 5 层。节点的权限码与第 9.5 节的菜单表一致。
+
+**connector（IAM-P2-6）**，位于「设备管理 `device`」→「设备 `device-device`」的 `children` 末尾：
+
+```yaml
+- code: device-session
+  kind: page
+  name: {zh: 接入会话, en: "Connection session"}
+  permission: connector:deviceSession:read
+  path: /device/devices/:device/session
+  sort_order: 80
+  children:
+    - {code: device-session-disconnect, kind: action, name: {zh: 断开连接, en: "Disconnect"}, permission: connector:deviceSession:disconnect, sort_order: 10}
+```
+
+**processor（IAM-P2-7）**，位于「平台管理 `platform`」的 `children` 末尾：
+
+```yaml
+- code: platform-uplink-script-circuit
+  kind: page
+  name: {zh: 上行脚本熔断, en: "Uplink script circuits"}
+  permission: processor:scriptCircuit:read
+  path: /platform/products/:product/uplink-script-circuit
+  icon: circuit
+  sort_order: 30
+  children:
+    - {code: platform-uplink-script-circuit-open, kind: action, name: {zh: 打开, en: "Open"}, permission: processor:scriptCircuit:open, sort_order: 10}
+    - {code: platform-uplink-script-circuit-reset, kind: action, name: {zh: 重置, en: "Reset"}, permission: processor:scriptCircuit:reset, sort_order: 20}
+```
+
+**command（IAM-P2-8）**：指令记录位于 `device-device` 的 `children` 末尾，广播位于「设备管理 `device`」的 `children` 末尾，下行脚本熔断位于「平台管理 `platform`」的 `children` 末尾。
+
+```yaml
+# device-device 的子节点
+- code: device-command
+  kind: page
+  name: {zh: 指令记录, en: "Commands"}
+  permission: command:command:read
+  path: /device/devices/:device/commands
+  sort_order: 90
+  children:
+    - {code: device-command-set-property, kind: action, name: {zh: 设置属性, en: "Set properties"}, permission: command:property:set, sort_order: 10}
+    - {code: device-command-fetch-property, kind: action, name: {zh: 读取属性, en: "Fetch properties"}, permission: command:property:fetch, sort_order: 20}
+    - {code: device-command-invoke-service, kind: action, name: {zh: 调用服务, en: "Invoke service"}, permission: command:service:invoke, sort_order: 30}
+    - {code: device-command-send-message, kind: action, name: {zh: 发送自定义报文, en: "Send message"}, permission: command:message:send, sort_order: 40}
+    - {code: device-command-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: command:command:cancel, sort_order: 50}
+# device 的子节点
+- code: device-broadcast
+  kind: page
+  name: {zh: 广播, en: "Broadcasts"}
+  permission: command:broadcast:read
+  path: /device/broadcasts
+  icon: broadcast
+  sort_order: 50
+  children:
+    - {code: device-broadcast-create, kind: action, name: {zh: 发起广播, en: "Create"}, permission: command:broadcast:create, sort_order: 10}
+# platform 的子节点
+- code: platform-downlink-script-circuit
+  kind: page
+  name: {zh: 下行脚本熔断, en: "Downlink script circuits"}
+  permission: command:scriptCircuit:read
+  path: /platform/products/:product/downlink-script-circuit
+  icon: circuit
+  sort_order: 40
+  children:
+    - {code: platform-downlink-script-circuit-open, kind: action, name: {zh: 打开, en: "Open"}, permission: command:scriptCircuit:open, sort_order: 10}
+    - {code: platform-downlink-script-circuit-reset, kind: action, name: {zh: 重置, en: "Reset"}, permission: command:scriptCircuit:reset, sort_order: 20}
+```
+
+**data（IAM-P2-9）**，两个新的顶层目录，位于文件末尾：
+
+```yaml
+- code: data
+  kind: directory
+  name: {zh: 数据查询, en: "Data"}
+  icon: data
+  sort_order: 70
+  children:
+    - {code: data-property, kind: page, name: {zh: 设备数据, en: "Device data"}, permission: data:property:read, path: /device/devices/:device/properties, sort_order: 10}
+    - {code: data-event-log, kind: page, name: {zh: 事件记录, en: "Event logs"}, permission: data:eventLog:read, path: /data/event-logs, sort_order: 20}
+    - {code: data-status-log, kind: page, name: {zh: 上下线记录, en: "Status logs"}, permission: data:statusLog:read, path: /data/status-logs, sort_order: 30}
+    - {code: data-message-log, kind: page, name: {zh: 报文日志, en: "Message logs"}, permission: data:messageLog:read, path: /data/message-logs, sort_order: 40}
+    - {code: data-connection-log, kind: page, name: {zh: 连接日志, en: "Connection logs"}, permission: data:connectionLog:read, path: /data/connection-logs, sort_order: 50}
+    - {code: data-message-trace, kind: page, name: {zh: 消息追踪, en: "Message traces"}, permission: data:messageTrace:read, path: /data/message-traces, sort_order: 60}
+- code: platform-ops
+  kind: directory
+  name: {zh: 平台运维, en: "Platform operations"}
+  icon: platform-ops
+  sort_order: 80
+  platform_only: true
+  children:
+    - code: platform-ops-dlq-message
+      kind: page
+      name: {zh: 死信, en: "Dead letters"}
+      permission: data:dlqMessage:read
+      path: /platform-ops/dlq-messages
+      sort_order: 10
+      children:
+        - {code: platform-ops-dlq-message-replay, kind: action, name: {zh: 重放, en: "Replay"}, permission: data:dlqMessage:replay, sort_order: 10}
+        - {code: platform-ops-dlq-message-discard, kind: action, name: {zh: 丢弃, en: "Discard"}, permission: data:dlqMessage:discard, sort_order: 20}
+    - code: platform-ops-dlq-replay-task
+      kind: page
+      name: {zh: 批量重放任务, en: "Replay tasks"}
+      permission: data:dlqReplayTask:read
+      path: /platform-ops/dlq-replay-tasks
+      sort_order: 20
+      children:
+        - {code: platform-ops-dlq-replay-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dlqReplayTask:create, sort_order: 10}
+        - {code: platform-ops-dlq-replay-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:dlqReplayTask:cancel, sort_order: 20}
+```
+
+**device（IAM-P2-11）**，位于 `device-device` 的 `children`：
+
+```yaml
+- {code: device-device-debug, kind: action, name: {zh: 在线调试, en: "Debug"}, permission: device:device:debug, sort_order: 75}
+```
+
+- `catalog_test.go` 的 `catalogPackages` 随各任务追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`，并空导入其生成代码。已在扫描范围内的包新增方法时，菜单必须与生成代码同一次提交，否则对账测试失败。
+- `iot.scheduler.v1`、`iot.script.v1` 只有内部方法。内部权限码不写入 `menus.yaml` 与角色模板，登记就是纳入对账扫描，断言见 [scheduler 设计](scheduler.md)附录 B.2。
+- 按第 20 节 Q9，每次修改目录的提交都递增 `catalog_version`，包括只改菜单或扫描范围的 IAM-P2-5、IAM-P2-7、IAM-P2-11；角色模板没有变化时，新版本的摘要与上一版本相同。每次递增会使全部租户重写内置角色并递增 `perm_version`，因此 IAM-P2-5 的两个包合并为一次提交。
+- **脚本熔断菜单的可见范围**：平台专用节点只在请求的租户是平台租户时返回。平台人员以 `X-Tenant-Id` 代入目标租户后再取菜单，得到的是该租户的菜单，不含平台目录。控制台因此以本人所在的平台租户加载菜单，进入熔断页签后只在调用熔断接口时携带 `X-Tenant-Id`。这是已有规则，不需要修改代码。
+
+### B.4 角色模板与测试夹具
+
+| 模板 | connector | command | data |
+|---|---|---|---|
+| `platform_operator` | — | — | `data:dlqMessage:*`、`data:dlqReplayTask:*` |
+| `tenant_admin` | `connector:deviceSession:*` | `command:command:*`、`command:property:*`、`command:service:*`、`command:message:*`、`command:broadcast:*` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read`、`data:messageLog:read`、`data:connectionLog:read`、`data:messageTrace:read` |
+| `tenant_viewer` | `connector:deviceSession:read` | `command:command:read` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read` |
+
+- 模板逐资源列举。`command:*:*` 与 `data:*:*` 会匹配平台专用的脚本熔断与死信权限码，`<模块>:*:read` 不能被 `tenant_admin` 的逐资源通配覆盖，两种写法都会使目录单测失败。
+- `processor:scriptCircuit:*`、`command:scriptCircuit:*` 不进入任何模板，只有 `platform_super_admin` 可以使用：处理时需要代入目标租户，而 `platform_operator` 不能代租户操作。
+- `platform_operator` 增加死信权限后，角色模板中的说明「租户、套餐与平台品类管理（不能代租户操作）」改为「租户、套餐、平台品类与死信管理（不能代租户操作）」，英文同步。
+- 模板增加权限后，不包含新权限的测试夹具不再覆盖内置模板，随任务一起修改：
+
+  | 文件 | 修改 |
+  |---|---|
+  | `services/iam/internal/biz/user_helpers_test.go` 的 `userAdminPerms` | 增加该任务为 `tenant_admin` 增加的权限，注释中的目录版本同步 |
+  | `services/iam/internal/biz/grant_test.go` 的 `deptAdminPerms` | 增加该任务为 `tenant_viewer` 增加的权限 |
+  | `services/iam/internal/biz/grant_test.go` 的可授予性用例 | 每个任务增加两条：自定义管理员缺少本模块权限时，不能分配只读用户与系统管理员，`permission` 为第一个未覆盖的权限码 |
+  | `services/iam/internal/data/data_integration_test.go` 的目录升级用例 | 期望的新增权限改为本任务的权限 |
+
+- 验收：`catalog_test.go` 全部通过，包括对账、`TestTemplateCoverage` 与「普通租户模板不匹配平台专用权限码」；目录升级集成测试确认旧版本租户同步后取得新权限，`perm_version` 递增一次。
+- 发布说明写明：缺少新增权限的租户自定义管理角色不能再分配 `tenant_admin`、`tenant_viewer`，需由租户管理员补上对应模块的权限（第 9.5 节）。
+
+### B.5 吊销与停用事件的契约
+
+push 订阅 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 判定令牌是否失效（ADR-0045）。它依赖两条事实，现有代码都已满足，proto 注释也已写明，需要以测试固定：
+
+| 事实 | 现有实现 | 用例 |
+|---|---|---|
+| 停用事件的 `change_time` 等于 `tenant.sessions_not_before` | `internal/biz/tenant.go` 的停用流程以同一个时间写库与事件 | data 集成测试：停用后读取 `sessions_not_before` 与 outbox 中的事件，两者相等 |
+| 每条 `token.revoked` 都带 `user_id` | `internal/data/outbox.go` 构造吊销事件时填写 | 对 `TokenRevokedPayload.Reason` 的每个取值（`UNSPECIFIED` 除外）各触发一次，断言事件的 `user_id` 非空 |
+
+不修改事件字段与发布路径。
+
+### B.6 `ResolveAccessKey` 读取突增告警
+
+`deploy/observability/prometheus/rules/iam.rules.yaml` 增加：
+
+```yaml
+- alert: IotIamAccessKeyResolveBurst
+  expr: |
+    sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m])) > 6000
+      and sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m]))
+        > 10 * (sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[1h] offset 10m)) / 6
+          or sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m])) * 0)
+  labels:
+    severity: info
+    service: iam
+    team: security
+  annotations:
+    summary: "访问密钥解析突增"
+    description: "近 10 分钟解析 {{ $value | humanize }} 次，超过基线 10 倍，请核对 apigw 的来源与密钥标识"
+    runbook_url: "docs/ops/runbooks/iam/iot-iam-access-key-resolve-burst.md"
+```
+
+- **下限 6000 次 / 10 分钟**：相当于 2000 个活跃访问密钥在 3 个 apigw 副本上各冷加载一次，平均 10 次/秒，为第 12 节容量 200 次/秒的 5%。低于它的突增不构成容量风险，apigw 对回源另有按 IP 每秒 10 次、每副本每秒 60 次的限额（apigw 设计第 8.6 节）。
+- **apigw 滚动重启不误报**：缓存 60 秒过期，持续使用的密钥在每个副本上每 10 分钟本来就解析约 10 次；重启使每个密钥在每个副本上最多多解析一次，增量约为基线的 1.1 倍。
+- 规则测试（`rules/tests/iam.rules.test.yaml`）：基线每分钟 20 次、突增到每分钟 1500 次时触发；基线每分钟 6000 次、滚动重启期间每分钟 7200 次时不触发；没有历史数据、10 分钟内 5000 次时不触发，8000 次时触发。
+- 同步：第 15 节告警表增加一行；新增 `docs/ops/runbooks/iam/iot-iam-access-key-resolve-burst.md`，排查步骤为按 `result` 拆分（`not_found` 占多数时按枚举密钥处理）、对照 apigw 的 `iot_apigw_*` 认证指标找出来源 IP、确认是否有应用集中上线，处置为停用可疑应用或收紧 apigw 的回源限额；`docs/ops/runbooks/iam/README.md` 的告警表、`docs/standards/security.md` SEC-25 中「在 P2 补齐」的说明同步。
+
+### B.7 审计容量核对
+
+command 对每次下发写一条审计，平均约 10 次/秒，超过 P1 全部服务之和（第 12 节）。command C8 压测期间核对三项，结果写入该任务的改动记录：
+
+- `iam-audit` 的待处理消息数在压测结束后 5 分钟内归零，期间没有进入 DLQ 的消息；
+- AUDIT 流的占用不超过上限的 50%（[JetStream 容量评估](jetstream.md)）；
+- `audit_log` 每条记录的平均大小（含索引），据此复核第 12 节的日增量与 365 天总量。
+
+实测超过估算的 1.5 倍时，更新第 12 节，并按 command 设计第 20 节 Q1 决定下发审计的保存策略。
+
+### B.8 开放问题
+
+| 编号 | 问题 | 当前方案 | 状态 |
+|---|---|---|---|
+| IAM-PQ1 | B.6 的下限 6000 次 | 由容量估算得出，没有生产数据。P2 压测后按实际活跃密钥数调整 | P2 压测后复核 |

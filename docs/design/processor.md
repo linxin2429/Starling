@@ -1153,7 +1153,7 @@ product 的 `INTERNAL` 既可能来自单个产品的数据，也可能来自 pa
 
 - `menus.yaml`：「平台管理 `platform`」目录增加上行脚本熔断页签（`processor:scriptCircuit:read`，位于产品详情内，须先代入目标租户），其下的操作为打开（`processor:scriptCircuit:open`）与重置（`processor:scriptCircuit:reset`）。command 的下行脚本熔断页签放在同一处。
 - 三个权限码为平台专用，不加入任何租户角色模板；`platform_operator` 也不加入：它不能代租户操作，加入后无法使用。
-- 递增 `catalog_version`；`catalog_test.go` 的 `catalogPackages` 追加 `iot.processor.v1`，并空导入其生成代码。
+- 递增 `catalog_version`；`catalog_test.go` 的 `catalogPackages` 追加 `iot.processor.v1`，并空导入其生成代码。节点的编码、路径与排序见 [iam 设计](iam.md)附录 B.3。
 
 **apigw 后端**：`services/apigw/server/backends.go` 增加下列一项；`configs/apigw.yaml` 与 `conf` 默认值增加 `backends.processor.target: dns:///processor:9000`。共 3 条路由。合并后的 OpenAPI 以 `<服务名>_<方法名>` 为 `operationId`，processor 与 command 的服务名各带自己的前缀，不重复。
 

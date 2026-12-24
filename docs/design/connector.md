@@ -282,7 +282,7 @@ sequenceDiagram
 
 - **持久化写入**（水位、代标记、租户状态）使用单独的 Valkey 客户端，读超时为普通读超时加 `registry.waitaof_timeout`。脚本与 `WAITAOF 1 <registry.wait_replicas> <registry.waitaof_timeout>` 在同一条连接的一个 pipeline 中发送，计数不足即失败。Cluster 下经 `MasterForKey` 发往键所在的主节点。
 - **代标记改写**：把 16384 个代标记改为新代号，使全部旧上下文必须回源。按主节点分组，每个主节点在一条连接上写入该节点的全部标记后执行一次 `WAITAOF`，全部主节点达标才算成功。
-  - `OnGap`（durable 新建或序号缺口）同步执行，失败时返回错误，`pkg/mq` 不创建、不拉取并退避重试。
+  - `OnGap`（durable 新建或序号缺口）同步执行，失败时返回错误，`pkg/mq` 不创建、不拉取并退避重试。缺口按 [apigw 设计](apigw.md)第 9 节判定，`CoveredUntil` 取当前时间 − 10 分钟：更早的吊销事件，已由认证上下文缓存的到期（5 分钟 ± 10%）与主动复核覆盖。不设置时，DOMAIN 中 7 天没有 `access_revoked` 事件后，每次重启都会改写全部代标记。P6 引入长有效期令牌时重新核定。
   - `OnDeadLetter` 只置标记，由后台组件按 1～30 s 退避重试到成功。进程在成功前退出会丢失标记，由 DLQ 告警要求的立即重放兜底；也可以用子命令 `connector reset-generations` 手工改写。
 - **主动复核**：每个会话在 5 分钟 ± 10% 到期时由本节点回源一次，节点限速 500 次/秒，另在收到 `device.changed` 广播时立即复核。结果为已禁用、`credential_revision` 变化、`device_id` 变化或不存在时断开；`UNAVAILABLE` 时保留会话并退避重试。
 - **水位纠偏**：登记返回 `revoked` 后回源，按 `device_id` 处理：
@@ -334,7 +334,7 @@ sequenceDiagram
 - 租户字段存在且 `_synced` 存在时按状态判定。任一缺失（首次部署、Valkey 数据丢失，或对账之后新建的租户）表示状态未知：触发一次全量对账，在总时限内等待至多 3 s 后重新判定，仍未知则回 0x88，不默认放行。
 - **全量对账**：分页读取 iam `ListTenantStates`，按 `aggregate_version` 取大合并，完成后更新 `_synced`。节点内单飞，按需触发的最小间隔 5 s。除状态未知外，另有三个触发点：
   - 每个节点每 5 分钟 ± 10% 一次（`tenant_state.resync_interval`）；
-  - `connector-dom-tenant` 的 `OnGap`，同步执行，失败时返回错误；
+  - `connector-dom-tenant` 的 `OnGap`，同步执行，失败时返回错误；`CoveredUntil` 取 `iot:node:tenants` 的 `_synced` − 1 小时，缺失时为零值，读取失败时返回错误；
   - `connector-dom-tenant` 的 `OnDeadLetter`，以及版本跳变超过上限的事件：只置标记，由后台组件按 1～30 s 退避重试到成功。不删除 `_synced`，其他租户不受影响。
 - 每次对账完成后，本节点使本地租户状态缓存失效，并用会话表的租户索引断开停用租户的会话。由 `connector-dom-tenant` 触发的对账另向全部存活节点发送 `KICK_TENANT`。
 - `connector-dom-tenant` 按 `(tenant, aggregate_version)` 取大写入，等待持久化后：合并结果为停用时向全部存活节点发送 `KICK_TENANT`（`tenant_suspended`）再 ack；为启用时直接 ack。
@@ -907,7 +907,7 @@ sequenceDiagram
 | `nats` | `user=connector`；`async_max_pending` 4096；`async_publish_timeout` 等于 `uplink.attempt_timeout`；`partitions` 与全平台一致（MQ-12） | `async_max_pending` 不超过 4096（MQ-55），且不小于第 6.7.1 节五项名额之和（默认恰为 4096） |
 | `nats_signing.seed` / `account` | 空 | 生产填写 scoped signing key 的种子（`_FILE` 注入）与账号公钥；与 `nats.password` 二选一 |
 | `cache` | 用户 `connector`；`read_timeout`、`write_timeout` 取 `registry.op_timeout`；`max_retries` −1；其余为 `pkg/cache` 默认 | 每次调用另以 `op_timeout` 的 ctx 限制取连接与建连。ctx 不能中断已开始的读写，因此故障时单次最长为 `op_timeout` 的 2 倍。持久化写入的客户端（第 6.4 节）只有读超时不同 |
-| `principal_token`、`service_token`、`iam`、`device`、`product`、`pki` | 超时 1 s；`ListTenantStates`、`ResolveDeviceTargets` 5 s | 超时由调用处以 ctx 设置：`pkg/grpcx` 的默认超时只作用于没有截止时间的 ctx。kid 为 `connectordev1`（本地） |
+| `principal_token`、`service_token`、`iam`、`device`、`product`、`pki` | 超时 1 s；`ListTenantStates`、`ResolveDeviceTargets` 5 s；向 `pki` 拉取 CRL 10 s（pki 设计第 10.2 节），绑定查询 1 s | 超时由调用处以 ctx 设置：`pkg/grpcx` 的默认超时只作用于没有截止时间的 ctx。kid 为 `connectordev1`（本地） |
 
 - 协议或契约规定的取值是代码常量，不提供配置：Keep Alive 范围 30～1200 秒、封禁 60 s、60 s 窗口内的 100 条与 100 次拒绝阈值、租户状态缓存 5 s（共享契约第 9.1 节）。
 - 热更新只有三项：日志级别、TLS 证书与客户端 CA、黑名单文件。后两项按节点各自生效，解析失败保留旧值并计 `iot_connector_config_reloads_total{result="failed"}`，回滚为恢复旧文件（CFG-61）。
@@ -967,7 +967,7 @@ sequenceDiagram
 | device、product 不可用 | 缓存命中的设备照常上线；冷设备 0x88；主动复核保留会话 | 自动 |
 | pki 不可用 | 下一次拉取 CRL 失败之前，已缓存的绑定照常放行；之后 X.509 新连接 0x88，已有会话保留，口令认证不受影响 | 自动；恢复后立即复核 |
 | pki 只有 CRL 出具失败（如 KMS 不可用） | X.509 新连接逐次查询绑定，已有会话逐个复核 | 自动 |
-| pki 数据回退使 CRL 编号倒退 | 该签发者的 X.509 新连接 0x88，已有会话保留并告警 | 按 pki 设计第 11 节恢复吊销记录并提升编号 |
+| pki 数据回退使 CRL 编号倒退 | 该签发者的 X.509 新连接 0x88，已有会话保留并告警 | 按 pki 设计第 11.2 节恢复吊销记录并提升编号。恢复点之后签发、随后又吊销的证书在库中已没有记录，新 CRL 不含其序列号，节点会停留在编号倒退状态；核对 pki 恢复完成后，逐节点滚动重启 connector |
 | iam 不可用 | 租户状态已同步时不受影响，停用的生效时限顺延；新建租户的设备 0x88；管理 API 按 `pkg/authz` 缓存判定，缓存失效后返回 `UNAVAILABLE` | 自动 |
 | 吊销或租户事件进入 DLQ | 后台改写代标记或全量对账，重试到成功 | 自动；同时告警并立即重放 |
 | 改写代标记成功之前进程退出 | 待处理标记只在内存中，随进程丢失；漏写的水位由认证缓存 TTL（5.5 分钟）限定影响 | 立即重放 DLQ，或执行 `connector reset-generations` |
@@ -1364,6 +1364,7 @@ func SlotTag(slot int) string
 - `role_templates.yaml`：`tenant_admin` 增加 `connector:deviceSession:*`，`tenant_viewer` 增加 `connector:deviceSession:read`；递增 `catalog_version`，在 `templateDigests` 登记新摘要。
 - `menus.yaml`：「设备管理 `device`」目录增加接入会话页签（`connector:deviceSession:read`，位于设备详情内），其下的操作为断开连接（`connector:deviceSession:disconnect`）。
 - `catalog_test.go`：`catalogPackages` 追加 `iot.connector.v1`，并空导入其生成代码。
+- 节点的编码、路径与排序，以及需要同时修改的测试夹具，见 [iam 设计](iam.md)附录 B.3、B.4。
 
 **apigw 后端**：`services/apigw/server/backends.go` 增加下列一项；`configs/apigw.yaml` 与 `conf` 默认值增加 `backends.connector.target: dns:///connector:9000`。共 2 条路由，两个方法的响应都不含 `SENSITIVITY_SECRET` 字段，不可回放集合不变。
 

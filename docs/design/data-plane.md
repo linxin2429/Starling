@@ -1179,7 +1179,8 @@ TEST-37 样例：第 6.3 节「样例」列为「补」与「新增」的 ce-typ
 |---|---|---|---|---|---|---|
 | connector | `device.ResolveDeviceAuthContext` | `device:deviceAuthContext:resolve` | 认证上下文 | 1 s / UNAVAILABLE 重试 | `pkg/deviceclient` | 已登记 |
 | connector | `product.ResolveProductConfig` | `product:productConfig:resolve` | 节点类型、认证方式、Topic 类 ACL、调试开关 | 1 s / 重试 | `pkg/productclient` | 已登记 |
-| connector | `pki.ResolveCertificateBinding`、`pki.ResolveCertificateRevocationList` | `pki:certificateBinding:resolve`、`pki:certificateRevocationList:read` | X.509 指纹绑定与 CRL | 1 s / 重试 | connector 设计（不超过证书到期时间；使用条件见 ADR-0039） | 已登记 |
+| connector | `pki.ResolveCertificateBinding` | `pki:certificateBinding:resolve` | X.509 指纹绑定 | 1 s / 重试 | connector 设计（不超过证书到期时间；使用条件见 ADR-0039） | 已登记 |
+| connector | `pki.ResolveCertificateRevocationList` | `pki:certificateRevocationList:read` | CRL | 10 s / 重试（出具 5 万条的 CRL 最慢约 8.6 s，pki 设计第 10.2 节） | connector 设计（使用条件见 ADR-0039） | 已登记 |
 | connector | `iam.ListTenantStates` | `iam:tenantState:read` | 租户停用状态全量对账 | 5 s / 重试 | Valkey 租户状态（第 9 节） | 新登记 |
 | connector | `iam.ResolveRolePermissions` | `iam:rolePermission:resolve` | 管理 API 的功能级授权（`pkg/authz`） | 沿用 `pkg/iamclient` | `pkg/authz` | 新登记 |
 | connector | `device.ResolveDeviceTargets` | `device:deviceTarget:resolve` | 管理 API 的单设备对象级授权，取 `product_id`、`device_name` | 5 s，且不超过请求剩余时间（踢线另为执行保留 3.5 s）/ UNAVAILABLE 重试，`RATE_LIMITED` 原样返回调用方 | 不缓存 | 新登记 |
@@ -1932,6 +1933,8 @@ func TaskUpdatedType(svc, kind string) string // iot.<svc>.<kind>.task_updated.v
 
 - 验收：`StandardStreams` 含 TIMERS 与 SCRIPT_RETRY，UPLINK 的 subjects 含 `iot.up.{p}.sim`，`EnsureStreams` / `VerifyStreams` 覆盖（已有 UPLINK 流按兼容方式增加 subject）；异步发布的单元与集成测试覆盖成功、超时、达到上限、头缺失；应答丢失时，到期后在途数归零，以同一 `Nats-Msg-Id` 重试只写入一条；使用方不再等待 future 时，成功、出错、超时与连接关闭四种情形下 `WithOnDone` 都恰好回调一次；流写满时只有 `IsStreamFull` 为真，流被删除、PubAck 超时、连接中断时只有 `IsNoPubAck` 为真，消息过大时两者都为假；`StreamUsage` 在单副本与三副本流上返回正确的用量与 leader 状态；`ConsumerAckFloor` 与服务端一致，有未确认的较早消息时不越过它；`DLQNext` 按 filter 逐条读取不漏不重，`DLQStats` 的条数与之一致，读取或删除不存在的序号返回 `ErrDLQMessageNotFound`；`ValidEventType("delivery")` 为真；`Flush` 返回后由另一连接立即发布的消息必达，NATS 断开时在 ctx 期限内返回错误；重放消息在首次投递时计数一次，重投不重复计数；批量消费覆盖凑满与超时两种交付、逐条 Ack / Nak / Term / DLQ、整批超时、攒批期间续期、`Dedup` 与 `BatchHandler` 同时配置时校验失败；暂停 / 恢复覆盖暂停期间不拉取、已拉取未处理的消息与返回 `Hold` 的消息不 Nak 且 NumDelivered 不变、暂停时长超过多个 AckWait 时按时 `InProgress` 续期且不被服务端重投、恢复后按原顺序处理这些消息并继续消费、未暂停时 `Hold` 按普通错误处理、暂停指标；反复 Pause / Resume N 次（N ≥ 10）后同一条消息的 NumDelivered 仍为 1。
 
+序号缺口判定的收窄（`ConsumerSpec.CoveredUntil`）不在本任务内：由 apigw 的 GW-P2-3 在 T2-1 合入后修改 `pkg/mq`，connector C6 依赖它，设计见 [apigw 设计](apigw.md)第 9 节。
+
 ### 16.2 T2-2 `pkg/idgen.Derive`
 
 ```go
@@ -2348,6 +2351,7 @@ var (
 | push | WebSocket / SSE 协议；鉴权按第 5.15 节：`RemoteJWKS` 与 `UserTokenVerifier` 校验令牌，建立连接与令牌续期时检查 `sid`、`tid` 不变与 `pv`，连接存活不超过令牌 `exp`，不接受 `X-Tenant-Id`；会话吊销、租户停用与用户授权变化的撤销（ADR-0045）；按 rt 类型的功能级授权（引用 data、command、device 登记的权限码）；订阅模型、可见性刷新（合并、抖动、fail closed）、慢连接保护、多副本扇出 |
 | product（P2 修订） | 解析脚本的存储、版本与北向 API，`ResolveProductScript`，`script_version`，`script_enabled` 的写入与校验，单个产品数据损坏的错误分类（product 设计第 19.2 节 PS-1～PS-4，0117）；经 `pkg/scriptclient` 调用 script-runner，池配置与专属表从该客户端的配置加载 |
 | device（P2 修订） | 在线调试注入 API（D-N-2）；`ResolveDeviceTargets` 返回 `device_name`，先于 command C3 与 connector C9；connector、push 的白名单；`DeviceConnectivity.epoch`；`device-status` 的参数与告警；任务状态推送接入（device 设计第 19.2 节 DR-1～DR-6，0118） |
+| iam、apigw、pki（P2 配套） | 调用方与签发方登记、菜单与角色模板、后端登记与按后端的截止时间、缺口判定、pki 就绪检查与 KMS 分离（iam 设计附录 B、apigw 设计附录 B、pki 设计附录 A，0119） |
 | SDK、simulator | 签名、订阅（CONNACK 后 5 秒内完成）、QoS1 与应用层重发、退避；下行 `id` 去重缓存的容量与 10 分钟过期（含重启后的行为）；空 `id` 应答的处理；压测负载模型（`seq` 属性、互不相同的时间戳、多源地址、第 13.1 节的批量组成）；按第 12.7 节 G1 的落库行计数规则，按「设备 × 1 分钟窗口」分别记录属性行与事件行的发送计数。契约测试：10 分钟内用同一 `id` 重复下发服务调用，设备只执行一次，两次应答的 `code` 与 `data` 相同；收到 `id` 为空的应答时不结束任何待确认请求 |
 
 ### 17.2 开放问题

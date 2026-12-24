@@ -242,12 +242,106 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | CRL | 每项按约 40 字节估算，5 万项约 2 MiB。单个签发者的吊销项硬上限为 50000，超过时拒绝出具，不输出截断的 CRL。接近上限时按评审方案扩容或评估分片。切换签发代次只让新证书计入新签发者，旧代已签发的证书吊销后仍计入旧代，已占用的容量也不会释放 |
 | 到期提醒 | 受控平台任务统计未来 30 天内未吊销的叶证书和 CA 到期余量，指标无租户或序列号标签 |
 
+### 10.1 内部接口的到达率
+
+调用方只有 connector，参数见 [connector 设计](connector.md)第 6.5 节：每个节点对每个签发者每 5 分钟（±10%）拉取一次 CRL，绑定缓存 5 分钟，取不到 CRL 时每节点每秒最多逐个复核 500 个绑定。
+
+| 接口 | P2 压测（4 节点） | 生产估算（15 节点） | 依据 |
+|---|---|---|---|
+| `ResolveCertificateRevocationList`，常态 | 每签发者 48 次/小时 | 每签发者 180 次/小时 | 每节点每 5 分钟一次；失败时每节点按 1～30 秒退避重试 |
+| 同上，批量吊销期间 | 每节点每签发者最多 1 次/秒 | 同左 | 事件触发的拉取按签发者 1 秒内合并，同一签发者串行 |
+| `ResolveCertificateBinding`，常态 | 不超过 X.509 设备的重连速率 | 同左 | 缓存命中且 CRL 有效时不查询 |
+| 同上，全量重连且取不到 CRL | 3700 次/秒 | 9200 次/秒 | 集群建连上限 1700 次/秒加每节点 500 次/秒的复核 |
+
+绑定查询是业务连接池上的一次唯一索引读取。2 个副本、每个 20 条连接、单次 2 毫秒时可达每秒约 2 万次，高于上表的峰值。
+
+### 10.2 CRL 出具的耗时与调用时限
+
+同一签发者的出具由 CA 行锁串行，并占用平台连接池，增加副本不能提高它的速率。本机实测的是一次调用的全程耗时，经 gRPC，含 PostgreSQL、本地 KMS 与审计写入；多节点一栏为同时调用时最慢的一次：
+
+| 吊销数 | 大小 | 单个节点 | 4 个节点同时 | 15 个节点同时 |
+|---|---|---|---|---|
+| 10000 | 360 KB | 0.04 秒 | 0.14 秒 | 0.4 秒 |
+| 50000（上限） | 1.8 MB | 0.14 秒 | 0.6 秒 | 1.7～3.1 秒 |
+
+50000 条、15 个节点各自串行调用、每秒最多一次，持续 60 秒时，中位数约 2 秒，最慢 8.6 秒。
+
+- **调用时限**：调用方为 CRL 单独设置 10 秒时限，绑定查询为 1 秒。CRL 沿用 1 秒时，上限规模下 15 个节点同时拉取有 8 个超时；超时的节点按「取不到新 CRL」处理，清除该签发者的绑定缓存并逐个复核会话，反而增加 pki 的负载。拉取在后台执行，较长的时限不影响设备建连。
+- **超时的计数**：调用方超时的请求在 pki 侧多数计为 `rejected`（取消），少数计为 `error`（超过截止时间），后者会触发 critical 的 `IotPkiCrlSigningFailures`。排查时先按 `grpc_code` 区分超时与签发失败。
+- 大小低于 gRPC 默认的 4 MiB 接收上限，调用方不需要调整它。
+
 ## 11. 可靠性
 
 - 签发前的网络读取、签名在持有证书行锁之前完成，事务内固定身份和结果。临时故障返回 `UNAVAILABLE`，不自动重试有副作用的方法。调用方丢失一次性响应时，先查询受影响设备的证书，再吊销和重新申请。
-- 主库无法访问时停止签发、核验和吊销。KMS 不可用时，未能加载签名器的签发和 CRL 请求失败，已有公开证书、绑定核验和吊销写入不依赖私钥。但就绪检查包含签发材料，KMS 持续不可用时副本会被摘除，绑定核验随之不可用。
+- 主库无法访问时停止签发、核验和吊销。KMS 不可用时，签发、代生成与 CRL 出具返回 `UNAVAILABLE`；公开证书的查询、绑定核验和吊销写入不依赖私钥，照常可用，副本也不被摘除。connector 此时按「取不到新 CRL」处理，逐次查询绑定。
 - NATS 断开时 outbox 保留待发布记录。恢复后按原 ID 发布，处理隔离记录前先核实失败原因。每个副本维护 iam 缓存，选主发布由 `pkg/leader` 和 `pkg/mq/outbox` 负责。
-- 就绪检查包含数据库、当前签发材料和消息依赖。监控 CRL 编号与恢复点，数据库恢复导致编号倒退时先恢复权威吊销记录并提升编号，再允许连接。
+- 监控 CRL 编号与恢复点。数据库恢复导致编号倒退时，先恢复权威吊销记录并提升编号，再允许连接，步骤见第 11.2 节。
+
+### 11.1 就绪检查与启动
+
+签发材料分两个方法检查：
+
+| 方法 | 内容 | 用途 |
+|---|---|---|
+| `ChainReady` | 读取当前代 CA 的公开部分，校验指纹、有效期、签发链与共享环境禁止的 CA。不访问 KMS | 就绪检查 `pki-issuer`；启动检查 |
+| `SignerReady` | `ChainReady` 的内容，另经 KMS 解封私钥并核对公钥 | 周期检查（第 13 节） |
+
+就绪检查只包含绑定核验与吊销需要的依赖：
+
+| 检查 | 是否包含 | 理由 |
+|---|---|---|
+| `postgres`（业务连接池） | 是 | 绑定核验与吊销都依赖它 |
+| `pki-issuer`（`ChainReady`） | 是 | 没有有效的签发链说明尚未导入 CA 或配置错误，不应接收流量 |
+| `nats` | 是 | 与其他服务一致。NATS 不可用时 connector 同样拒绝新会话，摘除 pki 不扩大影响 |
+| `postgres-platform`（平台连接池） | 否 | 只有 4 条连接，由 CRL 出具与到期巡检使用。多个节点同时拉取大的 CRL 时，请求在 CA 行锁上排队并占满连接，健康检查的 Ping 可能超过 2 秒，会摘除副本并使绑定核验一起不可用 |
+| KMS 与私钥 | 否 | 只影响签发与 CRL 出具，由第 13 节的 `iot_pki_signer_ready` 观测 |
+
+**启动**：预发布与生产环境在监听端口之前依次执行 `ChainReady` 与平台连接池的一次 Ping，任一失败即拒绝启动，使错误的 CA 或平台账号口令在发布时暴露。`SignerReady` 失败不阻止启动，KMS 故障期间副本可以重启和扩容。
+
+### 11.2 数据回退后的恢复
+
+iot_pki 恢复到较早的时间点时，之后提交的吊销记录与 CRL 编号会丢失：已吊销的证书重新变为有效。connector 只能发现它已持有 CRL 的签发者编号倒退，重启过的节点发现不了，因此恢复期间 pki 必须停止服务。停止期间新的 X.509 连接被拒绝，已有会话保留。步骤由 DBA 与证书服务负责人执行：
+
+```mermaid
+flowchart TD
+  A["把 pki 缩为 0 副本<br/>再恢复 iot_pki"] --> B["从 iam 审计取得<br/>恢复点之后的全部吊销"]
+  B --> C["同一事务补写吊销记录<br/>并提升全部签发者的 CRL 编号"]
+  C --> D["启动 pki，核对 CRL 与绑定"]
+  D --> E{"connector 的编号倒退告警<br/>在一个周期内恢复"}
+  E -->|是| F["登记并关闭"]
+  E -->|否| G["逐节点滚动重启 connector"]
+  G --> F
+```
+
+1. **停止 pki**，再执行数据库恢复。已经在回退后的数据上运行过的，立即停止。
+2. **取得丢失的吊销**。以 DBA 账号查询 iot_iam，起点取恢复点之前 10 分钟：
+
+   ```sql
+   SELECT DISTINCT ON (resource_name)
+          tenant_id, split_part(resource_name, '/', 2)::uuid AS certificate_id, created_at AS revoked_at
+   FROM audit_log
+   WHERE source = 'pki' AND resource_type = 'pki.iot/DeviceCertificate' AND action = 'revoked'
+     AND result = 'succeeded' AND source_id IS NULL AND created_at >= '<恢复点 - 10 分钟>'
+   ORDER BY resource_name, created_at;
+   ```
+
+   iam 的数据同时回退时，改用 DOMAIN 流中的 `dom.pki.certificate.revoked`，它保留 7 天，不随 PostgreSQL 回退。
+3. **补写并提升编号**。以 DBA 账号连接 iot_pki，把上一步的结果导入临时表 `revoked`，在同一事务中执行：
+
+   ```sql
+   UPDATE device_certificate c
+   SET revoked_at = r.revoked_at, revision = 2, updated_at = now(), updated_by = 'system:pki'
+   FROM revoked r
+   WHERE c.tenant_id = r.tenant_id AND c.id = r.certificate_id AND c.revoked_at IS NULL;
+
+   UPDATE pki_ca
+   SET crl_number = GREATEST(crl_number, extract(epoch FROM now())::bigint), updated_at = now(), updated_by = 'system:pki';
+   ```
+
+   编号每次出具加 1，长期平均远低于每秒 1 次，因此当前的 Unix 秒数一定大于曾经出具的任何编号，不需要查找原来的最高编号，重复恢复时同样成立。
+4. **核对**：启动 pki；抽取步骤 2 中的证书，绑定查询返回 `PKI_CERTIFICATE_NOT_FOUND`；新出具的 CRL 编号不小于写入值，条目数等于库中的吊销数。
+5. **恢复 connector**：`iot_connector_crl_regressed_issuers` 应在一个拉取周期内回到 0。恢复点之后签发、随后又吊销的证书在库中已没有记录，新 CRL 不含其序列号，connector 会一直停留在编号倒退状态；步骤 4 核对通过后，逐节点滚动重启 connector 即可。这些证书的绑定查询返回不存在，不会被放行。
+6. **善后**：恢复点之后签发的证书已失效，按审计中的 `issued`、`generated` 记录通知租户重新签发。直接写库不产生审计，在变更工单中记录执行人、审批人、行数与时间。
 
 ## 12. 安全
 
@@ -287,10 +381,15 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 |---|---|
 | 对外接口 30 天可用性 99.9% | 按 Unknown、Internal、Unavailable、DataLoss、DeadlineExceeded 计算错误预算 |
 | 内部绑定核验 30 天可用性 99.95% | 单独计算认证关键路径，排除查无有效记录的业务拒绝 |
-| 业务与运行 | 签发结果、吊销数、指纹核验、内部调用拒绝、到期量、CRL 生成与容量、CA 剩余寿命、outbox 延迟与隔离 |
+| 业务与运行 | 签发结果、吊销数、指纹核验、内部调用拒绝、到期量、CRL 生成与容量、签发材料是否可用、CA 剩余寿命、outbox 延迟与隔离 |
 | 告警与手册 | `iot-pki` 看板，Sloth 规格及多窗口燃烧率、私钥签发异常、CA 到期、吊销和依赖处置。部署任务交付 promtool 测试与逐条手册 |
 
 到期巡检只在 `expiry.pki` 当选副本上执行，每轮上任立即刷新，默认每 15 分钟一次。巡检成功后一起更新 `iot_pki_expiring_certificates`、`iot_pki_issuer_expiration_timestamp_seconds`、`iot_pki_crl_max_entries`、`iot_pki_expiry_check_timestamp_seconds`。监控按当选副本和时间戳识别旧样本。`iot_pki_operations_total` 按 RPC 与 `ok/rejected/error` 统计请求（含重复），精确吊销次数以事务审计为准。`iot_pki_internal_calls_total` 记录内部授权判定。
+
+`/readyz` 不反映 KMS 状态，签发能力由每个副本的组件 `signer-check` 观测：启动后立即执行一次 `SignerReady`（第 11.1 节），之后每 30 秒一次，单次超时 5 秒。不选主，因为每个副本到 KMS 的网络与凭据都可能不同。
+
+- 指标 `iot_pki_signer_ready`（gauge，无标签）：最近一次检查成功为 1，否则为 0，启动时预置 0。状态变化时记一条日志，失败为 ERROR，原因不含密钥材料；状态不变时不重复记录。
+- 告警 `IotPkiSignerUnavailable`：`iot_pki_signer_ready == 0` 持续 2 分钟，按副本触发，级别 warning，`team: security`。已有会话与新连接在绑定核验可用时不受影响，因此不是 critical；CRL 出具已经失败时由 critical 的 `IotPkiCrlSigningFailures` 通知。
 
 ## 14. 发布与回滚
 
@@ -306,6 +405,7 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | P1 跨服务登记 | [0078](../0078-pki-apigw-iam-catalog.md) 已登记 5 条路由和 IAM 目录 v4。`tenant_admin` 获得 `pki:deviceCertificate:*`，`tenant_viewer` 获得 `pki:deviceCertificate:read`，两者均无内部权限 |
 | P1 发布 | [0081](../0081-pki-deploy-observability-e2e.md) 已接入[本地全栈](../ops/local-environment.md#611-pki-的初始化与凭据)与 [PKI 值班手册](../ops/runbooks/pki/README.md)。`TestPKIOverGateway` 验收签发与吊销、权限、同名重建、CRL、吊销事件和一次性交付 |
 | P1 越权矩阵 | [0090](../0090-pki-authorization-matrix.md) 已按 TEST-48 验证五个对外方法，覆盖缺权、跨租户、SELF 范围与拒绝后的持久化状态 |
+| P2 配套任务 | 第 10.2、11.1、11.2 节与第 13 节的 `signer-check` 由附录 A 的任务实施，在 connector 接入前完成 |
 | ADR-0039 | 已接受（[0109](../0109-p2-dependent-adr-acceptance.md)）。未替代现有 ADR |
 | P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 拉取和缓存，规则按 ADR-0039，数值见 [connector 设计](connector.md) 第 6.5 节（0101）。connector 接入前把签发材料从就绪检查中分离，使 KMS 故障期间仍能核验绑定（ADR-0039 约定 4 的前提） |
 | P4 与 P5 | 租户 CA、JITP、在线轮换、按套餐限额、生产 Chart、压测及灾备演练 |
@@ -317,3 +417,87 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | 2026-12-16 | 实现前自查，审阅数据归属、签发者范围、CA 密文、同名重建及重试 | 将代生成与 CSR 权限分离。吊销通知只负责失效，指纹核验读主库。证书历史保留原 ID，限制低范围用户跨设备列表 |
 | 2026-12-16 | API 合约校验 | 核对七个方法的权限、主体和 HTTP 边界，确认私钥为受限响应字段。固定吊销事件样例。人工架构评审另行记录 |
 | 2026-12-17 | STRIDE 与越权测试自查 | gRPC 集成与独立栈北向测试确认权限不足、对象不可见与空页的边界。拒绝后证书和设备绑定保持不变 |
+
+## 附录 A P2 配套任务
+
+connector 接入时 pki 需要的代码、配置与文档修改。对外接口、数据库结构与事件契约都不变。设计见第 10.1、10.2、11.1、11.2 与 13 节，本附录只列任务、修改位置与验收。
+
+### A.1 任务清单
+
+| 编号 | 内容 | 依赖 | 验收 | 触发方 |
+|---|---|---|---|---|
+| PKI-P2-1 | 就绪检查与签发材料分离（第 11.1 节） | 无 | A.2 的用例 | connector C4，在它之前完成（ADR-0039 约定 4 的前提） |
+| PKI-P2-2 | 组件 `signer-check`、指标、告警与值班手册（第 13 节） | 与 PKI-P2-1 同一次提交，否则签发材料失效没有监控 | A.3 的规则测试 | 同上 |
+| PKI-P2-3 | 核对调用方登记（A.4），不需要修改代码 | 无 | A.4 的核对项 | connector C4 |
+| PKI-P2-4 | 数据回退后恢复吊销记录与 CRL 编号的操作手册与集成测试（第 11.2 节） | 无 | A.6 的用例；手册在隔离环境执行一次 | connector C6：它的 `IotConnectorCrlRegressed` 手册指向此处 |
+| PKI-P2-5 | 核验绑定查询与 CRL 出具的容量（第 10.1、10.2 节） | PKI-P2-1、connector C4 | A.5 的判定，结果写入改动记录并回填第 10 节 | connector C11 的压测 |
+| PKI-P2-6 | 端到端验收吊销生效时限 | connector C6 | A.5 的用例 | connector C10 的 e2e |
+
+### A.2 就绪检查与启动
+
+- **修改位置**：`services/pki/internal/data/ca.go`（`Ready` 拆为 `ChainReady` 与 `SignerReady`，存储集成测试中原来使用 `Ready` 的断言改用 `SignerReady`）、`server/wire.go`（就绪检查）、`server/server.go`（启动检查）、`server/infra.go`（平台连接池只注册指标，不注册就绪检查）。
+- **发布说明**：`/readyz` 不再反映 KMS 状态，依赖它判断签发能力的外部监控改用 `iot_pki_signer_ready`。
+
+| 用例（`server/server_integration_test.go`，以可切换失败的 KMS 替身） | 预期 |
+|---|---|
+| KMS 失败 | `/readyz` 为 200；绑定查询与吊销成功；签发、代生成与 CRL 返回 `UNAVAILABLE`；`iot_pki_signer_ready` 为 0 |
+| KMS 失败时重启副本 | 启动成功并就绪；KMS 恢复后一个检查周期内 `iot_pki_signer_ready` 为 1，签发恢复 |
+| 预发布环境中没有当前代 CA，或当前代 CA 已过期 | 启动失败，错误指明签发链；运行中过期时 `/readyz` 为 503 |
+| 平台连接池的 4 条连接全部被占用 | `/readyz` 为 200，绑定查询成功 |
+| 预发布环境中平台账号口令错误 | 启动失败 |
+| 业务连接池不可用 | `/readyz` 为 503 |
+
+### A.3 签发材料的检查与告警
+
+- **修改位置**：`services/pki/server/components.go`（组件）、`internal/data/metrics.go`（指标）、`deploy/observability/prometheus/rules/pki.rules.yaml`（告警）、`iot-pki` 看板。
+- **规则测试**：为 0 持续 2 分钟触发，1 分钟后恢复不触发，两个副本中一个为 0 时只对该实例触发。
+- **手册**：新增 `docs/ops/runbooks/pki/iot-pki-signer-unavailable.md`，排查顺序为 KMS 状态与网络、KEK 版本是否可解封、CA 与密封材料是否匹配。`iot-pki-crl-signing-failures.md` 第 3 节关于 `/readyz` 的一段改为「KMS 故障只影响签发与 CRL 出具，`IotPkiSignerUnavailable` 同时触发」，第 5 节增加「先按 `grpc_code` 区分调用方超时与签发失败」。`docs/ops/runbooks/pki/README.md` 的告警表增加一行。
+- **规范**：`docs/standards/observability.md` 第 2.3 节「业务指标」表增加 pki 一行，列出 `iot_pki_signer_ready` 与第 13 节已有的指标。
+
+### A.4 调用方登记
+
+| 项目 | 现状 |
+|---|---|
+| kid | `configs/pki.yaml` 已登记 `connectordev1`，主体类型 `service` |
+| 权限 | `internal.callers` 只允许 connector 使用 `pki:certificateBinding:resolve` 与 `pki:certificateRevocationList:read`，配置校验拒绝授予其他服务 |
+| 其他 P2 服务 | 都不调用 pki，不登记。processor、command、data、push 以设备 ID 工作，不接触证书 |
+| 事件 | `dom.pki.certificate.revoked` 由 `connector-dom-pki` 消费，pki 不需要登记消费者 |
+
+核对项：compose 与 Helm 中 pki 的公钥配置包含 connector；connector 用自己的令牌调用两个方法成功；以其他服务的令牌调用得到 `PERMISSION_DENIED`，`iot_pki_internal_calls_total` 计数增加。
+
+### A.5 容量与吊销生效时限的验收
+
+**压测**以 2 个 pki 副本运行，期间 `/readyz` 不失败：
+
+| 场景 | 判定 | 不满足时 |
+|---|---|---|
+| 1 万条吊销记录、4 个 connector 节点；绑定查询 3700 次/秒，持续 5 分钟 | P99 ≤ 50 毫秒，没有 `UNAVAILABLE` | 增加 pki 副本，仍不满足再调整业务连接池 |
+| 同上，同时按 connector 的周期拉取 CRL | CRL 的 P99 ≤ 1 秒 | 检查 PostgreSQL 与 KMS 的耗时 |
+| 5 万条吊销记录、15 个并发调用方，各自串行、每秒最多一次，时限 10 秒，持续 5 分钟 | 没有超时，P99 ≤ 5 秒 | 把 connector 由事件触发的拉取的合并间隔由 1 秒延长到 10 秒。拉取周期已是上限 5 分钟，再延长会突破吊销生效时限；增加 pki 副本无效，因为出具由 CA 行锁串行 |
+
+结果更新第 10 节。
+
+**吊销生效时限**，由 connector 执行，pki 只提供权威状态：
+
+| 情形 | 已有会话断开 | 用例 |
+|---|---|---|
+| 正常 | 秒级，验收线为 5 秒 | e2e：以已签发证书建立 MQTT 会话，吊销后 5 秒内断开，重连得到认证失败；同一设备以密钥认证的会话不受影响 |
+| 吊销事件与踢线信号都丢失，pki 可用 | 5.5 分钟内 | connector 集成测试（C6），缩短周期后执行 |
+| CRL 出具失败，绑定查询可用 | 5.5 分钟，另加逐个查询的时间（5 万会话约 100 秒） | 同上，以 KMS 替身失败构造 |
+| pki 不可用，或 CRL 编号倒退 | 保留会话，顺延到恢复后的首次复核；新的 X.509 连接被拒绝 | 同上 |
+
+e2e 用例扩展 `test/e2e/pki_test.go` 的 `TestPKIOverGateway`，以设备 SDK（`sdk/device-go`）的 X.509 认证建立连接。
+
+### A.6 数据回退后的恢复
+
+新增手册 `docs/ops/runbooks/pki/pki-data-rollback.md`，内容为第 11.2 节的步骤与语句，另写明负责人、所需账号与变更工单的记录项。
+
+用例（`services/pki/server/storage_integration_test.go`）：签发三张证书并吊销其中一张，取得 CRL；以超级用户把该行恢复为未吊销，`crl_number` 改为 0；执行第 11.2 节的两条语句后，绑定查询拒绝该证书，新 CRL 的编号大于原编号并包含其序列号；再次执行两条语句，吊销记录不变，编号不减小。
+
+### A.7 开放问题
+
+| 编号 | 问题 | 当前方案 | 状态 |
+|---|---|---|---|
+| PKI-PQ1 | iam 与 pki 的数据库一起回退，且恢复点早于 DOMAIN 的 7 天保留期时，丢失的吊销记录没有来源 | 恢复目标要求恢复点不早于 7 天前。超过时无法确认哪些证书已吊销，按安全事件处理，不恢复 X.509 连接 | 随 P5 灾备演练确认恢复目标与备份隔离 |
+| PKI-PQ2 | 每次签发与出具都访问 KMS，没有缓存解封后的私钥 | 不缓存：私钥在内存中的时间最短，CRL 的到达率很低。代价是 KMS 故障立即影响签发 | P2 压测与 P5 复核 KMS 的调用量 |
+| PKI-PQ3 | CRL 的 10 秒时限只比上限规模下实测的最慢一次（8.6 秒）多 1.4 秒 | 该规模是单个签发者的硬上限，平时远低于它。先只调整时限；另测得合并间隔取 10 秒时最慢 3.5 秒，作为压测不达标时的处置（A.5） | P2 压测（PKI-P2-5）后关闭 |
