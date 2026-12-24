@@ -26,7 +26,7 @@ var _ biz.TargetRepo = (*TargetRepo)(nil)
 func NewTargetRepo(d *Data) *TargetRepo { return &TargetRepo{d: d} }
 
 // targetColumns 是设备集合读取的列。
-const targetColumns = "d.id, d.product_id, d.created_at"
+const targetColumns = "d.id, d.product_id, d.created_at, d.name"
 
 // targetsSQL 返回 DSL 目标与动态分组一页的 SQL（? 占位符）与参数。
 func targetsSQL(tenantID uuid.UUID, filter *biz.DeviceFilter, scope authz.ScopeFilter, after *biz.DeviceCursor,
@@ -77,7 +77,7 @@ func nameTargetsSQL(tenantID, productID uuid.UUID, names []string, scope authz.S
 	if err != nil {
 		return "", nil, err
 	}
-	query := "SELECT " + targetColumns + ", d.name FROM device d WHERE d.tenant_id = ? AND d.product_id = ?" +
+	query := "SELECT " + targetColumns + " FROM device d WHERE d.tenant_id = ? AND d.product_id = ?" +
 		" AND d.name = ANY(?) AND d.deleted_at IS NULL AND (" + sc.SQL + ")"
 	return query, append([]any{tenantID, productID, db.Array(names)}, sc.Args...), nil
 }
@@ -127,10 +127,10 @@ func (r *TargetRepo) list(ctx context.Context, op, query string, args []any, lim
 	return out, wrap(op, rows.Err())
 }
 
-// scanTarget 扫描一行 (id, product_id, created_at)。
+// scanTarget 扫描一行 (id, product_id, created_at, name)。
 func scanTarget(rows *sql.Rows) (biz.DeviceTarget, error) {
 	var t biz.DeviceTarget
-	err := rows.Scan(&t.DeviceID, &t.ProductID, &t.CreatedAt)
+	err := rows.Scan(&t.DeviceID, &t.ProductID, &t.CreatedAt, &t.DeviceName)
 	return t, err
 }
 
@@ -143,7 +143,7 @@ type targetRow struct {
 }
 
 func (row *targetRow) target() biz.DeviceTarget {
-	return biz.DeviceTarget{DeviceID: row.ID, ProductID: row.ProductID, CreatedAt: row.CreatedAt}
+	return biz.DeviceTarget{DeviceID: row.ID, ProductID: row.ProductID, DeviceName: row.Name, CreatedAt: row.CreatedAt}
 }
 
 // batch 在事务内执行批量读取。

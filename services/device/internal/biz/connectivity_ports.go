@@ -36,11 +36,8 @@ const (
 	StatusInvalid = "invalid"
 )
 
-// StatusResults 是全部处理结果（指标预置用）。
-var StatusResults = []string{StatusApplied, StatusStale, StatusIgnored, StatusInvalid}
-
 // ConnectivityMetrics 是状态落库的业务指标（data.ConnectivityMetrics 实现）。
 type ConnectivityMetrics interface {
-	// StatusEvent 记录一条状态事件的处理结果（result 取 Status*）。
-	StatusEvent(result string)
+	// StatusEvent 记录处理结果（result 取 Status*）与事件状态，非法事件传 ConnNone。
+	StatusEvent(result string, state ConnState)
 }

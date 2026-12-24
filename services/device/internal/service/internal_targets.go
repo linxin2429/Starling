@@ -187,7 +187,7 @@ func (s *InternalService) ResolveDeviceTargets(ctx context.Context, req *devicev
 	}
 	for _, t := range page.Targets {
 		resp.Targets = append(resp.Targets, &devicev1.DeviceTarget{
-			DeviceId: t.DeviceID.String(), ProductId: t.ProductID.String(),
+			DeviceId: t.DeviceID.String(), ProductId: t.ProductID.String(), DeviceName: t.DeviceName,
 		})
 	}
 	return resp, nil

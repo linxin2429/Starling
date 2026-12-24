@@ -290,6 +290,8 @@ type testEnv struct {
 	pki       *testutil.Signer
 	data      *testutil.Signer
 	connector *testutil.Signer
+	command   *testutil.Signer
+	push      *testutil.Signer
 	rogue     *testutil.Signer // kid 已登记、但不在 internal.callers 中
 	conn      *grpc.ClientConn
 	cancel    context.CancelFunc
@@ -304,9 +306,10 @@ func testConfig(t *testing.T, d *pkgtestutil.Database, signers ...*testutil.Sign
 	cfg := conf.DefaultConfig()
 	cfg.App.Admin.Addr = "127.0.0.1:0"
 	cfg.App.Log.Level = "error"
+	cfg.App.Shutdown.DrainDelay = 0 // 直接连接 gRPC 测试实例，无负载均衡摘流等待。
 	cfg.App.Shutdown.Timeout = 20 * time.Second
 	cfg.GRPC.Addr = "127.0.0.1:0"
-	cfg.DB = testutil.Config(d.AppDSN, d.Password, func(c *db.Config) { c.MaxConns = 16 })
+	cfg.DB = testutil.Config(d.AppDSN, d.Password, func(c *db.Config) { c.MaxConns = cfg.DB.MaxConns })
 	cfg.DBPlatform = testutil.Config(d.PlatformDSN, d.Password, func(c *db.Config) {
 		c.MaxConns, c.AllowPlatform = 2, true
 	})
@@ -346,9 +349,11 @@ func startServer(t *testing.T, mutate ...func(c *conf.Config)) *testEnv {
 		pki:       testutil.NewSigner(t, "pki", []string{"service"}, "iot-internal"),
 		data:      testutil.NewSigner(t, "data", []string{"service"}, "iot-internal"),
 		connector: testutil.NewSigner(t, "connector", []string{"service"}, "iot-internal"),
+		command:   testutil.NewSigner(t, "command", []string{"service"}, "iot-internal"),
+		push:      testutil.NewSigner(t, "push", []string{"service"}, "iot-internal"),
 		rogue:     testutil.NewSigner(t, "rogue", []string{"service"}, "iot-internal"),
 	}
-	cfg, pub := testConfig(t, d.Database, e.apigw, e.productSv, e.pki, e.data, e.connector, e.rogue)
+	cfg, pub := testConfig(t, d.Database, e.apigw, e.productSv, e.pki, e.data, e.connector, e.command, e.push, e.rogue)
 	var iamAddr, productAddr string
 	e.iam, iamAddr, e.product, productAddr = startFakes(t, pub)
 	cfg.IAM.Target, cfg.Product.Target = iamAddr, productAddr
@@ -370,7 +375,9 @@ func startServer(t *testing.T, mutate ...func(c *conf.Config)) *testEnv {
 		status, _ := e.adminGet(t, "/readyz")
 		return status == http.StatusOK
 	}, 30*time.Second, 50*time.Millisecond, "device 未就绪")
-	e.conn, err = grpcx.Dial(grpcx.DefaultClientConfig(h.GRPCAddr()), nil)
+	clientCfg := grpcx.DefaultClientConfig(h.GRPCAddr())
+	clientCfg.MaxAttempts = 1 // 与 apigw 一致，北向写请求收到 UNAVAILABLE 后不自动重试。
+	e.conn, err = grpcx.Dial(clientCfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = e.conn.Close() })
 	return e
@@ -417,6 +424,7 @@ func implemented(method string) bool {
 	return slices.Contains([]string{
 		// T2：DeviceService 全部方法与 InternalService.CountProductDevices
 		devicev1.DeviceService_GetDevice_FullMethodName,
+		devicev1.DeviceService_DebugDevice_FullMethodName,
 		devicev1.DeviceService_ListDevices_FullMethodName,
 		devicev1.DeviceService_CreateDevice_FullMethodName,
 		devicev1.DeviceService_BatchCreateDevices_FullMethodName,
@@ -678,7 +686,7 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 		})
 	}
 
-	// 服务主体只能调用白名单内的内部方法：product 只能计数，connector 只能读取认证上下文
+	// 服务主体只能调用白名单内的内部方法：product 只能计数，connector 不能读取设备身份
 	assert.Equal(t, errorx.CodePermissionDenied, e.call(t, serviceToken(t, e.productSv),
 		devicev1.InternalService_ResolveDeviceTargets_FullMethodName,
 		reqs[devicev1.InternalService_ResolveDeviceTargets_FullMethodName]))
@@ -992,6 +1000,17 @@ func TestRegisterFailsFast(t *testing.T) {
 			url := startBareNATS(t)
 			o := mq.StreamOptions{}
 			require.NoError(t, ensureStreams(t.Context(), url, mq.DomainStream(o), mq.AuditStream(o), mq.DLQStream(o)))
+			c.NATS.Servers = []string{url}
+		}},
+		{"missing_sim_subject", func(t *testing.T, c *conf.Config) {
+			url := startBareNATS(t)
+			streams := requiredStreams(c.Partitions())
+			for i := range streams {
+				if streams[i].Name == "UPLINK_0" {
+					streams[i].Subjects = []string{mq.UplinkSubject(0)}
+				}
+			}
+			require.NoError(t, ensureStreams(t.Context(), url, streams...))
 			c.NATS.Servers = []string{url}
 		}},
 		{"port_in_use", func(t *testing.T, c *conf.Config) {

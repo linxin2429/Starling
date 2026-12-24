@@ -30,10 +30,10 @@ func TestCallerAuthorizerPreinitsDenials(t *testing.T) {
 		"/iot.device.v1.InternalService/CountProductDevices", "/iot.device.v1.InternalService/ResolveDeviceAuthContext",
 		"/iot.device.v1.InternalService/ResolveDeviceTargets", "/iot.device.v1.InternalService/ResolveDeviceIdentity",
 	}, methods)
-	// product、connector、command、data、pki、unknown 六个调用方 × 4 个内部方法，均为 result="denied" 且值为 0
+	// product、connector、command、data、pki、push、unknown 七个调用方 × 4 个内部方法，均为 result="denied" 且值为 0
 	n, err := promtestutil.GatherAndCount(reg, "iot_device_internal_calls_total")
 	require.NoError(t, err)
-	assert.Equal(t, 6*len(methods), n)
+	assert.Equal(t, 7*len(methods), n)
 
 	_, err = newCallerAuthorizer(users, map[string][]string{"unknown": {conf.PermResolveDeviceTargets}}, m)
 	require.Error(t, err, "调用方名不能为 unknown")

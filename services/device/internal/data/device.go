@@ -22,7 +22,7 @@ import (
 // deviceSelectColumns 是读取设备的列（别名 d 为设备、dc 为连接状态）。
 var deviceSelectColumns = "d." + strings.Join(deviceColumns, ", d.") +
 	", dc.state AS conn_state, dc.change_time AS conn_change_time, dc.reason AS conn_reason, " +
-	"dc.protocol AS conn_protocol"
+	"dc.protocol AS conn_protocol, dc.epoch AS conn_epoch"
 
 // deviceFrom 是读取设备的 FROM 子句。
 const deviceFrom = " FROM device d LEFT JOIN device_connectivity dc" +
@@ -40,6 +40,7 @@ type deviceRow struct {
 	// Device 为设备列（具名的嵌入字段：GORM 跳过未导出的匿名字段）。
 	Device         deviceModel `gorm:"embedded"`
 	ConnState      *string     `gorm:"column:conn_state"`
+	ConnEpoch      *int64      `gorm:"column:conn_epoch"`
 	ConnChangeTime *time.Time  `gorm:"column:conn_change_time"`
 	ConnReason     *string     `gorm:"column:conn_reason"`
 	ConnProtocol   *string     `gorm:"column:conn_protocol"`
@@ -334,10 +335,10 @@ func deviceFromRow(row *deviceRow) (*biz.Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	if row.ConnState != nil && row.ConnChangeTime != nil {
+	if row.ConnState != nil && row.ConnChangeTime != nil && row.ConnEpoch != nil {
 		dv.Connectivity = &biz.Connectivity{
 			State: biz.ConnState(*row.ConnState), ChangeTime: row.ConnChangeTime.UTC(), Reason: deref(row.ConnReason),
-			Protocol: deref(row.ConnProtocol),
+			Protocol: deref(row.ConnProtocol), Epoch: *row.ConnEpoch,
 		}
 	}
 	return dv, nil

@@ -55,10 +55,14 @@ func TestDeviceModelRoundTrip(t *testing.T) {
 	_, err = deviceFromModel(&deviceModel{Tags: "not-json"})
 	require.Error(t, err)
 
-	r := &deviceRow{Device: row, ConnState: new("online"), ConnChangeTime: &now, ConnReason: new("connect")}
+	r := &deviceRow{
+		Device: row, ConnState: new("online"), ConnEpoch: new(int64(42)),
+		ConnChangeTime: &now, ConnReason: new("connect"),
+	}
 	withConn, err := deviceFromRow(r)
 	require.NoError(t, err)
-	assert.Equal(t, &biz.Connectivity{State: biz.ConnOnline, ChangeTime: now, Reason: "connect"}, withConn.Connectivity)
+	assert.Equal(t, &biz.Connectivity{State: biz.ConnOnline, Epoch: 42, ChangeTime: now, Reason: "connect"},
+		withConn.Connectivity)
 	assert.Equal(t, biz.StateOnline, withConn.State())
 }
 

@@ -20,14 +20,13 @@ import (
 func components(w *wireCtx) ([]app.Component, error) {
 	a, cfg, in := w.app, w.cfg, w.infra
 	if err := mq.VerifyStreams(w.ctx, in.nats.JetStream(), requiredStreams(cfg.Partitions())...); err != nil {
-		return nil, fmt.Errorf("device: DOMAIN / AUDIT / DLQ / TASKS / EVENTS 须由部署流程预先创建（MQ-11）: %w", err)
+		return nil, fmt.Errorf("device: DOMAIN / AUDIT / DLQ / TASKS / EVENTS / UPLINK 须由部署流程预先创建（MQ-11）: %w", err)
 	}
 	outboxElector, err := w.elector("outbox." + data.ServiceName)
 	if err != nil {
 		return nil, err
 	}
-	pub := mq.NewPublisher(in.nats, mq.PublisherOptions{Service: data.ServiceName})
-	relay, err := outbox.NewRelay(in.db.Gorm(), pub, outboxElector, data.ServiceName, cfg.Outbox,
+	relay, err := outbox.NewRelay(in.db.Gorm(), w.publisher, outboxElector, data.ServiceName, cfg.Outbox,
 		outbox.WithClock(a.Clock()), outbox.WithLogger(a.Logger()), outbox.WithMetrics(in.nats.Metrics()))
 	if err != nil {
 		return nil, err
@@ -47,13 +46,13 @@ func components(w *wireCtx) ([]app.Component, error) {
 }
 
 // requiredStreams 是 device 启动时校验的 stream（第 10 节）：DOMAIN（领域事件与产品删除）、AUDIT、DLQ（消费者死信）、
-// TASKS（任务步骤）与 EVENTS_0..P-1（状态事件）。
+// TASKS（任务步骤）、EVENTS_0..P-1（状态事件）与 UPLINK_0..P-1（模拟上行）。
 func requiredStreams(partitions int) []jetstream.StreamConfig {
 	o := mq.StreamOptions{}
-	out := make([]jetstream.StreamConfig, 0, 4+partitions)
+	out := make([]jetstream.StreamConfig, 0, 4+2*partitions)
 	out = append(out, mq.DomainStream(o), mq.AuditStream(o), mq.DLQStream(o), mq.TasksStream(o))
 	for p := range partitions {
-		out = append(out, mq.EventsStream(p, o))
+		out = append(out, mq.EventsStream(p, o), mq.UplinkStream(p, o))
 	}
 	return out
 }

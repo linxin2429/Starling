@@ -64,27 +64,7 @@ func (r *ExportQueryRepo) ListExport(ctx context.Context, tenantID uuid.UUID, q 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := nativeQuery(ctx, tx, query, args)
-	if err != nil {
-		return nil, wrap("读取导出的设备", err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := make([]*biz.Device, 0, q.Limit)
-	for rows.Next() {
-		var row deviceRow
-		if err := tx.ScanRows(rows, &row); err != nil {
-			return nil, wrap("读取导出的设备", err)
-		}
-		dv, err := deviceFromRow(&row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, dv)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, wrap("读取导出的设备", err)
-	}
-	return out, nil
+	return queryDevicePage(ctx, tx, query, args, q.Limit, "读取导出的设备")
 }
 
 // CountExport 实现 biz.ExportQueryRepo。

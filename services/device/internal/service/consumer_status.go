@@ -47,13 +47,16 @@ type StatusConsumer struct {
 // NewStatusConsumer 创建状态事件处理器。
 func NewStatusConsumer(uc *biz.ConnectivityUsecase) *StatusConsumer { return &StatusConsumer{uc: uc} }
 
-// Handle 实现 mq.Handler：ce-type 不是状态事件时跳过（MQ-51，Ack 并计为 skipped）；格式非法、租户不一致与字段非法以
+// Handle 实现 mq.Handler：非状态事件与模拟事件跳过（MQ-51，Ack 并计为 skipped）；格式非法、租户不一致与字段非法以
 // mq.Permanent 返回（计为 invalid，进 dlq.device.device-status）；其他错误原样返回，由 pkg/mq 退避重投。
 func (c *StatusConsumer) Handle(ctx context.Context, d *mq.Delivery) error {
 	if d.Type() != StatusEventType {
 		return mq.ErrSkip
 	}
 	ev, err := decodeStatus(&d.Message)
+	if errors.Is(err, mq.ErrSkip) {
+		return err
+	}
 	if err != nil {
 		return mq.Permanent(c.uc.Reject(err))
 	}
@@ -88,6 +91,14 @@ func decodeStatus(m *mq.Message) (biz.StatusEvent, error) {
 	if pb.GetTenantId() != tenant.String() {
 		return biz.StatusEvent{}, errors.New("消息体 tenant_id 与 ce-tenant 不一致")
 	}
+	// 模拟上行不会生成状态事件。即使上游误发，也不能激活设备或改变真实在线状态。
+	if pb.GetSimulated() {
+		return biz.StatusEvent{}, mq.ErrSkip
+	}
+	return statusFromProto(tenant, &pb)
+}
+
+func statusFromProto(tenant uuid.UUID, pb *eventv1.DeviceEvent) (biz.StatusEvent, error) {
 	deviceID, err := uuid.Parse(pb.GetDeviceId())
 	if err != nil {
 		return biz.StatusEvent{}, fmt.Errorf("device_id 非法: %w", err)

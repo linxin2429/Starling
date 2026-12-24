@@ -182,6 +182,8 @@ type AuditEntry struct {
 	Old, New any
 	// ChangedFields 为变化的字段；为 nil 且前后值都存在时自动比较生成。
 	ChangedFields []string
+	// ErrorReason 非空表示操作失败，取本次操作的领域错误原因。
+	ErrorReason string
 	// Actor 显式指定操作者；为 nil 时取 context 中的调用主体。
 	Actor *Actor
 }

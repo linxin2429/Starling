@@ -62,7 +62,7 @@ func runMain(m *testing.M) int {
 	return m.Run()
 }
 
-// ensureStreams 模拟部署时的 iotctl nats init，按默认分区数准备状态事件流。
+// ensureStreams 模拟部署时的 iotctl nats init，按默认分区数准备状态事件与调试上行流。
 func ensureStreams(ctx context.Context) error {
 	c, err := nats.Connect(natsURL)
 	if err != nil {
@@ -76,7 +76,7 @@ func ensureStreams(ctx context.Context) error {
 	o := mq.StreamOptions{}
 	streams := []jetstream.StreamConfig{mq.DomainStream(o), mq.AuditStream(o), mq.TasksStream(o), mq.DLQStream(o)}
 	for p := range mq.DefaultPartitions {
-		streams = append(streams, mq.EventsStream(p, o))
+		streams = append(streams, mq.EventsStream(p, o), mq.UplinkStream(p, o))
 	}
 	return mq.EnsureStreams(ctx, js, streams...)
 }

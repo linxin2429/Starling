@@ -55,7 +55,7 @@ var exclusiveCallers = map[string]string{
 // 每副本的消费者并发（设计第 10、12 节）：T3、T5 构造 ConsumerSpec 时引用这些常量，业务池的连接预算据此校验。
 const (
 	// StatusConcurrencyPerPartition 是 device-status 在每个 EVENTS 分区上的并发。
-	StatusConcurrencyPerPartition = 1
+	StatusConcurrencyPerPartition = 2
 	// ProductDeletedConcurrency 是 device-dom-product 的并发。
 	ProductDeletedConcurrency = 1
 	// TaskImportConcurrency 与 TaskExportConcurrency 是两个任务执行者的并发（导出的计数与分页读取在其中）。
@@ -95,7 +95,7 @@ type Config struct {
 	App app.Config `koanf:"app"`
 	// GRPC 为 gRPC 服务端配置，默认 :9000；device 没有业务 HTTP 端口。
 	GRPC grpcx.ServerConfig `koanf:"grpc"`
-	// DB 为业务池（device_app，经 PgBouncer 连主库）：消费者、北向点查询与写操作共用，默认 max_conns 16。
+	// DB 为业务池（device_app，经 PgBouncer 连主库）：消费者、北向点查询与写操作共用，默认 max_conns 24。
 	// 查询池、内部池与 DEKStore 池由它派生（同一账号）。
 	DB db.Config `koanf:"db"`
 	// DBPlatform 为平台池（device_platform，allow_platform=true），只供任务清理跨租户的只读列出（第 8.3 节）。
@@ -142,7 +142,7 @@ type Config struct {
 	Export ExportConfig `koanf:"export"`
 	// Task 为导入导出任务的保留、卡住判定与预签名 URL 有效期。
 	Task TaskConfig `koanf:"task"`
-	// RateLimit 为批量类操作与密钥操作的按租户限流（每副本，D16）。
+	// RateLimit 为批量类操作、密钥操作和调试注入的按租户限流（每副本，D16）。
 	RateLimit RateLimitConfig `koanf:"ratelimit"`
 	// Broadcast 为 iam 权限变更广播订阅参数。
 	Broadcast BroadcastConfig `koanf:"broadcast"`
@@ -281,6 +281,8 @@ type RateLimitConfig struct {
 	Batch ratelimit.Limit `koanf:"batch"`
 	// SecretDevices 为密钥操作（单台与批量的查看、重置）按设备数扣减的限额，默认每秒 20 台、突发 2000。
 	SecretDevices ratelimit.Limit `koanf:"secret_devices"`
+	// Debug 为在线调试注入的限额，每租户每秒 2 次、突发 10 次。
+	Debug ratelimit.Limit `koanf:"debug"`
 }
 
 // BroadcastConfig 是 iam 权限变更广播订阅参数。
@@ -322,9 +324,10 @@ func DefaultConfig() Config {
 		},
 		Internal: InternalConfig{Callers: map[string][]string{
 			"product":   {PermCountProductDevices},
-			"connector": {PermResolveDeviceAuthContext},
+			"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets},
 			"command":   {PermResolveDeviceTargets},
 			"data":      {PermResolveDeviceTargets},
+			"push":      {PermResolveDeviceTargets},
 			"pki":       {PermResolveDeviceIdentity},
 		}},
 		Quota: QuotaConfig{
@@ -337,10 +340,11 @@ func DefaultConfig() Config {
 		RateLimit: RateLimitConfig{
 			Batch:         ratelimit.Limit{Rate: 5, Burst: 10, Period: time.Second},
 			SecretDevices: ratelimit.Limit{Rate: 20, Burst: 2000, Period: time.Second},
+			Debug:         ratelimit.Limit{Rate: 2, Burst: 10, Period: time.Second},
 		},
 		Broadcast: BroadcastConfig{MaxVersionJump: 1000},
 	}
-	c.DB.MaxConns = 16
+	c.DB.MaxConns = 24
 	c.DBPlatform.MaxConns = platformPoolMaxConns
 	c.DBPlatform.AllowPlatform = true
 	c.NATS.Name, c.NATS.User = Name, Name
@@ -382,7 +386,7 @@ func (c Config) Partitions() int {
 	return mq.DefaultPartitions
 }
 
-// ConsumerConcurrency 返回每副本消费者的并发合计（都占用业务池）：每个分区一个 device-status、device-dom-product
+// ConsumerConcurrency 返回每副本消费者的并发合计（都占用业务池）：每个分区两个 device-status、device-dom-product
 // 与两个任务执行者。
 func (c Config) ConsumerConcurrency() int {
 	return c.Partitions()*StatusConcurrencyPerPartition + ProductDeletedConcurrency + TaskImportConcurrency +
@@ -555,7 +559,7 @@ func (c Config) validateLimits() error {
 func (r RateLimitConfig) validate() error {
 	var errs []error
 	for name, l := range map[string]ratelimit.Limit{
-		"ratelimit.batch": r.Batch, "ratelimit.secret_devices": r.SecretDevices,
+		"ratelimit.batch": r.Batch, "ratelimit.secret_devices": r.SecretDevices, "ratelimit.debug": r.Debug,
 	} {
 		if err := l.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))

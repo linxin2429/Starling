@@ -113,13 +113,13 @@ func (m *MockConnectivityMetrics) EXPECT() *MockConnectivityMetricsMockRecorder 
 }
 
 // StatusEvent mocks base method.
-func (m *MockConnectivityMetrics) StatusEvent(result string) {
+func (m *MockConnectivityMetrics) StatusEvent(result string, state biz.ConnState) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "StatusEvent", result)
+	m.ctrl.Call(m, "StatusEvent", result, state)
 }
 
 // StatusEvent indicates an expected call of StatusEvent.
-func (mr *MockConnectivityMetricsMockRecorder) StatusEvent(result any) *gomock.Call {
+func (mr *MockConnectivityMetricsMockRecorder) StatusEvent(result, state any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StatusEvent", reflect.TypeOf((*MockConnectivityMetrics)(nil).StatusEvent), result)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StatusEvent", reflect.TypeOf((*MockConnectivityMetrics)(nil).StatusEvent), result, state)
 }

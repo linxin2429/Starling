@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
@@ -19,12 +21,13 @@ type DeviceService struct {
 	devicev1.UnimplementedDeviceServiceServer
 
 	uc    *biz.DeviceUsecase
+	debug *biz.DebugUsecase
 	pager *pagination.Pager
 }
 
 // NewDeviceService 创建设备服务；pager 的签名密钥用于列表的键集令牌。
-func NewDeviceService(uc *biz.DeviceUsecase, pager *pagination.Pager) *DeviceService {
-	return &DeviceService{uc: uc, pager: pager}
+func NewDeviceService(uc *biz.DeviceUsecase, debug *biz.DebugUsecase, pager *pagination.Pager) *DeviceService {
+	return &DeviceService{uc: uc, debug: debug, pager: pager}
 }
 
 // target 返回调用方租户与资源名中的设备 ID。
@@ -51,6 +54,25 @@ func (s *DeviceService) GetDevice(ctx context.Context, req *devicev1.GetDeviceRe
 		return nil, err
 	}
 	return deviceToProto(d), nil
+}
+
+// DebugDevice 以可见设备的身份注入一次模拟上行。幂等结果由 apigw 回放，追踪只补充 mid。
+func (s *DeviceService) DebugDevice(ctx context.Context, req *devicev1.DebugDeviceRequest,
+) (*devicev1.DebugDeviceResponse, error) {
+	tenantID, id, err := target(ctx, req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	mid, err := s.debug.Inject(ctx, biz.DebugInput{
+		TenantID: tenantID, DeviceID: id, Topic: req.GetTopic(), Payload: req.GetPayload(),
+	})
+	if mid != uuid.Nil {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("iot.mid", mid.String()))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &devicev1.DebugDeviceResponse{Mid: mid.String()}, nil
 }
 
 // ListDevices 实现 DeviceService：DSL 过滤、create_time 键集分页（skip 为游标之后的偏移）与截断计数（D15）。

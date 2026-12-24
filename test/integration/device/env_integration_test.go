@@ -124,14 +124,15 @@ func (c *catalog) startStack(t *testing.T) (*grpc.ClientConn, *mq.Conn, string) 
 	d := pg.NewDatabase(t)
 	pool := func(dsn string) db.Config {
 		cfg := db.DefaultConfig("device-scenario")
-		cfg.DSN, cfg.Password, cfg.MaxConns = dsn, d.Password, 16
+		cfg.DSN, cfg.Password = dsn, d.Password
 		return cfg
 	}
 	cfg := conf.DefaultConfig()
 	cfg.App.Log.Level = "warn"
 	cfg.App.Admin.Addr, cfg.GRPC.Addr = "127.0.0.1:0", "127.0.0.1:0"
 	cfg.App.Shutdown.DrainDelay = 0
-	cfg.DB, cfg.DBPlatform = pool(d.AppDSN), pool(d.PlatformDSN)
+	cfg.DB.DSN, cfg.DB.Password = d.AppDSN, d.Password
+	cfg.DBPlatform.DSN, cfg.DBPlatform.Password = d.PlatformDSN, d.Password
 	cfg.DBPlatform.AllowPlatform = true
 	cfg.Migrate.Config = pool(d.MigratorDSN)
 	cfg.Migrate.AppRole, cfg.Migrate.PlatformRole = d.AppRole(), d.PlatformRole()

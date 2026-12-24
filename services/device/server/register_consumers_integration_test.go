@@ -5,6 +5,8 @@ package server
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,7 +158,7 @@ func TestStatusConsumer(t *testing.T) {
 	// 同 epoch 的 ONLINE 晚到：被合并规则丢弃，但更早的事件时间使激活时间提前
 	e.publish(t, e.status(tenant, product, dev, eventv1.ConnectivityState_CONNECTIVITY_STATE_ONLINE, 1,
 		t0.Add(-time.Minute)))
-	e.waitMetric(t, `iot_device_status_events_total{result="stale"}`, 1)
+	e.waitMetric(t, `iot_device_status_events_total{result="stale",state="online"}`, 1)
 	got := e.getDevice(t, ctx, dev.GetName())
 	assert.Equal(t, devicev1.Device_STATE_OFFLINE, got.GetState())
 	assert.True(t, t0.Add(-time.Minute).Equal(got.GetActivateTime().AsTime()), "激活时间取最早的事件时间")
@@ -174,16 +176,16 @@ func TestStatusConsumer(t *testing.T) {
 	assert.Equal(t, "system:device", createdBy)
 
 	ghost := &devicev1.Device{Name: "devices/" + idgen.New().String()}
-	ignored := e.metric(t, `iot_device_status_events_total{result="ignored"}`)
+	ignored := e.metric(t, `iot_device_status_events_total{result="ignored",state="online"}`)
 	e.publish(t, e.status(tenant, product, ghost, eventv1.ConnectivityState_CONNECTIVITY_STATE_ONLINE, 1, t0))
-	e.waitMetric(t, `iot_device_status_events_total{result="ignored"}`, ignored+1)
+	e.waitMetric(t, `iot_device_status_events_total{result="ignored",state="online"}`, ignored+1)
 
 	forged := e.status(tenant, product, dev, eventv1.ConnectivityState_CONNECTIVITY_STATE_OFFLINE, 9, t0)
 	body, ok := forged.Payload.(*eventv1.DeviceEvent)
 	require.True(t, ok)
 	body.TenantId = idgen.New().String() // 消息体的租户与 ce-tenant、subject 不一致
 	id := e.publish(t, forged)
-	e.waitMetric(t, `iot_device_status_events_total{result="invalid"}`, 1)
+	e.waitMetric(t, `iot_device_status_events_total{result="invalid",state="unknown"}`, 1)
 	require.Eventually(t, func() bool { return e.inDLQ(t, statusDurable, id) }, 30*time.Second, 50*time.Millisecond,
 		"租户不一致的状态事件进入 DLQ")
 	assert.Equal(t, devicev1.Device_STATE_ONLINE, e.getDevice(t, ctx, dev.GetName()).GetState(), "伪造事件不改变状态")
@@ -491,4 +493,90 @@ FROM device WHERE product_id = $1`, product).Scan(&alive, &total))
 		assert.Contains(t, []string{"", "DEVICE_PRODUCT_NOT_FOUND"}, reason, "建设备只有成功与墓碑拒绝两种结果")
 	}
 	t.Logf("建设备结果分布：%v", results)
+}
+
+// TestStatusConsumerTwoReplicas 在同一设备、同一分区上让两个副本各以并发 2 处理乱序和重复事件。
+// 串行按设计的合并规则计算最终状态和最早激活时间，与全部 ACK 后的结果比较。
+func TestStatusConsumerTwoReplicas(t *testing.T) {
+	e := newConsumerEnv(t)
+	cfg := *e.cfg
+	h, err := New(t.Context(), &cfg)
+	require.NoError(t, err)
+	runCtx, cancel := context.WithCancel(t.Context())
+	replica := &testEnv{handle: h, cancel: cancel, done: make(chan error, 1)}
+	go func() { replica.done <- h.Run(runCtx) }()
+	t.Cleanup(replica.stop)
+	require.Eventually(t, func() bool {
+		if h.AdminAddr() == "" {
+			return false
+		}
+		status, _ := replica.adminGet(t, "/readyz")
+		return status == http.StatusOK
+	}, 30*time.Second, 50*time.Millisecond)
+
+	tenant := idgen.New()
+	product := e.putProduct(tenant, "a1B2c3D4e5F", productv1.NodeType_NODE_TYPE_DIRECT)
+	ctx := e.user(t, tenant, "", principal.ScopeAll)
+	dev := e.create(t, ctx, product, "dev-random").GetDevice()
+	deviceID := uuid.MustParse(strings.TrimPrefix(dev.GetName(), "devices/"))
+	p := mq.Partition(deviceID, cfg.Partitions())
+	durable, err := e.js.Consumer(ctx, mq.PartitionStreamName(mq.StreamEvents, p), statusDurable)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		info, getErr := durable.Info(ctx)
+		return getErr == nil && info.Config.MaxAckPending == 512 && info.NumWaiting >= 2
+	}, 30*time.Second, 50*time.Millisecond, "两个副本均能拉取同一分区")
+	require.Equal(t, 2, conf.StatusConcurrencyPerPartition)
+	assertShuffledStatus(t, e, tenant, product, dev, durable)
+	const stale = `iot_device_status_events_total{result="stale",state="online"}`
+	e.waitMetric(t, stale, 1)
+	second := &consumerEnv{devEnv: &devEnv{testEnv: replica}}
+	second.waitMetric(t, stale, 1)
+}
+
+func assertShuffledStatus(t *testing.T, e *consumerEnv, tenant, product uuid.UUID,
+	dev *devicev1.Device, durable jetstream.Consumer,
+) {
+	t.Helper()
+	type item struct {
+		epoch int64
+		state biz.ConnState
+		wire  eventv1.ConnectivityState
+		at    time.Time
+	}
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	var items []item
+	for epoch := int64(1); epoch <= 80; epoch++ {
+		at := t0.Add(time.Duration(epoch) * time.Second)
+		batch := []item{
+			{epoch, biz.ConnOnline, eventv1.ConnectivityState_CONNECTIVITY_STATE_ONLINE, at},
+			{epoch, biz.ConnSleeping, eventv1.ConnectivityState_CONNECTIVITY_STATE_SLEEP, at.Add(time.Millisecond)},
+			{epoch, biz.ConnOffline, eventv1.ConnectivityState_CONNECTIVITY_STATE_OFFLINE, at.Add(2 * time.Millisecond)},
+		}
+		items = append(items, batch...)
+		items = append(items, batch...)
+	}
+	rng := rand.New(rand.NewPCG(31, 97)) // 固定种子重现乱序
+	rng.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+	var want item
+	earliest := items[0].at
+	for _, ev := range items {
+		if biz.StatusSupersedes(want.epoch, want.state, ev.epoch, ev.state) {
+			want = ev
+		}
+		if ev.at.Before(earliest) {
+			earliest = ev.at
+		}
+		e.publish(t, e.status(tenant, product, dev, ev.wire, ev.epoch, ev.at))
+	}
+	require.Eventually(t, func() bool {
+		info, err := durable.Info(t.Context())
+		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
+	}, 30*time.Second, 50*time.Millisecond)
+	got := e.getDevice(t, e.user(t, tenant, "", principal.ScopeAll), dev.GetName())
+	assert.Equal(t, want.epoch, got.GetConnectivity().GetEpoch())
+	assert.Equal(t, "STATE_"+strings.ToUpper(string(want.state)), got.GetConnectivity().GetState().String())
+	assert.True(t, got.GetConnectivity().GetChangeTime().AsTime().Equal(want.at))
+	assert.True(t, got.GetActivateTime().AsTime().Equal(earliest))
+	assert.Equal(t, dev.GetEtag(), got.GetEtag())
 }

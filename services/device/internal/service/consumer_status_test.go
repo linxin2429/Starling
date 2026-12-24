@@ -26,9 +26,9 @@ type resultCounts struct {
 	retained int64
 }
 
-func (m *resultCounts) StatusEvent(result string)     { m.counts[result]++ }
-func (m *resultCounts) ProductDeletion(result string) { m.counts[result]++ }
-func (m *resultCounts) RetainedDevices(n int64)       { m.retained += n }
+func (m *resultCounts) StatusEvent(result string, _ biz.ConnState) { m.counts[result]++ }
+func (m *resultCounts) ProductDeletion(result string)              { m.counts[result]++ }
+func (m *resultCounts) RetainedDevices(n int64)                    { m.retained += n }
 
 var statusTime = time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
 
@@ -86,6 +86,15 @@ func TestStatusConsumerApplies(t *testing.T) {
 		statusEvent()))
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int{biz.StatusApplied: 1}, m.counts)
+}
+
+func TestStatusConsumerSkipsSimulated(t *testing.T) {
+	c, _, m := newStatusConsumer(t)
+	ev := statusEvent()
+	ev.Simulated = true
+	err := c.Handle(t.Context(), delivery(t, statusSubject(convTenant), StatusEventType, convTenant, ev))
+	require.ErrorIs(t, err, mq.ErrSkip)
+	assert.Empty(t, m.counts)
 }
 
 func TestStatusConsumerSkipsUnknownType(t *testing.T) {

@@ -81,16 +81,29 @@ func (r *DeviceQueryRepo) ListDevices(ctx context.Context, tenantID uuid.UUID, q
 	if err != nil {
 		return nil, err
 	}
+	return queryDevicePage(ctx, tx, query, args, q.Limit, "列出设备")
+}
+
+// queryDevicePage 供北向列表与任务导出共用。按 deviceSelectColumns 的固定顺序扫描，避免大批量导出时
+// 对每一行重复执行 GORM 列名匹配与反射映射。设备读取仍在调用方的租户事务内完成。
+func queryDevicePage(ctx context.Context, tx *gorm.DB, query string, args []any, limit int32, operation string,
+) ([]*biz.Device, error) {
 	rows, err := nativeQuery(ctx, tx, query, args)
 	if err != nil {
-		return nil, wrap("列出设备", err)
+		return nil, wrap(operation, err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := make([]*biz.Device, 0, q.Limit)
+	out := make([]*biz.Device, 0, limit)
 	for rows.Next() {
 		var row deviceRow
-		if err := tx.ScanRows(rows, &row); err != nil {
-			return nil, wrap("列出设备", err)
+		m := &row.Device
+		if err := rows.Scan(
+			&m.ID, &m.TenantID, &m.ProductID, &m.ProductKey, &m.Name, &m.DisplayName, &m.Enabled, &m.ActivateTime,
+			&m.CredentialRevision, &m.Tags, &m.OrgID, &m.Longitude, &m.Latitude, &m.Altitude, &m.CoordinateSystem,
+			&m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.CreatedBy, &m.UpdatedBy,
+			&row.ConnState, &row.ConnChangeTime, &row.ConnReason, &row.ConnProtocol, &row.ConnEpoch,
+		); err != nil {
+			return nil, wrap(operation, err)
 		}
 		dv, err := deviceFromRow(&row)
 		if err != nil {
@@ -99,7 +112,7 @@ func (r *DeviceQueryRepo) ListDevices(ctx context.Context, tenantID uuid.UUID, q
 		out = append(out, dv)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrap("列出设备", err)
+		return nil, wrap(operation, err)
 	}
 	return out, nil
 }

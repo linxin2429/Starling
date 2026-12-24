@@ -101,7 +101,7 @@ func NewConnectivityUsecase(d ConnectivityDeps) *ConnectivityUsecase {
 
 // Reject 记录一条非法的状态事件（格式错误、租户不一致），返回包装 ErrStatusInvalid 的错误（消费者转入 DLQ）。
 func (uc *ConnectivityUsecase) Reject(err error) error {
-	uc.d.Metrics.StatusEvent(StatusInvalid)
+	uc.d.Metrics.StatusEvent(StatusInvalid, ConnNone)
 	if errors.Is(err, ErrStatusInvalid) {
 		return err
 	}
@@ -144,6 +144,6 @@ func (uc *ConnectivityUsecase) Apply(ctx context.Context, ev StatusEvent) (strin
 	if err != nil {
 		return "", err
 	}
-	uc.d.Metrics.StatusEvent(result)
+	uc.d.Metrics.StatusEvent(result, ev.State)
 	return result, nil
 }

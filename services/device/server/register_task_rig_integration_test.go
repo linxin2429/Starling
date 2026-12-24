@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -188,8 +189,15 @@ func (r *taskRig) waitRow(t *testing.T, id uuid.UUID, msg string, cond func(task
 	var tr taskRow
 	require.Eventually(t, func() bool {
 		tr = r.row(t, id)
-		return cond(tr)
+		return cond(tr) || terminal(tr)
 	}, 2*time.Minute, 20*time.Millisecond, msg)
+	if !cond(tr) {
+		reason := ""
+		if tr.Error != nil {
+			_, reason, _ = rowErr(t, tr)
+		}
+		t.Fatalf("%s，任务提前进入终态 %s，步骤 %d，错误原因 %s", msg, tr.State, tr.Step, reason)
+	}
 	return tr
 }
 
@@ -274,7 +282,9 @@ func TestImportTaskCancel(t *testing.T) {
 	r := newTaskRig(t, defaultTaskOptions())
 	ctx := r.ctx(t)
 
+	u := watchTasks(t, r)
 	queued := r.startImport(t, importFile(validRows("q", 3)...))
+	u.expect(t, biz.TaskKindImport, queued)
 	for range 2 {
 		task, err := r.tasks.uc.CancelTask(ctx, biz.TaskKindImport, r.tenant, queued)
 		require.NoError(t, err)
@@ -282,6 +292,7 @@ func TestImportTaskCancel(t *testing.T) {
 	}
 	assert.Equal(t, 1, r.auditCount(t, "audit.device.device_import_task.canceled"))
 	assert.Equal(t, 0, r.row(t, queued).ActiveTasks)
+	u.expect(t, biz.TaskKindImport, queued, taskPoint{eventv1.TaskUpdate_STATE_CANCELED, 0})
 
 	hold := newGate()
 	stop := r.run(t, biz.TaskKindImport, &stepHook{before: func(ctx context.Context, lt *lro.Task, final bool) error {
@@ -293,6 +304,7 @@ func TestImportTaskCancel(t *testing.T) {
 	defer stop()
 	id := r.startImport(t, importFile(validRows("c", 1500)...))
 	r.waitRow(t, id, "第 1 批已提交", func(tr taskRow) bool { return tr.Step == 2 })
+	u.expect(t, biz.TaskKindImport, id, runningAt(0), runningAt(33))
 	for range 2 {
 		task, err := r.tasks.uc.CancelTask(ctx, biz.TaskKindImport, r.tenant, id)
 		require.NoError(t, err)
@@ -300,9 +312,11 @@ func TestImportTaskCancel(t *testing.T) {
 		assert.Equal(t, biz.TaskRunning, task.State)
 	}
 	assert.Equal(t, 2, r.auditCount(t, "audit.device.device_import_task.canceled"), "运行中连续取消两次只有一条审计")
+	u.expect(t, biz.TaskKindImport, id) // 只设置取消标记不推送
 	hold.open()
 	tr := r.waitRow(t, id, "任务结束", terminal)
 	assert.Equal(t, string(biz.TaskCanceled), tr.State)
+	u.expect(t, biz.TaskKindImport, id, taskPoint{eventv1.TaskUpdate_STATE_CANCELED, 33})
 	res := importResult(t, tr)
 	assert.Equal(t, biz.ImportResult{TotalRows: 1500, CreatedCount: 500, FailedCount: 1000},
 		biz.ImportResult{TotalRows: res.TotalRows, CreatedCount: res.CreatedCount, FailedCount: res.FailedCount})
@@ -381,6 +395,7 @@ product_delete_time = now() WHERE product_id = $1`, r.product)
 // 每一步提交后停止执行者、注入全部历史步骤消息的重复投递，再启动新的执行者；最终没有重复建设备、没有遗漏的行。
 func TestImportTaskKillBetweenSteps(t *testing.T) {
 	r := newTaskRig(t, defaultTaskOptions())
+	u := watchTasks(t, r)
 	rows := validRows("k", 1250)
 	for i := range 50 {
 		rows = append(rows, fmt.Sprintf("k-%05d,dup,,,", i+1))
@@ -417,6 +432,9 @@ WHERE tenant_id = $1 AND subject = 'task.device.import'`, r.tenant)
 	tr := r.row(t, id)
 	assert.Equal(t, string(biz.TaskSucceeded), tr.State)
 	res := importResult(t, tr)
+	// 每个步骤都至少回滚一次，只有真正提交的进度与终态推送一次。
+	u.expect(t, biz.TaskKindImport, id, runningAt(3), runningAt(42), runningAt(80), runningAt(99),
+		taskPoint{eventv1.TaskUpdate_STATE_SUCCEEDED, 100})
 	assert.Equal(t, 1300, res.TotalRows)
 	assert.Equal(t, 1250, res.CreatedCount)
 	assert.Equal(t, 50, res.FailedCount)
@@ -445,8 +463,11 @@ func TestImportTaskFinalizerFailurePreservesCounts(t *testing.T) {
 		return nil
 	}})
 	defer stop()
+	u := watchTasks(t, r)
 	id := r.startImport(t, importFile(validRows("fin", 300)...))
 	tr := r.waitRow(t, id, "收尾失败进入终态", terminal)
+	u.expect(t, biz.TaskKindImport, id, runningAt(0), runningAt(99),
+		taskPoint{eventv1.TaskUpdate_STATE_FAILED, 99})
 	assert.Equal(t, string(biz.TaskFailed), tr.State)
 	assert.Equal(t, 99, tr.ProgressPercent)
 	res := importResult(t, tr)

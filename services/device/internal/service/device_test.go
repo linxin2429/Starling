@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
@@ -72,10 +74,12 @@ func (s *seqIDs) New() uuid.UUID {
 
 // deviceSvcEnv 是 DeviceService 的测试环境：真实用例 + mock 仓储。
 type deviceSvcEnv struct {
-	devices *mock.MockDeviceRepo
-	queries *mock.MockDeviceQueryRepo
-	auditor *mock.MockAuditor
-	svc     *DeviceService
+	devices  *mock.MockDeviceRepo
+	queries  *mock.MockDeviceQueryRepo
+	auditor  *mock.MockAuditor
+	classes  *mock.MockTopicClasses
+	injector *mock.MockUplinkInjector
+	svc      *DeviceService
 }
 
 func newDeviceSvcEnv(t *testing.T) *deviceSvcEnv {
@@ -83,7 +87,8 @@ func newDeviceSvcEnv(t *testing.T) *deviceSvcEnv {
 	ctrl := gomock.NewController(t)
 	e := &deviceSvcEnv{
 		devices: mock.NewMockDeviceRepo(ctrl), queries: mock.NewMockDeviceQueryRepo(ctrl),
-		auditor: mock.NewMockAuditor(ctrl),
+		auditor: mock.NewMockAuditor(ctrl), classes: mock.NewMockTopicClasses(ctrl),
+		injector: mock.NewMockUplinkInjector(ctrl),
 	}
 	refs := mock.NewMockFilterRefRepo(ctrl)
 	refs.EXPECT().ProductIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string]uuid.UUID{}, nil).AnyTimes()
@@ -97,7 +102,11 @@ func newDeviceSvcEnv(t *testing.T) *deviceSvcEnv {
 	})
 	pager, err := pagination.NewPager(strings.Repeat("k", 32), "")
 	require.NoError(t, err)
-	e.svc = NewDeviceService(uc, pager)
+	debug := biz.NewDebugUsecase(biz.DebugDeps{
+		Devices: uc, Products: e.classes, Injector: e.injector, Limiter: noLimit{}, Tx: directTx{},
+		Auditor: e.auditor, Clock: clock.Real(), IDs: &seqIDs{},
+	})
+	e.svc = NewDeviceService(uc, debug, pager)
 	return e
 }
 
@@ -216,4 +225,53 @@ func TestDeviceServiceRequestErrors(t *testing.T) {
 	assert.Equal(t, errorx.ReasonUnauthenticated, errorx.ReasonOf(err), "缺少主体")
 	_, err = e.svc.ListDevices(context.Background(), &devicev1.ListDevicesRequest{})
 	assert.Equal(t, errorx.ReasonUnauthenticated, errorx.ReasonOf(err))
+}
+
+// TestDebugDeviceSpan 只用 mid 关联处理结果，校验失败、成功和发布失败均不记录原始报文。
+func TestDebugDeviceSpan(t *testing.T) {
+	e := newDeviceSvcEnv(t)
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	t.Cleanup(func() { assert.NoError(t, tp.Shutdown(context.Background())) })
+	ctx := svcCtx(principal.ScopeAll)
+	dev := svcDevice(1)
+	req := &devicev1.DebugDeviceRequest{
+		Name: "devices/wrong", Topic: "/sys/a1B2c3D4e5F/dev-0001/thing/property/post", Payload: []byte("sensitive-body"),
+	}
+	_, err := e.svc.DebugDevice(ctx, req)
+	require.Error(t, err)
+	req.Name = DeviceName(dev.ID)
+	ids := &seqIDs{}
+	for _, fail := range []bool{false, true} {
+		mid := ids.New()
+		e.devices.EXPECT().GetDevice(gomock.Any(), convTenant, dev.ID, biz.LockNone).Return(dev, nil)
+		e.classes.EXPECT().Classes(gomock.Any(), dev).Return(nil, nil)
+		e.injector.EXPECT().Prepare(dev, mid, req.GetTopic(), req.GetPayload()).Return(
+			biz.PublishUplink(func(context.Context) error {
+				if fail {
+					return biz.ErrTimeout.WithMetadata("mid", mid.String())
+				}
+				return nil
+			}), nil)
+		e.auditor.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)
+		if fail {
+			e.auditor.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)
+		}
+		spanCtx, span := tp.Tracer("test").Start(ctx, "device.DebugDevice")
+		resp, err := e.svc.DebugDevice(spanCtx, req)
+		span.End()
+		if fail {
+			require.ErrorIs(t, err, biz.ErrTimeout)
+			assert.Nil(t, resp)
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, mid.String(), resp.GetMid())
+		}
+		ended := rec.Ended()
+		got := ended[len(ended)-1]
+		require.Len(t, got.Attributes(), 1)
+		assert.Equal(t, "iot.mid", string(got.Attributes()[0].Key))
+		assert.Equal(t, mid.String(), got.Attributes()[0].Value.AsString())
+		assert.Empty(t, got.Events())
+	}
 }

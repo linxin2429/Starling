@@ -55,6 +55,10 @@ func TestRequiredStreams(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"DOMAIN", "AUDIT", "DLQ", "TASKS", "EVENTS_0", "EVENTS_1"}, names(2))
-	assert.Len(t, names(8), 12, "DOMAIN、AUDIT、DLQ、TASKS 与 EVENTS_0..7")
+	assert.Equal(t, []string{
+		"DOMAIN", "AUDIT", "DLQ", "TASKS", "EVENTS_0", "UPLINK_0",
+		"EVENTS_1", "UPLINK_1",
+	}, names(2))
+	assert.Contains(t, requiredStreams(2)[7].Subjects, "iot.up.1.sim")
+	assert.Len(t, names(8), 20, "DOMAIN、AUDIT、DLQ、TASKS、EVENTS_0..7 与 UPLINK_0..7")
 }

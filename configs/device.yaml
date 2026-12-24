@@ -33,11 +33,11 @@ grpc:
   addr: ":9000"
 
 # 本地没有 PgBouncer，直连 PostgreSQL；账号见 deploy/postgres/initdb/10-iot-databases.sh。
-# 业务池 16（消费者至多 11，其余留给北向点查询与写操作）；查询池、内部池与 DEKStore 池由业务池派生（同一账号）；
+# 业务池 24（消费者至多 19，其余留给北向点查询与写操作）；查询池、内部池与 DEKStore 池由业务池派生（同一账号）；
 # 平台池只供任务清理的只读列出
 db:
   dsn: postgres://device_app@postgres:5432/iot_device?sslmode=disable
-  max_conns: 16
+  max_conns: 24
 db_platform:
   dsn: postgres://device_platform@postgres:5432/iot_device?sslmode=disable
 migrate:
@@ -49,6 +49,12 @@ internal_db:
 query:
   statement_timeout: 3s
   concurrency_per_tenant: 2
+
+ratelimit:
+  debug:
+    rate: 2
+    burst: 10
+    period: 1s
 
 nats:
   servers: ["nats://nats:4222"]
@@ -76,7 +82,7 @@ oss:
 
 # 内部主体令牌（受众 iot-internal）的签发方策略：apigw 可代表用户、应用与服务，
 # 下游服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入。
-# 内部接口按 internal.callers 逐方法放行；command 的 kid 随其接入登记
+# 内部接口按 internal.callers 逐方法放行，设备认证上下文只授予 connector
 principal_token:
   keys:
     apigwdev1:
@@ -93,6 +99,12 @@ principal_token:
       principal_types: [service]
     connectordev1:
       service: connector
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
+    pushdev1:
+      service: push
       principal_types: [service]
 
 # device 的服务身份签名密钥（调用 iam 与 product 的内部接口）：当前 kid，私钥经 *_FILE 注入

@@ -25,9 +25,9 @@ type countMetrics struct {
 
 func newCountMetrics() *countMetrics { return &countMetrics{counts: map[string]int{}} }
 
-func (m *countMetrics) StatusEvent(result string)     { m.counts[result]++ }
-func (m *countMetrics) ProductDeletion(result string) { m.counts[result]++ }
-func (m *countMetrics) RetainedDevices(n int64)       { m.retained += n }
+func (m *countMetrics) StatusEvent(result string, _ biz.ConnState) { m.counts[result]++ }
+func (m *countMetrics) ProductDeletion(result string)              { m.counts[result]++ }
+func (m *countMetrics) RetainedDevices(n int64)                    { m.retained += n }
 
 var connStates = []biz.ConnState{biz.ConnOnline, biz.ConnSleeping, biz.ConnOffline}
 

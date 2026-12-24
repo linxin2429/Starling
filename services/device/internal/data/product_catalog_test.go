@@ -11,6 +11,7 @@ import (
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/protocol/topic"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 )
 
@@ -24,6 +25,11 @@ type fakeProductSource struct {
 func (f *fakeProductSource) Config(_ context.Context, key productclient.Key) (*productv1.ProductConfig, error) {
 	f.keys = append(f.keys, key)
 	return f.cfg, f.err
+}
+
+func (f *fakeProductSource) Recheck(ctx context.Context, key productclient.Key) (*productv1.ProductConfig, bool, error) {
+	cfg, err := f.Config(ctx, key)
+	return cfg, cfg != nil && err == nil, err
 }
 
 func (f *fakeProductSource) ResolveProductConfig(_ context.Context, key productclient.Key,
@@ -113,4 +119,44 @@ func TestProductCatalogErrors(t *testing.T) {
 	got, err := NewProductCatalog(src, src).ProductByKey(context.Background(), "a1B2c3D4e5F")
 	require.NoError(t, err)
 	assert.Equal(t, uuid.MustParse(otherTenant.GetTenantId()), got.TenantID)
+}
+
+func TestTopicClasses(t *testing.T) {
+	d := &biz.Device{TenantID: testTenant, ProductID: uuid.Must(uuid.NewV7()), ProductKey: "a1B2c3D4e5F"}
+	cfg := &productv1.ProductConfig{
+		TenantId: testTenant.String(), ProductId: d.ProductID.String(), ProductKey: d.ProductKey,
+		TopicClasses: []*productv1.TopicClass{
+			{Path: "data/real", Access: productv1.TopicClass_ACCESS_PUB},
+			{Path: "config/#", Access: productv1.TopicClass_ACCESS_SUB},
+			{Path: "message", Access: productv1.TopicClass_ACCESS_ALL},
+		},
+	}
+	want := []topic.Class{
+		{Path: "data/real", Access: topic.AccessPub},
+		{Path: "config/#", Access: topic.AccessSub},
+		{Path: "message", Access: topic.AccessAll},
+	}
+	source := &fakeProductSource{cfg: cfg}
+	c := NewProductCatalog(source, source)
+	got, err := c.Classes(t.Context(), d)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	got, changed, err := c.RecheckClasses(t.Context(), d)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, want, got)
+	key := productclient.ByID(testTenant, d.ProductID)
+	assert.Equal(t, []productclient.Key{key, key}, source.keys)
+
+	cfg.ProductKey = "anotherKey"
+	_, err = c.Classes(t.Context(), d)
+	require.Equal(t, errorx.CodeInternal, errorx.CodeOf(err))
+	source.cfg = nil
+	_, changed, err = c.RecheckClasses(t.Context(), d)
+	require.NoError(t, err)
+	assert.False(t, changed, "限速且缓存失效时不产生新判定")
+	source.err = errorx.NotFound(reasonProductNotFound, "产品不存在")
+	_, changed, err = c.RecheckClasses(t.Context(), d)
+	require.ErrorIs(t, err, biz.ErrProductNotInCatalog)
+	assert.False(t, changed)
 }

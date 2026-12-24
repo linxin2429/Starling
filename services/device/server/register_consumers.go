@@ -28,12 +28,12 @@ const (
 	productDeletedMaxAckPending  = 4
 
 	// device-status：条件 UPSERT 天然幂等，MaxDeliver 20 容忍约 30 分钟的 PG 不可用；
-	// 每分区 MaxAckPending 400 ≥ 2 副本 × 每分区并发 1 × BatchSize 100。
+	// 每分区 MaxAckPending 512 ≥ 4 副本 ×（BatchSize 100 + 并发 2），为退避重投预留 104 条。
 	statusMaxDeliver     = 20
 	statusAckWait        = 30 * time.Second
 	statusHandlerTimeout = 10 * time.Second
 	statusBatchSize      = 100
-	statusMaxAckPending  = 400
+	statusMaxAckPending  = 512
 )
 
 // registerConsumers 装配 durable 消费者 device-dom-product 与 device-status（设计第 6.5、6.6 节），经 wireCtx.mq 构造
@@ -61,14 +61,9 @@ func newProductDeletedConsumer(w *wireCtx) (*mq.Consumer, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 产品目录由 T1 以 biz.ProductCatalog 装配（data.ProductCatalog），核实删除事件另需按 productKey 绕过缓存的读取
-	verifier, ok := w.products.(biz.DeletedProductVerifier)
-	if !ok {
-		return nil, fmt.Errorf("device: 产品目录 %T 不支持删除事件的核实", w.products)
-	}
 	devices := data.NewDeviceRepo(w.data)
 	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
-		Tx: w.tx, Products: verifier, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
+		Tx: w.tx, Products: w.products, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
 		DeviceRepo: devices, Usage: data.NewUsageRepo(w.data, w.metrics), Events: w.events, Auditor: w.auditor,
 		Clock: w.clock, Metrics: metrics, DeviceMetrics: deviceMetrics,
 	})

@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 )
@@ -54,6 +55,9 @@ func (a *Auditor) entry(e *biz.AuditEntry) (audit.Entry, error) {
 	out := audit.Entry{
 		TenantID: e.TenantID.String(), Entity: e.Entity, Action: e.Action, ResourceType: e.ResourceType,
 		ResourceName: e.ResourceName, Old: oldValue, New: newValue, ChangedFields: e.ChangedFields,
+	}
+	if e.ErrorReason != "" {
+		out.Result, out.ErrorReason = eventv1.AuditRecord_RESULT_FAILED, e.ErrorReason
 	}
 	if e.Actor != nil {
 		out.Actor = &audit.Actor{
