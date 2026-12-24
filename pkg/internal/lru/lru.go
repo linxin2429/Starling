@@ -1,6 +1,6 @@
 // Package lru 提供并发安全的泛型 LRU 缓存，可选按条目 TTL 过期。
 //
-// 仅供 pkg 内部使用（authz 的权限缓存、ratelimit 的本地限流器表）；
+// 仅供 pkg 内部使用（authz 的权限缓存、ratelimit 的本地限流器表、deviceclient 的认证缓存等）；
 // 业务侧的通用进程内缓存请使用 pkg/cache。
 package lru
 
@@ -62,8 +62,36 @@ func (c *Cache[K, V]) Get(key K) (value V, ok bool) {
 	return e.value, true
 }
 
+// Peek 返回 key 的有效值，不改变访问次序，也不清理过期条目。
+func (c *Cache[K, V]) Peek(key K) (value V, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, hit := c.items[key]; hit {
+		if e := entryOf[K, V](el); !c.expired(e) {
+			return e.value, true
+		}
+	}
+	return value, false
+}
+
+// Range 从最近访问的条目开始依次调用 visit，跳过过期条目。visit 在锁内执行，须轻量且不可重入。
+func (c *Cache[K, V]) Range(visit func(K, V)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for el := c.ll.Front(); el != nil; el = el.Next() {
+		if e := entryOf[K, V](el); !c.expired(e) {
+			visit(e.key, e.value)
+		}
+	}
+}
+
 // Add 写入或覆盖 key，必要时淘汰最久未使用的条目。
 func (c *Cache[K, V]) Add(key K, value V) {
+	c.AddWithEviction(key, value)
+}
+
+// AddWithEviction 与 Add 相同，另返回因容量不足而淘汰的值。覆盖已有键不算淘汰。
+func (c *Cache[K, V]) AddWithEviction(key K, value V) (evicted V, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var expireAt time.Time
@@ -74,12 +102,16 @@ func (c *Cache[K, V]) Add(key K, value V) {
 		e := entryOf[K, V](el)
 		e.value, e.expireAt = value, expireAt
 		c.ll.MoveToFront(el)
-		return
+		return evicted, false
 	}
 	c.items[key] = c.ll.PushFront(&entry[K, V]{key: key, value: value, expireAt: expireAt})
-	for c.ll.Len() > c.cap {
-		c.removeElement(c.ll.Back())
+	if c.ll.Len() > c.cap {
+		last := c.ll.Back()
+		evicted = entryOf[K, V](last).value
+		c.removeElement(last)
+		return evicted, true
 	}
+	return evicted, false
 }
 
 // GetOrAdd 返回已有的值；不存在（或已过期）时用 create 创建并写入。create 在锁内执行，必须轻量且不可重入缓存。
