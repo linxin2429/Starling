@@ -9,7 +9,7 @@
 //
 //  1. 取 base 与 HEAD 的 merge-base，执行 git diff -U0 <merge-base> -- '*.go' 得到 Go 文件的新增行
 //     （含工作区未提交的改动），未跟踪的 Go 文件视为整文件新增（可用 -untracked=false 关闭）；
-//  2. 只统计非测试、非生成的 Go 文件：排除 _test.go、testdata/ 与测试辅助包 testutil/ 目录，以及带有
+//  2. 只统计非测试、非生成的 Go 文件：排除 _test.go、顶层 third_party/、testdata/、testutil/ 与带有
 //     「// Code generated ... DO NOT EDIT.」文件头的生成代码；
 //  3. 读取各 -dir（可重复，例如单元测试与集成测试各一个目录）下全部 *.out 覆盖率文件，把导入路径去掉
 //     -module-root 前缀映射为仓库相对路径（各模块路径与目录一一对应），同一语句块在多个文件中出现时

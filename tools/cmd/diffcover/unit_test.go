@@ -128,6 +128,8 @@ func TestIsSourceCandidate(t *testing.T) {
 		{"pkg/a/a.go", true},
 		{"main.go", true},
 		{"pkg/a/a_test.go", false},
+		{"third_party/mochi-mqtt/server.go", false},
+		{"pkg/third_party/adapter.go", true},
 		{"pkg/a/testdata/x.go", false},
 		{"testdata/x.go", false},
 		{"pkg/a/mytestdata/x.go", true},

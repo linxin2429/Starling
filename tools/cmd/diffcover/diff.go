@@ -200,7 +200,7 @@ func countLines(name string) (int, error) {
 var generatedRE = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 
 // filterSources 只保留需要统计的 Go 源文件：排除测试文件、testdata、测试辅助包 testutil（与 covercheck 一致）
-// 与生成代码。
+// 与生成代码。仓库顶层 third_party 为独立运行测试的上游 fork（DEP-50）。
 func filterSources(root string, changes fileChanges) (fileChanges, error) {
 	out := fileChanges{}
 	for name, lines := range changes {
@@ -219,7 +219,7 @@ func filterSources(root string, changes fileChanges) (fileChanges, error) {
 }
 
 func isSourceCandidate(name string) bool {
-	if path.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
+	if path.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "third_party/") {
 		return false
 	}
 	for seg := range strings.SplitSeq(path.Dir(name), "/") {

@@ -300,7 +300,7 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 # 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
 # private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
-TEST_TARGETS := test test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+TEST_TARGETS := test test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
 $(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
@@ -315,6 +315,13 @@ test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
 	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
+
+# 保留上游 go.mod 的语言版本，仅固定执行测试的工具链。含 fuzz 种子，不把 fork 加入 go.work 或覆盖率统计。
+.PHONY: test-third-party
+test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
+	@echo ">> test third_party/mochi-mqtt"
+	@toolchain=$$($(GO) env GOVERSION); cd third_party/mochi-mqtt && \
+		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race -count=1 ./...
 
 .PHONY: test-scripts
 test-scripts: tools ## 脚本自测（scripts/*-test.sh）
@@ -350,7 +357,7 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
 
 .PHONY: ci
-ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
+ci: lint docs-lint test test-third-party test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
 
 .PHONY: ci-e2e ci-e2e-clean
 ci-e2e: ## GitHub 托管运行器上的 P1 全栈验收（本地复现见 docs/ops/p1-e2e.md）

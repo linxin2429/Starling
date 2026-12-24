@@ -358,7 +358,8 @@ func (n *Node) disconnect(cl *mqtt.Client, code packets.Code) {
 	cl.Stop(code)
 }
 
-// Reconcile 把本地会话与注册表对账：注册表中已不是本节点、本 epoch 的会话被断开；
+// Reconcile 仅用于原型，注册表中条目缺失、节点或 epoch 不一致均断开。
+// P2 connector 遵循 ADR-0020 约定 4，在条目缺失或 epoch 回退时还须核对计数器并尝试补登记。
 // 连接已关闭但仍登记的会话（例如 CONNACK 写失败、mochi 未回调 OnDisconnect）被清理。
 func (n *Node) Reconcile(ctx context.Context) error {
 	list := n.sessions.all()

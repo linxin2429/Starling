@@ -184,4 +184,5 @@ replace (
 	github.com/linxin2429/Starling/services/iam => ../services/iam
 	github.com/linxin2429/Starling/services/pki => ../services/pki
 	github.com/linxin2429/Starling/services/product => ../services/product
+	github.com/mochi-mqtt/server/v2 => ../third_party/mochi-mqtt
 )

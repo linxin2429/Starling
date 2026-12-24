@@ -1,0 +1,23 @@
+# Starling 使用的 mochi-mqtt
+
+本目录保留 [mochi-mqtt/server v2.7.9](https://github.com/mochi-mqtt/server/tree/5b7f94bde4072edf6db62b69345f9454cae4936f) 的库和全部库测试。基线提交为 `5b7f94bde4072edf6db62b69345f9454cae4936f`，Go 模块校验和为 `h1:y0g4vrSLAag7T07l2oCzOa/+nKVLoazKEWAArwqBNYI=`。版权与使用条件见 [MIT 许可证](LICENSE.md)。
+
+## 接入与验证
+
+- 保留上游模块名、Go 1.21 语言版本和依赖锁定文件。fork 独立于工作区，使用方在自己的 go.mod 中以相对路径替换 `github.com/mochi-mqtt/server/v2`。容器构建按本地替换路径收集代码。
+- 在仓库根目录运行 `make lint-arch test-third-party` 核对替换路径，并以竞态检测运行全部库测试及模糊测试种子。平台的回归测试另见 `test/spike/mqtt`。
+- 源码基线按 [ADR-0020](../../docs/adr/0020-mochi-jetstream-puback-verification.md) 选定。未引入上游可执行命令、示例、容器构建、发布流水线以及附带的静态证书和私钥。监听器测试在内存中生成临时证书并使用回环地址的动态端口。Redis 存储测试只使用独立 miniredis 随机端口，退出时关闭本测试的客户端，避免连接或清空已有实例。
+
+## 补丁清单
+
+| 记录 | 变更 | 验证 |
+|---|---|---|
+| [0136](../../docs/0136-mochi-baseline.md) | 库基线、临时证书及 Redis 测试隔离 | 全部上游库测试、替换规则和密钥扫描 |
+
+## 维护
+
+由仓库所有者每月按 DEP-43 比对上游 `main`、`release/2.8.0` 和安全公告，记录分诊结论。对安全问题按 SEC-91 处理。每个补丁独立记录并提供回归测试，评估向上游反馈。上游正式版具备等效修复后，重新评估是否需要保留 fork。Go 的更新查询无法替代对本地 fork 的跟踪。
+
+| 日期 | 依据 | 结论 |
+|---|---|---|
+| 2026-12-24 | ADR-0020 于 2026-12-19 登记的基线评审与 connector 设计第 16.3 节 | 采用 v2.7.9，按设计维护独立补丁；Keep Alive 上限由接入适配层控制 |
