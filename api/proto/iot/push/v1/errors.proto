@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package iot.push.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// PushErrorReason 是 push 域（ErrorInfo.domain = push.iot）的错误原因，在 WebSocket / SSE 的 StreamError 帧或建立连接时的
+// HTTP 错误体中返回。生成的 Reason() 去掉 PUSH_ERROR_REASON_ 前缀，例如 PUSH_SESSION_MISMATCH。
+// 能用已有原因表达的场景不在此重复定义：令牌校验 iot.authn.v1 的 TOKEN_INVALID、TOKEN_EXPIRED、TOKEN_REFRESH_REQUIRED；
+// 登录会话已吊销 iot.authn.v1 的 SESSION_REVOKED，租户已停用 iot.iam.v1 的 TENANT_DISABLED，两者都关闭连接，客户端回到登录页；
+// 未在时限内认证 UNAUTHENTICATED；帧格式与字段 INVALID_ARGUMENT（metadata field.*）；携带 X-Tenant-Id 请求头 TENANT_MISMATCH；
+// 连接数、订阅数与未读取的应答超过上限 QUOTA_EXCEEDED（metadata quota：push_connections_per_tenant、push_connections_per_user、
+// push_devices_per_connection、push_subscriptions_per_connection、push_device_subscriptions_per_tenant、push_unread_responses，
+// 以及 limit）；请求过快 RATE_LIMITED（metadata retry_after_ms）；请求被同一连接上的其他请求取代，或前一个 authenticate 尚未应答
+// CONFLICT；依赖不可用（含认证处理超时）、副本容量已满或正在退出 UNAVAILABLE（metadata retry_after_ms）。
+// 设计见 docs/design/push.md 第 9.5 节。
+enum PushErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  PUSH_ERROR_REASON_UNSPECIFIED = 0;
+  // 连接内提交的新访问令牌有效，但用户、租户或登录会话与建立连接时的令牌不同。连接随即关闭，客户端用新令牌建立新连接。
+  // metadata：claim（不一致的声明名：sub、tid 或 sid）。
+  PUSH_ERROR_REASON_PUSH_SESSION_MISMATCH = 1;
+  // 客户端接收过慢：从第一次丢弃推送起，发送队列在规定时间内一直没有排空。连接随即关闭，客户端应减少订阅或改善网络后
+  // 退避重连，并在重连后重新读取最新值。写出仍然受阻时本错误无法送达，客户端只看到连接中断。metadata：retry_after_ms。
+  PUSH_ERROR_REASON_PUSH_CONSUMER_TOO_SLOW = 2 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+}

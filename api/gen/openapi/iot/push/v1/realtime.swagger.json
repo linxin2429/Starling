@@ -1,0 +1,15 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "push 对外的实时推送帧（docs/design/push.md 第 9 节）。push 不提供 gRPC 服务，只有两个 HTTP 端点：\n  - GET /api/v1/realtime/ws：WebSocket。每个文本帧是一个 JSON 对象，客户端发送 ClientFrame，服务端发送 ServerFrame；\n  - POST /api/v1/realtime/sse：SSE。请求体为 StreamRequest，每个事件的 event 为 ServerFrame 中 frame 的字段名（JSON 名），\n    data 为 ServerFrame。\nJSON 采用 protojson 映射：字段名为 lowerCamelCase，枚举为名称，int64 为字符串（比较大小时先转为整数），取默认值的字段省略。\n推送至多一次、不保证顺序：客户端收到 SubscriptionStatus 后读取一次最新值作为基线，基线与更新按各更新消息注释中的规则取新，\n不按到达次序判断新旧；重连或收到 DataLoss 后重新读取基线。",
+    "version": "version not set"
+  },
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

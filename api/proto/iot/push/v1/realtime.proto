@@ -1,0 +1,363 @@
+syntax = "proto3";
+
+// push 对外的实时推送帧（docs/design/push.md 第 9 节）。push 不提供 gRPC 服务，只有两个 HTTP 端点：
+//   - GET /api/v1/realtime/ws：WebSocket。每个文本帧是一个 JSON 对象，客户端发送 ClientFrame，服务端发送 ServerFrame；
+//   - POST /api/v1/realtime/sse：SSE。请求体为 StreamRequest，每个事件的 event 为 ServerFrame 中 frame 的字段名（JSON 名），
+//     data 为 ServerFrame。
+// JSON 采用 protojson 映射：字段名为 lowerCamelCase，枚举为名称，int64 为字符串（比较大小时先转为整数），取默认值的字段省略。
+// 推送至多一次、不保证顺序：客户端收到 SubscriptionStatus 后读取一次最新值作为基线，基线与更新按各更新消息注释中的规则取新，
+// 不按到达次序判断新旧；重连或收到 DataLoss 后重新读取基线。
+package iot.push.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/command/v1/command_service.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/device/v1/types.proto";
+import "iot/event/v1/task.proto";
+
+// ClientFrame 是客户端经 WebSocket 发送的请求帧。连接后的第一帧必须是 authenticate。
+message ClientFrame {
+  // 客户端生成的帧标识，服务端在对应的应答帧中以 ServerFrame.client_frame_id 带回；连接内不要求唯一，建议递增。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"
+  ];
+  // 请求内容，三选一。
+  oneof request {
+    option (buf.validate.oneof).required = true;
+    // 认证或更换访问令牌，应答为 SessionStatus。
+    AuthenticateRequest authenticate = 2;
+    // 新建订阅；subscription_id 已存在时整体替换该订阅。应答为 SubscriptionStatus。处理期间收到相同 subscription_id 的
+    // subscribe 或 unsubscribe 时以后到的为准，先到的 subscribe 应答 CONFLICT。
+    Subscription subscribe = 3;
+    // 取消订阅，应答为 active_types 为空的 SubscriptionStatus；订阅不存在时同样成功。
+    UnsubscribeRequest unsubscribe = 4;
+  }
+}
+
+// AuthenticateRequest 提交用户访问令牌，用于首次认证与之后更换令牌。前一个 authenticate 得到应答之前再次提交返回 CONFLICT。
+//   - 首次认证：等待客户端提交令牌的时间累计不超过规定时间（默认 5 秒，不含服务端处理时间），否则以 UNAUTHENTICATED 关闭。
+//     收到 STATE_ACTIVE 之后才能发送其他帧。令牌到期、权限陈旧或依赖第一次不可用时返回 closing 为 false 的错误，可以在剩余时间内
+//     重试；依赖再次不可用时以 UNAVAILABLE 关闭。
+//   - 更换令牌：在 SessionStatus.expire_time 之前提交经刷新接口取得的新令牌。新令牌的用户、租户与登录会话必须与原令牌相同，
+//     否则返回 PUSH_SESSION_MISMATCH 并关闭连接。新令牌无效、到期或权限仍陈旧时返回 closing 为 false 的错误，继续使用原令牌。
+//     新令牌已接受而权限或设备可见性仍在确认时，应答为 STATE_SUSPENDED，确认后另发 STATE_ACTIVE。
+//     同一登录会话的多个连接共用一次刷新得到的令牌，不各自刷新：刷新按登录会话限流，且 refresh token 每次轮换。
+// 登录会话已吊销（注销、强制下线、改密、禁用或删除用户等）时返回 SESSION_REVOKED，租户已停用时返回 TENANT_DISABLED，都关闭连接；
+// 连接期间发生吊销或停用时服务端同样以这两种原因关闭连接。客户端不再重连与刷新，回到登录页。
+message AuthenticateRequest {
+  // 用户访问令牌（iam 签发的 JWT，不含 Bearer 前缀）。
+  string access_token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 8192
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// UnsubscribeRequest 取消一个订阅。
+message UnsubscribeRequest {
+  // 订阅标识。
+  string subscription_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"
+  ];
+}
+
+// Subscription 是一个订阅：在 devices 上接收 types 中的更新。同一连接的多个订阅可以重叠，同一条更新在一个连接上只推送一次。
+message Subscription {
+  // devices 与 types 必须匹配：订阅了属性、状态或指令时至少一台设备，只订阅任务时不得带设备。
+  option (buf.validate.message).cel = {
+    id: "subscription.devices_match_types"
+    message: "订阅属性、状态或指令时 devices 至少一项，只订阅任务时 devices 必须为空"
+    expression: "this.types.exists(t, t != 4) == (size(this.devices) > 0)"
+  };
+
+  // 客户端生成的订阅标识，连接内唯一。
+  string subscription_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"
+  ];
+  // 订阅的更新类型。服务端不认识的名称按未知字段忽略，见 SubscriptionStatus。
+  repeated UpdateType types = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 4
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 设备资源名（devices/{id}），最多 500 台；同一连接全部订阅合计的不同设备数另有上限（默认 500）。
+  repeated string devices = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+}
+
+// StreamRequest 是打开 SSE 流的请求体。SSE 的订阅在打开时确定，之后不能增减；改变订阅或更换令牌时重新打开流。
+message StreamRequest {
+  // 订阅列表，subscription_id 不得重复。
+  repeated Subscription subscriptions = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 20
+    },
+    (buf.validate.field).cel = {
+      id: "stream_request.unique_subscription_id"
+      message: "subscription_id 不得重复"
+      expression: "this.map(s, s.subscription_id).unique()"
+    }
+  ];
+}
+
+// ServerFrame 是服务端发送的帧。
+message ServerFrame {
+  // 本帧应答的 ClientFrame.id；主动推送的帧与 SSE 为空。
+  string client_frame_id = 1;
+  // 帧内容。客户端忽略不认识的类型。
+  oneof frame {
+    // 连接的会话状态：认证或换令牌的应答，以及状态变化时的通知。
+    SessionStatus session = 2;
+    // 订阅状态：订阅与取消订阅的应答，以及授权或设备可见性变化后的通知。
+    SubscriptionStatus subscription = 3;
+    // 设备属性上报。
+    PropertyUpdate property = 4;
+    // 设备连接状态变化。
+    StatusUpdate status = 5;
+    // 指令状态变化。
+    CommandUpdate command = 6;
+    // 长任务状态变化。
+    TaskUpdate task = 7;
+    // 更新可能丢失的通知。
+    DataLoss data_loss = 8;
+    // 错误。
+    StreamError error = 9;
+    // 心跳，只用于 WebSocket；SSE 以注释行代替。
+    Heartbeat heartbeat = 10;
+  }
+}
+
+// Heartbeat 在 WebSocket 连接空闲（默认 30 秒没有写出任何帧）时发送。客户端 75 秒内没有收到任何数据时应主动关闭连接并退避重连。
+message Heartbeat {}
+
+// SessionStatus 是连接的会话状态。
+message SessionStatus {
+  // State 是会话状态。
+  enum State {
+    // 未指定，不会出现在合法消息中。
+    STATE_UNSPECIFIED = 0;
+    // 已认证，正常推送。
+    STATE_ACTIVE = 1;
+    // 推送暂停：平台正在确认权限或设备可见性，或内部推送通道中断。恢复后自动继续并再次发送 STATE_ACTIVE，客户端不需要操作；
+    // 暂停期间有更新丢失时另发 DataLoss。更换令牌后仍需确认时，也以此状态应答。
+    STATE_SUSPENDED = 2;
+    // 推送暂停：访问令牌中的授权信息已陈旧（角色的权限，或用户的角色、部门已变化）。客户端须在
+    // reauthentication_deadline_time 之前经刷新接口取得新令牌并提交 AuthenticateRequest，否则连接关闭。只用于 WebSocket；
+    // SSE 直接以 TOKEN_REFRESH_REQUIRED 结束。
+    STATE_REAUTHENTICATION_REQUIRED = 3;
+  }
+
+  // 会话状态。
+  State state = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 连接 ID（UUIDv7），排障时提供给平台，与服务端日志的 connection_id 相同。
+  string connection_id = 2;
+  // 当前访问令牌的到期时间，没有更换令牌时连接最晚在此时关闭。
+  google.protobuf.Timestamp expire_time = 3;
+  // 提交新令牌的截止时间，只在 STATE_REAUTHENTICATION_REQUIRED 时填写。
+  google.protobuf.Timestamp reauthentication_deadline_time = 4;
+}
+
+// SubscriptionStatus 是一个订阅当前的生效情况，收到时整体替换客户端保存的状态。订阅中请求过、但既不在 active_types 也不在
+// denied_types 中的类型，是服务端不支持的类型，不会推送。
+message SubscriptionStatus {
+  // 订阅标识。
+  string subscription_id = 1;
+  // 正在推送的类型。
+  repeated UpdateType active_types = 2;
+  // 因缺少读权限而不推送的类型。
+  repeated UpdateType denied_types = 3;
+  // 请求的设备中不推送的部分：不存在、已删除或不在调用方的数据范围内，三者不区分。
+  repeated string unavailable_devices = 4 [(google.api.resource_reference).type = "device.iot/Device"];
+}
+
+// PropertyUpdate 是一次设备属性上报。客户端按（device, property_id）保留 ts 较大的取值，相等时以后到的为准；
+// 基线取 data 属性最新值的 ts。
+message PropertyUpdate {
+  // Value 是属性取值，字段与 data 查询接口的属性取值相同，客户端用同一段代码解析。int64 在 JSON 中为字符串，避免大整数丢失精度。
+  message Value {
+    // 取值。
+    oneof value {
+      // int、long、enum、date（UTC 毫秒）取值。
+      int64 int_value = 1;
+      // float、double 取值。
+      double double_value = 2;
+      // bool 取值。
+      bool bool_value = 3;
+      // text 取值。
+      string string_value = 4;
+      // struct、array 取值的 JSON 文本。
+      string json_value = 5;
+    }
+  }
+
+  // Sample 是一个属性的一次取值。
+  message Sample {
+    // 属性标识符（物模型 identifier）；模块属性为 {模块}:{属性}。
+    string property_id = 1;
+    // 属性取值，取哪一项由产品物模型的数据类型决定。
+    Value value = 2;
+    // 采样时间（设备时间，经平台校验），UTC Unix 毫秒，与 data 查询接口的 ts 相同；JSON 中为字符串，先转为整数再比较。
+    int64 ts = 3;
+  }
+
+  // 设备资源名（devices/{id}）。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 平台消息 ID，用于按 mid 查全链路；同一 mid 可能推送多次，内容相同。
+  string mid = 2;
+  // 属性取值。
+  repeated Sample samples = 3;
+  // 为 true 表示补传的历史数据，ts 可能早于已有的最新值。
+  bool backfill = 4;
+  // 为 true 表示在线调试注入的模拟数据，平台不写入历史与最新值，客户端不得用它更新最新值。
+  bool simulated = 5;
+}
+
+// StatusUpdate 是一次设备连接状态变化（离线已由平台防抖），字段含义与设备资源的 connectivity 相同。
+// 客户端按 (epoch, 状态次序) 取新：epoch 较大者为准；epoch 相同时按 ONLINE < SLEEPING < OFFLINE 取后者（次序与枚举数值不同）；
+// 两者都相同时内容等价。基线取设备资源的 connectivity.epoch 与 connectivity.state。不能按 change_time 判断新旧：设备被其他节点
+// 接管时，旧会话的离线时间可能晚于新会话的上线时间。
+message StatusUpdate {
+  // 设备资源名（devices/{id}）。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 新的连接状态。
+  iot.device.v1.DeviceConnectivity.State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 状态变化的时间，只用于展示。
+  google.protobuf.Timestamp change_time = 3;
+  // 变化原因，如 connect、keepalive_timeout、kicked、node_down。
+  string reason = 4;
+  // 接入协议，小写协议名，如 mqtt。
+  string protocol = 5;
+  // 会话 epoch：设备每次建立会话时取得更大的值，只用于判断新旧。取值为微秒级时间戳的量级，小于 2^53。
+  int64 epoch = 6;
+}
+
+// CommandUpdate 是一次指令状态变化，取值与指令资源 iot.command.v1.Command 的同名字段一致。客户端按 command 保留 revision 较大的
+// 一条，基线取 Command.revision。同一状态内也会有更新（例如 STATE_TIMEOUT 之后补记迟到的应答），不能只按 state 判断新旧。
+message CommandUpdate {
+  // 指令资源名（commands/{id}）。
+  // (-- api-linter: core::0124::reference-same-package=disabled
+  //     aip.dev/not-precedent: push 只转发其他服务的资源状态，不定义自己的资源。 --)
+  string command = 1 [(google.api.resource_reference).type = "command.iot/Command"];
+  // 目标设备资源名（devices/{id}）。
+  string device = 2 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 记录版本，每次更新加 1。
+  int64 revision = 3;
+  // 指令类型。
+  iot.command.v1.Command.Type type = 4;
+  // 下行报文的方法名，如 thing.service.reboot；自定义 Topic 下行为空。
+  string method = 5;
+  // 指令状态。
+  iot.command.v1.Command.State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备应答码（200 为成功），未应答时省略。
+  int32 reply_code = 7;
+  // 设备应答说明。
+  string reply_message = 8;
+  // 设备应答的输出参数，内容与 Command.output 相同，但为 JSON 文本：客户端先解析文本，再与 Command.output 合并。结构由产品物模型
+  // 决定；超过 16000 字节时为 {"truncated":true,"size":…,"sha256":"…"}，完整内容不保存。
+  string output_json = 9;
+  // 平台侧失败的原因（errorx reason），如 DEVICE_OFFLINE；未失败或设备应答失败时为空。
+  string error_reason = 10;
+  // 本次状态变化的时间。
+  google.protobuf.Timestamp update_time = 11;
+}
+
+// TaskUpdate 是一次长任务状态或进度变化。结果文件等详情经任务的 Get 接口读取。客户端按 task 取新，基线取任务资源的 state 与
+// progress_percent（任务资源没有更新时间）：
+//   - 状态按 QUEUED < RUNNING < 终态（SUCCEEDED、FAILED、CANCELED）取后者，终态不再改变；
+//   - 同为 RUNNING 时取 progress_percent 较大者，两条推送之间也可以取 update_time 较新者。
+message TaskUpdate {
+  // 任务资源名，如 deviceImportTasks/{id}。
+  string task = 1;
+  // 任务所属服务，如 device、data。
+  string service = 2;
+  // 任务种类，如 import、export、dlq_replay。
+  string kind = 3;
+  // 任务状态，与任务资源的 state 取值一致。
+  iot.event.v1.TaskUpdate.State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100。
+  int32 progress_percent = 5;
+  // 失败原因（errorx reason），只在 STATE_FAILED 时填写。
+  string error_reason = 6;
+  // 本次变化的时间。
+  google.protobuf.Timestamp update_time = 7;
+}
+
+// DataLoss 通知客户端部分更新没有送达。客户端应在 0～5 秒的随机延迟后重新读取受影响类型的最新值。
+message DataLoss {
+  // Cause 是丢失原因。
+  enum Cause {
+    // 未指定，不会出现在合法消息中。
+    CAUSE_UNSPECIFIED = 0;
+    // 本连接的发送队列溢出：客户端接收过慢，或推送暂停期间积压超过上限（连接、租户与副本各有上限）。
+    CAUSE_QUEUE_OVERFLOW = 1;
+    // 平台内部推送通道中断或积压，影响本租户的全部连接。
+    CAUSE_UPSTREAM_INTERRUPTED = 2;
+  }
+
+  // 丢失原因。
+  Cause cause = 1;
+  // 可能受影响的更新类型。
+  repeated UpdateType types = 2;
+  // 丢失开始的时间（平台时间），从此时到收到本帧为止的更新可能不完整。
+  google.protobuf.Timestamp start_time = 3;
+}
+
+// StreamError 是错误帧。code、reason、message 的含义与 HTTP 错误体相同（docs/standards/error-codes.md 第 7 节）；metadata 相当于
+// details 中的 ErrorInfo.metadata；排障标识用 connection_id 代替 requestId。
+message StreamError {
+  // 错误类别对应的 HTTP 状态码，如 401、429、503。客户端遇到不认识的 reason 时按它判断能否重试（error-codes.md 第 3 节）。
+  int32 code = 1;
+  // 机器可读的错误原因（errorx reason）。
+  string reason = 2;
+  // 按建立连接时的 Accept-Language 本地化的说明，只用于展示。
+  string message = 3;
+  // 错误的附加信息，键为 snake_case；字段违规以 field.<字段路径> 为键。
+  map<string, string> metadata = 4 [(buf.validate.field).map.max_pairs = 32];
+  // 为 true 时服务端在发送本帧后关闭连接。
+  bool closing = 5;
+  // 连接 ID，每个错误帧都填写（包括首次认证失败），排障时提供给平台，与服务端日志的 connection_id 相同。
+  string connection_id = 6;
+}
+
+// UpdateType 是可以订阅的更新类型。
+enum UpdateType {
+  // 未指定，不能用于订阅。
+  UPDATE_TYPE_UNSPECIFIED = 0;
+  // 设备属性上报（PropertyUpdate），按设备订阅。
+  UPDATE_TYPE_PROPERTY = 1;
+  // 设备连接状态变化（StatusUpdate），按设备订阅。
+  UPDATE_TYPE_STATUS = 2;
+  // 指令状态变化（CommandUpdate），按设备订阅。
+  UPDATE_TYPE_COMMAND = 3;
+  // 长任务状态变化（TaskUpdate），按租户订阅，不需要设备列表。
+  UPDATE_TYPE_TASK = 4;
+}

@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 13 个，reason 142 个。
+- 错误枚举 14 个，reason 144 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -266,6 +266,19 @@
 | `TOPIC_CLASS_PATH_DUPLICATED` | `ALREADY_EXISTS` | 409 | 产品内已有相同 path 的 Topic 类。metadata：path。 |
 | `TOPIC_CLASS_INVALID` | `INVALID_ARGUMENT` | 400 | Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。 |
 | `PRODUCT_SCRIPT_NOT_FOUND` | `NOT_FOUND` | 404 | 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：version。ResolveProductScript 与 product 北向脚本接口使用；产品不存在或已删除时返回 PRODUCT\_NOT\_FOUND。 |
+
+## iot.push.v1
+
+### PushErrorReason
+
+- 定义：`iot/push/v1/errors.proto` 中的 `iot.push.v1.PushErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：PushErrorReason 是 push 域（ErrorInfo.domain = push.iot）的错误原因，在 WebSocket / SSE 的 StreamError 帧或建立连接时的HTTP 错误体中返回。生成的 Reason() 去掉 PUSH\_ERROR\_REASON\_ 前缀，例如 PUSH\_SESSION\_MISMATCH。能用已有原因表达的场景不在此重复定义：令牌校验 iot.authn.v1 的 TOKEN\_INVALID、TOKEN\_EXPIRED、TOKEN\_REFRESH\_REQUIRED；登录会话已吊销 iot.authn.v1 的 SESSION\_REVOKED，租户已停用 iot.iam.v1 的 TENANT\_DISABLED，两者都关闭连接，客户端回到登录页；未在时限内认证 UNAUTHENTICATED；帧格式与字段 INVALID\_ARGUMENT（metadata field.\*）；携带 X-Tenant-Id 请求头 TENANT\_MISMATCH；连接数、订阅数与未读取的应答超过上限 QUOTA\_EXCEEDED（metadata quota：push\_connections\_per\_tenant、push\_connections\_per\_user、push\_devices\_per\_connection、push\_subscriptions\_per\_connection、push\_device\_subscriptions\_per\_tenant、push\_unread\_responses，以及 limit）；请求过快 RATE\_LIMITED（metadata retry\_after\_ms）；请求被同一连接上的其他请求取代，或前一个 authenticate 尚未应答CONFLICT；依赖不可用（含认证处理超时）、副本容量已满或正在退出 UNAVAILABLE（metadata retry\_after\_ms）。设计见 docs/design/push.md 第 9.5 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `PUSH_SESSION_MISMATCH` | `FAILED_PRECONDITION` | 400 | 连接内提交的新访问令牌有效，但用户、租户或登录会话与建立连接时的令牌不同。连接随即关闭，客户端用新令牌建立新连接。metadata：claim（不一致的声明名：sub、tid 或 sid）。 |
+| `PUSH_CONSUMER_TOO_SLOW` | `RESOURCE_EXHAUSTED` | 429 | 客户端接收过慢：从第一次丢弃推送起，发送队列在规定时间内一直没有排空。连接随即关闭，客户端应减少订阅或改善网络后退避重连，并在重连后重新读取最新值。写出仍然受阻时本错误无法送达，客户端只看到连接中断。metadata：retry\_after\_ms。 |
 
 ## iot.scheduler.v1
 
