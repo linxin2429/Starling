@@ -22,6 +22,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/mochi-mqtt/server/v2/system"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -625,7 +626,7 @@ func TestEstablishConnectionInheritExisting(t *testing.T) {
 
 	go func() {
 		_, _ = w.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectMqtt311).RawBytes)
-		time.Sleep(time.Millisecond) // we want to receive the queued inflight, so we need to wait a moment before sending the disconnect.
+		// net.Pipe 的写入会等到服务端重发完在途消息并进入读循环。
 		_, _ = w.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
 	}()
 
@@ -660,7 +661,6 @@ func TestEstablishConnectionInheritExisting(t *testing.T) {
 	require.Equal(t, connackPlusPacket, <-recv)
 	require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectTakeover).RawBytes, <-takeover)
 
-	time.Sleep(time.Microsecond * 100)
 	_ = w.Close()
 	_ = r.Close()
 
@@ -834,7 +834,8 @@ func TestEstablishConnectionInheritExistingClean(t *testing.T) {
 	require.ErrorIs(t, retrievedCl.StopCause(), packets.CodeDisconnect) // true error is disconnect
 
 	require.Equal(t, packets.TPacketData[packets.Connack].Get(packets.TConnackAcceptedNoSession).RawBytes, <-recv)
-	require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes, <-takeover)
+	require.Empty(t, <-takeover)
+	require.ErrorIs(t, cl.StopCause(), packets.ErrSessionTakenOver)
 
 	require.True(t, cl.IsTakenOver())
 
@@ -1291,6 +1292,17 @@ func TestServerProcessPacketPublishInvalid(t *testing.T) {
 	require.ErrorIs(t, err, packets.ErrProtocolViolationNoPacketID)
 }
 
+// 确认异步写协程已完成本轮写出，再关闭测试管道。超时后仍由调用方关闭管道以唤醒读端。
+func waitClientWrites(t *testing.T, clients ...*Client) {
+	t.Helper()
+	for _, cl := range clients {
+		drained := func() bool { return atomic.LoadInt32(&cl.State.outboundQty) == 0 }
+		if !drained() {
+			assert.Eventually(t, drained, 5*time.Second, time.Millisecond)
+		}
+	}
+}
+
 func TestInjectPacketPublishAndReceive(t *testing.T) {
 	s := newServer()
 	_ = s.Serve()
@@ -1319,7 +1331,7 @@ func TestInjectPacketPublishAndReceive(t *testing.T) {
 		err := s.InjectPacket(sender, *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
 		require.NoError(t, err)
 		_ = w1.Close()
-		time.Sleep(time.Millisecond * 10)
+		waitClientWrites(t, receiver)
 		_ = w2.Close()
 	}()
 
@@ -1356,7 +1368,7 @@ func TestServerPublishAndReceive(t *testing.T) {
 		err := s.Publish(pkx.TopicName, pkx.Payload, pkx.FixedHeader.Retain, pkx.FixedHeader.Qos)
 		require.NoError(t, err)
 		_ = w1.Close()
-		time.Sleep(time.Millisecond * 10)
+		waitClientWrites(t, receiver)
 		_ = w2.Close()
 	}()
 
@@ -1420,7 +1432,7 @@ func TestServerProcessPacketPublishAndReceive(t *testing.T) {
 	go func() {
 		err := s.processPacket(sender, *packets.TPacketData[packets.Publish].Get(packets.TPublishRetain).Packet)
 		require.NoError(t, err)
-		time.Sleep(time.Millisecond * 10)
+		waitClientWrites(t, receiver)
 		_ = w1.Close()
 		_ = w2.Close()
 	}()
@@ -1682,7 +1694,7 @@ func TestServerProcessPublishACLCheckDeny(t *testing.T) {
 			protocolVersion:  5,
 			pk:               *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1Mqtt5).Packet,
 			expectErr:        nil,
-			expectReponse:    packets.TPacketData[packets.Puback].Get(packets.TPubrecMqtt5NotAuthorized).RawBytes,
+			expectReponse:    packets.TPacketData[packets.Puback].Get(packets.TPubackMqtt5NotAuthorized).RawBytes,
 			expectDisconnect: false,
 		},
 		{
@@ -1722,12 +1734,16 @@ func TestServerProcessPublishACLCheckDeny(t *testing.T) {
 			buf, err := io.ReadAll(r)
 			require.NoError(t, err)
 
+			wg.Wait()
 			if tx.expectReponse != nil {
 				require.Equal(t, tx.expectReponse, buf)
+			} else {
+				require.Empty(t, buf)
 			}
-
 			require.Equal(t, tx.expectDisconnect, cl.Closed())
-			wg.Wait()
+			if tx.expectDisconnect {
+				require.ErrorIs(t, cl.StopCause(), tx.expectErr)
+			}
 		})
 	}
 }
@@ -1862,7 +1878,7 @@ func TestPublishToSubscribersSelfNoLocal(t *testing.T) {
 		pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet
 		pkx.Origin = cl.ID
 		s.publishToSubscribers(pkx)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -1914,7 +1930,7 @@ func TestPublishToSubscribers(t *testing.T) {
 
 	go func() {
 		s.publishToSubscribers(*packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl, cl2, cl3)
 		_ = w1.Close()
 		_ = w2.Close()
 		_ = w3.Close()
@@ -1953,18 +1969,22 @@ func TestPublishToSubscribersMessageExpiryDelta(t *testing.T) {
 		cl1Recv <- buf
 	}()
 
+	created := time.Now().Unix() - 30
 	go func() {
 		pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet
-		pkx.Created = time.Now().Unix() - 30
+		pkx.Created = created
 		s.publishToSubscribers(pkx)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w1.Close()
 	}()
 
 	b := <-cl1Recv
-	pk := new(packets.Packet)
-	pk.ProtocolVersion = 5
-	require.Equal(t, uint32(s.Options.Capabilities.MaximumMessageExpiryInterval-30), binary.BigEndian.Uint32(b[11:15]))
+	require.GreaterOrEqual(t, len(b), 15)
+	// 编码时按剩余秒数重算，写协程可能在下一秒才得到调度。
+	remaining := int64(binary.BigEndian.Uint32(b[11:15]))
+	expires := created + s.Options.Capabilities.MaximumMessageExpiryInterval
+	require.GreaterOrEqual(t, remaining, expires-time.Now().Unix())
+	require.LessOrEqual(t, remaining, s.Options.Capabilities.MaximumMessageExpiryInterval-30)
 }
 
 func TestPublishToSubscribersIdentifiers(t *testing.T) {
@@ -1981,7 +2001,7 @@ func TestPublishToSubscribersIdentifiers(t *testing.T) {
 
 	go func() {
 		s.publishToSubscribers(*packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2006,7 +2026,7 @@ func TestPublishToSubscribersPkIgnore(t *testing.T) {
 		pk := *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet
 		pk.Ignore = true
 		s.publishToSubscribers(pk)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2035,7 +2055,7 @@ func TestPublishToClientServerDowngradeQos(t *testing.T) {
 		pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).Packet
 		pkx.FixedHeader.Qos = 2
 		_, _ = s.publishToClient(cl, packets.Subscription{Filter: "a/b/c", Qos: 2}, pkx)
-		time.Sleep(time.Microsecond * 100)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2064,7 +2084,7 @@ func TestPublishToClientSubscriptionDowngradeQos(t *testing.T) {
 		pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).Packet
 		pkx.FixedHeader.Qos = 2
 		_, _ = s.publishToClient(cl, packets.Subscription{Filter: "a/b/c", Qos: 1}, pkx)
-		time.Sleep(time.Microsecond * 100)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2122,32 +2142,34 @@ func TestPublishToClientExceedClientWritesPending(t *testing.T) {
 
 func TestPublishToClientServerTopicAlias(t *testing.T) {
 	s := newServer()
-	cl, r, w := newTestClient()
+	cl, r, _ := newTestClient()
+	defer r.Close()
+	defer cl.Stop(nil)
 	cl.Properties.ProtocolVersion = 5
 	cl.Properties.Props.TopicAliasMaximum = 5
 	s.Clients.Add(cl)
 
-	go func() {
-		pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5).Packet
-		_, _ = s.publishToClient(cl, packets.Subscription{Filter: pkx.TopicName}, pkx)
-		_, _ = s.publishToClient(cl, packets.Subscription{Filter: pkx.TopicName}, pkx)
-		time.Sleep(time.Millisecond)
-		_ = w.Close()
-	}()
+	first := packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5)
+	next := packets.TPacketData[packets.Publish].Get(packets.TPublishBasicTopicAliasOnly)
+	pk := *first.Packet
+	sub := packets.Subscription{Filter: pk.TopicName}
+	_, err := s.publishToClient(cl, sub, pk)
+	require.NoError(t, err)
+	_, err = s.publishToClient(cl, sub, pk)
+	require.NoError(t, err)
 
-	receiverBuf := make(chan []byte)
-	go func() {
-		buf, err := io.ReadAll(r)
+	// 收齐两帧后再关闭管道，逐帧核对首次带主题、后续只带别名的线端字节。
+	require.NoError(t, r.SetReadDeadline(time.Now().Add(5*time.Second)))
+	for _, want := range [][]byte{first.RawBytes, next.RawBytes} {
+		got := make([]byte, len(want))
+		_, err = io.ReadFull(r, got)
 		require.NoError(t, err)
-		receiverBuf <- buf
-	}()
-
-	ret := <-receiverBuf
-	pk1 := make([]byte, len(packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5).RawBytes))
-	pk2 := make([]byte, len(packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5).RawBytes)-5)
-	copy(pk1, ret[:len(packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5).RawBytes)])
-	copy(pk2, ret[len(packets.TPacketData[packets.Publish].Get(packets.TPublishBasicMqtt5).RawBytes):])
-	require.Equal(t, append(pk1, pk2...), ret)
+		require.Equal(t, want, got)
+	}
+	cl.Stop(nil)
+	extra, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Empty(t, extra)
 }
 
 func TestPublishToClientMqtt3RetainFalseLeverageNoConn(t *testing.T) {
@@ -2242,7 +2264,7 @@ func TestProcessPublishWithTopicAlias(t *testing.T) {
 		pkx.TopicName = ""
 		pkx.Properties.TopicAlias = 1
 		_ = s.processPacket(cl2, pkx)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w2.Close()
 		_ = w.Close()
 	}()
@@ -2267,7 +2289,7 @@ func TestPublishToSubscribersExhaustedSendQuota(t *testing.T) {
 	pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).Packet
 	pkx.PacketID = 0
 	s.publishToSubscribers(pkx)
-	time.Sleep(time.Millisecond)
+	waitClientWrites(t, cl)
 	_ = w.Close()
 }
 
@@ -2288,7 +2310,7 @@ func TestPublishToSubscribersExhaustedPacketIDs(t *testing.T) {
 	pkx := *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).Packet
 	pkx.PacketID = 0
 	s.publishToSubscribers(pkx)
-	time.Sleep(time.Millisecond)
+	waitClientWrites(t, cl)
 	_ = w.Close()
 }
 
@@ -2303,7 +2325,7 @@ func TestPublishToSubscribersNoConnection(t *testing.T) {
 	// can we hook into log/slog ?
 	_ = r.Close()
 	s.publishToSubscribers(*packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
-	time.Sleep(time.Millisecond)
+	waitClientWrites(t, cl)
 	_ = w.Close()
 }
 
@@ -2320,7 +2342,7 @@ func TestPublishRetainedToClient(t *testing.T) {
 
 	go func() {
 		s.publishRetainedToClient(cl, packets.Subscription{Filter: "a/b/c"}, false)
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2745,7 +2767,6 @@ func TestServerProcessOutboundQos2Flow(t *testing.T) {
 	for i, tx := range tt {
 		t.Run("qos step"+strconv.Itoa(i), func(t *testing.T) {
 			r, w := net.Pipe()
-			time.Sleep(time.Millisecond)
 			cl.Net.Conn = w
 
 			recv := make(chan []byte)
@@ -2762,11 +2783,13 @@ func TestServerProcessOutboundQos2Flow(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			time.Sleep(time.Millisecond)
+			waitClientWrites(t, cl)
 			_ = w.Close()
 
 			if i != 2 {
 				require.Equal(t, tx.out.RawBytes, <-recv)
+			} else {
+				require.Empty(t, <-recv)
 			}
 
 			require.Equal(t, tx.data["inflight"].(int64), atomic.LoadInt64(&s.Info.Inflight))
@@ -2866,7 +2889,7 @@ func TestServerProcessSubscribeWithRetain(t *testing.T) {
 		err := s.processPacket(cl, *packets.TPacketData[packets.Subscribe].Get(packets.TSubscribe).Packet)
 		require.NoError(t, err)
 
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2887,7 +2910,7 @@ func TestServerProcessSubscribeDowngradeQos(t *testing.T) {
 		err := s.processPacket(cl, *packets.TPacketData[packets.Subscribe].Get(packets.TSubscribeMany).Packet)
 		require.NoError(t, err)
 
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2909,7 +2932,7 @@ func TestServerProcessSubscribeWithRetainHandling1(t *testing.T) {
 		err := s.processPacket(cl, *packets.TPacketData[packets.Subscribe].Get(packets.TSubscribeRetainHandling1).Packet)
 		require.NoError(t, err)
 
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2930,7 +2953,7 @@ func TestServerProcessSubscribeWithRetainHandling2(t *testing.T) {
 		err := s.processPacket(cl, *packets.TPacketData[packets.Subscribe].Get(packets.TSubscribeRetainHandling2).Packet)
 		require.NoError(t, err)
 
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -2951,7 +2974,7 @@ func TestServerProcessSubscribeWithNotRetainAsPublished(t *testing.T) {
 		err := s.processPacket(cl, *packets.TPacketData[packets.Subscribe].Get(packets.TSubscribeRetainAsPublished).Packet)
 		require.NoError(t, err)
 
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl)
 		_ = w.Close()
 	}()
 
@@ -3099,17 +3122,15 @@ func TestServerRecievePacketDisconnectClientZeroNonZero(t *testing.T) {
 
 func TestServerRecievePacketDisconnectClient(t *testing.T) {
 	s := newServer()
-	cl, r, w := newTestClient()
-
-	go func() {
-		err := s.DisconnectClient(cl, packets.CodeDisconnect)
-		require.NoError(t, err)
-		_ = w.Close()
-	}()
+	cl, r, _ := newTestClient()
+	defer r.Close()
+	cl.Properties.ProtocolVersion = 4
+	require.NoError(t, s.DisconnectClient(cl, packets.CodeDisconnect))
 
 	buf, err := io.ReadAll(r)
 	require.NoError(t, err)
-	require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes, buf)
+	require.Empty(t, buf)
+	require.ErrorIs(t, cl.StopCause(), packets.CodeDisconnect)
 }
 
 func TestServerProcessPacketDisconnect(t *testing.T) {
@@ -3230,7 +3251,7 @@ func TestServerSendLWT(t *testing.T) {
 
 	go func() {
 		s.sendLWT(sender)
-		time.Sleep(time.Millisecond * 10)
+		waitClientWrites(t, receiver)
 		_ = w1.Close()
 		_ = w2.Close()
 	}()
@@ -3270,7 +3291,7 @@ func TestServerSendLWTRetain(t *testing.T) {
 
 	go func() {
 		s.sendLWT(sender)
-		time.Sleep(time.Millisecond * 10)
+		waitClientWrites(t, receiver)
 		_ = w1.Close()
 		_ = w2.Close()
 	}()
@@ -3305,7 +3326,7 @@ func TestServerSendLWTDelayed(t *testing.T) {
 		require.Equal(t, 1, s.loop.willDelayed.Len())
 		s.sendDelayedLWT(time.Now().Unix())
 		require.Equal(t, 0, s.loop.willDelayed.Len())
-		time.Sleep(time.Millisecond)
+		waitClientWrites(t, cl2)
 		_ = w.Close()
 	}()
 

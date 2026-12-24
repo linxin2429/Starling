@@ -126,3 +126,31 @@ func TestDisconnectWhileWriteBlocked(t *testing.T) {
 	require.True(t, cl.Closed())
 	require.ErrorIs(t, cl.StopCause(), packets.ErrSessionTakenOver)
 }
+
+func TestDisconnectProtocolVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version byte
+		want    []byte
+	}{
+		{"MQTT 3.1.1", 4, nil},
+		{"MQTT 5", 5, []byte{packets.Disconnect << 4, 2, packets.ErrReceiveMaximum.Code, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer()
+			r, w := net.Pipe()
+			defer r.Close()
+			defer w.Close()
+			conn := &recordingConn{Conn: w}
+			cl := s.NewClient(conn, "test", "client", false)
+			cl.Properties.ProtocolVersion = tc.version
+			cl.Properties.Props.RequestProblemInfoFlag = true
+			cl.State.Inflight.ResetReceiveQuota(0)
+			err := s.receivePacket(cl, *packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).Packet)
+			require.ErrorIs(t, err, packets.ErrReceiveMaximum)
+			require.True(t, cl.Closed())
+			require.ErrorIs(t, cl.StopCause(), packets.ErrReceiveMaximum)
+			require.Equal(t, tc.want, conn.sent.Bytes())
+		})
+	}
+}

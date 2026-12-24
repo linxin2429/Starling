@@ -1438,8 +1438,15 @@ func (s *Server) processDisconnect(cl *Client, pk packets.Packet) error {
 	return nil
 }
 
-// DisconnectClient sends a Disconnect packet to a client and then closes the client connection.
+// DisconnectClient 关闭连接并保留原始原因。仅 MQTT 5 允许服务端发送 DISCONNECT。
 func (s *Server) DisconnectClient(cl *Client, code packets.Code) error {
+	if cl.Properties.ProtocolVersion < 5 {
+		cl.Stop(code)
+		if code.Code >= packets.ErrUnspecifiedError.Code {
+			return code
+		}
+		return nil
+	}
 	// 写锁可能正被另一笔阻塞的写操作占有。计时器须在尝试获取锁前启动。
 	timer := time.AfterFunc(time.Second, func() { cl.Stop(code) })
 	defer timer.Stop()
