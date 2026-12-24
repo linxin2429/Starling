@@ -4003,3 +4003,48 @@ func TestPublishAtReceiveMaximum(t *testing.T) {
 		})
 	}
 }
+
+type sysTickHook struct {
+	HookBase
+	ticks chan struct{}
+}
+
+func (h *sysTickHook) Provides(code byte) bool { return code == OnSysInfoTick }
+
+func (h *sysTickHook) OnSysInfoTick(_ *system.Info) {
+	h.ticks <- struct{}{}
+}
+
+func TestDisableSysTopics(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("DisableSysTopics=%t", disabled), func(t *testing.T) {
+			s := New(&Options{Logger: logger, DisableSysTopics: disabled, SysTopicResendInterval: 3600})
+			h := &sysTickHook{ticks: make(chan struct{}, 2)}
+			require.NoError(t, s.AddHook(h, nil))
+			tick := make(chan time.Time, 1)
+			if !disabled {
+				require.NotNil(t, s.loop.sysTopics)
+				s.loop.sysTopics.C = tick
+			}
+			require.NoError(t, s.Serve())
+			defer s.Close()
+			if disabled {
+				require.Nil(t, s.loop.sysTopics)
+				s.publishSysTopics()
+				require.Empty(t, h.ticks)
+				require.Zero(t, s.Topics.Retained.Len())
+				require.NotNil(t, s.loop.inflightExpiry)
+				return
+			}
+			require.Len(t, h.ticks, 1, "启动时发布一次")
+			<-h.ticks
+			require.NotEmpty(t, s.Topics.Messages(SysPrefix+"/broker/version"))
+			tick <- time.Time{}
+			select {
+			case <-h.ticks:
+			case <-time.After(3 * time.Second):
+				t.Fatal("未响应系统主题定时事件")
+			}
+		})
+	}
+}

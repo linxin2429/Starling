@@ -107,3 +107,12 @@ func TestContentMsgID(t *testing.T) {
 	assert.NotEqual(t, a, ContentMsgID("d", "/t", []byte("q")))
 	assert.NotEqual(t, ContentMsgID("d", "/tp", nil), ContentMsgID("d", "/t", []byte("p")), "字段之间有分隔符")
 }
+
+// TestNodeDisablesSysTopics 验证接入节点启动后无系统主题的保留消息。
+func TestNodeDisablesSysTopics(t *testing.T) {
+	t.Parallel()
+	n := newUnitEnv(t).startNode(t, Config{Node: "a"}, "", nil)
+	require.True(t, n.srv.Options.DisableSysTopics)
+	assert.Empty(t, n.srv.Topics.Messages("$SYS/broker/version"))
+	assert.Zero(t, n.srv.Topics.Retained.Len())
+}

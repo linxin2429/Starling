@@ -153,10 +153,10 @@ func (n *Node) Start(ctx context.Context) error {
 	caps.ReceiveMaximum = n.cfg.ReceiveMaximum
 	caps.MaximumMessageExpiryInterval = 0 // 等待设备确认，保留在途记录
 	srv := mqtt.New(&mqtt.Options{
-		Capabilities:           caps,
-		InlineClient:           true, // 仅用于引擎暂存路径的回归测试
-		Logger:                 n.log.With(slog.String("component", "mochi")),
-		SysTopicResendInterval: sysTopicInterval,
+		Capabilities:     caps,
+		InlineClient:     true, // 仅用于引擎暂存路径的回归测试
+		Logger:           n.log.With(slog.String("component", "mochi")),
+		DisableSysTopics: true,
 	})
 	if err := srv.AddHook(&hook{n: n}, nil); err != nil {
 		return fmt.Errorf("mqttspike: 注册钩子: %w", err)

@@ -123,6 +123,9 @@ type Options struct {
 	// level.Set(slog.LevelDebug)
 	Logger *slog.Logger `yaml:"-" json:"-"`
 
+	// DisableSysTopics 禁用启动及周期性的 $SYS 主题发布。
+	DisableSysTopics bool `yaml:"disable_sys_topics" json:"disable_sys_topics"`
+
 	// SysTopicResendInterval specifies the interval between $SYS topic updates in seconds.
 	SysTopicResendInterval int64 `yaml:"sys_topic_resend_interval" json:"sys_topic_resend_interval"`
 
@@ -179,7 +182,6 @@ func New(opts *Options) *Server {
 		Topics:    NewTopicsIndex(),
 		Listeners: listeners.New(),
 		loop: &loop{
-			sysTopics:      time.NewTicker(time.Second * time.Duration(opts.SysTopicResendInterval)),
 			clientExpiry:   time.NewTicker(time.Second),
 			inflightExpiry: time.NewTicker(time.Second),
 			retainedExpiry: time.NewTicker(time.Second),
@@ -195,6 +197,10 @@ func New(opts *Options) *Server {
 		hooks: &Hooks{
 			Log: opts.Logger,
 		},
+	}
+
+	if !opts.DisableSysTopics {
+		s.loop.sysTopics = time.NewTicker(time.Second * time.Duration(opts.SysTopicResendInterval))
 	}
 
 	if s.Options.InlineClient {
@@ -376,12 +382,17 @@ func (s *Server) eventLoop() {
 	s.Log.Debug("system event loop started")
 	defer s.Log.Debug("system event loop halted")
 
+	// 禁用系统主题时使用 nil 通道，保留其他后台清理任务。
+	var sysTopics <-chan time.Time
+	if s.loop.sysTopics != nil {
+		defer s.loop.sysTopics.Stop()
+		sysTopics = s.loop.sysTopics.C
+	}
 	for {
 		select {
 		case <-s.done:
-			s.loop.sysTopics.Stop()
 			return
-		case <-s.loop.sysTopics.C:
+		case <-sysTopics:
 			s.publishSysTopics()
 		case <-s.loop.clientExpiry.C:
 			s.clearExpiredClients(time.Now().Unix())
@@ -1535,6 +1546,10 @@ func (s *Server) DisconnectClient(cl *Client, code packets.Code) error {
 // Due to the int to string conversions this method is not as cheap as
 // some of the others so the publishing interval should be set appropriately.
 func (s *Server) publishSysTopics() {
+	if s.Options.DisableSysTopics {
+		return
+	}
+
 	pk := packets.Packet{
 		FixedHeader: packets.FixedHeader{
 			Type:   packets.Publish,
