@@ -937,7 +937,7 @@ processor 另有 `script.draining_pools`（默认空），只在移除池时使�
 
 | 模块 | 版本 | 许可证 | 说明 |
 |---|---|---|---|
-| `github.com/dop251/goja` | `v0.0.0-20261107161106-d6eaa50db8bc` | MIT | 上游不打标签，只能依赖伪版本。两个子目录单独授权，随二进制保留声明：`ftoa/LICENSE_LUCENE`（扫描器识别为 `LicenseRef-MIT-Lucent`，朗讯的宽松许可，不在[依赖管理规范](../standards/dependency-management.md)第 3 节的允许列表中，按 MIT 同类人工登记）、`ftoa/internal/fast/LICENSE_V8`（BSD-3-Clause） |
+| `github.com/dop251/goja` | `v0.0.0-20261107161106-d6eaa50db8bc` | MIT | 上游不打标签，只能依赖伪版本。两个子目录单独授权，随二进制保留声明：`ftoa/LICENSE_LUCENE`（扫描器识别为 `LicenseRef-MIT-Lucent`，朗讯的宽松许可，与 MIT 同类，已登记在[依赖管理规范](../standards/dependency-management.md)第 3 节）、`ftoa/internal/fast/LICENSE_V8`（BSD-3-Clause） |
 | `github.com/sony/gobreaker/v2` | v2.4.0 | MIT | 由 script、processor、command 中先合入的服务新增，其余只补使用方 |
 | `github.com/dlclark/regexp2/v2` | v2.11.0 | MIT | goja 的间接依赖；`ATTRIB` 注明源自 Go（BSD-3-Clause）与 .NET（MIT）的代码 |
 | `github.com/go-sourcemap/sourcemap` | v2.1.3+incompatible | BSD-2-Clause | goja 的间接依赖 |

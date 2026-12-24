@@ -5,7 +5,7 @@
 | 服务 | `services/data`（部署单元：`data-writer`、`data-api`，同一二进制 `data serve`，由配置 `units` 区分；一次性子命令 `migrate`） |
 | 负责人 | data 设计者（P2） |
 | 评审人 | 仓库所有者 + 架构组 |
-| 状态 | **待评审**（第 20 节的开放问题待决定） |
+| 状态 | **待评审** |
 | 日期 | 2026-12-22 |
 | 实施阶段 | P2「data（writer + api）」；第 3 节逐项标注 P2 实现与后移到 P3、P4、P5、P7 的部分 |
 | 关联 ADR | [ADR-0005 TDengine 时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、ADR-0010（UUIDv7）、ADR-0018（API 约定）、[ADR-0019 STMT2 写入验证](../adr/0019-tdengine-stmt2-verification.md)、ADR-0027（服务身份）、ADR-0028（审计管道）、ADR-0033（产品配置的下游缓存）、[ADR-0036 长任务框架](../adr/0036-long-running-task-framework.md)、ADR-0041（消费者幂等）、[ADR-0046 data-api 查询通道的写入风险](../adr/0046-tdengine-reader-write-risk-acceptance.md)，均已接受；ADR-0046 的补偿措施是 data-api 生产上线的条件（第 14 节）。索引见 [ADR 索引](../adr/README.md) |
@@ -1401,7 +1401,7 @@ DA-1 完成后，DA-2、DA-4、DA-8 可以并行；DA-2 完成后，DA-3 与 DA-
 
 | 编号 | 问题 | 建议 | 决定方 |
 |---|---|---|---|
-| Q1 | 死信资源名使用流序号而不是 UUID | 作为受控例外登记在 API-13：DLQ 重建后序号会变，但死信本身也随之消失 | 架构组 |
+| Q1 | 死信资源名使用流序号而不是 UUID | 已决定：使用流序号，作为受控例外登记在 API-13。DLQ 重建后序号会变，但死信本身也随之消失 | 仓库所有者（0123） |
 | Q2 | 查询超时 4 s 受 apigw 的 5 s 限制，长时间范围的聚合可能超时 | P2 接受，提示缩小范围或加大窗口；P3 由降采样与异步导出解决 | 架构组 |
 
 ## 21. 评审记录

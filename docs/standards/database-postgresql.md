@@ -365,7 +365,7 @@ CREATE TABLE audit_log (
   - pgx 默认的语句缓存依赖命名预备语句（GORM 经 `database/sql` 使用 pgx 驱动，同样适用），PgBouncer 必须显式配置 `max_prepared_statements` 大于 0（不依赖版本默认值）；无法开启时，`pkg/db` 必须切换到不使用命名预备语句的查询执行模式。
 - **PG-68 必须**：连接数自下而上规划，并写入服务设计文档的容量评估：「实例数 × 每实例 `max_conns`」不超过 PgBouncer 的客户端上限；各 PgBouncer 连接池的 `default_pool_size` 之和不超过 PostgreSQL `max_connections` 的 80%。
 - **PG-69 必须**：生产使用 CloudNativePG，1 主 2 从，WAL 持续归档到 S3，支持 PITR；PgBouncer 用 CloudNativePG 的 Pooler 资源部署；每季度做一次恢复演练，结果写入运维文档。
-- **PG-70 推荐**：核心服务（iam、device、pki）开启 quorum 同步复制（至少 1 个同步副本），用写延迟换取故障切换时零数据丢失。
+- **PG-70 推荐**：核心服务（iam、device、pki、scheduler）开启 quorum 同步复制（至少 1 个同步副本），用写延迟换取故障切换时零数据丢失。
 
 ```ini
 ; PgBouncer 关键参数（示意，实际值见部署配置）
