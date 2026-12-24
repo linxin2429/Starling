@@ -274,6 +274,8 @@ type Consumer struct {
 	logger      *slog.Logger
 	pub         *Publisher
 	ensureRetry Backoff // 确保 durable 失败后的重试退避
+	ready       chan struct{}
+	readyOnce   sync.Once
 	mu          sync.Mutex
 	stream      map[string]jetstream.Stream
 	queues      map[*msgQueue]struct{}
@@ -302,6 +304,7 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		logger:      conn.logger.With("consumer", spec.Durable),
 		pub:         NewPublisher(conn, PublisherOptions{Service: spec.Service}),
 		ensureRetry: Backoff{Base: ensureRetryBase, Max: ensureRetryMax},
+		ready:       make(chan struct{}),
 		stream:      make(map[string]jetstream.Stream, len(spec.Streams)),
 		queues:      make(map[*msgQueue]struct{}, len(spec.Streams)),
 	}, nil
@@ -324,6 +327,10 @@ func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 
 // Name 返回组件名。
 func (c *Consumer) Name() string { return "mq-consumer-" + c.spec.Durable }
+
+// Ready 返回首次启动完成时关闭的通道，此时全部流的 durable 已建立、启用的通告已订阅、消费循环已启动。
+// 启动完成前取消或失败不会关闭通道。调用方应同时等待 ctx 取消或 Run 返回，运行期故障以 Run 返回值为准。
+func (c *Consumer) Ready() <-chan struct{} { return c.ready }
 
 // Pause 暂停所有流的拉取和新处理，不中断在途拉取与 handler，排队消息保持续期。可并发重复调用。
 func (c *Consumer) Pause() { c.setPaused(true) }
@@ -364,6 +371,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 		consumers[name] = cons
 	}
 	if !c.spec.DisableAdvisory && !c.spec.DisableDLQ {
+		confirm := c.conn.SubscriptionBarrier()
 		subs, err := c.subscribeAdvisories()
 		if err != nil {
 			return err
@@ -373,16 +381,43 @@ func (c *Consumer) Run(ctx context.Context) error {
 				_ = s.Unsubscribe() // 退出时尽力取消订阅，连接关闭时会自动清理
 			}
 		}()
+		if err := confirm(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("mq: 确认 MAX_DELIVERIES 通告订阅: %w", err)
+		}
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	for name, cons := range consumers {
 		g.Go(func() error { return c.consume(gctx, name, cons) })
 	}
 	g.Go(func() error { return c.refreshMetrics(gctx, consumers) })
+	if gctx.Err() == nil {
+		c.readyOnce.Do(func() { close(c.ready) })
+	}
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("mq: 消费者 %s: %w", c.spec.Durable, err)
 	}
 	return nil
+}
+
+// SubscriptionBarrier 在订阅前调用，返回的函数在订阅后等待服务器处理全部 SUB。
+// NATS 对权限与订阅上限的拒绝通过异步错误返回，Flush 成功只确认 PONG。
+// 共享连接上并发发生的新权限拒绝也会使确认失败，以免在缓存失效订阅不完整时开放入口。
+func (c *Conn) SubscriptionBarrier() func(context.Context) error {
+	before := c.nc.LastError()
+	return func(ctx context.Context) error {
+		if err := c.Flush(ctx); err != nil {
+			return err
+		}
+		err := c.nc.LastError()
+		if errors.Is(err, nats.ErrMaxSubscriptionsExceeded) ||
+			(errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, before)) {
+			return err
+		}
+		return nil
+	}
 }
 
 // ensureWithRetry 确保 stream 上的 durable，失败按 ensureRetry 退避重试直到成功；ctx 取消时返回 false。

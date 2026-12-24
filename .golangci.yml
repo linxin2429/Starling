@@ -154,6 +154,8 @@ linters:
               desc: biz 层禁止依赖缓存客户端
             - pkg: github.com/nats-io
               desc: biz 层禁止依赖消息客户端
+            - pkg: github.com/mochi-mqtt/server/v2
+              desc: biz 层禁止依赖 MQTT 协议引擎，请通过端口适配
             - pkg: github.com/taosdata
               desc: biz 层禁止依赖 TDengine 驱动
             - pkg: google.golang.org/grpc

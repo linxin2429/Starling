@@ -1,0 +1,219 @@
+// Package session 编排当前节点的认证、会话接管、复核与离线确认。
+package session
+
+import (
+	"hash/maphash"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/services/connector/internal/biz"
+	"github.com/linxin2429/Starling/services/connector/internal/biz/downlink"
+)
+
+type (
+	set   map[*link]struct{}
+	shard struct {
+		mu        sync.RWMutex
+		current   map[biz.Key]*link
+		pending   map[biz.Key]set
+		uncertain map[biz.Key]struct{}
+	}
+)
+
+type table struct {
+	seed             maphash.Seed
+	shards           [256]shard
+	serial           [4096]sync.Mutex
+	mu               sync.RWMutex
+	devices, tenants map[uuid.UUID]set
+	fingerprints     map[string]set
+}
+
+func newTable() *table {
+	t := &table{
+		seed: maphash.MakeSeed(), devices: make(map[uuid.UUID]set), tenants: make(map[uuid.UUID]set),
+		fingerprints: make(map[string]set),
+	}
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.current = make(map[biz.Key]*link)
+		sh.pending = make(map[biz.Key]set)
+		sh.uncertain = make(map[biz.Key]struct{})
+	}
+	return t
+}
+
+func (t *table) shard(k biz.Key) *shard {
+	return &t.shards[maphash.Comparable(t.seed, k)%uint64(len(t.shards))]
+}
+
+// lock 只串行化同一设备的跨槽操作，不在网络往返期间占用会话表的读写锁。
+func (t *table) lock(k biz.Key) func() {
+	index := maphash.Comparable(t.seed, k) % uint64(len(t.serial))
+	mu := &t.serial[index]
+	mu.Lock()
+	return mu.Unlock
+}
+
+func index[K comparable](m map[K]set, k K, l *link, add bool) {
+	if add {
+		if m[k] == nil {
+			m[k] = make(set)
+		}
+		m[k][l] = struct{}{}
+		return
+	}
+	delete(m[k], l)
+	if len(m[k]) == 0 {
+		delete(m, k)
+	}
+}
+
+func (t *table) secondary(l *link, s *biz.Session, add bool) {
+	index(t.devices, s.DeviceID, l, add)
+	index(t.tenants, s.TenantID, l, add)
+	if s.Fingerprint != "" {
+		index(t.fingerprints, s.Fingerprint, l, add)
+	}
+}
+
+// pending 在一个临界区内更新全部二级索引。持锁顺序为连接、分片、二级索引。
+// 反向查找总是先取快照再逐个核实连接，不在持有索引锁时调用连接方法。
+func (t *table) pending(l *link, old, next *biz.Session) {
+	sh := t.shard(next.Key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if old.DeviceID != uuid.Nil {
+		t.secondary(l, old, false)
+	}
+	index(sh.pending, next.Key, l, true)
+	t.secondary(l, next, true)
+}
+
+func (t *table) registered(k biz.Key, l *link) *link {
+	sh := t.shard(k)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	previous := sh.current[k]
+	index(sh.pending, k, l, false)
+	sh.current[k] = l
+	delete(sh.uncertain, k)
+	return previous
+}
+
+func (t *table) remove(l *link, s *biz.Session) {
+	if s.DeviceID == uuid.Nil {
+		return
+	}
+	sh := t.shard(s.Key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.secondary(l, s, false)
+	index(sh.pending, s.Key, l, false)
+	if sh.current[s.Key] == l {
+		delete(sh.current, s.Key)
+	}
+}
+
+func (t *table) current(k biz.Key) *link {
+	sh := t.shard(k)
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return sh.current[k]
+}
+
+// Current 返回最新登记的连接，调用者须继续检查其状态与身份。
+func (h *Hub) Current(k biz.Key) downlink.Target {
+	if l := h.table.current(k); l != nil {
+		return l
+	}
+	return nil
+}
+
+// Connection 按精确的连接 ID 查找广播或系统回复接收者。
+func (h *Hub) Connection(id string) downlink.Target {
+	clientID, _, found := strings.Cut(id, "#")
+	if !found {
+		return nil
+	}
+	key, err := biz.ParseKey(clientID)
+	if err != nil {
+		return nil
+	}
+	if l := h.table.current(key); l != nil && l.Session().ConnectionID() == id {
+		return l
+	}
+	return nil
+}
+
+func (t *table) all() []*link {
+	var out []*link
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.RLock()
+		out = slices.AppendSeq(out, maps.Values(sh.current))
+		sh.mu.RUnlock()
+	}
+	return out
+}
+
+func (t *table) targets(c biz.Control) []*link {
+	if c.Action == biz.KickSession {
+		k, err := biz.ParseKey(c.ClientID)
+		if err != nil {
+			return nil
+		}
+		sh := t.shard(k)
+		sh.mu.RLock()
+		defer sh.mu.RUnlock()
+		links := slices.Collect(maps.Keys(sh.pending[k]))
+		if l := sh.current[k]; l != nil {
+			links = append(links, l)
+		}
+		return links
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var matches set
+	switch c.Action {
+	case biz.KickDevice:
+		matches = t.devices[c.DeviceID]
+	case biz.KickCertificate:
+		matches = t.fingerprints[c.Fingerprint]
+	case biz.KickTenant:
+		matches = t.tenants[c.TenantID]
+	case biz.KickSession, biz.Drain:
+		return nil
+	}
+	return slices.Collect(maps.Keys(matches))
+}
+
+func (t *table) markUnknown(k biz.Key, add bool) {
+	sh := t.shard(k)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if add {
+		sh.uncertain[k] = struct{}{}
+	} else {
+		delete(sh.uncertain, k)
+	}
+}
+
+func (t *table) unknown() []biz.Key {
+	var out []biz.Key
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.RLock()
+		out = slices.AppendSeq(out, maps.Keys(sh.uncertain))
+		sh.mu.RUnlock()
+	}
+	return out
+}

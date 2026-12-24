@@ -1,0 +1,55 @@
+# MQTT 接入节点。节点 ID 自动附加本次启动的随机后缀。
+# 本地以 NATS、Valkey 独立账号访问。预发布和生产必须替换开发凭据。
+# 生产以 NATS_SIGNING__SEED_FILE 注入签名种子，配置 nats_signing.account，关闭明文监听。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 0.01
+  shutdown:
+    drain_delay: 5s
+    timeout: 150s
+
+units: [mqtt]
+grpc:
+  addr: ":9000"
+
+mqtt:
+  tcp_addr: ":1883"
+  tls_addr: ":8883"
+  ws_addr: ":8083"
+  wss_addr: ":8084"
+  tls:
+    cert_path: /run/secrets/mqtt_tls_cert
+    key_path: /run/secrets/mqtt_tls_key
+    client_ca_path: /run/secrets/mqtt_client_ca
+
+cache:
+  addrs: ["valkey:6379"]
+  username: connector
+  max_retries: -1
+nats:
+  servers: ["nats://nats:4222"]
+  user: connector
+  async_publish_timeout: 1s
+  async_max_pending: 4096
+
+# 只接受 apigw 的主体令牌，允许的主体类型仍由每个 RPC 的权限选项进一步限制。
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+service_token:
+  active: connectordev1
+
+iam:
+  target: dns:///iam:9000
+product:
+  target: dns:///product:9000
+device:
+  target: dns:///device:9000
+pki:
+  target: dns:///pki:9000
