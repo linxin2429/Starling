@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	scriptv1 "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"
@@ -192,7 +193,11 @@ func TestCallerIdentityRoutingAndDraft(t *testing.T) {
 
 func TestBatchBoundaries(t *testing.T) {
 	t.Parallel()
-	run := func(t *testing.T, in []Input, expected []int, largeOutput bool) {
+	transport := func(t *testing.T, svc *server) *Client {
+		t.Helper()
+		return fakeClient(t, config(), map[string]*server{"p0": svc})
+	}
+	run := func(t *testing.T, in []Input, expected []int, largeOutput bool, connect func(*testing.T, *server) *Client) {
 		t.Helper()
 		var mu sync.Mutex
 		var sizes []int
@@ -213,7 +218,7 @@ func TestBatchBoundaries(t *testing.T) {
 			}
 			return out, nil
 		}}
-		c := fakeClient(t, config(), map[string]*server{"p0": svc})
+		c := connect(t, svc)
 		out, err := c.Decode(t.Context(), script(), in)
 		require.NoError(t, err)
 		require.Len(t, out, len(in))
@@ -229,15 +234,38 @@ func TestBatchBoundaries(t *testing.T) {
 			}
 		}
 	}
-	t.Run("按条数", func(t *testing.T) { run(t, input(33), []int{16, 16, 1}, false) })
-	t.Run("单批输出超过默认接收上限", func(t *testing.T) { run(t, input(16), []int{16}, true) })
+	t.Run("按条数", func(t *testing.T) { run(t, input(33), []int{16, 16, 1}, false, transport) })
+	t.Run("单批输出超过默认接收上限", func(t *testing.T) { run(t, input(16), []int{16}, true, transport) })
 	t.Run("按字节", func(t *testing.T) {
 		in := input(16)
 		for i := range in {
 			in[i].Data = bytes.Repeat([]byte{byte(i)}, 256<<10)
 		}
-		run(t, in, []int{14, 2}, false)
+		run(t, in, []int{14, 2}, false, localDecode)
 	})
+}
+
+// localDecode 在生成客户端组装完请求后直接交给处理函数。逐批校验编码大小，
+// 避免把 HTTP/2 往返搬运 8 MiB 数据的耗时计入分批算法测试。
+func localDecode(t *testing.T, svc *server) *Client {
+	t.Helper()
+	call := func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn,
+		_ grpc.UnaryInvoker, _ ...grpc.CallOption,
+	) error {
+		require.Equal(t, scriptv1.InternalService_DecodeRaw_FullMethodName, method)
+		request, ok := req.(*scriptv1.DecodeRawRequest)
+		require.True(t, ok)
+		require.LessOrEqual(t, proto.Size(request), 4<<20, "每批请求应能通过 gRPC 默认接收上限")
+		out, err := svc.DecodeRaw(ctx, request)
+		if err != nil {
+			return err
+		}
+		response, ok := reply.(*scriptv1.DecodeRawResponse)
+		require.True(t, ok)
+		response.Outputs = out.GetOutputs()
+		return ctx.Err()
+	}
+	return startClient(t, config(), nil, nil, WithDialOptions(grpc.WithUnaryInterceptor(call)))
 }
 
 func TestInvalidInput(t *testing.T) {

@@ -114,7 +114,7 @@ type clientEnv struct {
 
 // newClientEnv 启动按 product 方式校验内部令牌的 gRPC 服务端（受众 iot-internal，kid 与服务名绑定），
 // 客户端以 device 的服务身份连接。
-func newClientEnv(t *testing.T) clientEnv {
+func newClientEnv(t *testing.T, opts ...grpc.DialOption) clientEnv {
 	t.Helper()
 	clk := clock.Real()
 	svcKey, err := authn.GenerateSigningKey()
@@ -151,8 +151,10 @@ func newClientEnv(t *testing.T) clientEnv {
 	require.NoError(t, err)
 	tokens, err := authn.NewServiceTokenSource(issuer, "device", authn.DefaultServiceTokenRefreshBefore)
 	require.NoError(t, err)
-	client, err := Dial(grpcx.DefaultClientConfig("passthrough:///bufnet"), tokens,
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return ln.DialContext(ctx) }))
+	opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return ln.DialContext(ctx)
+	}))
+	client, err := Dial(grpcx.DefaultClientConfig("passthrough:///bufnet"), tokens, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close(context.Background())) })
 
@@ -167,7 +169,15 @@ func newClientEnv(t *testing.T) clientEnv {
 
 func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 	t.Parallel()
-	e := newClientEnv(t)
+	// 顺序执行各方法，在进入 gRPC 时读取原始截止时间，避开连接建立和服务端调度耗时。
+	var entered, deadline time.Time
+	e := newClientEnv(t, grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any,
+		cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption,
+	) error {
+		entered = time.Now()
+		deadline, _ = ctx.Deadline()
+		return invoke(ctx, method, req, reply, cc, opts...)
+	}))
 	// 处于用户请求链路中：ctx 带着 grpcx 透传的上游用户令牌。
 	upstream := principal.WithToken(context.Background(), e.userToken)
 	ref := &productv1.ProductRef{TenantId: tenantA.String(), ProductId: productA.String()}
@@ -220,14 +230,18 @@ func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
 			_, err := tt.call()
+			elapsed := time.Since(start)
 			require.NoError(t, err)
+			assert.WithinRange(t, deadline, start.Add(tt.timeout), entered.Add(tt.timeout), "按方法设置超时")
 			got := e.fake.last()
 			assert.Equal(t, principal.TypeService, got.caller.Type, "清除上游令牌后以服务身份调用")
 			assert.Equal(t, "device", got.caller.ID)
 			assert.True(t, proto.Equal(tt.want, got.req), "请求 %v", got.req)
+			assert.Positive(t, got.deadline, "服务端接收请求时仍有剩余预算")
+			assert.GreaterOrEqual(t, got.deadline, tt.timeout-elapsed, "预算减少量不超过整次调用耗时")
 			assert.LessOrEqual(t, got.deadline, tt.timeout)
-			assert.Greater(t, got.deadline, tt.timeout-time.Second/2, "按方法设置超时")
 		})
 	}
 
