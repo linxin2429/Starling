@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 10 个，reason 109 个。
+- 错误枚举 11 个，reason 111 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -169,6 +169,19 @@
 | `PKI_CSR_INVALID` | `INVALID_ARGUMENT` | 400 | CSR 的格式、签名、算法、公钥或 CN 不合规，不回显请求体。 |
 | `PKI_VALIDITY_INVALID` | `INVALID_ARGUMENT` | 400 | 有效期超出签发策略或 CA 的剩余有效期。 |
 | `PKI_ISSUER_NOT_FOUND` | `NOT_FOUND` | 404 | 中间 CA 不存在或不再提供吊销列表。 |
+
+## iot.processor.v1
+
+### ProcessorErrorReason
+
+- 定义：`iot/processor/v1/errors.proto` 中的 `iot.processor.v1.ProcessorErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：ProcessorErrorReason 是 processor 域（ErrorInfo.domain = processor.iot）管理接口的错误原因，生成的 Reason() 去掉PROCESSOR\_ERROR\_REASON\_ 前缀。权限、参数校验、人工干预条目数超限（QUOTA\_EXCEEDED，metadata quota：script\_circuit\_overrides）、依赖故障或请求剩余时间不足（UNAVAILABLE，未执行）与结果未知（TIMEOUT）使用公共原因。设备侧的处理结果用设备协议的结果码表达（设备协议 §4.4），不在此登记。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `PROCESSOR_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 产品不存在，或不属于当前租户（两者不区分）。metadata：product。 |
+| `PROCESSOR_SCRIPT_VERSION_MISMATCH` | `FAILED_PRECONDITION` | 400 | 请求的脚本版本不是该产品当前已发布的版本：产品已发布新版本，或没有已发布的脚本（current\_version 为 0）。重新读取后再操作。metadata：product、script\_version、current\_version。 |
 
 ## iot.product.v1
 

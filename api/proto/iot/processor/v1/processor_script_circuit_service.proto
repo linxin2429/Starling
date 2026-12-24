@@ -1,0 +1,181 @@
+syntax = "proto3";
+
+package iot.processor.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Processor API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// ProcessorScriptCircuitService 供平台运维干预 processor 侧的脚本熔断（data-plane.md §8.3）。脚本超时、抛出异常或内存超限由
+// script-runner 在执行子进程中隔离并自行熔断（ADR-0042）；本熔断按（租户, 产品, 脚本版本）隔离反复造成 script-runner 服务进程退出
+// 的脚本，平时由各副本自动打开与半开探测。只有部分输入造成退出、自动计数不断清零时手动打开，脚本已修复或确认误伤时手动重置。
+// 只允许平台管理员以 X-Tenant-Id 代目标租户调用，权限码为平台专用。全部 processor 副本在 10 秒内生效，只作用于上行的解码、应答
+// 编码与自定义 Topic 转换；command 的下行编码有各自的入口。打开与重置在执行前后各写一条审计（ADR-0043）。
+service ProcessorScriptCircuitService {
+  // GetProcessorScriptCircuit 获取某产品最近一次人工干预。没有干预记录时 action 为 ACTION_UNSPECIFIED。自动熔断是各副本的进程内状态，
+  // 不在此返回，由指标与日志提供。产品不存在或不属于目标租户时返回 PROCESSOR_PRODUCT_NOT_FOUND。
+  rpc GetProcessorScriptCircuit(GetProcessorScriptCircuitRequest) returns (ProcessorScriptCircuit) {
+    option (google.api.http) = {get: "/api/v1/{name=products/*/processorScriptCircuit}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "processor:scriptCircuit:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // OpenProcessorScriptCircuit 打开指定脚本版本的熔断：该产品需要脚本的上行按设备码 6801 处理，不调用 script-runner，也不做半开探测，
+  // 直到重置或产品发布新的脚本版本。脚本版本不是当前已发布版本时返回 PROCESSOR_SCRIPT_VERSION_MISMATCH。
+  // 重复打开同一版本是无操作，返回当前记录，不产生审计。返回 UNAVAILABLE 时未执行；返回 TIMEOUT 时结果未知，先用
+  // GetProcessorScriptCircuit 确认再决定是否重试。
+  rpc OpenProcessorScriptCircuit(OpenProcessorScriptCircuitRequest) returns (ProcessorScriptCircuit) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*/processorScriptCircuit}:open"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "processor:scriptCircuit:open"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ResetProcessorScriptCircuit 关闭指定脚本版本的熔断，清除各副本的打开、疑似与计数状态；脚本仍有问题时按自动规则再次打开。
+  // 脚本版本不是当前已发布版本时返回 PROCESSOR_SCRIPT_VERSION_MISMATCH。
+  // 上次重置之后可能又自动打开，因此重复重置每次都执行并审计。UNAVAILABLE 与 TIMEOUT 的含义同 OpenProcessorScriptCircuit。
+  rpc ResetProcessorScriptCircuit(ResetProcessorScriptCircuitRequest) returns (ProcessorScriptCircuit) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=products/*/processorScriptCircuit}:reset"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "processor:scriptCircuit:reset"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// ProcessorScriptCircuit 是对某产品 processor 侧脚本熔断的最近一次人工干预，每个产品一份。
+message ProcessorScriptCircuit {
+  option (google.api.resource) = {
+    type: "processor.iot/ProcessorScriptCircuit"
+    pattern: "products/{product}/processorScriptCircuit"
+    singular: "processorScriptCircuit"
+    plural: "processorScriptCircuits"
+  };
+
+  // Action 是人工干预的动作。
+  enum Action {
+    // 没有人工干预记录，熔断按自动规则工作。
+    ACTION_UNSPECIFIED = 0;
+    // 手动打开。
+    ACTION_OPEN = 1;
+    // 手动重置。
+    ACTION_RESET = 2;
+  }
+
+  // 资源名，格式 products/{product}/processorScriptCircuit，{product} 为产品 ID。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 最近一次干预的动作。重置记录保留 7 天，之后视为没有干预。
+  Action action = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 干预针对的脚本版本；没有干预时为 0。产品已发布更新的脚本版本时，这次干预不再起作用。
+  int64 script_version = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 干预者的主体标识 user:<ID>；没有干预时为空。
+  string updater = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 干预时间；没有干预时为空。
+  google.protobuf.Timestamp update_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetProcessorScriptCircuitRequest 获取人工干预的请求。
+message GetProcessorScriptCircuitRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "processor.iot/ProcessorScriptCircuit",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}/processorScriptCircuit$"
+  ];
+}
+
+// OpenProcessorScriptCircuitRequest 手动打开熔断的请求。
+message OpenProcessorScriptCircuitRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "processor.iot/ProcessorScriptCircuit",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}/processorScriptCircuit$"
+  ];
+  // 脚本版本，必须等于产品当前已发布的脚本版本，防止误屏蔽操作期间刚发布的新版本。
+  int64 script_version = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 1
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复打开结果相同，本字段只接受、不去重。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetProcessorScriptCircuitRequest 手动重置熔断的请求。
+message ResetProcessorScriptCircuitRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "processor.iot/ProcessorScriptCircuit",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}/processorScriptCircuit$"
+  ];
+  // 脚本版本，必须等于产品当前已发布的脚本版本。
+  int64 script_version = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 1
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。重复重置结果相同，本字段只接受、不去重，每次都审计。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

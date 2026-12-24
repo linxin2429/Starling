@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package iot.processor.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// ProcessorErrorReason 是 processor 域（ErrorInfo.domain = processor.iot）管理接口的错误原因，生成的 Reason() 去掉
+// PROCESSOR_ERROR_REASON_ 前缀。权限、参数校验、人工干预条目数超限（QUOTA_EXCEEDED，metadata quota：script_circuit_overrides）、
+// 依赖故障或请求剩余时间不足（UNAVAILABLE，未执行）与结果未知（TIMEOUT）使用公共原因。设备侧的处理结果用设备协议的结果码
+// 表达（设备协议 §4.4），不在此登记。
+enum ProcessorErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  PROCESSOR_ERROR_REASON_UNSPECIFIED = 0;
+  // 产品不存在，或不属于当前租户（两者不区分）。metadata：product。
+  PROCESSOR_ERROR_REASON_PROCESSOR_PRODUCT_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 请求的脚本版本不是该产品当前已发布的版本：产品已发布新版本，或没有已发布的脚本（current_version 为 0）。重新读取后再操作。
+  // metadata：product、script_version、current_version。
+  PROCESSOR_ERROR_REASON_PROCESSOR_SCRIPT_VERSION_MISMATCH = 2;
+}
