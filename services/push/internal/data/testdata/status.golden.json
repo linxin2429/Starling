@@ -1,0 +1,10 @@
+{
+  "status": {
+    "device": "devices/00000000-0000-7000-8000-000000000001",
+    "state": "STATE_ONLINE",
+    "changeTime": "2026-11-09T08:00:00Z",
+    "reason": "connect",
+    "protocol": "mqtt",
+    "epoch": "1"
+  }
+}

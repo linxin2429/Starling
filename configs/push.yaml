@@ -1,0 +1,35 @@
+# 实时推送入口。私钥与 NATS 口令由 *_FILE 注入，不使用数据库和 Valkey。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 5s
+    timeout: 40s
+
+http:
+  addr: ":8080"
+  write_timeout: 0s
+  shutdown_timeout: 30s
+
+# 本地 WebSocket 与 SSE 直连。生产部署显式配置允许的来源和可信代理。
+http_edge:
+  trusted_proxies: []
+  cors:
+    allowed_origins: []
+
+jwks:
+  url: http://iam:8080/.well-known/jwks.json
+iam:
+  target: dns:///iam:9000
+device:
+  target: dns:///device:9000
+
+service_token:
+  active: pushdev1
+nats:
+  servers: ["nats://nats:4222"]
+  user: push

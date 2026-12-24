@@ -160,6 +160,8 @@ linters:
               desc: biz 层禁止依赖 TDengine 驱动
             - pkg: google.golang.org/grpc
               desc: biz 层禁止依赖传输层
+            - pkg: github.com/coder/websocket
+              desc: biz 层禁止依赖 WebSocket 传输层
             - pkg: net/http
               desc: biz 层禁止依赖传输层
             - pkg: github.com/linxin2429/Starling/api/gen
