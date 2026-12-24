@@ -1,0 +1,48 @@
+# push 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/push.rules.yaml。
+version: "prometheus/v1"
+service: "push"
+labels:
+  team: platform
+slos:
+  - name: "handshake-availability"
+    objective: 99.9
+    description: "两种传输的首次认证未因 unavailable 或 internal 失败的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(iot_push_handshakes_total[{{.window}}]))
+    alerting:
+      name: IotPushAvailabilityBudgetBurn
+      labels:
+        service: push
+      annotations:
+        runbook_url: "docs/ops/runbooks/push/iot-push-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "delivery-latency"
+    objective: 99
+    description: "更新消息从收到回调到写帧完成在 200 ms 内的比例，包含排队，排除暂停时间"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_push_delivery_duration_seconds_count[{{.window}}])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_push_delivery_duration_seconds_count[{{.window}}]))
+    alerting:
+      name: IotPushDeliveryLatencyBudgetBurn
+      labels:
+        service: push
+      annotations:
+        runbook_url: "docs/ops/runbooks/push/iot-push-delivery-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

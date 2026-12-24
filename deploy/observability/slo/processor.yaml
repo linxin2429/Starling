@@ -1,0 +1,48 @@
+# processor 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/processor.rules.yaml。
+version: "prometheus/v1"
+service: "processor"
+labels:
+  team: platform
+slos:
+  - name: "process-latency"
+    objective: 99
+    description: "PUBLISH 自原始接收至事件全部取得 PubAck 在 1 秒内的比例，含 UPLINK 排队与转存等待"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_processor_process_duration_seconds_count[{{.window}}])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_processor_process_duration_seconds_count[{{.window}}]))
+    alerting:
+      name: IotProcessorLatencyBudgetBurn
+      labels:
+        service: processor
+      annotations:
+        runbook_url: "docs/ops/runbooks/processor/iot-processor-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "api-availability"
+    objective: 99.5
+    description: "脚本熔断管理接口未返回服务端错误的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[{{.window}}]))
+    alerting:
+      name: IotProcessorApiAvailabilityBudgetBurn
+      labels:
+        service: processor
+      annotations:
+        runbook_url: "docs/ops/runbooks/processor/iot-processor-api-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

@@ -1,0 +1,80 @@
+# connector 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/connector.rules.yaml。
+version: "prometheus/v1"
+service: "connector"
+labels:
+  team: platform
+slos:
+  - name: "connect-availability"
+    objective: 99.9
+    description: "连接尝试中未因依赖、注册表、上行不可用或过载而失败的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(iot_connector_connects_total[{{.window}}]))
+    alerting:
+      name: IotConnectorConnectBudgetBurn
+      labels:
+        service: connector
+      annotations:
+        runbook_url: "docs/ops/runbooks/connector/iot-connector-connect-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "uplink-availability"
+    objective: 99.95
+    description: "QoS 1 和 2 的 committed 占 committed 与 unavailable 的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[{{.window}}]))
+    alerting:
+      name: IotConnectorUplinkBudgetBurn
+      labels:
+        service: connector
+      annotations:
+        runbook_url: "docs/ops/runbooks/connector/iot-connector-uplink-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "uplink-latency"
+    objective: 99
+    description: "上行在 100 ms 内完成提交的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_connector_uplink_commit_duration_seconds_count[{{.window}}])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_connector_uplink_commit_duration_seconds_count[{{.window}}]))
+    # 该 SLI 在看板展示，值班通知由服务设计列出的症状告警负责。
+    alerting:
+      name: IotConnectorUplinkLatencyBudgetBurn
+      page_alert:
+        disable: true
+      ticket_alert:
+        disable: true
+  - name: "api-availability"
+    objective: 99.9
+    description: "会话管理 API 未返回服务端错误的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[{{.window}}]))
+    # 该 SLI 在看板展示，值班通知由服务设计列出的症状告警负责。
+    alerting:
+      name: IotConnectorApiAvailabilityBudgetBurn
+      page_alert:
+        disable: true
+      ticket_alert:
+        disable: true

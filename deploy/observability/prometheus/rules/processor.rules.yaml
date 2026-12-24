@@ -1,0 +1,313 @@
+# processor 设计 §15。与 slo/processor.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-processor
+    rules:
+      # process-latency 目标 99%，PUBLISH 自原始接收至事件全部取得 PubAck 在 1 秒内的比例，含 UPLINK 排队与转存等待。
+      - record: service:processor_process_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[5m])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[5m])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[5m])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[30m])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[30m])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[30m])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[1h])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[1h])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[1h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[2h])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[2h])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[2h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[6h])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[6h])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[6h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[1d])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[1d])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[1d])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_process_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_processor_process_duration_seconds_count[3d])) - sum(rate(iot_processor_process_duration_seconds_bucket{le=~"1([.]0)?"}[3d])))
+            / (sum(rate(iot_processor_process_duration_seconds_count[3d])) > 0)
+        labels:
+          service: processor
+      # api-availability 目标 99.5%，脚本熔断管理接口未返回服务端错误的比例。
+      - record: service:processor_api_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[5m])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[30m])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[1h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[2h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[6h])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[1d])) > 0)
+        labels:
+          service: processor
+      - record: service:processor_api_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService"}[3d])) > 0)
+        labels:
+          service: processor
+
+      - alert: IotProcessorLatencyBudgetBurn
+        expr: |
+          (service:processor_process_latency:ratio_rate1h > (14.4 * 0.01)
+            and service:processor_process_latency:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:processor_process_latency:ratio_rate6h > (6 * 0.01)
+            and service:processor_process_latency:ratio_rate30m > (6 * 0.01))
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "上行事件处理的一秒时延预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-latency-budget-burn.md"
+
+      - alert: IotProcessorLatencyBudgetBurn
+        expr: |
+          (service:processor_process_latency:ratio_rate1d > (3 * 0.01)
+            and service:processor_process_latency:ratio_rate2h > (3 * 0.01))
+          or
+          (service:processor_process_latency:ratio_rate3d > (1 * 0.01)
+            and service:processor_process_latency:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "上行事件处理的一秒时延预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-latency-budget-burn.md"
+
+      - alert: IotProcessorApiAvailabilityBudgetBurn
+        expr: |
+          (service:processor_api_availability:ratio_rate1h > (14.4 * 0.005)
+            and service:processor_api_availability:ratio_rate5m > (14.4 * 0.005))
+          or
+          (service:processor_api_availability:ratio_rate6h > (6 * 0.005)
+            and service:processor_api_availability:ratio_rate30m > (6 * 0.005))
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "脚本熔断管理接口可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-api-availability-budget-burn.md"
+
+      - alert: IotProcessorApiAvailabilityBudgetBurn
+        expr: |
+          (service:processor_api_availability:ratio_rate1d > (3 * 0.005)
+            and service:processor_api_availability:ratio_rate2h > (3 * 0.005))
+          or
+          (service:processor_api_availability:ratio_rate3d > (1 * 0.005)
+            and service:processor_api_availability:ratio_rate6h > (1 * 0.005))
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "脚本熔断管理接口可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-api-availability-budget-burn.md"
+
+      - alert: IotProcessorConsumerLagHigh
+        expr: |
+          max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer="processor-uplink"}) > 100000
+        for: 10m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "单个上行分区待拉取消息超过 10 万"
+          description: "{{ $labels.stream }} 积压 {{ $value | humanize }} 条，已持续 10 分钟。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-consumer-lag-high.md"
+
+      - alert: IotProcessorUplinkPaused
+        expr: |
+          max(iot_mq_consumer_paused{consumer="processor-uplink"}) == 1
+          or max(
+            (iot_mq_consumer_paused{consumer=~"processor-script-.+|processor-timer"} == 1)
+              and on (instance) (iot_processor_circuit_open{dependency="events"} == 1)
+          )
+        for: 1m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "上行或受 EVENTS 影响的消费者暂停拉取"
+          description: "消费者暂停标志为 {{ $value }}，已持续至少 1 分钟。检查流剩余容量和 product 熔断。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-uplink-paused.md"
+
+      - alert: IotProcessorDebounceDegraded
+        expr: |
+          sum by (cause) (increase(iot_processor_debounce_degraded_total{cause!="session_read"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "离线防抖登记降级"
+          description: "{{ $labels.cause }} 在近 10 分钟引起 {{ $value | humanize }} 次离线防抖降级，增长信号持续 2 分钟。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-debounce-degraded.md"
+
+      - alert: IotProcessorTimerSessionDegraded
+        expr: |
+          sum(increase(iot_processor_debounce_degraded_total{cause="session_read"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "防抖到期复核会话读取失败"
+          description: "近 10 分钟出现 {{ $value | humanize }} 次 session_read 降级。增长信号持续 2 分钟，读取失败时直接产生 OFFLINE。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-timer-session-degraded.md"
+
+      - alert: IotProcessorSchedulerCircuitOpen
+        expr: |
+          max(iot_processor_circuit_open{dependency="scheduler"}) == 1
+        for: 1m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "上行处理侧调度熔断打开"
+          description: "调度依赖的熔断标志为 {{ $value }}，已持续 1 分钟。离线防抖降级。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-scheduler-circuit-open.md"
+
+      - alert: IotProcessorProductCircuitOpen
+        expr: |
+          max(iot_processor_product_circuit_open) == 1
+        for: 1m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "processor 的产品配置熔断打开"
+          description: "product 的熔断标志为 {{ $value }}，已持续 1 分钟。上行和脚本重试拉取暂停。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-product-circuit-open.md"
+
+      - alert: IotScriptRunnerUnavailable
+        expr: |
+          max by (job, pool) (iot_scriptclient_pool_circuit_open{job="processor"}) == 1
+          or sum by (job, pool) (rate(iot_processor_script_retry_total{reason="platform"}[1m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "processor 调用脚本执行池受阻"
+          description: "{{ $labels.job }} 到 {{ $labels.pool }} 已连续 2 分钟不可用。当前值 {{ $value | humanize }} 在熔断打开时为 1，否则为每秒平台故障转存数。"
+          runbook_url: "docs/ops/runbooks/processor/iot-script-runner-unavailable.md"
+
+      - alert: IotScriptCircuitOpen
+        expr: |
+          sum by (job, pool) (increase(iot_scriptclient_tenant_circuit_open_total{job="processor"}[10m])) > 0
+          or sum by (job, pool) (increase(iot_scriptclient_suspect_total{job="processor"}[10m])) >= 5
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "processor 对脚本版本打开熔断或多次标记疑似"
+          description: "{{ $labels.job }} 的 {{ $labels.pool }} 近 10 分钟发生 {{ $value | humanize }} 次租户熔断或疑似标记。优先报告熔断次数，疑似标记至少 5 次才告警。"
+          runbook_url: "docs/ops/runbooks/processor/iot-script-circuit-open.md"
+
+      - alert: IotProcessorScriptTenantOverloaded
+        expr: |
+          sum by (pool) (rate(iot_processor_script_retry_total{reason="tenant_overload"}[1m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "租户脚本过载持续转存"
+          description: "池 {{ $labels.pool }} 的租户过载转存已持续 10 分钟，近 1 分钟每秒 {{ $value | humanize }} 条。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-script-tenant-overloaded.md"
+
+      - alert: IotProcessorScriptRetryBufferLow
+        expr: |
+          iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"} < 600
+          and on () stream:iot_mq_remaining_bytes:min{stream_name="SCRIPT_RETRY"} / stream:iot_mq_limit_bytes:max{stream_name="SCRIPT_RETRY"} < 0.45
+        for: 1m
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "脚本重试缓冲不足 10 分钟且可用容量低于 45%"
+          description: "状态持续 1 分钟，估算剩余时长 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-script-retry-buffer-low.md"
+
+      - alert: IotProcessorDedupUnavailable
+        expr: |
+          sum(rate(iot_processor_dedup_errors_total[1m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "上行去重窗口持续不可用"
+          description: "去重错误连续 5 分钟出现，近 1 分钟每秒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-dedup-unavailable.md"
+
+      - alert: IotProcessorScriptOverrideStale
+        expr: |
+          sum(rate(iot_processor_script_override_sync_failures_total[1m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "脚本人工干预同步持续失败"
+          description: "控制表轮询连续 5 分钟出现失败，近 1 分钟每秒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-script-override-stale.md"
+
+      - alert: IotProcessorAuditResultFailing
+        expr: |
+          sum(increase(iot_processor_audit_result_failures_total[10m])) > 0
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "脚本人工干预结果审计写入失败"
+          description: "10 分钟内 {{ $value | humanize }} 次操作执行后未能写入结果审计。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-audit-result-failing.md"

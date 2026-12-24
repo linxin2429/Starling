@@ -69,7 +69,14 @@ scrape_configs:
       - targets: ["seaweedfs:9327"]
   - job_name: tdengine-adapter
     static_configs:
-      - targets: ["tdengine:6041"]
+      - targets: ["tdengine:6041", "tdengine-reader-adapter:6041"]
+  - job_name: taoskeeper
+    static_configs:
+      - targets: ["tdengine:6043"]
+  # ADR-0046 的写入审计来自专用适配器 CSV，采集端只导出操作类别。
+  - job_name: otel-tdengine-reader
+    static_configs:
+      - targets: ["otel-collector:8889"]
 
   # ---- 业务服务（管理端口 /metrics，OpenMetrics 格式以暴露 exemplar） ----
   - job_name: iot-services
@@ -134,6 +141,94 @@ scrape_configs:
     relabel_configs:
       - source_labels: [__meta_dns_name]
         target_label: service
+
+  - job_name: scheduler
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [scheduler]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: connector
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [connector]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: processor
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [processor]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: command
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [command]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: data-writer
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [data-writer]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: data-api
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [data-api]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: push
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [push]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: script
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [script-p0, script-p1]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: service
+        replacement: script
 
   - job_name: iot-demo
     scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]

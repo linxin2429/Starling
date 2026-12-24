@@ -660,14 +660,27 @@ check_prom_targets() {
   down=$(prom_value 'count(up == 0) or vector(0)')
   curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
     --data-urlencode 'query=up' | grep -oE '"job":"[^"]*"|"value":\[[^]]*\]' | paste - - || true
-  [[ $down == 0 ]]
+  [[ $down == 0 ]] || return 1
+  # DNS 未发现的目标不会产生 up=0。核对每组实例数，包括两台接入节点及两个脚本池。
+  curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
+    --data-urlencode 'query=count by (job) (up == 1)' |
+    jq -er '
+      .data.result | map({key:.metric.job, value:(.value[1] | tonumber)}) | from_entries as $live
+      | {connector:2, script:2, processor:1, scheduler:1, command:1, push:1,
+         "data-writer":1, "data-api":1, "tdengine-adapter":2, taoskeeper:1, "otel-tdengine-reader":1}
+      | to_entries | map(select($live[.key] != .value) | "\(.key) 期望 \(.value)，实际 \($live[.key] // 0)")
+      | if length == 0 then "ok   数据面抓取目标齐全" else error(join("，")) end'
 }
 
 check_prom_rules() {
   local rules
   rules=$(curl -sf --max-time 10 "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/rules") || return 1
-  [[ $rules == *'"name":"IotInfraTargetDown"'* && $rules == *'"name":"IotDeviceRevocationPublishLag"'* &&
-    $rules == *'"name":"IotPkiIssuerExpiring"'* ]]
+  local name
+  for name in IotInfraTargetDown IotDeviceRevocationPublishLag IotPkiIssuerExpiring IotConnectorReaperBacklog \
+    IotProcessorUplinkPaused IotDataEventsBufferLow IotDataReaderAdapterWrite IotDataSchemaDrift \
+    IotCommandOverdue IotPushJWKSStale IotScriptSourceUnavailable IotSchedulerDispatchStalled; do
+    if [[ $rules != *"\"name\":\"$name\""* ]]; then echo "FAIL 缺少规则 $name"; return 1; fi
+  done
 }
 
 alert_name="IotSmokeTest$(rand_hex 4)"
@@ -711,7 +724,7 @@ check_grafana_datasources() {
 
 check_grafana_dashboard() {
   local uid
-  for uid in iot-infra iot-device iot-pki; do
+  for uid in iot-{infra,device,pki,connector,processor,scheduler,script,data,command,push,load-test}; do
     curl -sf --max-time 10 -u "${IOT_GRAFANA_ADMIN_USER}:${IOT_GRAFANA_ADMIN_PASSWORD}" \
       "http://${host}:${IOT_GRAFANA_PORT}/api/dashboards/uid/$uid" | grep -F "\"uid\":\"$uid\"" >/dev/null || return 1
   done
@@ -776,10 +789,10 @@ check "7 个 bucket 齐全，业务身份权限正确" check_s3
 echo ">> ZLMediaKit"
 check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"
-check "Prometheus 全部抓取目标 up" check_prom_targets
-check "Prometheus 已加载基础、device 与 pki 告警规则" check_prom_rules
+check "Prometheus 全部抓取目标 up" eventually check_prom_targets
+check "Prometheus 已加载基础、设备与数据面告警规则" check_prom_rules
 check "Grafana 数据源 health 正常" eventually check_grafana_datasources
-check "Grafana 基础设施、device 与 pki 看板已加载" check_grafana_dashboard
+check "Grafana 基础设施、设备与数据面看板已加载" check_grafana_dashboard
 check "telemetrygen 发送追踪与日志" send_telemetry
 check "Tempo 可查到 telemetrygen 的追踪" eventually tempo_has_trace
 check "Loki 可按 trace_id 查到 telemetrygen 的日志" eventually loki_has "{service_name=\"${svc}\"} | trace_id=\"${trace_id}\"" "smoke log ${svc}"

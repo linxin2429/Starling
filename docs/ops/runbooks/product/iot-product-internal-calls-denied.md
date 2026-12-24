@@ -28,7 +28,7 @@
 ## 2. 含义
 
 - 服务主体（SERVICE）只能调用内部方法，并按 `internal.callers`（服务名 → 内部权限码）逐方法放行（D18）；`caller` 为令牌 `sub` 中登记的服务名，没有登记的服务归为 `unknown`。拒绝序列按「登记的调用方与 `unknown` × 内部方法」在启动时预置为 0，首次拒绝即可捕获。
-- 默认白名单（设计 §11）：connector 只能 `ResolveProductConfig`；processor、command 加 `ResolveThingModel`；data 加 `ResolveStorageSchema`；device 为 `ResolveProductConfig` 与 `VerifyProductSignature`（签名校验只能授予 device，配置校验强制）。
+- 默认白名单（设计 §11）：connector 只能 `ResolveProductConfig`；processor、command 加 `ResolveThingModel`；data 加 `ResolveStorageSchema`；device 为 `ResolveProductConfig` 与 `VerifyProductSignature`（签名校验只能授予 device，配置校验强制）。只有 script 可调用 `ResolveProductScript` 读取已发布脚本。
 - 常见原因：新上线的下游服务或新调用的方法没有在 `internal.callers` 登记（发布顺序要求先登记，设计 §18）；某个服务被攻破后尝试调用不属于它的方法（例如非 device 服务调用 `VerifyProductSignature` 做签名预言机）。
 - 本地开发环境的已知来源：`make e2e`（`test/e2e/product_test.go`）以下游服务的本地密钥验证白名单，有意发出两组被拒调用：`caller="data", method="/iot.product.v1.InternalService/VerifyProductSignature"` 与 `caller="device", method="/iot.product.v1.InternalService/ResolveStorageSchema"`。每次运行 e2e 后告警进入 firing，10 分钟窗口过后自动解除；只有这两个组合且时间与 e2e 运行吻合时无需处置，出现其他组合仍按第 5 节排查。
 

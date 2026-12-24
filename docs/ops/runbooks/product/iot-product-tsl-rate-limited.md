@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 |---|---|
 | 告警名称 | `IotProductTslRateLimited`（与 `deploy/observability/prometheus/rules/product.rules.yaml` 的 `alert` 字段一致） |
-| 所属服务 | `services/product`（部署单元：product，限流器 `product_tsl_compute`、`product_tsl_publish`） |
+| 所属服务 | `services/product`（部署单元：product，限流器 `product_tsl_compute`、`product_tsl_publish`、`product_script_draft`、`product_script_publish`） |
 | 严重级别 | info（只在看板展示，不通知） |
 | 负责人 | product 服务负责人 |
 | 值班组 | 平台值班组（工作时间处理；本地开发环境不设值班） |
-| 看板 | Grafana「IoT 平台 / 产品与物模型 product」（UID `iot-product`）「物模型限流」 |
+| 看板 | Grafana「IoT 平台 / 产品与物模型 product」（UID `iot-product`）「物模型与解析脚本限流」 |
 | 关联 SLO | 无 |
 | 最后验证 | 未演练（2026-12-07 随 0055 编写） |
 
@@ -15,12 +15,12 @@
 
 ```yaml
 - alert: IotProductTslRateLimited
-  expr: sum by (limiter) (increase(iot_ratelimit_requests_total{limiter=~"product_tsl_.*", result="limited"}[10m])) > 50
+  expr: sum by (limiter) (increase(iot_ratelimit_requests_total{limiter=~"product_(tsl|script)_.*", result="limited"}[10m])) > 50
   labels:
     severity: info
     service: product
   annotations:
-    summary: "物模型计算类操作或发布被限流"
+    summary: "物模型或解析脚本操作被限流"
     runbook_url: "docs/ops/runbooks/product/iot-product-tsl-rate-limited.md"
 ```
 
@@ -28,6 +28,7 @@
 
 - 解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算 `CheckThingModelDraft`，发布）按租户在每个副本内限流：`ratelimit.tsl_compute` 默认每秒 2 次、突发 10；发布另有 `ratelimit.tsl_publish` 默认每分钟 10 次（D14）。超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`），在事务之前判定，没有副作用。
 - 目的：1000 个属性的解析与规划约 50ms，不限流时一个只读用户以 apigw 用户层限额调用试算就能占满 product 的 CPU，拖慢全平台依赖的内部接口（设计 §12「单租户滥用」）。
+- 解析脚本草稿和发布分别检查 `ratelimit.script_draft` 与 `ratelimit.script_publish`。调试时核对脚本池是否过载，切勿把源码或输入输出写入工单。
 - 10 分钟内超过 50 次说明有租户在高频调用：控制台的自动试算过于频繁、批量自动化脚本，或滥用。
 
 ## 3. 影响
@@ -50,7 +51,7 @@
 1. **限流器与放行量**：
 
    ```promql
-   sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~"product_tsl_.*"}[5m]))
+   sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~"product_(tsl|script)_.*"}[5m]))
    sum by (grpc_method) (rate(grpc_server_handled_total{grpc_service="iot.product.v1.ThingModelService", grpc_code="ResourceExhausted"}[5m]))
    ```
 

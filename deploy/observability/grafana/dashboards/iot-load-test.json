@@ -1,0 +1,277 @@
+{
+  "uid": "iot-load-test",
+  "title": "IoT 平台 / 压测链路 load-test",
+  "description": "SIM-6 联合时间轴。按场景的测量阶段选定时间范围，比较模拟器、接入、处理、消费与落库。以 run.json、report.json 为验收依据。",
+  "tags": ["iot", "load-test"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "links": [],
+  "panels": [
+    {"type": "row", "title": "模拟器与平台对照", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "连接数",
+      "id": 2,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(iot_simulator_connections)", "legendFormat": "simulator"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum(iot_connector_connections)", "legendFormat": "connector"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上行速率",
+      "id": 3,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(rate(iot_simulator_uplink_messages_total[1m]))", "legendFormat": "模拟器完成"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum(rate(iot_connector_uplink_results_total{result=\"committed\"}[1m]))", "legendFormat": "接入提交"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "sum(rate(iot_processor_messages_total[1m]))", "legendFormat": "处理尝试"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "D", "expr": "sum(rate(iot_data_writer_messages_total{consumer=\"data-writer-tdengine\",result=\"written\"}[1m]))", "legendFormat": "时序成功写入"}
+      ],
+      "description": "各阶段计量对象不同，含重试的处理次数、合批的设备消息和落库行数不能直接相减推算丢失。"
+    },
+    {
+      "type": "timeseries",
+      "title": "延迟 P99",
+      "id": 4,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 1},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_simulator_uplink_commit_duration_seconds_bucket[1m])))", "legendFormat": "设备至 PUBACK", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_simulator_uplink_reply_duration_seconds_bucket[1m])))", "legendFormat": "平台应答", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_processor_process_duration_seconds_bucket[1m])))", "legendFormat": "处理", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "D", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_data_writer_end_to_end_seconds_bucket{consumer=\"data-writer-tdengine\"}[1m])))", "legendFormat": "写入", "exemplar": true}
+      ]
+    },
+    {"type": "row", "title": "模拟器", "id": 5, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "在线设备",
+      "id": 6,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 10},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (group) (iot_simulator_connections)", "legendFormat": "{{group}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "连接尝试",
+      "id": 7,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 10},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (group, result) (rate(iot_simulator_connects_total[1m]))", "legendFormat": "{{group}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "断开来源",
+      "id": 8,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 10},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (group, by) (rate(iot_simulator_disconnects_total[1m]))", "legendFormat": "{{group}} {{by}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上行最终结果",
+      "id": 9,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind, result) (rate(iot_simulator_uplink_messages_total[1m]))", "legendFormat": "{{kind}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上行重发",
+      "id": 10,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (cause) (rate(iot_simulator_uplink_resends_total[1m]))", "legendFormat": "{{cause}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "待发报文",
+      "id": 11,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 18},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (group) (iot_simulator_outbox_messages)", "legendFormat": "{{group}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "写出至 PUBACK",
+      "id": 12,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, group) (rate(iot_simulator_uplink_commit_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{group}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, group) (rate(iot_simulator_uplink_commit_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{group}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, group) (rate(iot_simulator_uplink_commit_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{group}}", "exemplar": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "写出至平台应答",
+      "id": 13,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, group) (rate(iot_simulator_uplink_reply_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{group}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, group) (rate(iot_simulator_uplink_reply_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{group}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, group) (rate(iot_simulator_uplink_reply_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{group}}", "exemplar": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "调度延迟 P99",
+      "id": 14,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(iot_simulator_schedule_lag_seconds_bucket[1m])))", "legendFormat": "{{instance}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "vector(0.1)", "legendFormat": "运行有效性上限"}
+      ],
+      "description": "计量阶段的运行有效性按运行报告判定。Prometheus 桶插值仅供定位。"
+    },
+    {
+      "type": "timeseries",
+      "title": "北向指令",
+      "id": 15,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 34},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind, result) (rate(iot_simulator_commands_total[1m]))", "legendFormat": "{{kind}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "设备下行",
+      "id": 16,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 34},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (group, result) (rate(iot_simulator_downlink_messages_total[1m]))", "legendFormat": "{{group}} {{result}}"}
+      ]
+    },
+    {"type": "row", "title": "平台处理与落库", "id": 17, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 42}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "接入节点连接",
+      "id": 18,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_connector_connections)", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "UPLINK 分区积压",
+      "id": 19,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (stream) (iot_mq_consumer_pending_messages{consumer=\"processor-uplink\"})", "legendFormat": "{{stream}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "处理时延",
+      "id": 20,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 43},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, source) (rate(iot_processor_process_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{source}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, source) (rate(iot_processor_process_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{source}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, source) (rate(iot_processor_process_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{source}}", "exemplar": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "写入吞吐",
+      "id": 21,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 51},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (consumer, result) (rate(iot_data_writer_messages_total[1m]))", "legendFormat": "{{consumer}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "TDengine 写入行数",
+      "id": 22,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 51},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (db, stable_kind) (rate(iot_tdx_write_rows_total[1m]))", "legendFormat": "{{db}} {{stable_kind}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "流可用缓冲",
+      "id": 23,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 51},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_mq_stream_buffer_seconds{stream=~\"UPLINK_[0-9]+|EVENTS_[0-9]+|SCRIPT_RETRY\"}", "legendFormat": "{{stream}}"}
+      ]
+    }
+  ]
+}

@@ -26,7 +26,7 @@
 
 ## 2. 含义
 
-- 租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节；每个产品（含软删除未清理的）固定 4 KiB（D14）。草稿的更新、导入、回溯与发布使用量超过配额时返回 `QUOTA_EXCEEDED`（metadata `quota=tsl_bytes_per_tenant`），没有副作用。
+- 租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）的计费口径：草稿的规范文档字节；每个物模型版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节；每个产品（含软删除未清理的）固定 4 KiB（D14），加上解析脚本草稿与全部已发布脚本版本的源码字节（D23）。草稿的更新、导入、回溯与发布使用量超过配额时返回 `QUOTA_EXCEEDED`（metadata `quota=tsl_bytes_per_tenant`），没有副作用。
 - 常见原因：租户正常增长（产品与版本多）；自动化脚本反复小改发布累积列很多的模型（每次发布都计入事件存储 schema）；反复「建产品、删除」（软删除的产品在 P4 saga 清理前仍计 4 KiB）。
 
 ## 3. 影响
@@ -52,6 +52,7 @@
    sum by (quota) (increase(iot_product_quota_rejections_total[24h]))
    histogram_quantile(0.99, sum by (le) (rate(iot_product_tenant_tsl_usage_ratio_bucket[1h])))
    sum by (result) (increase(iot_product_tsl_publishes_total[24h]))
+   sum by (result) (increase(iot_product_script_publishes_total[24h]))
    ```
 
 2. **定位租户**（指标不带租户；本地以 `product_ro` 查询，生产经只读副本）：
@@ -60,6 +61,8 @@
    SELECT tenant_id, product_count, tsl_bytes, pg_size_pretty(tsl_bytes) FROM product_tenant_usage
    ORDER BY tsl_bytes DESC LIMIT 10;
    SELECT product_id, count(*) AS versions, sum(charged_bytes) FROM product_tsl_version
+   WHERE tenant_id = '<租户 ID>' GROUP BY product_id ORDER BY 3 DESC LIMIT 10;
+   SELECT product_id, count(*) AS versions, sum(octet_length(source)) FROM product_script_version
    WHERE tenant_id = '<租户 ID>' GROUP BY product_id ORDER BY 3 DESC LIMIT 10;
    ```
 

@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 告警名称 | `IotProductApiAvailabilityBudgetBurn`（与 `deploy/observability/prometheus/rules/product.rules.yaml` 的 `alert` 字段一致；快速燃烧与慢速燃烧两条规则同名） |
-| 所属服务 | `services/product`（部署单元：product，`CategoryService`、`ProductService`、`ThingModelService`、`TopicClassService`） |
+| 所属服务 | `services/product`（部署单元：product，`CategoryService`、`ProductService`、`ThingModelService`、`TopicClassService`、`ScriptService`） |
 | 严重级别 | critical（1h / 5m 或 6h / 30m 窗口）、warning（1d / 2h 或 3d / 6h 窗口） |
 | 负责人 | product 服务负责人 |
 | 值班组 | 平台值班组（本地开发环境不设值班，由使用者处理） |
@@ -13,13 +13,13 @@
 
 ## 1. 告警定义
 
-四个对外服务合并计算，错误码为 `Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded`；`InvalidArgument`（如 `PRODUCT_TSL_INCOMPATIBLE`）、`FailedPrecondition`、`ResourceExhausted`（配额与限流）、`Aborted`（etag 冲突）等业务错误不计入。错误预算 0.1%。告警引用记录规则 `service:product_api_errors:ratio_rate{5m,30m,1h,2h,6h,1d,3d}`，以 1h 为例：
+五个对外服务合并计算，错误码为 `Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded`；`InvalidArgument`（如 `PRODUCT_TSL_INCOMPATIBLE`）、`FailedPrecondition`、`ResourceExhausted`（配额与限流）、`Aborted`（etag 冲突）等业务错误不计入。错误预算 0.1%。告警引用记录规则 `service:product_api_errors:ratio_rate{5m,30m,1h,2h,6h,1d,3d}`，以 1h 为例：
 
 ```yaml
 - record: service:product_api_errors:ratio_rate1h
   expr: |
-    sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
-      / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[1h]))
+    sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
+      / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[1h]))
   labels:
     service: product
 
@@ -55,7 +55,7 @@
 
 ## 2. 含义
 
-- 北向调用经 apigw 转码到这四个服务（apigw 超时 5s，不重试）。服务端错误说明 product 或其依赖异常。
+- 北向调用经 apigw 转码到这五个服务（apigw 超时 5s，不重试）。服务端错误说明 product 或其依赖异常。
 - 常见原因：PostgreSQL 不可用；iam 不可用且 authz 缓存（5 分钟）过期后鉴权 fail closed（`UNAVAILABLE`）；KMS 不可用（新建、复制、重置与查看密钥失败）；device 不可达（删除产品，device P1 接入后）；发布缺陷。
 
 ## 3. 影响
@@ -91,7 +91,7 @@ flowchart TD
 1. **拆分错误**：
 
    ```promql
-   sum by (grpc_service, grpc_method, grpc_code) (rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
+   sum by (grpc_service, grpc_method, grpc_code) (rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
    sum by (result) (rate(iot_authz_decisions_total{service="product"}[5m]))
    sum by (pool, result) (rate(iot_db_tx_total{service="product"}[5m]))
    ```

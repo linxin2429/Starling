@@ -1265,6 +1265,91 @@
           "legendFormat": "tempo spans"
         }
       ]
+    },
+    {"type": "row", "title": "TDengine 存储与查询", "id": 28, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 66}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "集群在线节点",
+      "id": 29,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 67},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_cluster_info_dnodes_alive", "legendFormat": "dnodes {{cluster_id}} 在线"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "taos_cluster_info_dnodes_total", "legendFormat": "dnodes {{cluster_id}} 登记"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "taos_cluster_info_mnodes_alive", "legendFormat": "mnodes {{cluster_id}} 在线"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "D", "expr": "taos_cluster_info_mnodes_total", "legendFormat": "mnodes {{cluster_id}} 登记"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "E", "expr": "taos_cluster_info_vnodes_alive", "legendFormat": "vnodes {{cluster_id}} 在线"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "F", "expr": "taos_cluster_info_vnodes_total", "legendFormat": "vnodes {{cluster_id}} 登记"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "G", "expr": "taos_cluster_info_vgroups_alive", "legendFormat": "vgroups {{cluster_id}} 在线"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "H", "expr": "taos_cluster_info_vgroups_total", "legendFormat": "vgroups {{cluster_id}} 登记"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "节点磁盘占用",
+      "id": 30,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 67},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_dnodes_info_disk_used / (taos_dnodes_info_disk_total > 0)", "legendFormat": "{{dnode_ep}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "子表与超级表",
+      "id": 31,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 67},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_cluster_info_tbs_total", "legendFormat": "子表 {{cluster_id}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "taos_cluster_info_stbs_total", "legendFormat": "超级表 {{cluster_id}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "各库分区子表",
+      "id": 32,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 75},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_taosd_vgroups_info_tables_num", "legendFormat": "{{database_name}} {{vgroup_id}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "批量写入",
+      "id": 33,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 75},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{db}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{db}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{db}}", "exemplar": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "查询耗时",
+      "id": 34,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 75},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{query_kind}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{query_kind}}", "exemplar": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{query_kind}}", "exemplar": true}
+      ]
     }
   ]
 }

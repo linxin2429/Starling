@@ -1,0 +1,403 @@
+# command 设计 §15。与 slo/command.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-command
+    rules:
+      # api-availability 目标 99.9%，北向调用未返回服务端错误的比例，排除设备或过宽列表查询造成的 TIMEOUT。
+      - record: service:command_api_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[5m])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[30m])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[1h])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[2h])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[6h])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[1d])) > 0)
+        labels:
+          service: command
+      - record: service:command_api_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[3d])) > 0)
+        labels:
+          service: command
+      # dispatch-latency 目标 99%，请求时在线并成功写出的指令在 500 ms 内写出的比例。
+      - record: service:command_dispatch_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[5m])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[5m])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[5m])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[30m])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[30m])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[30m])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[1h])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[1h])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[1h])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[2h])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[2h])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[2h])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[6h])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[6h])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[6h])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[1d])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[1d])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[1d])) > 0)
+        labels:
+          service: command
+      - record: service:command_dispatch_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_command_dispatch_duration_seconds_count[3d])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[3d])))
+            / (sum(rate(iot_command_dispatch_duration_seconds_count[3d])) > 0)
+        labels:
+          service: command
+      # 只对有统计样本的时刻计算。统计缺失由 IotCommandStatsMissing 兜底。
+      - record: service:command_overdue:bool
+        expr: |
+          max(iot_command_overdue) > bool 0
+        labels:
+          service: command
+      # timely-finalization 目标 99.99%，运行统计可用时没有逾期指令的时间占比。
+      - record: service:command_timely_finalization:ratio_rate5m
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[5m])))
+            / (sum(count_over_time(service:command_overdue:bool[5m])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate30m
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[30m])))
+            / (sum(count_over_time(service:command_overdue:bool[30m])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate1h
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[1h])))
+            / (sum(count_over_time(service:command_overdue:bool[1h])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate2h
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[2h])))
+            / (sum(count_over_time(service:command_overdue:bool[2h])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate6h
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[6h])))
+            / (sum(count_over_time(service:command_overdue:bool[6h])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate1d
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[1d])))
+            / (sum(count_over_time(service:command_overdue:bool[1d])) > 0)
+        labels:
+          service: command
+      - record: service:command_timely_finalization:ratio_rate3d
+        expr: |
+          (sum(sum_over_time(service:command_overdue:bool[3d])))
+            / (sum(count_over_time(service:command_overdue:bool[3d])) > 0)
+        labels:
+          service: command
+
+      - alert: IotCommandApiAvailabilityBudgetBurn
+        expr: |
+          (service:command_api_availability:ratio_rate1h > (14.4 * 0.001)
+            and service:command_api_availability:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:command_api_availability:ratio_rate6h > (6 * 0.001)
+            and service:command_api_availability:ratio_rate30m > (6 * 0.001))
+        labels:
+          severity: critical
+          service: command
+        annotations:
+          summary: "指令北向接口可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-api-availability-budget-burn.md"
+
+      - alert: IotCommandApiAvailabilityBudgetBurn
+        expr: |
+          (service:command_api_availability:ratio_rate1d > (3 * 0.001)
+            and service:command_api_availability:ratio_rate2h > (3 * 0.001))
+          or
+          (service:command_api_availability:ratio_rate3d > (1 * 0.001)
+            and service:command_api_availability:ratio_rate6h > (1 * 0.001))
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令北向接口可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-api-availability-budget-burn.md"
+
+      - alert: IotCommandOverdue
+        expr: |
+          max(iot_command_overdue) > 0
+        for: 2m
+        labels:
+          severity: critical
+          service: command
+        annotations:
+          summary: "超过截止时间 90 秒的指令仍未终结"
+          description: "逾期 {{ $value | humanize }} 条，已持续 2 分钟。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-overdue.md"
+
+      - alert: IotCommandStatsMissing
+        expr: |
+          absent(iot_command_overdue)
+        for: 5m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令运行统计连续五分钟缺失"
+          description: "统计缺失标志为 {{ $value }}。逾期、队列和定时器意图的积压量均未知。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-stats-missing.md"
+
+      - alert: IotCommandResendDegraded
+        expr: |
+          sum(increase(iot_command_status_resend_degraded_total[10m])) > 0
+          or max(
+              min_over_time(iot_command_timer_intent_lag_seconds{kind!="retry"}[2m]) > 60
+              and iot_command_timer_intent_lag_seconds{kind!="retry"} offset 2m > 60
+              and iot_command_timer_intent_lag_seconds{kind!="retry"} > 60
+            )
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "状态补发降级或非 retry 意图等待过久"
+          description: "补发降级。当前值 {{ $value | humanize }} 优先表示近 10 分钟改写意图次数，未发生改写时表示非 retry 意图近 2 分钟最短等待秒数。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-resend-degraded.md"
+
+      - alert: IotCommandRetryBacklog
+        expr: |
+          max(iot_command_timer_intent_lag_seconds{kind="retry"}) > 60
+        for: 10m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令重试登记积压超过一分钟"
+          description: "重试意图最长等待 {{ $value | humanizeDuration }}，已持续 10 分钟。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-retry-backlog.md"
+
+      - alert: IotCommandTimerQuotaExceeded
+        expr: |
+          sum(increase(iot_command_timer_quota_exceeded_total[10m])) > 0
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令定时器达到租户配额"
+          description: "10 分钟内出现 {{ $value | humanize }} 次 QUOTA_EXCEEDED。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-timer-quota-exceeded.md"
+
+      - alert: IotCommandTimerIntentQuarantined
+        expr: |
+          max(iot_command_timer_intents{state="quarantined"}) > 0
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "scheduler 拒绝指令定时器内容"
+          description: "当前 {{ $value | humanize }} 条非法意图被隔离，需修复生产逻辑。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-timer-intent-quarantined.md"
+
+      - alert: IotCommandRrpcTimeoutWriteFailed
+        expr: |
+          sum(increase(iot_command_rrpc_timeout_write_failures_total[10m])) > 0
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "同步等待结束时 TIMEOUT 写入失败"
+          description: "10 分钟内有 {{ $value | humanize }} 次等待副本未能写入终态。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-rrpc-timeout-write-failed.md"
+
+      - alert: IotCommandQueueLengthHigh
+        expr: |
+          max(iot_command_queue_length) > 1000000
+        for: 10m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "离线队列超过一百万条"
+          description: "持续 10 分钟，当前 QUEUED {{ $value | humanize }} 条。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-queue-length-high.md"
+
+      - alert: IotCommandQueueRebuildFailing
+        expr: |
+          sum(increase(iot_command_queue_rebuilds_total{result="error"}[10m])) > 0
+          or max(
+              min_over_time(iot_command_queue_markers_not_ready[5m]) > 0
+              and iot_command_queue_markers_not_ready offset 5m > 0
+              and iot_command_queue_markers_not_ready > 0
+            )
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "离线队列重建失败或代标记长期未就绪"
+          description: "队列重建异常。当前值 {{ $value | humanize }} 优先表示近 10 分钟错误次数，无错误时表示连续 5 分钟未就绪的代标记数。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-queue-rebuild-failing.md"
+
+      - alert: IotCommandDeliveryUnknown
+        expr: |
+          sum(increase(iot_command_failures_total{reason="COMMAND_DELIVERY_UNKNOWN"}[10m])) > 100
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "下发结果未知的指令十分钟内超过 100 条"
+          description: "当前约 {{ $value | humanize }} 条无法确认写出结果。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-delivery-unknown.md"
+
+      - alert: IotCommandReplyUnmatchedSpike
+        expr: |
+          sum(increase(iot_command_reply_unmatched_total[10m])) > 100
+            and sum(increase(iot_command_reply_unmatched_total[10m])) / (sum(increase(iot_mq_messages_handled_total{consumer="command-reply", result="ack"}[10m])) > 0) > 0.2
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "无法归属的设备应答同时超过 100 条和 20%"
+          description: "10 分钟内约 {{ $value | humanize }} 条应答未匹配，分母为 command-reply 已确认数。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-reply-unmatched-spike.md"
+
+      - alert: IotCommandConsumerLagHigh
+        expr: |
+          sum by (consumer) (max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer=~"command-(reply|delivery|status|timer)"})) > 10000
+        for: 5m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令消费者积压超过一万条"
+          description: "{{ $labels.consumer }} 在各分区共积压 {{ $value | humanize }} 条，已持续 5 分钟。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-consumer-lag-high.md"
+
+      - alert: IotCommandOutboxLagHigh
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc="command"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "command 的 outbox 最旧记录滞后超过 60 秒"
+          description: "该状态持续 5 分钟，最旧记录滞后 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-outbox-lag-high.md"
+
+      - alert: IotCommandOutboxQuarantined
+        expr: |
+          max(iot_mq_outbox_dead_records{svc="command"}) > 0
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "command 的 outbox 存在隔离记录"
+          description: "隔离 {{ $value | humanize }} 条，修复失败原因后逐条核对再放回。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-outbox-quarantined.md"
+
+      - alert: IotCommandPartitionShortage
+        expr: |
+          max by (table) (iot_db_partman_future_partitions{table=~"command|broadcast"}) < 2
+        for: 1h
+        labels:
+          severity: critical
+          service: command
+        annotations:
+          summary: "指令或广播表未来分区少于两个月"
+          description: "{{ $labels.table }} 未来可写分区当前有 {{ $value }} 个，已持续一小时。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-partition-shortage.md"
+
+      - alert: IotCommandPartmanStalled
+        expr: |
+          sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast", result="ok"}[3h])) == 0
+          or absent(iot_db_partman_runs_total{table="command", result="ok"})
+          or absent(iot_db_partman_runs_total{table="broadcast", result="ok"})
+        for: 2h
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令分区维护长时间没有成功"
+          description: "{{ $labels.table }} 连续 2 小时未检测到近 3 小时维护成功。判定值 {{ $value }}，0 表示成功次数为零，1 表示指标缺失。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-partman-stalled.md"
+
+      - alert: IotCommandDlqMessages
+        expr: |
+          sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{svc="command"}[5m])) > 0
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "指令消费者新增死信"
+          description: "{{ $labels.consumer }} 因 {{ $labels.reason }} 在 5 分钟内新增 {{ $value | humanize }} 条死信。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-dlq-messages.md"
+
+      - alert: IotScriptRunnerUnavailable
+        expr: |
+          max by (job, pool) (iot_scriptclient_pool_circuit_open{job="command"}) == 1
+        for: 2m
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "command 调用脚本执行池受阻"
+          description: "{{ $labels.job }} 到 {{ $labels.pool }} 的熔断已持续 2 分钟，打开标志为 {{ $value }}。"
+          runbook_url: "docs/ops/runbooks/command/iot-script-runner-unavailable.md"
+
+      - alert: IotScriptCircuitOpen
+        expr: |
+          sum by (job, pool) (increase(iot_scriptclient_tenant_circuit_open_total{job="command"}[10m])) > 0
+          or sum by (job, pool) (increase(iot_scriptclient_suspect_total{job="command"}[10m])) >= 5
+        labels:
+          severity: warning
+          service: command
+        annotations:
+          summary: "command 对脚本版本打开熔断或多次标记疑似"
+          description: "{{ $labels.job }} 的 {{ $labels.pool }} 近 10 分钟发生 {{ $value | humanize }} 次租户熔断或疑似标记。优先报告熔断次数，疑似标记至少 5 次才告警。"
+          runbook_url: "docs/ops/runbooks/command/iot-script-circuit-open.md"

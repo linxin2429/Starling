@@ -16,7 +16,7 @@
 | [IotDeviceProductDeleteUnverified](iot-device-product-delete-unverified.md) | warning | 平台值班 | 删除通知到达时，权威产品服务仍认可产品存在 |
 | [IotDeviceRetainedUnderDeletedProduct](iot-device-retained-under-deleted-product.md) | warning | 平台值班 | 产品已核实删除，仍存在早于竞态窗口的设备 |
 | [IotDeviceStatusConsumerLagHigh](iot-device-status-consumer-lag-high.md) | warning | 平台值班 | 各状态分区去重后的待拉取总数超过 10000 持续 5 分钟 |
-| [IotDeviceStatusStaleSpike](iot-device-status-stale-spike.md) | warning | 平台值班 | 重复或过期事件在十分钟内超过一千条且占多数 |
+| [IotDeviceStatusStaleSpike](iot-device-status-stale-spike.md) | warning | 平台值班 | 十分钟内过期或重复上线事件超过 100 条且占上线量的 10% 以上 |
 | [IotDeviceConsumerEnsureFailing](iot-device-consumer-ensure-failing.md) | critical | 平台值班 | 一个或多个 durable 持续建立失败 |
 | [IotDeviceDlqMessages](iot-device-dlq-messages.md) | warning | 平台值班 | 设备消费者收到永久错误或达到最大投递次数 |
 | [IotDeviceTaskFailures](iot-device-task-failures.md) | warning | 平台值班 | 最近一小时内导入导出任务整体失败超过五个 |

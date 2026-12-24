@@ -48,3 +48,21 @@ inhibit_rules:
   - source_matchers: ['alertname="IotMqConsumerNoAck"']
     target_matchers: ['alertname="IotMqConsumerBacklogGrowing"']
     equal: [env, cluster, stream_name, consumer_name]
+  # 分片无人持有或投递停顿时优先处理调度器。跨服务抑制限定同一环境、同一集群。
+  - source_matchers: ['alertname=~"IotSchedulerShardUnowned|IotSchedulerDispatchStalled"']
+    target_matchers: ['alertname="IotSchedulerFireDelayHigh"']
+    equal: [env, cluster]
+  - source_matchers: ['alertname="IotSchedulerDispatchStalled"']
+    target_matchers: ['alertname=~"IotCommandResendDegraded|IotCommandRetryBacklog"']
+    equal: [env, cluster]
+  # 写入熔断经缓冲区水位向上游传递，暂停拉取期间不重复通知积压和时延。
+  - source_matchers: ['alertname="IotDataWriterCircuitOpen"']
+    target_matchers: ['alertname=~"IotProcessorUplinkPaused"']
+    equal: [env, cluster]
+  - source_matchers: ['alertname="IotProcessorUplinkPaused"']
+    target_matchers: ['alertname=~"IotProcessorConsumerLagHigh|IotProcessorLatencyBudgetBurn"']
+    equal: [env, cluster]
+  # 物模型死信同时命中通用告警。只抑制同集群的该消费者，保留其他 data 死信通知。
+  - source_matchers: ['alertname="IotDataTslDeadLetter"']
+    target_matchers: ['alertname="IotDataWriterDlq"', 'consumer="data-dom-tsl"']
+    equal: [env, cluster]

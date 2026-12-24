@@ -33,6 +33,9 @@ warning 在 30 分钟内确认，4 小时内争取缓解。
 
 ```promql
 max by (stream) (iot_mq_consumer_pending_messages{consumer="device-status"})
+max by (stream) (iot_mq_consumer_ack_pending_messages{consumer="device-status"})
+max by (instance, pool) (iot_db_pool_acquired_conns{service="device"} / iot_db_pool_max_conns{service="device"})
+histogram_quantile(0.99, sum by (le) (rate(iot_mq_handler_duration_seconds_bucket{consumer="device-status"}[5m])))
 ```
 
 对照各分区待确认数、处理延迟、PG 业务池等待与死元组增长。区分单分区倾斜、消费者未创建和所有分区写入变慢。
@@ -40,7 +43,7 @@ max by (stream) (iot_mq_consumer_pending_messages{consumer="device-status"})
 ## 6. 处置
 
 1. 优先恢复 PG 写入，暂缓大批量导入。在评估业务池及 MaxAckPending 后恢复缺失副本，禁止清空流或跳过游标。
-2. 检查连接池容量、锁等待和 autovacuum。按分区验证 durable 配置，扩副本前计算在途批次上限。
+2. 检查连接池容量、锁等待和 autovacuum。每副本每分区并发为 2，业务池默认 24 连接。单分区待确认达到 512 时会暂停拉取，PG 故障恢复后会自动消化积压。扩容前以 4 个副本的在途上限和可用数据库连接数核算，避免放大锁等待。
 3. 涉及版本回退时遵循[公共回滚约束](README.md#发布与回滚)。操作、审批和核对结果写入事件记录。
 
 ## 7. 升级路径

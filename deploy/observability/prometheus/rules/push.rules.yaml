@@ -1,0 +1,236 @@
+# push 设计 §15。与 slo/push.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-push
+    rules:
+      # handshake-availability 目标 99.9%，两种传输的首次认证未因 unavailable 或 internal 失败的比例。
+      - record: service:push_handshake_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[5m])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[5m])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[30m])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[30m])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[1h])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[1h])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[2h])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[2h])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[6h])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[6h])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[1d])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[1d])) > 0)
+        labels:
+          service: push
+      - record: service:push_handshake_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(iot_push_handshakes_total{result=~"unavailable|internal"}[3d])) or vector(0)))
+            / (sum(rate(iot_push_handshakes_total[3d])) > 0)
+        labels:
+          service: push
+      # delivery-latency 目标 99%，更新消息从收到回调到写帧完成在 200 ms 内的比例，包含排队，排除暂停时间。
+      - record: service:push_delivery_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[5m])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[5m])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[5m])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[30m])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[30m])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[30m])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[1h])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[1h])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[1h])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[2h])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[2h])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[2h])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[6h])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[6h])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[6h])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[1d])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[1d])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[1d])) > 0)
+        labels:
+          service: push
+      - record: service:push_delivery_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_push_delivery_duration_seconds_count[3d])) - sum(rate(iot_push_delivery_duration_seconds_bucket{le="0.2"}[3d])))
+            / (sum(rate(iot_push_delivery_duration_seconds_count[3d])) > 0)
+        labels:
+          service: push
+
+      - alert: IotPushAvailabilityBudgetBurn
+        expr: |
+          (service:push_handshake_availability:ratio_rate1h > (14.4 * 0.001)
+            and service:push_handshake_availability:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:push_handshake_availability:ratio_rate6h > (6 * 0.001)
+            and service:push_handshake_availability:ratio_rate30m > (6 * 0.001))
+        labels:
+          severity: critical
+          service: push
+        annotations:
+          summary: "实时订阅握手可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-availability-budget-burn.md"
+
+      - alert: IotPushAvailabilityBudgetBurn
+        expr: |
+          (service:push_handshake_availability:ratio_rate1d > (3 * 0.001)
+            and service:push_handshake_availability:ratio_rate2h > (3 * 0.001))
+          or
+          (service:push_handshake_availability:ratio_rate3d > (1 * 0.001)
+            and service:push_handshake_availability:ratio_rate6h > (1 * 0.001))
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "实时订阅握手可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-availability-budget-burn.md"
+
+      - alert: IotPushDeliveryLatencyBudgetBurn
+        expr: |
+          (service:push_delivery_latency:ratio_rate1h > (14.4 * 0.01)
+            and service:push_delivery_latency:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:push_delivery_latency:ratio_rate6h > (6 * 0.01)
+            and service:push_delivery_latency:ratio_rate30m > (6 * 0.01))
+        labels:
+          severity: critical
+          service: push
+        annotations:
+          summary: "更新帧投递的 200 毫秒时延预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-delivery-latency-budget-burn.md"
+
+      - alert: IotPushDeliveryLatencyBudgetBurn
+        expr: |
+          (service:push_delivery_latency:ratio_rate1d > (3 * 0.01)
+            and service:push_delivery_latency:ratio_rate2h > (3 * 0.01))
+          or
+          (service:push_delivery_latency:ratio_rate3d > (1 * 0.01)
+            and service:push_delivery_latency:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "更新帧投递的 200 毫秒时延预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-delivery-latency-budget-burn.md"
+
+      - alert: IotPushUpstreamDropped
+        expr: |
+          sum by (instance) (increase(iot_push_dropped_total{reason="upstream"}[5m])) > 0
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "实时订阅上游待处理消息溢出"
+          description: "{{ $labels.instance }} 近 5 分钟丢弃 {{ $value | humanize }} 条上游更新。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-upstream-dropped.md"
+
+      - alert: IotPushSessionsSuspended
+        expr: |
+          sum(iot_push_sessions{state="suspended"}) > 20
+            and sum(iot_push_sessions{state="suspended"}) / (sum(iot_push_sessions) > 0) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "暂停推送的会话超过 20 个且占比超过 10%"
+          description: "已持续 5 分钟，当前 {{ $value | humanize }} 个会话暂停。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-sessions-suspended.md"
+
+      - alert: IotPushCapacityNearLimit
+        expr: |
+          sum by (instance) (iot_push_connections) / (max by (instance) (iot_push_connection_limit) > 0) > 0.8
+          or max by (instance) (iot_push_device_subscriptions) / (max by (instance) (iot_push_device_subscription_limit) > 0) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "实时订阅单副本容量使用超过 80%"
+          description: "{{ $labels.instance }} 的容量占用率为 {{ $value | humanizePercentage }}，已连续 10 分钟超过 80%。连接和设备订阅同时超标时优先报告连接。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-capacity-near-limit.md"
+
+      - alert: IotPushInvalidMessages
+        expr: |
+          sum by (type) (increase(iot_push_messages_total{result="invalid"}[10m])) > 0
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "实时通道出现非法消息"
+          description: "{{ $labels.type }} 近 10 分钟检测到 {{ $value | humanize }} 条无效消息。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-invalid-messages.md"
+
+      - alert: IotPushJWKSStale
+        expr: |
+          time() - max by (instance) (iot_authn_jwks_last_success_timestamp_seconds{service="push"}) > 3600
+        for: 5m
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "push 的 IAM 公钥超过一小时未刷新"
+          description: "{{ $labels.instance }} 上次成功刷新距今 {{ $value | humanizeDuration }}，状态持续 5 分钟。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-jwks-stale.md"
+
+      - alert: IotPushRevocationLagHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le, instance) (rate(iot_push_revocation_lag_seconds_bucket[5m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "吊销与停用生效的 P99 超过 5 秒"
+          description: "{{ $labels.instance }} 的吊销处理延迟 P99 为 {{ $value | humanizeDuration }}，已连续 10 分钟超过 5 秒。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-revocation-lag-high.md"
+
+      - alert: IotPushRevocationMissed
+        expr: |
+          sum by (instance) (increase(iot_iamclient_broadcast_resets_total{service="push", subject=~"dom[.]iam[.](token[.]revoked|tenant[.]disabled)"}[5m])) > 0
+          or sum by (instance) (increase(iot_push_revocation_evictions_total[5m])) > 0
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "push 可能漏掉吊销或租户停用"
+          description: "{{ $labels.instance }} 近 5 分钟发生 {{ $value | humanize }} 次相关广播重置或提前淘汰。两者同时发生时优先报告重置次数。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-revocation-missed.md"

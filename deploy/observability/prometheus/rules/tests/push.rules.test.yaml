@@ -1,0 +1,218 @@
+# 在 rules 目录执行 promtool test rules tests/push.rules.test.yaml。
+# 断言 firing 状态、服务归属、级别及安全路由，聚合后仍检查告警个数。
+rule_files:
+  - ../push.rules.yaml
+evaluation_interval: 15s
+
+tests:
+  # 全局暂停数量和比例需同时超过阈值，等于任一阈值不告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_sessions{state="suspended"}'
+        values: '20x24 21x24 25x32'
+      - series: 'iot_push_sessions{state="active"}'
+        values: '80x24 189x24 175x32'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushSessionsSuspended"})'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushSessionsSuspended"})'
+        eval_time: 12m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushSessionsSuspended"})'
+        eval_time: 18m
+        exp_samples:
+          - labels: '{alertname="IotPushSessionsSuspended", severity="warning", service="push"}'
+            value: 1
+
+  # 传输类型按实例求和，单节点连接和另一节点设备订阅超过 80%，恰好 80% 不触发。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_connections{instance="a",transport="websocket"}'
+        values: '50x64'
+      - series: 'iot_push_connections{instance="a",transport="sse"}'
+        values: '35x64'
+      - series: 'iot_push_connection_limit{instance="a"}'
+        values: '100x64'
+      - series: 'iot_push_device_subscriptions{instance="b"}'
+        values: '81x64'
+      - series: 'iot_push_device_subscription_limit{instance="b"}'
+        values: '100x64'
+      - series: 'iot_push_device_subscriptions{instance="c"}'
+        values: '80x64'
+      - series: 'iot_push_device_subscription_limit{instance="c"}'
+        values: '100x64'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotPushCapacityNearLimit"})'
+        eval_time: 9m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotPushCapacityNearLimit"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotPushCapacityNearLimit", severity="warning", service="push", instance="a"}'
+            value: 1
+          - labels: '{alertname="IotPushCapacityNearLimit", severity="warning", service="push", instance="b"}'
+            value: 1
+
+  # 上游丢弃和非法消息首次出现即通知，关闭慢连接与会话排队溢出不触发。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_dropped_total{reason="upstream"}'
+        values: '0x8 1x48'
+      - series: 'iot_push_dropped_total{reason="queue_overflow"}'
+        values: '0+1x64'
+      - series: 'iot_push_messages_total{result="invalid",type="status"}'
+        values: '0x8 1x48'
+      - series: 'iot_push_messages_total{result="unmatched",type="status"}'
+        values: '0+3x64'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushUpstreamDropped|IotPushInvalidMessages"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushUpstreamDropped|IotPushInvalidMessages"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotPushUpstreamDropped", severity="warning", service="push"}'
+            value: 1
+          - labels: '{alertname="IotPushInvalidMessages", severity="warning", service="push"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushUpstreamDropped|IotPushInvalidMessages"})'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{alertname="IotPushInvalidMessages", severity="warning", service="push"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushUpstreamDropped|IotPushInvalidMessages"})'
+        eval_time: 14m
+        exp_samples: []
+
+  # 监控两类吊销广播和提前淘汰，忽略权限 subject 与非 push 的副本。
+  - interval: 15s
+    input_series:
+      - series: 'iot_iamclient_broadcast_resets_total{service="push",subject="dom.iam.permission.changed"}'
+        values: '0+1x32'
+      - series: 'iot_iamclient_broadcast_resets_total{service="apigw",subject="dom.iam.token.revoked"}'
+        values: '0+1x32'
+      - series: 'iot_iamclient_broadcast_resets_total{service="push",subject="dom.iam.token.revoked",instance="a"}'
+        values: '0x8 1x24'
+      - series: 'iot_iamclient_broadcast_resets_total{service="push",subject="dom.iam.tenant.disabled",instance="b"}'
+        values: '0x8 1x24'
+      - series: 'iot_push_revocation_evictions_total{instance="c"}'
+        values: '0x8 1x24'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotPushRevocationMissed"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotPushRevocationMissed"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotPushRevocationMissed", severity="warning", service="push", instance="a"}'
+            value: 1
+          - labels: '{alertname="IotPushRevocationMissed", severity="warning", service="push", instance="b"}'
+            value: 1
+          - labels: '{alertname="IotPushRevocationMissed", severity="warning", service="push", instance="c"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotPushRevocationMissed"})'
+        eval_time: 8m
+        exp_samples: []
+
+  # 同一副本吊销 P99 持续高于 5 秒才告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_revocation_lag_seconds_bucket{instance="a",le="5.0"}'
+        values: '0+1x48'
+      - series: 'iot_push_revocation_lag_seconds_bucket{instance="a",le="10.0"}'
+        values: '0+10x48'
+      - series: 'iot_push_revocation_lag_seconds_bucket{instance="a",le="+Inf"}'
+        values: '0+10x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushRevocationLagHigh"})'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushRevocationLagHigh"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotPushRevocationLagHigh", severity="warning", service="push"}'
+            value: 1
+
+  # 公钥成功刷新超过一小时且持续五分钟才告警，刷新后恢复。
+  - interval: 15s
+    input_series:
+      - series: 'iot_authn_jwks_last_success_timestamp_seconds{service="push"}'
+        values: '0x264 3990x16'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushJWKSStale"})'
+        eval_time: 65m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushJWKSStale"})'
+        eval_time: 66m
+        exp_samples:
+          - labels: '{alertname="IotPushJWKSStale", severity="warning", service="push"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushJWKSStale"})'
+        eval_time: 67m
+        exp_samples: []
+
+  # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_handshakes_total{transport="sse",result="internal"}'
+        values: '0+1x40'
+      - series: 'iot_push_delivery_duration_seconds_count{type="status"}'
+        values: '0+10x40'
+      - series: 'iot_push_delivery_duration_seconds_bucket{type="status", le="0.2"}'
+        values: '0+0x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushAvailabilityBudgetBurn|IotPushDeliveryLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotPushAvailabilityBudgetBurn", severity="critical", service="push"}'
+            value: 1
+          - labels: '{alertname="IotPushAvailabilityBudgetBurn", severity="warning", service="push"}'
+            value: 1
+          - labels: '{alertname="IotPushDeliveryLatencyBudgetBurn", severity="critical", service="push"}'
+            value: 1
+          - labels: '{alertname="IotPushDeliveryLatencyBudgetBurn", severity="warning", service="push"}'
+            value: 1
+
+  # 健康流量、未产生错误序列或服务明确排除的调用不占用预算。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_handshakes_total{transport="websocket",result="denied"}'
+        values: '0+10x40'
+      - series: 'iot_push_handshakes_total{transport="sse",result="unauthenticated"}'
+        values: '0+100x40'
+      - series: 'iot_push_delivery_duration_seconds_count{type="status"}'
+        values: '0+10x40'
+      - series: 'iot_push_delivery_duration_seconds_bucket{type="status", le="0.2"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushAvailabilityBudgetBurn|IotPushDeliveryLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # 无流量的分母不会触发燃烧率告警。
+  - interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotPushAvailabilityBudgetBurn|IotPushDeliveryLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # OBS-71 直接校验告警文本中的实测值、定位标签和手册入口。
+  - interval: 15s
+    input_series:
+      - series: 'iot_push_connections{instance="push-1",transport="websocket"}'
+        values: '9x40'
+      - series: 'iot_push_connection_limit{instance="push-1"}'
+        values: '10x40'
+    alert_rule_test:
+      - alertname: IotPushCapacityNearLimit
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              service: "push"
+              instance: "push-1"
+            exp_annotations:
+              summary: "实时订阅单副本容量使用超过 80%"
+              description: "push-1 的容量占用率为 90%，已连续 10 分钟超过 80%。连接和设备订阅同时超标时优先报告连接。"
+              runbook_url: "docs/ops/runbooks/push/iot-push-capacity-near-limit.md"

@@ -37,7 +37,7 @@ info 交当班安全人员核实来源。
 sum by (caller, method) (increase(iot_device_internal_calls_total{method=~".*/(ResolveDeviceTargets|ResolveDeviceIdentity)",result="allowed"}[10m]))
 ```
 
-按 caller 与 method 对照 command、ota、data 或 pki 任务队列和审计，抽查任务发起用户、租户与范围快照来源，检查是否重复分页。
+按 caller 与 method 对照 command、connector、push、data 或 pki 的来源和审计。push 在部门树或角色权限变化后会集中刷新设备可见性。对照变更时间与受影响的订阅数，检查刷新结束后流量是否回落。抽查任务发起用户、租户与范围快照，确认是否重复分页。新服务首次接入没有历史基线，应单独核对部署时间。
 
 ## 6. 处置
 

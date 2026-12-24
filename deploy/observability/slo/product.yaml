@@ -57,14 +57,14 @@ slos:
 
   - name: "api-availability"
     objective: 99.9
-    description: "对外服务（CategoryService、ProductService、ThingModelService、TopicClassService）未返回服务端错误码的比例，30 天窗口"
+    description: "对外服务（CategoryService、ProductService、ThingModelService、TopicClassService、ScriptService）未返回服务端错误码的比例，30 天窗口"
     sli:
       events:
         error_query: >-
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service",
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service",
           grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}]))
         total_query: >-
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[{{.window}}]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[{{.window}}]))
     alerting:
       name: IotProductApiAvailabilityBudgetBurn
       labels:

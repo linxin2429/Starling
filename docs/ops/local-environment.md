@@ -384,15 +384,15 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 | 用途 | 地址（默认端口） | 说明 |
 |---|---|---|
 | Grafana | `http://127.0.0.1:3000` | 数据源 Prometheus / Loki / Tempo / Alertmanager 已预置；看板「IoT 平台 / 基础设施」（UID `iot-infra`）、「IoT 平台 / 设备与分组 device」（UID `iot-device`）、「IoT 平台 / 设备证书 pki」（UID `iot-pki`）、「IoT 平台 / 身份与访问 iam」（UID `iot-iam`）、「IoT 平台 / API 网关 apigw」（UID `iot-apigw`）、「IoT 平台 / 产品与物模型 product」（UID `iot-product`） |
-| Prometheus | `http://127.0.0.1:9090` | 告警规则 `deploy/observability/prometheus/rules/`；业务服务抓取目标 `file_sd/*.yaml` |
-| Alertmanager | `http://127.0.0.1:9093` | 全部告警发邮件到 Mailpit；`team="security"` 的告警（含 info 级）送安全值班（收件人 `security-oncall@iot.local`），其余 `severity="info"` 不通知；critical 只抑制同一服务同一实例（须带 `instance`）或同名告警的 warning |
+| Prometheus | `http://127.0.0.1:9090` | [告警规则](../../deploy/observability/prometheus/rules/) 和 [抓取配置](../../deploy/observability/prometheus/prometheus.yaml)。容器使用 DNS，宿主进程用 `file_sd/*.yaml` |
+| Alertmanager | `http://127.0.0.1:9093` | 通过 Mailpit 接收告警邮件。`team="security"` 含 info 级发给 `security-oncall@iot.local`，其余 info 不发信。重复症状按[抑制规则](../../deploy/observability/alertmanager/alertmanager.yaml)合并 |
 | Mailpit | `http://127.0.0.1:8025` | 查看告警邮件 |
 
 **服务接入**
 
-- 追踪：`app.telemetry.enabled=true`，`app.telemetry.endpoint=127.0.0.1:4317`（容器内为 `otel-collector:4317`），`app.telemetry.sample_ratio=1.0`。
-- 指标：compose 中运行的服务按 DNS 服务发现抓取管理端口 9090（iam 为 `iam` 任务，device 为 `device` 任务，product 为 `product` 任务，pki 为 `pki` 任务，apigw 为 `apigw` 任务，obsdemo 为 `iot-demo` 任务，`service` 标签取服务名；容器未运行时不产生 down 目标）；在宿主机上直接运行的服务在 `deploy/observability/prometheus/file_sd/iot-services.yaml` 登记管理端口（格式见文件注释），30 秒内自动生效。抓取都使用 OpenMetrics 格式以保留 exemplar。
-- 日志：以容器运行时直接输出 slog JSON 到 stdout，Collector 自动采集；在宿主机上直接运行的服务，日志不经过 Docker，不会进入 Loki。
+- 开启 `app.telemetry.enabled`。容器向 `otel-collector:4317` 发送 OTLP，宿主机进程使用 `127.0.0.1:4317`。管理面本地头部采样比例为 1。connector 的普通设备消息按 `app.telemetry.sample_ratio` 采样，默认 1%。只有服务端核验的产品 `debug_enabled` 能强制头部采样，外部追踪头不能改变决定。
+- Compose 服务通过 DNS 发现，Prometheus 以 OpenMetrics 抓取管理端口 9090 并保留 exemplar。通常任务名和 `service` 都取服务名，`obsdemo` 使用 `iot-demo` 任务。DNS 记录消失后目标也会消失，排查时要同时核对实例数与抓取状态。
+- 宿主机进程在 `deploy/observability/prometheus/file_sd/iot-services.yaml` 登记管理端口，30 秒内自动生效。Collector 从 Docker 采集容器输出的 slog JSON，宿主进程的标准输出不会自动进入 Loki。
 
 **三向关联**（observability.md 第 4 节）
 
@@ -402,11 +402,11 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 | Loki 日志 | Tempo 追踪 | Loki 数据源派生字段，匹配 structured metadata `trace_id` |
 | Tempo 追踪 | Loki 日志 / Prometheus 指标 | `tracesToLogsV2`（按 `service_name` + `trace_id`）、`tracesToMetrics`（span-metrics）、`serviceMap` |
 
-**采样**：Collector 尾部采样保留全部错误与慢请求（`IOT_TAIL_SAMPLING_SLOW_MS`，默认 1000ms），其余按 `IOT_TAIL_SAMPLING_PERCENT` 保留（本地默认 100，生产 10）。
+**尾部采样**只处理头部已采样的追踪。Collector 保留全部错误与慢请求（`IOT_TAIL_SAMPLING_SLOW_MS`，默认 1000ms），其余按 `IOT_TAIL_SAMPLING_PERCENT` 保留（本地默认 100，生产 10）。
 
 **保留期**：Prometheus 7 天、Loki 7 天、Tempo 3 天。
 
-**基础告警**：`IotInfraTargetDown`、`IotInfraPostgresDown`、`IotInfraValkeyDown`、`IotInfraValkeyMemoryHigh`、`IotInfraNatsJetstreamStorageHigh`、`IotInfraOtelExportFailing`，runbook 位于 `docs/ops/runbooks/infra/`。
+**基础告警**：`IotInfraTargetDown`、`IotInfraPostgresDown`、`IotInfraValkeyDown`、`IotInfraValkeyMemoryHigh`、`IotInfraNatsJetstreamStorageHigh`、`IotInfraOtelExportFailing`，值班入口位于 `docs/ops/runbooks/infra/`。TDengine 还需检查 [IotInfraTdengineDnodeDown](runbooks/infra/iot-infra-tdengine-dnode-down.md)、[IotInfraTdengineDiskHigh](runbooks/infra/iot-infra-tdengine-disk-high.md) 和 [IotInfraTdengineSubtablesSurge](runbooks/infra/iot-infra-tdengine-subtables-surge.md)。
 
 **iam 告警**：`rules/iam.rules.yaml`（组 `iot-iam`，含 SLO 燃烧率告警），runbook 位于 `docs/ops/runbooks/iam/`；平台租户登录类告警带 `team: security`，按上表送安全值班。
 
@@ -418,11 +418,44 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 
 **device 告警**见 [手册索引](runbooks/device/README.md)，含对外和内部可用性、内部点查询延迟三项 SLO。`team=security` 的异常读取与密钥操作投递到安全值班邮箱。
 
-**规则单元测试**：`rules/tests/*.rules.test.yaml` 不在 Prometheus 的 `rule_files` 通配范围内，用 Prometheus 镜像中的 promtool 执行：
+### 7.1 数据面看板与告警
+
+在 Grafana 按 UID 打开看板。下表列出日常环境的预期抓取数。压测使用 `iot-load-test` 联合看板，模拟器和宿主网络中的四个接入节点由压测工具临时写入 `file_sd/load-test.local.yaml`。
+
+| 值班手册 | 看板 UID | `service` 与副本数 | 首先检查 |
+|---|---|---|---|
+| [设备接入](runbooks/connector/README.md) | `iot-connector` | `connector` × 2 | 连接结果、分区停顿、会话登记和吊销 |
+| [上行处理](runbooks/processor/README.md) | `iot-processor` | `processor` × 1 | 上行积压、暂停、熔断和端到端时延 |
+| [脚本执行](runbooks/script/README.md) | `iot-script` | `script` × 2 | 按 `pool` 核对两个池的槽位、排队和执行失败 |
+| [调度](runbooks/scheduler/README.md) | `iot-scheduler` | `scheduler` × 1 | 分片归属、投递水位和到期延迟 |
+| [指令](runbooks/command/README.md) | `iot-command` | `command` × 1 | 首次写出、设备应答和重试积压 |
+| [时序数据](runbooks/data/README.md) | `iot-data` | `data-api`、`data-writer` 各 1 | 独立读写路径、结构核对和缓冲余量 |
+| [实时订阅](runbooks/push/README.md) | `iot-push` | `push` × 1 | 认证、队列、丢弃和吊销延迟 |
+
+完整启动后，在 Prometheus 分别执行下面两条查询。第一条应与上表一致。第二条中 `tdengine-adapter` 应有两个目标，`taoskeeper` 和 `otel-tdengine-reader` 各一个。数量不足时先在 Targets 页区分抓取失败和服务发现缺失。
+
+```promql
+count by (service) (up{service=~"connector|processor|script|scheduler|command|data-(api|writer)|push"} == 1)
+```
+
+```promql
+count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1)
+```
+
+发送一条可入库的 QoS 1 属性上报后，对照 `iot_connector_uplink_results_total{result="committed"}`、`iot_processor_messages_total{result="ok"}` 与 `iot_data_writer_messages_total{consumer="data-writer-tdengine",result="written"}` 是否增长。上游暂停时先查 [EVENTS 缓冲](runbooks/data/iot-data-events-buffer-low.md) 与 [UPLINK、TIMERS 和 TRACE 缓冲](runbooks/mq/iot-mq-data-plane-buffer-low.md)。调度停顿会抑制相关的指令降级告警，写入熔断会抑制上游暂停通知。完整告警状态仍可在 Prometheus 查看。
+
+`tdengine-reader-adapter` 的原始 CSV 只读挂入 Collector，过滤后只把 INSERT 或 STMT 类别和固定正文送入 Loki。`otel-collector:8889` 在发生写入时短暂导出计数。需要验证首次告警与脱敏时，在仓库根目录运行 [`deploy/observability/otel-collector/test-reader-alert.sh`](../../deploy/observability/otel-collector/test-reader-alert.sh)。它依赖 Docker 和 Python 3，使用隔离网络与临时实例。CSV 不覆盖 WebSocket schemaless 写入，仍须落实 [ADR-0046](../adr/0046-tdengine-reader-write-risk-acceptance.md) 的隔离措施。
+
+### 7.2 规则验证
+
+[服务 SLO](../../deploy/observability/slo/) 对应各服务的记录规则与燃烧率告警。`rules/tests/*.rules.test.yaml` 不参与 Prometheus 的日常加载。在仓库根目录执行以下命令，使用与部署相同的镜像测试所有规则。
 
 ```bash
-docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entrypoint promtool \
-  prom/prometheus:v3.16.0 test rules /rules/tests/apigw.rules.test.yaml
+(
+  cd deploy/observability/prometheus/rules || exit 1
+  docker run --rm --network none -v "$PWD:/rules:ro" --workdir /rules \
+    --entrypoint /bin/promtool prom/prometheus:v3.16.0 test rules tests/*.rules.test.yaml
+)
 ```
 
 修改 `prometheus.yaml`（单文件挂载）后需要重启容器（`docker compose ... restart prometheus`）；`rules/` 是目录挂载，修改后 `curl -X POST http://127.0.0.1:9090/-/reload` 即可。

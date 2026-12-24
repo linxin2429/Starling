@@ -1,0 +1,59 @@
+# command 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/command.rules.yaml。
+version: "prometheus/v1"
+service: "command"
+labels:
+  team: platform
+slos:
+  - name: "api-availability"
+    objective: 99.9
+    description: "北向调用未返回服务端错误的比例，排除设备或过宽列表查询造成的 TIMEOUT"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)", grpc_code=~"Unknown|Internal|Unavailable|DataLoss"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]command[.]v1[.](CommandService|BroadcastService|CommandScriptCircuitService)"}[{{.window}}]))
+    alerting:
+      name: IotCommandApiAvailabilityBudgetBurn
+      labels:
+        service: command
+      annotations:
+        runbook_url: "docs/ops/runbooks/command/iot-command-api-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "dispatch-latency"
+    objective: 99
+    description: "请求时在线并成功写出的指令在 500 ms 内写出的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_command_dispatch_duration_seconds_count[{{.window}}])) - sum(rate(iot_command_dispatch_duration_seconds_bucket{le="0.5"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_command_dispatch_duration_seconds_count[{{.window}}]))
+    # 该 SLI 在看板展示，值班通知由服务设计列出的症状告警负责。
+    alerting:
+      name: IotCommandDispatchLatencyBudgetBurn
+      page_alert:
+        disable: true
+      ticket_alert:
+        disable: true
+  - name: "timely-finalization"
+    objective: 99.99
+    description: "运行统计可用时没有逾期指令的时间占比"
+    sli:
+      events:
+        error_query: >-
+          sum(sum_over_time(service:command_overdue:bool[{{.window}}]))
+        total_query: >-
+          sum(count_over_time(service:command_overdue:bool[{{.window}}]))
+    # 该 SLI 在看板展示，值班通知由服务设计列出的症状告警负责。
+    alerting:
+      name: IotCommandTimelyFinalizationBudgetBurn
+      page_alert:
+        disable: true
+      ticket_alert:
+        disable: true

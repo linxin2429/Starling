@@ -49,6 +49,10 @@ receivers:
       - id: keep_project
         type: filter
         expr: 'attributes.attrs == nil || attributes.attrs["com.docker.compose.project"] != "${env:IOT_COMPOSE_PROJECT}"'
+      # 读实例的 SQL 和参数不能随普通容器日志进入 Loki，下方只保留脱敏的写入事件。
+      - id: skip_reader_raw
+        type: filter
+        expr: 'attributes.attrs["com.docker.compose.service"] == "tdengine-reader-adapter"'
       - id: service_name
         type: move
         from: attributes.attrs["com.docker.compose.service"]
@@ -117,7 +121,49 @@ receivers:
         if: 'attributes.time != nil'
         field: attributes.time
 
+  # TDengine 3.4.3.9 的 CSV 首列为时间，第二列 SQL 可带双引号，STMT 文件中任何记录都违规。
+  # 仅挂载 reader 的日志卷，禁止采集 writer 的正常写入。先过滤并覆盖正文，再送往 Loki 和计数器。
+  file_log/tdengine-reader:
+    include:
+      - /var/log/tdengine-reader/taosadapterSql*.csv
+      - /var/log/tdengine-reader/taosadapterStmt*.csv
+    start_at: beginning
+    storage: file_storage
+    # SQL 允许跨行，按首列时间合并。记录末尾没有下一条时由 file_log 自动刷新。
+    multiline:
+      line_start_pattern: '^\d{4}-\d{2}-\d{2} '
+    include_file_name: true
+    include_file_path: false
+    retry_on_failure:
+      enabled: true
+    operators:
+      - type: filter
+        expr: '!(attributes["log.file.name"] startsWith "taosadapterStmt" || body matches `(?is)^[^,]+,"?\s*(?:(?:/\*.*?\*/|--[^\r\n]*[\r\n]+)\s*)*insert\b`)'
+      - type: add
+        field: body
+        value: tdengine reader write record
+      - type: add
+        field: attributes.operation
+        value: 'EXPR(attributes["log.file.name"] startsWith "taosadapterStmt" ? "stmt" : "insert")'
+      - type: remove
+        field: attributes["log.file.name"]
+      - type: add
+        field: resource["service.name"]
+        value: tdengine-reader-adapter
+      - type: add
+        field: resource["service.namespace"]
+        value: ${env:IOT_COMPOSE_PROJECT}
+
+connectors:
+  count/reader:
+    logs:
+      iot_data_reader_adapter_writes:
+        description: 专用 taosAdapter 中的 INSERT 和 STMT 日志记录数
+        attributes:
+          - key: operation
+
 processors:
+  delta_to_cumulative/reader: {}
   memory_limiter:
     check_interval: 1s
     limit_percentage: 80
@@ -154,6 +200,11 @@ processors:
     timeout: 1s
 
 exporters:
+  # 事件驱动的计数器仅保留一分钟，Prometheus 在 15 秒抓取间隔内可发现首条记录。
+  prometheus/reader:
+    endpoint: 0.0.0.0:8889
+    metric_expiration: 1m
+
   otlp/tempo:
     endpoint: tempo:4317
     tls:
@@ -199,6 +250,14 @@ service:
       receivers: [otlp, filelog/docker]
       processors: [memory_limiter, resource/env, batch]
       exporters: [otlphttp/loki]
+    logs/tdengine-reader:
+      receivers: [file_log/tdengine-reader]
+      processors: [memory_limiter, resource/env, batch]
+      exporters: [otlphttp/loki, count/reader]
+    metrics/tdengine-reader:
+      receivers: [count/reader]
+      processors: [memory_limiter, delta_to_cumulative/reader]
+      exporters: [prometheus/reader]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, resource/env, batch]

@@ -1,0 +1,594 @@
+# data 设计 §15。与 slo/data.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-data
+    rules:
+      # query-availability 目标 99.9%，北向 gRPC 请求未返回服务端错误的比例。
+      - record: service:data_query_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[5m])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[30m])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[1h])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[2h])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[6h])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[1d])) > 0)
+        labels:
+          service: data
+      - record: service:data_query_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[3d])) > 0)
+        labels:
+          service: data
+      # latest-latency 目标 99%，最新值查询在 100 ms 内完成的比例。
+      - record: service:data_latest_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[5m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[5m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[5m])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[30m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[30m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[30m])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[1h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[1h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[1h])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[2h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[2h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[2h])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[6h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[6h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[6h])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[1d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[1d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[1d])) > 0)
+        labels:
+          service: data
+      - record: service:data_latest_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[3d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[3d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[3d])) > 0)
+        labels:
+          service: data
+      # raw-latency 目标 99%，原始数据查询在 500 ms 内完成的比例。
+      - record: service:data_raw_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[5m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[5m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[5m])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[30m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[30m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[30m])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[1h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1h])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[2h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[2h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[2h])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[6h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[6h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[6h])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[1d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1d])) > 0)
+        labels:
+          service: data
+      - record: service:data_raw_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[3d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[3d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[3d])) > 0)
+        labels:
+          service: data
+      # aggregate-latency 目标 99%，聚合查询在 2 秒内完成的比例。
+      - record: service:data_aggregate_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[5m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[5m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[5m])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[30m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[30m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[30m])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[1h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[1h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[1h])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[2h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[2h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[2h])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[6h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[6h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[6h])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[1d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[1d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[1d])) > 0)
+        labels:
+          service: data
+      - record: service:data_aggregate_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[3d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[3d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[3d])) > 0)
+        labels:
+          service: data
+      # write-latency 目标 99%，事件发布到 TDengine 写入成功在 1 秒内的比例，包含熔断等待。
+      - record: service:data_write_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[5m])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[5m])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[5m])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[30m])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[30m])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[30m])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[1h])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[1h])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[1h])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[2h])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[2h])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[2h])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[6h])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[6h])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[6h])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[1d])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[1d])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[1d])) > 0)
+        labels:
+          service: data
+      - record: service:data_write_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[3d])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[3d])))
+            / (sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[3d])) > 0)
+        labels:
+          service: data
+      # 透传上行可转存任一脚本池。发布侧只知道 processor-script，消费侧同口径合并。
+      - record: consumer:iot_mq_replayed_messages:increase15m
+        expr: |
+          sum by (consumer) (increase(iot_mq_replayed_messages_total{consumer!~"processor-script-.+"}[15m]))
+          or
+          label_replace(
+            sum(increase(iot_mq_replayed_messages_total{consumer=~"processor-script-.+"}[15m])),
+            "consumer", "processor-script", "", "")
+
+      - alert: IotDataQueryAvailabilityBudgetBurn
+        expr: |
+          (service:data_query_availability:ratio_rate1h > (14.4 * 0.001)
+            and service:data_query_availability:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:data_query_availability:ratio_rate6h > (6 * 0.001)
+            and service:data_query_availability:ratio_rate30m > (6 * 0.001))
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "北向数据接口可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-query-availability-budget-burn.md"
+
+      - alert: IotDataQueryAvailabilityBudgetBurn
+        expr: |
+          (service:data_query_availability:ratio_rate1d > (3 * 0.001)
+            and service:data_query_availability:ratio_rate2h > (3 * 0.001))
+          or
+          (service:data_query_availability:ratio_rate3d > (1 * 0.001)
+            and service:data_query_availability:ratio_rate6h > (1 * 0.001))
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "北向数据接口可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-query-availability-budget-burn.md"
+
+      - alert: IotDataQueryLatencyHigh
+        expr: |
+          label_replace(
+            (service:data_latest_latency:ratio_rate1h > (14.4 * 0.01)
+              and service:data_latest_latency:ratio_rate5m > (14.4 * 0.01))
+            or
+            (service:data_latest_latency:ratio_rate6h > (6 * 0.01)
+              and service:data_latest_latency:ratio_rate30m > (6 * 0.01)),
+            "query", "latest", "", "")
+          or
+          label_replace(
+            (service:data_raw_latency:ratio_rate1h > (14.4 * 0.01)
+              and service:data_raw_latency:ratio_rate5m > (14.4 * 0.01))
+            or
+            (service:data_raw_latency:ratio_rate6h > (6 * 0.01)
+              and service:data_raw_latency:ratio_rate30m > (6 * 0.01)),
+            "query", "raw", "", "")
+          or
+          label_replace(
+            (service:data_aggregate_latency:ratio_rate1h > (14.4 * 0.01)
+              and service:data_aggregate_latency:ratio_rate5m > (14.4 * 0.01))
+            or
+            (service:data_aggregate_latency:ratio_rate6h > (6 * 0.01)
+              and service:data_aggregate_latency:ratio_rate30m > (6 * 0.01)),
+            "query", "aggregate", "", "")
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "查询时延预算超标"
+          description: "{{ $labels.query }} 30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-query-latency-high.md"
+
+      - alert: IotDataQueryLatencyHigh
+        expr: |
+          label_replace(
+            (service:data_latest_latency:ratio_rate1d > (3 * 0.01)
+              and service:data_latest_latency:ratio_rate2h > (3 * 0.01))
+            or
+            (service:data_latest_latency:ratio_rate3d > (1 * 0.01)
+              and service:data_latest_latency:ratio_rate6h > (1 * 0.01)),
+            "query", "latest", "", "")
+          or
+          label_replace(
+            (service:data_raw_latency:ratio_rate1d > (3 * 0.01)
+              and service:data_raw_latency:ratio_rate2h > (3 * 0.01))
+            or
+            (service:data_raw_latency:ratio_rate3d > (1 * 0.01)
+              and service:data_raw_latency:ratio_rate6h > (1 * 0.01)),
+            "query", "raw", "", "")
+          or
+          label_replace(
+            (service:data_aggregate_latency:ratio_rate1d > (3 * 0.01)
+              and service:data_aggregate_latency:ratio_rate2h > (3 * 0.01))
+            or
+            (service:data_aggregate_latency:ratio_rate3d > (1 * 0.01)
+              and service:data_aggregate_latency:ratio_rate6h > (1 * 0.01)),
+            "query", "aggregate", "", "")
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "查询时延预算超标"
+          description: "{{ $labels.query }} 30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-query-latency-high.md"
+
+      - alert: IotDataWriteLatencyBudgetBurn
+        expr: |
+          (service:data_write_latency:ratio_rate1h > (14.4 * 0.01)
+            and service:data_write_latency:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:data_write_latency:ratio_rate6h > (6 * 0.01)
+            and service:data_write_latency:ratio_rate30m > (6 * 0.01))
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "事件发布至时序落库的一秒预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-write-latency-budget-burn.md"
+
+      - alert: IotDataWriteLatencyBudgetBurn
+        expr: |
+          (service:data_write_latency:ratio_rate1d > (3 * 0.01)
+            and service:data_write_latency:ratio_rate2h > (3 * 0.01))
+          or
+          (service:data_write_latency:ratio_rate3d > (1 * 0.01)
+            and service:data_write_latency:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "事件发布至时序落库的一秒预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-write-latency-budget-burn.md"
+
+      - alert: IotDataWriterCircuitOpen
+        expr: |
+          max(min_over_time(iot_data_tdengine_circuit_state[5m]) > 0
+            and iot_data_tdengine_circuit_state offset 5m > 0
+            and iot_data_tdengine_circuit_state > 0)
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "TDengine 写入熔断超过五分钟未关闭"
+          description: "写入熔断连续 5 分钟未关闭，窗口最低状态值 {{ $value }}。1 表示恢复中，2 表示打开。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-writer-circuit-open.md"
+
+      - alert: IotDataWriterDependencyCircuitOpen
+        expr: |
+          max(iot_data_product_circuit_open == 1)
+          or max(iot_data_schema_request_circuit_open == 1)
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "产品解析或结构补偿熔断持续打开"
+          description: "依赖熔断标志为 {{ $value }}，data-writer-tdengine 连续 5 分钟无法正常处理消息。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-writer-dependency-circuit-open.md"
+
+      - alert: IotDataWriterLagHigh
+        expr: |
+          sum by (consumer) (max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer="data-writer-tdengine"})) > 100000
+            and on () min(iot_mq_consumer_paused{consumer="data-writer-tdengine"}) == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "时序消费者未全部暂停且积压超过十万"
+          description: "跨分区待拉取 {{ $value | humanize }} 条，已持续 5 分钟。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-writer-lag-high.md"
+
+      - alert: IotDataWriterDlq
+        expr: |
+          sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{svc="data"}[5m])) > 0
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "data 消费者产生新死信"
+          description: "{{ $labels.consumer }} 因 {{ $labels.reason }} 在 5 分钟内新增 {{ $value | humanize }} 条死信。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-writer-dlq.md"
+
+      - alert: IotDataTslDeadLetter
+        expr: |
+          sum(increase(iot_mq_dlq_messages_total{consumer="data-dom-tsl"}[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "物模型发布事件进入死信"
+          description: "data-dom-tsl 在 5 分钟内新增 {{ $value | humanize }} 条死信。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-tsl-dead-letter.md"
+
+      - alert: IotDataOutboxLagHigh
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc="data"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "data 的 outbox 最旧记录滞后超过 60 秒"
+          description: "该状态持续 5 分钟，最旧记录滞后 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-outbox-lag-high.md"
+
+      - alert: IotDataOutboxQuarantined
+        expr: |
+          max(iot_mq_outbox_dead_records{svc="data"}) > 0
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "data 的 outbox 存在隔离记录"
+          description: "隔离 {{ $value | humanize }} 条，修复失败原因后逐条核对再放回。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-outbox-quarantined.md"
+
+      - alert: IotDataSchemaRequestStuck
+        expr: |
+          max(iot_data_schema_request_age_seconds) > 60
+            and max(iot_data_tdengine_circuit_state) == 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "时序熔断关闭但结构请求等待超过一分钟"
+          description: "最久请求等待 {{ $value | humanizeDuration }}，当前 TDengine 熔断关闭。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-schema-request-stuck.md"
+
+      - alert: IotDataSchemaConflict
+        expr: |
+          sum by (source, result) (increase(iot_data_schema_requests_total{result=~"PRODUCT_NOT_FOUND|DATABASE_MISSING|SCHEMA_CONFLICT|ROW_BUDGET_EXCEEDED"}[10m])) > 0
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "时序结构请求出现不可自动修复的失败"
+          description: "{{ $labels.source }} 近 10 分钟返回 {{ $labels.result }} 共 {{ $value | humanize }} 次。请按失败原因核对。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-schema-conflict.md"
+
+      - alert: IotDataRouteUnknownTenant
+        expr: |
+          sum(rate(iot_data_route_unknown_tenant_total[1m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "对账后仍出现无档位路由的租户"
+          description: "未知租户计数连续增长 5 分钟，近 1 分钟每秒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-route-unknown-tenant.md"
+
+      # TD-62 的 invalid、expired 按行计，其他错误按批计。排除过期行，两个分母分别计算。
+      - alert: IotDataWriteErrors
+        expr: |
+          (sum(rate(iot_tdx_write_errors_total{kind!~"expired|invalid"}[5m]))
+            / (sum(rate(iot_tdx_write_duration_seconds_count[5m])) > 0)) > 0.01
+          or (sum(rate(iot_tdx_write_errors_total{kind="invalid"}[5m]))
+            / ((sum(rate(iot_tdx_write_rows_total[5m])) or vector(0)) + sum(rate(iot_tdx_write_errors_total{kind="invalid"}[5m])))) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "TDengine 批次或行写入错误率超过 1%"
+          description: "排除 expired，任一错误率持续 5 分钟超标，比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-write-errors.md"
+
+      - alert: IotDataWriteLatencyHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(iot_tdx_write_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "TDengine 单批写入 P99 超过一秒"
+          description: "批次写入 P99 为 {{ $value | humanizeDuration }}，连续 5 分钟超标。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-write-latency-high.md"
+
+      - alert: IotDataLatestCircuitOpen
+        expr: |
+          max(iot_data_valkey_circuit_open) == 1
+        for: 2m
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "最新值写入的 Valkey 熔断打开"
+          description: "data-writer-latest 的 Valkey 熔断标志为 {{ $value }}，已连续 2 分钟不能正常写入。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-latest-circuit-open.md"
+
+      - alert: IotDataDlqReplayed
+        expr: |
+          sum(increase(iot_data_dlq_operations_total{operation="replay",result="succeeded"}[10m])) > 0
+        labels:
+          severity: info
+          service: data
+          team: security
+        annotations:
+          summary: "data 执行了死信重放"
+          description: "10 分钟内成功重放 {{ $value | humanize }} 条，包含批量任务。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-dlq-replayed.md"
+
+      - alert: IotDataReplayUnaccounted
+        expr: |
+          round(consumer:iot_mq_replayed_messages:increase15m)
+            > 1.05 * round(sum by (consumer) (increase(iot_data_dlq_replay_published_total[25h])))
+          or
+          (
+            (consumer:iot_mq_replayed_messages:increase15m > 0)
+              unless on (consumer) sum by (consumer) (iot_data_dlq_replay_published_total)
+          )
+        labels:
+          severity: critical
+          service: data
+          team: security
+        annotations:
+          summary: "消费者收到无法由发布计数解释的重放消息"
+          description: "{{ $labels.consumer }} 最近 15 分钟收到 {{ $value | humanize }} 条重放消息，超出 data-api 25 小时发布记录或来源未登记。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-replay-unaccounted.md"
+
+      # Collector 只在有事件后短暂导出。检查窗口内的正值，避免对首次出现的序列使用 increase 丢失第一条。
+      - alert: IotDataReaderAdapterWrite
+        expr: |
+          max by (operation) (max_over_time(iot_data_reader_adapter_writes_total[10m])) > 0
+        labels:
+          severity: critical
+          service: data
+          team: security
+        annotations:
+          summary: "专用只读适配器出现写入尝试"
+          description: "读实例的 {{ $labels.operation }} 记录计数近 10 分钟最高为 {{ $value | humanize }}。立即按 ADR-0046 隔离核查。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-reader-adapter-write.md"
+
+      - alert: IotDataSchemaDrift
+        expr: |
+          max by (kind) (iot_data_schema_drifts) > 0
+        labels:
+          severity: critical
+          service: data
+          team: security
+        annotations:
+          summary: "发现平台未创建的时序结构"
+          description: "{{ $labels.kind }} 类型存在 {{ $value | humanize }} 处未处置差异。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-schema-drift.md"
+
+      - alert: IotDataSchemaCheckStale
+        expr: |
+          absent(iot_data_schema_check_timestamp_seconds)
+        for: 10m
+        labels:
+          severity: warning
+          service: data
+          cause: missing
+        annotations:
+          summary: "时序结构核对长期未完成或监控缺失"
+          description: "结构核对时间已连续 10 分钟缺失，缺失标志为 {{ $value }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-schema-check-stale.md"
+
+      - alert: IotDataSchemaCheckStale
+        expr: |
+          time() - max(iot_data_schema_check_timestamp_seconds) > 10800
+        labels:
+          severity: warning
+          service: data
+          cause: stale
+        annotations:
+          summary: "时序结构核对长期未完成或监控缺失"
+          description: "距上次全量结构核对已过 {{ $value | humanizeDuration }}，超过 3 小时。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-schema-check-stale.md"

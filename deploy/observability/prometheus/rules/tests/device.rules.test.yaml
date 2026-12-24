@@ -139,12 +139,12 @@ tests:
   - name: 状态事件、产品删除核实与死信的首次增长，时间窗过后恢复
     interval: 1m
     input_series:
-      - series: 'iot_device_status_events_total{result="invalid"}'
+      - series: 'iot_device_status_events_total{state="unknown",result="invalid"}'
         values: '0+0x4 1+0x65'
-      - series: 'iot_device_status_events_total{result="applied"}'
+      - series: 'iot_device_status_events_total{state="online",result="applied"}'
         values: '0+30x10 400+300x60'
-      - series: 'iot_device_status_events_total{result="stale"}'
-        values: '0+150x70'
+      - series: 'iot_device_status_events_total{state="online",result="stale"}'
+        values: '0+15x70'
       - series: 'iot_device_product_deletions_total{result="unverified"}'
         values: '0+0x4 1+0x65'
       - series: 'iot_device_product_tombstone_retained_devices_total'
@@ -265,3 +265,25 @@ tests:
             value: 1
           - labels: '{alertname="IotDeviceQueryTimeouts", service="device", severity="info"}'
             value: 1
+
+  - name: 旧会话的离线事件不触发告警，也不稀释上线分母
+    interval: 1m
+    input_series:
+      - series: 'iot_device_status_events_total{state="offline",result="stale"}'
+        values: '0+5000x40'
+      - series: 'iot_device_status_events_total{state="online",result="stale"}'
+        values: '0+9x10 102+12x19'
+      - series: 'iot_device_status_events_total{state="online",result="applied"}'
+        values: '0+18x20 560+200x9'
+    promql_expr_test:
+      - expr: ALERTS{alertname="IotDeviceStatusStaleSpike"}
+        eval_time: 10m
+        exp_samples: []
+      - expr: count by (service, severity) (ALERTS{alertname="IotDeviceStatusStaleSpike",alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{service="device",severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="IotDeviceStatusStaleSpike"}
+        eval_time: 30m
+        exp_samples: []

@@ -13,7 +13,7 @@
 
 ## 1. 告警定义
 
-`InternalService` 的四个方法（`ResolveProductConfig`、`ResolveThingModel`、`ResolveStorageSchema`、`VerifyProductSignature`）合并计算；错误码为 `Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded`，`PermissionDenied`、`NotFound`（如 `PRODUCT_NOT_FOUND`、`PRODUCT_TSL_NOT_PUBLISHED`）不计为错误。错误预算 0.1%。规则手写，窗口与倍数取 Sloth 默认（google-30d）。
+`InternalService` 的五个方法（`ResolveProductConfig`、`ResolveThingModel`、`ResolveStorageSchema`、`VerifyProductSignature`、`ResolveProductScript`）合并计算；错误码为 `Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded`，`PermissionDenied`、`NotFound`（如 `PRODUCT_NOT_FOUND`、`PRODUCT_TSL_NOT_PUBLISHED`）不计为错误。错误预算 0.1%。规则手写，窗口与倍数取 Sloth 默认（google-30d）。
 
 告警引用记录规则 `service:product_internal_errors:ratio_rate{5m,30m,1h,2h,6h,1d,3d}`，各窗口只有区间不同，以 1h 为例：
 
@@ -112,7 +112,7 @@ flowchart TD
    ```
 
    ```traceql
-   { resource.service.name = "product" && name =~ "product.(ResolveProductConfig|ResolveThingModel|ResolveStorageSchema|VerifyProductSignature)" && status = error }
+   { resource.service.name = "product" && name =~ "product.(ResolveProductConfig|ResolveThingModel|ResolveStorageSchema|VerifyProductSignature|ResolveProductScript)" && status = error }
    ```
 
 3. **依赖**：`curl -s http://127.0.0.1:19093/readyz`（本地）查看 PostgreSQL 与 NATS 检查；KMS 本地为 `local` 密钥环（随进程加载，不会不可用），Transit 环境检查 OpenBao / Vault 的可用性与 product 的 token。
