@@ -62,7 +62,13 @@ func (f *fakeProduct) last() seen {
 func (f *fakeProduct) ResolveProductConfig(ctx context.Context, req *productv1.ResolveProductConfigRequest,
 ) (*productv1.ProductConfig, error) {
 	f.record(ctx, req)
-	if req.GetProductKey() == "missing0001" {
+	switch req.GetProductKey() {
+	case "damaged0001":
+		return nil, errorx.Internal(errorx.ReasonInternal, "数据损坏").
+			WithMetadata("cause", "data_corrupted", "product_id", productA.String())
+	case "outage00001":
+		return nil, errorx.Internal(errorx.ReasonInternal, "数据库故障")
+	case "missing0001":
 		return nil, errorx.NotFound(reasonProductNotFound, "产品不存在")
 	}
 	return &productv1.ProductConfig{ProductKey: req.GetProductKey(), Revision: 3}, nil
@@ -78,6 +84,15 @@ func (f *fakeProduct) ResolveStorageSchema(ctx context.Context, req *productv1.R
 ) (*productv1.StorageSchema, error) {
 	f.record(ctx, req)
 	return &productv1.StorageSchema{Version: 2}, nil
+}
+
+func (f *fakeProduct) ResolveProductScript(ctx context.Context, req *productv1.ResolveProductScriptRequest,
+) (*productv1.ProductScript, error) {
+	f.record(ctx, req)
+	if req.GetVersion() == 42 {
+		return nil, errorx.NotFound("PRODUCT_SCRIPT_NOT_FOUND", "脚本不存在")
+	}
+	return &productv1.ProductScript{Version: req.GetVersion(), Source: "function transformPayload() {}"}, nil
 }
 
 func (f *fakeProduct) VerifyProductSignature(ctx context.Context, req *productv1.VerifyProductSignatureRequest,
@@ -193,6 +208,11 @@ func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 			want: &productv1.ResolveStorageSchemaRequest{Product: ref},
 		},
 		{
+			name: "读取解析脚本", timeout: resolveTimeout,
+			call: func() (proto.Message, error) { return e.client.ResolveProductScript(upstream, tenantA, productA, 3) },
+			want: &productv1.ResolveProductScriptRequest{Product: ref, Version: 3},
+		},
+		{
 			name: "校验签名", timeout: resolveTimeout,
 			call: func() (proto.Message, error) { return e.client.VerifyProductSignature(upstream, verifyReq) },
 			want: verifyReq,
@@ -262,3 +282,35 @@ func TestDialAndClose(t *testing.T) {
 type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
+
+func TestClientProductScript(t *testing.T) {
+	t.Parallel()
+	e := newClientEnv(t)
+	ctx := t.Context()
+	for _, id := range []Key{ByID(uuid.Nil, productA), ByID(tenantA, uuid.Nil)} {
+		_, err := e.client.ResolveProductScript(ctx, id.TenantID, id.ProductID, 1)
+		require.Error(t, err)
+	}
+	_, err := e.client.ResolveProductScript(ctx, tenantA, productA, 0)
+	require.Error(t, err)
+	require.Empty(t, e.fake.calls, "无效键与版本不回源")
+	m, err := e.client.ResolveProductScript(ctx, tenantA, productA, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), m.GetVersion())
+	assert.Equal(t, "function transformPayload() {}", m.GetSource())
+	_, err = e.client.ResolveProductScript(ctx, tenantA, productA, 42)
+	assert.Equal(t, "PRODUCT_SCRIPT_NOT_FOUND", errorx.ReasonOf(err))
+}
+
+func TestClientCorruptionClassification(t *testing.T) {
+	t.Parallel()
+	e := newClientEnv(t)
+	_, err := e.client.ResolveProductConfig(t.Context(), ByProductKey("damaged0001"))
+	require.ErrorIs(t, err, ErrDataCorrupted)
+	assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(err))
+	assert.Equal(t, productA.String(), errorx.From(err).Metadata()["product_id"])
+	_, err = e.client.ResolveProductConfig(t.Context(), ByProductKey("outage00001"))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrDataCorrupted, "没有明确原因的 INTERNAL 属于整体故障")
+	assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(err))
+}

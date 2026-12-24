@@ -29,7 +29,7 @@ import (
 //     因此重新回源的结果仍小于「该次回源开始时」的已观测值，才是权威 revision 回退（主库切换、PITR）或伪造广播，此时以权威
 //     结果为准（重置已观测值并计数告警）；结果不小于开始时的值、只是回源期间又到达了更大的广播，属于连续写入下的正常竞态，
 //     继续重新回源，达到 maxFetchAttempts 时把结果返回给调用方但不写缓存。
-//   - 复核代数：NATS 重连或 slow consumer 时加 1 并把全部条目标记为待复核；待复核的条目在 TTL 内照常使用，由 Run 按限速逐个
+//   - 复核代数：NATS 订阅经服务器确认、重连或 slow consumer 时加 1，把全部条目标记为待复核；待复核的条目在 TTL 内照常使用，由 Run 按限速逐个
 //     回源刷新。回源开始之后代数发生变化时，结果写入缓存并标记为待复核。已观测 revision 不因此清除。
 //   - 负缓存：PRODUCT_NOT_FOUND 缓存 NegativeTTL，放在独立的有界 LRU 中（productKey 来自设备输入，大量不存在的键只会互相淘汰，
 //     不挤出正常条目）；该键已观测到的最近变化不是删除时（创建广播先于这次回源完成到达）不写负缓存。
@@ -37,11 +37,12 @@ import (
 
 // 默认选项（设计第 6.3、12 节）。
 const (
-	DefaultMaxEntries         = 20000
+	// DefaultMaxEntries 容纳 2 万产品各自按 productKey 与 ID 读取的条目。
+	DefaultMaxEntries         = 40000
 	DefaultMaxNegativeEntries = 2000
-	DefaultMaxThingModels     = 2000
+	DefaultMaxThingModels     = 20000
 	// DefaultMaxThingModelBytes 为物模型文档缓存的字节上限（按文档长度累计），即每副本这部分缓存的最坏常驻内存。
-	DefaultMaxThingModelBytes = 64 << 20
+	DefaultMaxThingModelBytes = 256 << 20
 	DefaultTTL                = 5 * time.Minute
 	DefaultTTLJitter          = 0.1
 	DefaultNegativeTTL        = 30 * time.Second
@@ -97,7 +98,7 @@ type Options struct {
 	LoadTimeout time.Duration
 	// Clock 为时钟；为 nil 时使用真实时钟。
 	Clock clock.Clock
-	// Registerer 非 nil 时注册 iot_productclient_revision_regressions_total 与 iot_productclient_refreshes_total。
+	// Registerer 非 nil 时注册版本回退、后台刷新、失败复核与缓存命中指标。
 	Registerer prometheus.Registerer
 }
 
@@ -172,19 +173,23 @@ type Cache struct {
 	jitter      func() float64 // [0, 1) 的随机数（测试可替换）
 	regressions prometheus.Counter
 	refreshes   *prometheus.CounterVec
+	rechecks    *prometheus.CounterVec
+	requests    *prometheus.CounterVec
 
 	mu         sync.Mutex
 	configs    *lru[Key, *configEntry]
 	negatives  *lru[Key, negativeEntry]
 	observed   *lru[Key, observation]
+	recheckAt  *lru[Key, time.Time] // 失败触发的下次可复核时间，不受配置失效影响。
 	models     *lru[modelKey, *productv1.ResolveThingModelResponse]
 	generation uint64
 	// pending 为待复核的键（MarkStale 时的快照与之后写入的待复核条目），由 Run 逐个刷新。
 	pending []Key
 	wake    chan struct{}
 
-	configFlight singleflight.Group
-	modelFlight  singleflight.Group
+	configFlight  singleflight.Group
+	recheckFlight singleflight.Group
+	modelFlight   singleflight.Group
 }
 
 var _ app.Component = (*Cache)(nil)
@@ -211,6 +216,15 @@ func NewCache(resolver Resolver, opts Options) (*Cache, error) {
 			Namespace: metrics.Namespace, Subsystem: "productclient", Name: "refreshes_total",
 			Help: "待复核条目的后台刷新次数，result 为 success（含产品已不存在）/ error（条目在 TTL 内沿用旧值）。",
 		}, []string{"result"}),
+		rechecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: "productclient", Name: "rechecks_total",
+			Help: "按失败触发的实际复核次数，result 为 changed（配置或物模型版本增加）/ unchanged / error。",
+		}, []string{"result"}),
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metrics.Namespace, Subsystem: "productclient", Name: "cache_requests_total",
+			Help: "配置、物模型文档与编译结果的首次缓存查找次数，含负缓存，不计后台刷新和合并后的二次查找。",
+		}, []string{"cache", "result"}),
+		recheckAt: newLRU[Key, time.Time](2 * opts.MaxEntries),
 		configs:   newLRU[Key, *configEntry](opts.MaxEntries),
 		negatives: newLRU[Key, negativeEntry](opts.MaxNegativeEntries),
 		observed:  newLRU[Key, observation](2 * opts.MaxEntries),
@@ -221,8 +235,15 @@ func NewCache(resolver Resolver, opts Options) (*Cache, error) {
 	for _, r := range []string{refreshSuccess, refreshError} {
 		c.refreshes.WithLabelValues(r)
 	}
+	for _, r := range []string{recheckChanged, recheckUnchanged, refreshError} {
+		c.rechecks.WithLabelValues(r)
+	}
+	for _, kind := range []string{"config", "model", "compiled"} {
+		c.requests.WithLabelValues(kind, "hit")
+		c.requests.WithLabelValues(kind, "miss")
+	}
 	if opts.Registerer != nil {
-		for _, m := range []prometheus.Collector{c.regressions, c.refreshes} {
+		for _, m := range []prometheus.Collector{c.regressions, c.refreshes, c.rechecks, c.requests} {
 			if err := opts.Registerer.Register(m); err != nil {
 				return nil, fmt.Errorf("productclient: 注册指标: %w", err)
 			}
@@ -238,8 +259,10 @@ func (c *Cache) Config(ctx context.Context, key Key) (*productv1.ProductConfig, 
 		return nil, err
 	}
 	if cfg, hit, err := c.cached(key); hit {
+		c.requests.WithLabelValues("config", "hit").Inc()
 		return cfg, err
 	}
+	c.requests.WithLabelValues("config", "miss").Inc()
 	return c.load(ctx, key, false)
 }
 
@@ -269,7 +292,7 @@ func (c *Cache) cached(key Key) (cfg *productv1.ProductConfig, hit bool, err err
 }
 
 // load 回源并写入缓存。回源不随发起者的 ctx 取消、受 LoadTimeout 约束，每个等待方只受自己 ctx 的约束。
-// refresh 为 false 时先复查缓存：上一轮回源刚写入的结果直接返回，不再回源；后台刷新待复核的条目时为 true。
+// 未命中时先复查缓存；后台刷新或按失败复核时才绕过缓存。
 func (c *Cache) load(ctx context.Context, key Key, refresh bool) (*productv1.ProductConfig, error) {
 	ch := c.configFlight.DoChan(key.String(), func() (any, error) {
 		if !refresh {
@@ -281,6 +304,10 @@ func (c *Cache) load(ctx context.Context, key Key, refresh bool) (*productv1.Pro
 		defer cancel()
 		return c.fetch(lctx, key)
 	})
+	return waitConfig(ctx, ch)
+}
+
+func waitConfig(ctx context.Context, ch <-chan singleflight.Result) (*productv1.ProductConfig, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -300,7 +327,7 @@ func (c *Cache) fetch(ctx context.Context, key Key) (*productv1.ProductConfig, e
 		gen, start := c.snapshot(key)
 		cfg, err := c.resolver.ResolveProductConfig(ctx, key)
 		if err != nil {
-			return nil, c.failed(key, err)
+			return nil, c.failed(key, classify(err))
 		}
 		if c.store(key, cfg, gen, start, attempt > 1) || attempt == maxFetchAttempts {
 			return cfg, nil
@@ -471,15 +498,19 @@ func refreshResult(err error) string {
 // 回源结果的版本号与摘要须与请求一致，否则返回错误且不缓存。
 func (c *Cache) ThingModel(ctx context.Context, tenantID, productID uuid.UUID, version int64,
 ) (*productv1.ResolveThingModelResponse, error) {
+	if err := ByID(tenantID, productID).validate(); err != nil {
+		return nil, err
+	}
 	if version <= 0 {
 		return nil, errors.New("productclient: 物模型版本号必须大于 0（取 ProductConfig.thing_model_version）")
 	}
 	k := modelKey{tenantID: tenantID, productID: productID, version: version}
 	if m, ok := c.cachedModel(k); ok {
+		c.requests.WithLabelValues("model", "hit").Inc()
 		return m, nil
 	}
-	flightKey := tenantID.String() + "/" + productID.String() + "/" + strconv.FormatInt(version, 10)
-	ch := c.modelFlight.DoChan(flightKey, func() (any, error) {
+	c.requests.WithLabelValues("model", "miss").Inc()
+	ch := c.modelFlight.DoChan(k.String(), func() (any, error) {
 		if m, ok := c.cachedModel(k); ok { // 上一轮回源刚写入
 			return m, nil
 		}
@@ -499,6 +530,10 @@ func (c *Cache) ThingModel(ctx context.Context, tenantID, productID uuid.UUID, v
 	}
 }
 
+func (k modelKey) String() string {
+	return k.tenantID.String() + "/" + k.productID.String() + "/" + strconv.FormatInt(k.version, 10)
+}
+
 func (c *Cache) cachedModel(k modelKey) (*productv1.ResolveThingModelResponse, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -508,14 +543,14 @@ func (c *Cache) cachedModel(k modelKey) (*productv1.ResolveThingModelResponse, b
 func (c *Cache) fetchThingModel(ctx context.Context, k modelKey) (*productv1.ResolveThingModelResponse, error) {
 	m, err := c.resolver.ResolveThingModel(ctx, k.tenantID, k.productID, k.version)
 	if err != nil {
-		return nil, err
+		return nil, classify(err)
 	}
 	if m.GetVersion() != k.version {
-		return nil, fmt.Errorf("productclient: 物模型版本为 %d，请求的是 %d", m.GetVersion(), k.version)
+		return nil, fmt.Errorf("%w: 物模型版本为 %d，请求的是 %d", ErrDataCorrupted, m.GetVersion(), k.version)
 	}
 	sum := sha256.Sum256([]byte(m.GetContent()))
 	if hex.EncodeToString(sum[:]) != m.GetContentSha256() {
-		return nil, fmt.Errorf("productclient: 产品 %s 物模型版本 %d 的内容与摘要不一致", k.productID, k.version)
+		return nil, fmt.Errorf("%w: 产品 %s 物模型版本 %d 的内容与摘要不一致", ErrDataCorrupted, k.productID, k.version)
 	}
 	c.mu.Lock()
 	c.models.put(k, m)
