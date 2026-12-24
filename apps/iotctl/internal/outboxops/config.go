@@ -54,9 +54,9 @@ const maxBatch = 1000
 
 func (r Request) validate() ([]uuid.UUID, error) {
 	switch r.Service {
-	case "iam", "product", "device", "pki":
+	case "iam", "product", "device", "pki", "command", "scheduler", "data":
 	default:
-		return nil, errors.New("outbox: --service 必须为 iam、product、device 或 pki")
+		return nil, errors.New("outbox: --service 必须为 iam、product、device、pki、command、scheduler 或 data")
 	}
 	if r.Platform == (r.TenantID != "") {
 		return nil, errors.New("outbox: 必须且只能指定 --tenant-id 或 --platform")

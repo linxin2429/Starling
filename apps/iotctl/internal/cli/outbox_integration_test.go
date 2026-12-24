@@ -34,6 +34,7 @@ import (
 
 type requeueTest struct {
 	admin         *pgx.Conn
+	service       string
 	env           []string
 	dsn, password string
 }
@@ -43,26 +44,38 @@ func TestOutboxRequeue(t *testing.T) {
 	pg, err := testutil.StartPostgres(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pg.Terminate()) })
-	h, secrets := newPGHarness(t, pg)
-	// 只在初始化时使用管理连接。device 没有 importer 角色。
-	newHarness(t, h.env[:len(h.env)-1]...).mustRun("pg", "init", "--service", "device")
-	mig := connectPG(ctx, t, pg, "iot_device", "device_migrator", secrets["migrator"])
-	_, err = mig.Exec(ctx, outbox.SchemaUp)
-	require.NoError(t, err)
-	u, err := url.Parse(pg.AdminDSN())
-	require.NoError(t, err)
-	u.User, u.Path, u.RawQuery = url.User("device_app"), "/iot_device", "sslmode=disable"
-	file := filepath.Join(t.TempDir(), "outbox")
-	require.NoError(t, os.WriteFile(file, []byte(secrets["app"]+"\n"), 0o600))
-	e := &requeueTest{
-		admin: connectPG(ctx, t, pg, "iot_device", "", ""), dsn: u.String(), password: secrets["app"],
-		env: []string{"IOT_IOTCTL_OUTBOX__DSN=" + u.String(), "IOT_IOTCTL_OUTBOX__PASSWORD_FILE=" + file},
-	}
+	e := newRequeueTest(t, pg, "device")
 	t.Run("范围、预览与幂等", e.scope)
 	t.Run("并发、回滚与数量上限", e.atomic)
 	t.Run("账号权限漂移", e.permissions)
 	t.Run("服务端异常与输出失败", e.failures)
 	t.Run("修复 stream 后原 ID 发布", e.relay)
+	for _, service := range []string{"command", "scheduler", "data"} {
+		t.Run("P2/"+service, func(t *testing.T) {
+			newRequeueTest(t, pg, service).scope(t)
+		})
+	}
+}
+
+func newRequeueTest(t *testing.T, pg *testutil.Postgres, service string) *requeueTest {
+	t.Helper()
+	ctx := t.Context()
+	h, secrets := newPGHarness(t, pg)
+	// 只在初始化时使用管理连接。待测服务均无 importer 角色。
+	newHarness(t, h.env[:len(h.env)-1]...).mustRun("pg", "init", "--service", service)
+	mig := connectPG(ctx, t, pg, "iot_"+service, service+"_migrator", secrets["migrator"])
+	_, err := mig.Exec(ctx, outbox.SchemaUp)
+	require.NoError(t, err)
+	u, err := url.Parse(pg.AdminDSN())
+	require.NoError(t, err)
+	u.User, u.Path, u.RawQuery = url.User(service+"_app"), "/iot_"+service, "sslmode=disable"
+	file := filepath.Join(t.TempDir(), "outbox")
+	require.NoError(t, os.WriteFile(file, []byte(secrets["app"]+"\n"), 0o600))
+	return &requeueTest{
+		service: service,
+		admin:   connectPG(ctx, t, pg, "iot_"+service, "", ""), dsn: u.String(), password: secrets["app"],
+		env: []string{"IOT_IOTCTL_OUTBOX__DSN=" + u.String(), "IOT_IOTCTL_OUTBOX__PASSWORD_FILE=" + file},
+	}
 }
 
 func (e *requeueTest) exec(t *testing.T, sql string, args ...any) {
@@ -78,8 +91,8 @@ func (e *requeueTest) countDead(t *testing.T) int {
 	return n
 }
 
-func requeueArgs(execute bool, flags ...string) []string {
-	args := append([]string{"outbox", "requeue", "--service", "device"}, flags...)
+func (e *requeueTest) args(execute bool, flags ...string) []string {
+	args := append([]string{"outbox", "requeue", "--service", e.service}, flags...)
 	if execute {
 		args = append(args, "--execute", "--operator", "ops.1")
 	}
@@ -109,7 +122,7 @@ func (e *requeueTest) scope(t *testing.T) {
 				CASE WHEN $5 THEN now() END, CASE WHEN $6 THEN now() END)`, row.id, row.tenant, marker, []byte(marker), row.dead, row.published)
 	}
 	selection := []string{"--tenant-id", tenant, "--id", first, "--id", pending, "--id", done, "--id", foreign, "--id", platform}
-	preview := h.mustRun(requeueArgs(false, selection...)...)
+	preview := h.mustRun(e.args(false, selection...)...)
 	for _, want := range []string{`"mode": "preview"`, `"time": "2026-11-08T00:00:00Z"`, `"matched": 1`, `"requeued": 0`, `"attempts": 9`, `"deadAt"`, first, tenant} {
 		assert.Contains(t, preview, want)
 	}
@@ -117,7 +130,7 @@ func (e *requeueTest) scope(t *testing.T) {
 		assert.NotContains(t, preview, hide)
 	}
 	assert.Equal(t, 6, e.countDead(t))
-	result := h.mustRun(requeueArgs(true, selection...)...)
+	result := h.mustRun(e.args(true, selection...)...)
 	assert.Contains(t, result, `"mode": "execute"`)
 	assert.Contains(t, result, `"operator": "ops.1"`)
 	assert.Contains(t, result, `"requeued": 1`)
@@ -127,16 +140,16 @@ func (e *requeueTest) scope(t *testing.T) {
 		AND headers->>'trace'=$2 AND payload=$3 AND last_error=$2 AND subject=$2 AND ce_type=$2 AND tenant_id=$4
 		FROM mq_outbox WHERE id=$1`, first, marker, []byte(marker), tenant).Scan(&intact))
 	assert.True(t, intact)
-	retry := h.mustRun(requeueArgs(true, selection...)...)
+	retry := h.mustRun(e.args(true, selection...)...)
 	assert.Contains(t, retry, `"records": []`)
 	assert.Contains(t, retry, `"requeued": 0`)
 	assert.Equal(t, 5, e.countDead(t))
-	assert.Contains(t, h.mustRun(requeueArgs(true, "--tenant-id", tenant, "--all")...), second)
+	assert.Contains(t, h.mustRun(e.args(true, "--tenant-id", tenant, "--all")...), second)
 	// 固定平台租户的审计事件有 tenant_id，不能被 --platform 选中。
-	anonymous := h.mustRun(requeueArgs(true, "--platform", "--all")...)
+	anonymous := h.mustRun(e.args(true, "--platform", "--all")...)
 	assert.Contains(t, anonymous, platform)
 	assert.NotContains(t, anonymous, operatorAudit)
-	assert.Contains(t, h.mustRun(requeueArgs(true, "--tenant-id", audit.PlatformTenantID, "--id", operatorAudit)...), operatorAudit)
+	assert.Contains(t, h.mustRun(e.args(true, "--tenant-id", audit.PlatformTenantID, "--id", operatorAudit)...), operatorAudit)
 	assert.Equal(t, 2, e.countDead(t))
 	var unchanged int
 	require.NoError(t, e.admin.QueryRow(t.Context(), `SELECT count(*) FROM mq_outbox WHERE id IN ($1,$2,$3)
@@ -154,7 +167,7 @@ func (e *requeueTest) atomic(t *testing.T) {
 	e.exec(t, `CREATE FUNCTION skip_row() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN IF NEW.subject='b' THEN RETURN NULL; END IF; RETURN NEW; END $$;
 		CREATE TRIGGER skip_row BEFORE UPDATE ON mq_outbox FOR EACH ROW EXECUTE FUNCTION skip_row()`)
-	assert.Contains(t, h.mustFail(requeueArgs(true, "--platform", "--all")...), "拒绝提交")
+	assert.Contains(t, h.mustFail(e.args(true, "--platform", "--all")...), "拒绝提交")
 	assert.Equal(t, 2, e.countDead(t))
 	e.exec(t, "DROP TRIGGER skip_row ON mq_outbox")
 	var g errgroup.Group
@@ -165,7 +178,7 @@ func (e *requeueTest) atomic(t *testing.T) {
 		g.Go(func() error {
 			var out, errOut strings.Builder
 			deps := cli.Deps{Environ: func() []string { return e.env }, Out: &out, Err: &errOut}
-			if cli.Execute(ctx, requeueArgs(true, "--platform", "--id", first, "--id", second), deps) != 0 {
+			if cli.Execute(ctx, e.args(true, "--platform", "--id", first, "--id", second), deps) != 0 {
 				return errors.New(errOut.String())
 			}
 			return json.Unmarshal([]byte(out.String()), &reports[i])
@@ -177,14 +190,14 @@ func (e *requeueTest) atomic(t *testing.T) {
 	e.exec(t, `INSERT INTO mq_outbox (id,subject,ce_type,payload,dead_at)
 		SELECT gen_random_uuid(),'a','a','',now() FROM generate_series(1,1001)`)
 	for _, execute := range []bool{false, true} {
-		assert.Contains(t, h.mustFail(requeueArgs(execute, "--platform", "--all")...), "1000")
+		assert.Contains(t, h.mustFail(e.args(execute, "--platform", "--all")...), "1000")
 	}
 	assert.Equal(t, 1001, e.countDead(t))
 }
 
 func (e *requeueTest) permissions(t *testing.T) {
 	h := newHarness(t, e.env...)
-	args := requeueArgs(true, "--platform", "--all")
+	args := e.args(true, "--platform", "--all")
 	for _, change := range [][2]string{
 		{"ALTER ROLE device_app BYPASSRLS", "ALTER ROLE device_app NOBYPASSRLS"},
 		{"GRANT device_ro TO device_app", "REVOKE device_ro FROM device_app"},
@@ -212,7 +225,7 @@ func (e *requeueTest) failures(t *testing.T) {
 	mid, marker := idgen.NewString(), rand.Text()
 	e.exec(t, "TRUNCATE mq_outbox")
 	e.exec(t, `INSERT INTO mq_outbox(id,subject,ce_type,payload,last_error,dead_at) VALUES($1,'a','a','',$2,now())`, mid, marker)
-	args := requeueArgs(true, "--platform", "--id", mid)
+	args := e.args(true, "--platform", "--id", mid)
 	e.exec(t, `CREATE FUNCTION reject_event() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN RAISE EXCEPTION '%', OLD.last_error; END $$;
 		CREATE TRIGGER reject_event BEFORE UPDATE ON mq_outbox FOR EACH ROW EXECUTE FUNCTION reject_event()`)
@@ -268,7 +281,7 @@ func (e *requeueTest) relay(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 	require.NoError(t, mq.EnsureStreams(ctx, js, mq.DomainStream(mq.StreamOptions{})))
 	h := newHarness(t, e.env...)
-	args := requeueArgs(true, "--tenant-id", ev.Tenant.String(), "--id", ev.ID.String())
+	args := e.args(true, "--tenant-id", ev.Tenant.String(), "--id", ev.ID.String())
 	assert.Contains(t, h.mustRun(args...), `"requeued": 1`)
 	require.Eventually(t, func() bool {
 		var published bool

@@ -430,7 +430,7 @@ iotctl pg init --service pki
 
 ### 14.1 连接与选取范围
 
-- 每次只选 `iam`、`product`、`device` 或 `pki` 中的一个服务。用独立配置 `outbox.dsn` 或 `IOT_IOTCTL_OUTBOX__DSN`，连接该服务可写主库 `iot_<服务>`，账号限定为 `<服务>_app`。运行环境按 [PG-03、PG-05](../standards/database-postgresql.md) 使用 PgBouncer 事务池。命令在同一事务中复核数据库、实际登录身份和权限，拒绝超级用户、`BYPASSRLS`、建库、建角色、复制、建 schema 或公共 schema 内建对象权限、其他角色成员及 outbox 表所有者。
+- 每次只选 `iam`、`product`、`device`、`pki`、`command`、`scheduler` 或 `data` 中的一个服务。用独立配置 `outbox.dsn` 或 `IOT_IOTCTL_OUTBOX__DSN`，连接该服务可写主库 `iot_<服务>`，账号限定为 `<服务>_app`。运行环境按 [PG-03、PG-05](../standards/database-postgresql.md) 使用 PgBouncer 事务池。命令在同一事务中复核数据库、实际登录身份和权限，拒绝超级用户、`BYPASSRLS`、建库、建角色、复制、建 schema 或公共 schema 内建对象权限、其他角色成员及 outbox 表所有者。
 - 单独挂载 app 口令文件，只允许 `IOT_IOTCTL_OUTBOX__PASSWORD_FILE`。不要传明文口令、`pg init` 的管理凭据或 NATS 凭据。PostgreSQL URL 的查询参数仅允许 `sslmode`、`sslrootcert`、`sslcert` 和 `sslkey`。必须显式提供 `sslmode`，预发布和生产要求 [verify-full](https://www.postgresql.org/docs/17/libpq-ssl.html) 校验服务端证书链与主机名。
 - `mq_outbox` 是 PG-21 基础设施表，不启用 RLS。`--tenant-id` 只选择指定 UUIDv7 租户。平台租户的审计记录用 `--tenant-id 00000000-0000-7000-8000-000000000001`。仅当记录的 `tenant_id IS NULL` 时用 `--platform`。两者互斥且必须选一个。
 - 重复 `--id` 选取多个不同的标准 UUIDv7。漏填、空值、重复 ID 和逗号拼接均拒绝。显式 `--all` 仅覆盖本次选择的租户或空租户范围，不与 `--id` 组合。一次最多 1000 条，超限整批拒绝，用只读查询按 ID 分批核对。

@@ -8,6 +8,7 @@ use (
 	./protocol
 	./sdk/device-go
 	./services/apigw
+	./services/command
 	./services/connector
 	./services/device
 	./services/iam

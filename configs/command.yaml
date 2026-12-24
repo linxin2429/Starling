@@ -1,0 +1,100 @@
+# 本地 compose。凭据由环境变量和 *_FILE 注入，Helm 可独立配置执行池与专属租户。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+    timeout: 40s
+grpc:
+  addr: ":9000"
+  graceful_timeout: 40s
+  max_connection_age_grace: 40s
+
+db:
+  dsn: postgres://command_app@postgres:5432/iot_command?sslmode=disable
+  max_conns: 24
+db_platform:
+  dsn: postgres://command_platform@postgres:5432/iot_command?sslmode=disable
+  max_conns: 2
+  allow_platform: true
+migrate:
+  dsn: postgres://command_migrator@postgres:5432/iot_command?sslmode=disable
+query_db:
+  max_conns: 8
+query:
+  statement_timeout: 3s
+  concurrency_per_tenant: 2
+retention: 720h
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: command
+outbox:
+  batch_size: 500
+  retention: 24h
+cache:
+  addrs: ["valkey:6379"]
+  username: command
+  read_timeout: 200ms
+  write_timeout: 200ms
+  max_retries: -1
+
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+service_token:
+  active: commanddev1
+iam:
+  target: dns:///iam:9000
+product:
+  target: dns:///product:9000
+device:
+  target: dns:///device:9000
+scheduler:
+  target: dns:///scheduler:9000
+  timeout: 1s
+  breaker:
+    failures: 5
+    timeout: 5s
+script:
+  pools:
+    p0: {target: "dns:///script-p0:9000", timeout: 2s, max_attempts: 1}
+    p1: {target: "dns:///script-p1:9000", timeout: 2s, max_attempts: 1}
+  dedicated: {}
+  max_in_flight_per_tenant: 2
+  tenant_wait: 1s
+
+sync:
+  default_timeout: 5s
+  max_inflight: 2000
+  max_inflight_per_tenant: 200
+async:
+  default_ttl: 24h
+queue:
+  max_length: 100
+resend:
+  delay: 5s
+  batch: 5
+  interval: 1s
+finalize:
+  interval: 30s
+  grace: 30s
+  max_attempts: 10
+  redispatch_rate: 200
+timer_register:
+  batch: 500
+  retry_rate_per_tenant: 200
+queue_rebuild:
+  check_interval: 30s
+  reconcile_interval: 10m
+  devices_per_second: 2000
+stats:
+  interval: 1m
+broadcast:
+  rate: 1

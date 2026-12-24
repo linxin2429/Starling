@@ -18,7 +18,7 @@ import (
 func TestScope(t *testing.T) {
 	t.Parallel()
 	tenant, id := idgen.New(), idgen.New()
-	for _, svc := range []string{"iam", "product", "device", "pki"} {
+	for _, svc := range []string{"iam", "product", "device", "pki", "command", "scheduler", "data"} {
 		r := Request{Service: svc, TenantID: tenant.String(), IDs: []string{strings.ToUpper(id.String())}}
 		ids, err := r.validate()
 		require.NoError(t, err)
