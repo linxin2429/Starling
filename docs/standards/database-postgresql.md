@@ -246,6 +246,7 @@ err := r.db.Conn(ctx).
 写法见第 5 节的 `Rename` 示例：`revision` 写进 `Where` 条件，`Updates` 中用 `gorm.Expr("revision + 1")` 递增，依据 `RowsAffected` 判断。
 
 - **PG-46 必须**：配额、库存类计数用条件 UPDATE 原子扣减，禁止「先查后改」。没有返回行即表示配额不足，映射为 `QUOTA_EXCEEDED`。
+  - 受控例外（ADR-0044）：只用于保护共享容量、不涉及计费与用户可见余量，且单行计数会成为热点的配额，可以按实际行数的缓存计数判定。必须同时满足：设计文档给出单行计数不满足吞吐要求的实测数据；计数有明确的最长有效期，过期后立即重新计数，只允许在这一次计数进行期间沿用原计数；写明由此产生的最大超出量及其成立的负载前提、额度释放后误拒的最长时间，并有测试覆盖。当前登记一项：scheduler 每个（owner, 租户）未结束定时器的上限（默认 1,000,000；计数有效期约 3.2 秒，超出量不大于这段时间加一次计数耗时内的登记量，1700 条/秒时约 0.6%，误拒不超过一个有效期）。
 
 ```go
 // UPDATE tenant_quota SET used = used + $1, … WHERE … AND used + $n <= limit_value RETURNING used, limit_value

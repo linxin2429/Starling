@@ -5,10 +5,10 @@
 | 服务 | `services/apigw`（部署单元：1 个，`apigw serve`；另有运维子命令 `apigw revocation reset-epoch`；没有数据库，不注册 `migrate`） |
 | 负责人 | apigw 设计者（P1） |
 | 评审人 | 仓库所有者 + 架构组 |
-| 状态 | **评审中**（第 1 轮五视角评审意见已处理，待复审与所有者决定 ADR-0031、ADR-0032） |
+| 状态 | 已实现（P1，改动记录 0039～0044）；ADR-0031、ADR-0032 于 2026-12-24 接受 |
 | 日期 | 2026-12-05 |
 | 实施阶段 | P1 |
-| 关联 ADR | [ADR-0031 apigw 状态表的丢失检测与恢复](../adr/0031-apigw-state-loss-detection-and-recovery.md)（新增，提议）；[ADR-0032 代租户读操作由 apigw 审计](../adr/0032-apigw-delegation-read-audit.md)（新增，提议）；依据：ADR-0018（grpc-gateway 与 AIP）、ADR-0023（自研 GCRA 限流）、ADR-0025（AK 格式与代租户）、ADR-0026（吊销分发与 core 广播）、ADR-0027（内部主体令牌密钥）、ADR-0028（审计管道）（索引见 [ADR 索引](../adr/README.md)） |
+| 关联 ADR | [ADR-0031 apigw 状态表的丢失检测与恢复](../adr/0031-apigw-state-loss-detection-and-recovery.md)；[ADR-0032 代租户读操作由 apigw 审计](../adr/0032-apigw-delegation-read-audit.md)；依据：ADR-0018（grpc-gateway 与 AIP）、ADR-0023（自研 GCRA 限流）、ADR-0025（AK 格式与代租户）、ADR-0026（吊销分发与 core 广播）、ADR-0027（内部主体令牌密钥）、ADR-0028（审计管道）（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0037 P1 apigw 设计与契约](../0037-apigw-design-and-contracts.md)；实现：[0038](../0038-pkg-apigw-prereq.md)（P-B）、[0039](../0039-apigw-skeleton-gateway-auth.md)（T1）、[0040](../0040-apigw-revocation-tenant-delegation.md)（T2）、[0041](../0041-apigw-aksk.md)（T3）、[0042](../0042-apigw-openapi-swagger-ui.md)（T5）、[0043](../0043-apigw-ratelimit-idempotency.md)（T4）、[0044](../0044-apigw-deploy-observability-e2e.md)（T6） |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§5.8、§5.10、§6「apigw / push」、§10 P1；[iam 设计](iam.md) §6.3、§6.4、§9.2、§9.3、附录 A N-7 / N-13 / N-14 |
 
@@ -44,7 +44,7 @@
 
 | 能力 | 处理 | 理由 |
 |---|---|---|
-| `perm_ver` 早期拒绝 | 不做；apigw 不订阅 `dom.iam.permission.changed`，相应 NATS 订阅授权删除（ADR-0031，部分取代 ADR-0026 约定 6） | 最终由各服务 `pkg/authz` 判定（iam §9.3「可选」）；早期拒绝需要 apigw 维护每租户版本表，收益只是少一次后端调用 |
+| `perm_ver` 早期拒绝 | 不做；apigw 不订阅 `dom.iam.permission.changed`，相应 NATS 订阅授权删除（ADR-0031，部分取代 ADR-0026 约定 6） | 最终由各服务 `pkg/authz` 判定（iam 设计 §9.3）；早期拒绝需要 apigw 维护每租户版本表，收益只是少一次后端调用 |
 | 权限码与主体类型判定 | 不做，由各服务 grpcx 拦截器零信任判定（SEC-50、API-122） | apigw 只负责认证；重复判定会让两处规则漂移 |
 | 流式 RPC、WebSocket / SSE | 不经 apigw（API-142） | 实时推送由 push 服务提供 |
 | 业务审计（除代租户的非审计方法外） | 不写（总体设计 §7.4、ADR-0028）；只对代租户请求（主体带 `htid`）中 `AuthRule.audit = false` 的方法（即后端不写审计的读方法）各写一条 `AuditRecord`（第 5.4 节，ADR-0032）；`audit = true` 的方法仍由后端审计，不重复；保留 `audit.apigw.>` 发布授权 | SEC-51 要求代租户访问都记录审计，后端只审计 `audit = true` 的变更方法（`actor_tenant_id` 取 `htid`），代租户读操作只能在全部代租户请求的必经之处补齐；访问日志不能代替业务审计（LOG-01） |
@@ -373,12 +373,12 @@ sequenceDiagram
 | `tenant_id` | 目标租户 T（与 `ce-tenant` 相同） |
 | `actor`、`actor_tenant_id`、`session_id` | padm 用户；`htid`（平台租户，iam-audit 据此在平台租户另存副本）；`sid` |
 | `method`、`permission`、`action` | RPC 全名；AuthRule 的权限码；固定为 `access`（iam-audit 要求 `action` 等于 subject 末段，具体的读操作由 `method` 区分） |
-| `resource_type`、`resource_name` | 路由模板与路径变量 |
-| `result`、`error_reason` | 后端结果（成功 / 失败及 reason） |
+| `resource_type`、`resource_name` | 路由模板；路径变量，只有一个时为其值，多个时写成 `名=值` 并以 `&` 连接，没有时为空 |
+| `result`、`error_reason` | 拟写回客户端的响应：HTTP 状态小于 400 为成功，否则为失败及错误体的 reason |
 | `request_id`、`trace_id`、`client_ip` | 照填（客户端 IP 为 SEC-67 还原结果） |
 | `old_value`、`new_value`、`changed_fields` | 为空：不读取、不记录请求体或响应体 |
 
-- 可靠性：apigw 没有数据库，读请求也没有业务事务，所以这条记录不走 outbox，改为 JetStream 同步发布并等待 PubAck（发布超时取请求剩余截止时间与 `nats.publish_timeout` 的较小者）。发布时机在拿到后端响应之后、写回客户端之前；发布失败时 fail closed：丢弃后端响应，返回 503 `UNAVAILABLE`，不放行未审计的跨租户读取。重试同一 `Nats-Msg-Id` 由 JetStream 去重，iam-audit 以 `id` 为主键幂等落库。代租户只限 padm，流量很低，响应缓冲与一次 PubAck 往返的延迟和可用性影响可以接受。
+- 可靠性：apigw 没有数据库，读请求也没有业务事务，所以这条记录不走 outbox，改为 JetStream 同步发布并等待 PubAck（发布超时取请求剩余截止时间与 `nats.publish_timeout` 的较小者）。发布时机在拿到后端响应之后、写回客户端之前；发布失败时 fail closed：丢弃后端响应，返回 503 `UNAVAILABLE`，不放行未审计的跨租户读取。后端用尽请求截止时间时没有剩余时间发布，同样返回 503 而不是 504，不返回后端数据，也没有审计记录。apigw 不重试发布；客户端重试是新的请求，另写一条记录。iam-audit 以（`id`, `created_at`）为主键幂等落库。代租户只限 padm，流量很低，响应缓冲与一次 PubAck 往返的延迟和可用性影响可以接受。
 
 ### 5.5 幂等回放
 
@@ -483,7 +483,7 @@ sequenceDiagram
   participant I as iam ListTenantStates
   Note over G: 启动（后台组件，失败退避重试，不阻塞就绪）：查询 apigw-dom-tenant
   alt 不存在，或已存在但有序号缺口
-    G->>V: Lua：HDEL _synced、_gen + WAITAOF（请求转为 503，直到重建完成）
+    G->>V: HDEL _synced、_gen + WAITAOF（请求转为 503，直到重建完成）
     G->>N: 创建 durable（DeliverNew）或开始拉取
   end
   Note over G: 触发重建：启动、请求读到 _synced 缺失、未知租户、版本跳变、DLQ、周期对账
@@ -509,7 +509,7 @@ sequenceDiagram
   Note over G,V: 请求读到 _synced 缺失 → 503 并触发异步重建（每副本 singleflight，最小间隔 5s）
 ```
 
-- 重建不删除也不改写 `_synced`：在已同步的表上重建（启动、周期对账、DLQ、未知租户、版本跳变）期间请求照常服务，完成时 `_synced` 更新为新的 `TIME`。并发重建（多副本同时启动、滚动发布）共用同一个 `_gen`，互不作废，也不留残余字段。哈希整体丢失后 `_gen` 随之消失，下一个 begin 生成新值，中途表丢失的重建因此不会被误标为完整（finish 得到 `lost`，按失败退避重试）。事件 merge 不写 `_gen`。
+- 重建过程中不删除 `_synced`：在已同步的表上重建（启动、周期对账、DLQ、未知租户、版本跳变）期间请求照常服务，完成时 `_synced` 更新为新的 `TIME`。并发重建（多副本同时启动、滚动发布）共用同一个 `_gen`，互不作废，也不留残余字段。哈希整体丢失后 `_gen` 随之消失，下一个 begin 生成新值，中途表丢失的重建因此不会被误标为完整（finish 得到 `lost`，按失败退避重试）。事件 merge 不写 `_gen`。
 - 首次全量重建放在独立的后台组件中，复用运行期的异步重建（singleflight），失败时退避重试，不放进 mq 回调，也不让组件返回错误；就绪不等待它。`apigw-dom-tenant` 的缺口回调只删除标记，删除即让请求 fail closed，直到这次或之后的重建完成。
 - 消息转入 DLQ 时直接在已同步的表上合并全量结果，不删除 `_synced`：按版本单调合并，在已同步的表上重建本来就是安全的；删除 `_synced` 会让所有副本对全部已认证请求返回 503，用一次全局故障修复一个租户的状态。重建完成前，进入 DLQ 的 `tenant.disabled` 不生效，`tenant.enabled` 未生效时租户保持封禁。
 - 周期对账：每个副本每隔 `tenant_state.resync_interval`（默认 10 分钟）在已同步的表上异步重建一次，任何漏掉的租户事件（含进程内 DLQ 标记在崩溃时丢失的情况）影响时长都有上限。
@@ -812,7 +812,7 @@ func backends() []service.BackendSpec // 返回值而不是包级变量（GO-71�
 
 - handler 经 `mq.Route` 按 ce-type 分发，未知类型 `ErrSkip`（MQ-51）；`DomainEvent.tenant_id` 必须非空且等于 `ce-tenant`，解码失败或字段缺失 `mq.Permanent` 进 DLQ 并告警（`IotApigwConsumerDLQ`）。
 - Valkey 写失败或 `WAITAOF` 计数不足返回普通错误（退避重投）；消息转入 DLQ 时（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转，经 `ConsumerSpec.OnDeadLetter`，P-B）自动覆盖纪元（吊销）或在已同步的表上触发全量重建（租户），Valkey 不可用时持续重试直到成功。进入 DLQ 的 `tenant.disabled` 在重建完成前不生效，`tenant.enabled` 在重建完成前租户保持封禁。runbook 只保留排查原因与 DLQ 消息的处置（丢弃或重放）。
-- durable 确保（P-B）：在组件 `Run` 内执行，先 `Stream.Consumer(ctx, durable)` 查询；返回 `jetstream.ErrConsumerNotFound`（将新建），或已存在但 `AckFloor.Stream + 1 < DOMAIN.State.FirstSeq`（未消费的消息已按保留期过期）时视为「有缺口」，先调用 `ConsumerSpec.OnGap`，成功后才创建 durable 或开始拉取；回调失败不创建、不拉取。确保阶段的任何失败（获取 stream、查询 durable、回调、创建）都按 1s 起、上限 30s 退避重试，每次失败记日志与 `iot_mq_consumer_ensure_errors_total{consumer}`，直到成功或 ctx 取消，不让进程退出。进程在任何时刻退出，下次启动仍能查到缺口，回调会再次执行；并发启动或「回调成功、创建失败」只会多覆盖一次纪元（或多删除一次标记），属于安全方向。带过滤条件时缺口判断可能误报，误报只多触发一次重置或重建。
+- durable 确保（P-B）：在组件 `Run` 内执行，先 `Stream.Consumer(ctx, durable)` 查询；返回 `jetstream.ErrConsumerNotFound`（将新建），或已存在但 `AckFloor.Stream + 1 < DOMAIN.State.FirstSeq`（未消费的消息已按保留期过期）时视为「有缺口」，先调用 `ConsumerSpec.OnGap`，成功后才创建 durable 或开始拉取；回调失败不创建、不拉取。确保阶段的任何失败（获取 stream、查询 durable、回调、创建）都按 1s 起、上限 30s 退避重试，每次失败记日志与 `iot_mq_consumer_ensure_errors_total{consumer}`，直到成功或 ctx 取消，不让进程退出。进程在任何时刻退出，下次启动仍能查到缺口，回调会再次执行；并发启动或「回调成功、创建失败」只会多覆盖一次纪元（或多删除一次标记），属于安全方向。带过滤条件时缺口判断会误报：保留期内没有匹配的事件、而其他事件已过期时，ack floor 停在旧位置（NATS 2.15.2 实测），此后每次确保 durable 都会再触发一次重置或重建，直到有新的匹配事件被确认（R-8）。
 - **顺序与时间语义**：吊销按 sid 集合与 uv 下限判定，重复与乱序都安全；租户状态按版本单调；`app.changed` 天然幂等。吊销生效延迟 = iam outbox 发布延迟（200ms 轮询）+ 消费延迟（含 `WAITAOF`，everysec 下最多约 1 秒），目标 P99 ≤ 5 秒，以 `iot_apigw_revocation_lag_seconds`（`now − occur_time`）观测；租户状态生效延迟目标同样是 P99 ≤ 5 秒，以 `iot_apigw_tenant_state_lag_seconds` 观测。
 - **NATS 授权**（`deploy/nats/nats-server.conf` 的 `APIGW_PERMISSIONS`，messaging-nats.md 第 13 节）：`audit.apigw.>` 发布（代租户审计，ADR-0032）、`dlq.apigw.>`、`$JS.API.INFO`、DOMAIN 与 DLQ 的 stream 查询、两个 durable 的查询、创建、拉取与 ack、`$JS.API.STREAM.MSG.GET.DOMAIN`、MAX_DELIVERIES 通告与 `dom.iam.app.changed` 订阅；不含 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅（T6 删除，ADR-0031，部分取代 ADR-0026 约定 6）；不使用 leader，不需要 KV 授权。
 
@@ -896,7 +896,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | 依赖故障期间重启、扩容或发布 | Valkey 故障：新副本能就绪，匿名路由可用，已认证请求 503；NATS 故障：能就绪，请求处理正常，durable 在后台重试，缺口在 NATS 恢复后才能发现（风险等同于上面的「NATS 不可用」）；iam 故障：不能就绪（等待 JWKS），K8s 滚动发布卡在 maxUnavailable，compose 部署下重建的容器不可用 | 就绪状态、上述各告警 | 就绪闸门只含路由表与 JWKS（第 14 节）；发布前确认 iam 的 JWKS 可访问（第 17 节） |
 | KMS 不可用 | `ResolveAccessKey` 返回 `UNAVAILABLE` | 同上 | 503，不伪装为签名错误（取舍见第 13 节） |
 | JWKS 拉取失败 | 已知 kid 继续验签；新 kid（iam 轮换密钥后）的令牌 503 | `iot_authn_jwks_fetches_total{result="error"}`、`IotApigwJWKSStale` | 退避重试；iam 轮换须先发布新公钥（iam §14） |
-| 后端超时 | 504 `TIMEOUT` | 后端 RED | 不重试；幂等记录标记为结果未知（保留到 `idempotency.ttl`） |
+| 后端超时 | 504 `TIMEOUT`（需要由 apigw 审计的代租户读为 503，第 5.4 节） | 后端 RED | 不重试；幂等记录标记为结果未知（保留到 `idempotency.ttl`） |
 | 实例被杀 / 滚动升级 | 在途请求 | — | `pkg/app` 摘流 → drain 5s → 等在途（`shutdown.timeout` 30s）；幂等占位按租期释放；durable 未 ack 的消息重投（合并幂等）；DLQ 待处理标记丢失的影响见「消费者消息进 DLQ」 |
 
 **超时与重试**
@@ -908,7 +908,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | `ListTenantStates` | 每页 1s（异步重建的 ctx 没有截止时间，由 grpcx `Timeout` 生效） | `UNAVAILABLE` 至多 3 次；重建失败按 1s～30s 退避 | 只读 |
 | Valkey 状态读取 / 写入 | 每次调用由 data 层代码常量 `stateValkeyCallTimeout = 200ms` 的 context 限定，覆盖取连接、建连重拨和命令重试；`cache.read_timeout` / `write_timeout` 200ms 约束已建立连接上的读写；消费者写入另加 `state_store.waitaof_timeout` | 不重试，超时与其他错误一律按 `UNAVAILABLE` 处理（请求 503；消费者退避重投） | 写入幂等 |
 | Valkey 限流 | 100ms | 不重试，降级进程内 | — |
-| 代租户审计发布 | 请求剩余截止时间与 `nats.publish_timeout` 的较小者 | 不重试（503） | `Nats-Msg-Id` 去重 |
+| 代租户审计发布 | 请求剩余截止时间与 `nats.publish_timeout` 的较小者 | 不重试（503） | 客户端库在无响应者时的重发由 `Nats-Msg-Id` 去重 |
 | 事件消费 | AckWait 30s，处理 10s | `apigw-dom-token` 退避 1s～5s、500 次；`apigw-dom-tenant` 退避 1s～30s、240 次；之后 DLQ 并自动处置 | 合并幂等 |
 
 go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_timeout` + 1s）会让 Valkey 黑洞或连接池耗尽时单条命令耗时数秒，因此必须由 context 截断。
@@ -956,6 +956,8 @@ go-redis 默认的 `dial_timeout` 5s、`max_retries` 3、`pool_timeout`（`read_
 | R-5 | apigw 崩溃，或 complete / mark_unknown 写入 Valkey 失败时，占位在租期（截止时间 + 5 秒）后消失，此后的重试可能重复执行；Valkey 宕机或切换丢失最近约 1 秒的幂等记录同理 | `record_failed` 告警；后端对自然唯一键（名称等）的约束兜底；AK 签发受每应用 2 个有效密钥上限约束 |
 | R-6 | Valkey 数据丢失后，客户端时钟偏快的已截获签名请求（时间戳晚于纪元 + 余量）在 ≤ 5 分钟内可重放一次；Valkey 宕机或主从切换丢失最近约 1 秒的 nonce 记录时（纪元仍在），这些签名请求在时间窗内同样可再重放一次 | 纪元判定（第 6.1 节）；写请求使用 `Idempotency-Key`；暴露量受客户端时钟超前量与 1 秒的丢失窗口限定；Q1 |
 | R-7 | data-api（DLQ 重放方）被攻破后可以伪造吊销事件和租户状态事件（iam §14、messaging-nats.md 第 13 节）。伪造的 sid 吊销只会让会话下线；伪造一个极大的 uv 会让该用户之后的令牌全部被拒；租户事件由跳变上限拦截 | 依靠 data-api 的访问控制、重放审计和 `Iot-Replay` 头告警；runbook 增加两项恢复操作：删除单个用户的 uv 键；删除整个 `iot:apigw:tenant:states` 哈希（不只是 `_synced`），让表经 503 → 全量重建回到 iam 的值 |
+| R-8 | DOMAIN 保留期（7 天）内没有租户事件时，`apigw-dom-tenant` 的缺口判断误报：每个副本每次确保 durable（启动、组件重建）都会删除 `_synced`，全部副本的已认证请求返回 503，直到重建完成（通常 1 秒内，最长约 5 秒）；`apigw-dom-token` 同理会要求用户刷新令牌 | 结果偏保守，不会放行；后续收窄判定条件（ADR-0031 约定 3 允许收窄，不得漏报），完成之前在低峰期滚动发布 |
+| R-9 | Cluster 下 nonce 键分散在各分片，只丢失不含 `{rev}` 的分片时纪元仍在，该分片上的 nonce 丢失不会被发现，时间窗内的签名可重放一次 | P5 拓扑评审；写请求使用 `Idempotency-Key` |
 
 ## 14. 监控告警
 
@@ -1131,7 +1133,7 @@ flowchart LR
 | Q2 | 服务间调用（API-83）的 `request_id` 去重由谁实现 | apigw 只覆盖北向；各服务在自己的设计中决定（iam 目前不去重，唯一约束与行锁兜底） | 待各服务设计 | 各服务设计者 |
 | Q3 | 生产是否开放 `/docs`（OpenAPI 与 Swagger UI） | 默认关闭；对外开放时只开放 JSON，Swagger UI 仅内网 | 待所有者决定 | 仓库所有者 |
 | Q4 | 是否接受 ADR-0023（自研 GCRA），apigw 与 iam 都依赖它 | 接受 | 已决定（ADR-0023 已接受） | 仓库所有者 |
-| Q5 | ADR-0031、ADR-0032 是否接受 | 本设计评审时决定 | 待评审 | 仓库所有者 |
+| Q5 | ADR-0031、ADR-0032 是否接受 | — | 已决定（2026-12-24）：接受 | 仓库所有者 |
 | Q6 | 将来需要超过 30 秒的同步北向接口时的超时配置 | 不支持（API-70 要求改为任务资源）；若确有需要，按路由在登记表中声明 | 已定（P1 不做） | — |
 | Q7 | 共用的 Valkey 被任一服务写满（noeviction）都会让吊销写入失败、在恢复前 fail open（第 12 节） | 本设计只限定 apigw 自身的增长（幂等预算）并新增 infra 内存告警；P5 拓扑评审决定：给安全状态（吊销、纪元、封禁）单独部署实例，或者要求每个写入方都给出内存上限并依靠 infra 内存告警；选定后写 ADR | 待 P5 | 仓库所有者 |
 

@@ -40,8 +40,8 @@
 | ADR-0028 | [业务审计由业务事务经 outbox 显式写入统一的 AuditRecord，按字段敏感级别注解脱敏，iam 幂等落库](0028-business-audit-pipeline.md) | 已接受 | 2026-11-09 | — |
 | ADR-0029 | [PostgreSQL 数据访问改用 GORM（底层仍为 pgx 连接池），取代 sqlc + squirrel，迁移继续使用 goose SQL](0029-gorm-data-access.md) | 已接受 | 2026-11-09 | 部分取代 ADR-0006（sqlc vet 与 squirrel 相关约定） |
 | ADR-0030 | [项目命名为 Starling，Go 模块路径改为 `github.com/linxin2429/Starling/<目录>`](0030-project-name-starling.md) | 已接受 | 2026-11-30 | 部分取代 ADR-0002（落地约定第 2 条的模块路径） |
-| ADR-0031 | [apigw 的吊销表以「纪元 + 强制刷新」恢复、租户封禁表以「同步标记 + 全量重建」恢复，两个 durable 以 DeliverNew 创建](0031-apigw-state-loss-detection-and-recovery.md) | 提议 | 2026-12-05 | 部分取代 ADR-0026（落地约定 4 末项的 `DeliverByStartTime` 重放重建；落地约定 6 中 apigw 订阅 `dom.iam.permission.changed`） |
-| ADR-0032 | [代租户读操作由 apigw 审计：apigw 作为审计生产方，读审计以「同步发布并确认、失败即拒绝」代替 outbox](0032-apigw-delegation-read-audit.md) | 提议 | 2026-12-05 | 部分取代 ADR-0028（审计只由业务事务经 outbox 写入：增加 apigw 代租户读审计的例外） |
+| ADR-0031 | [apigw 的吊销表以「纪元 + 强制刷新」恢复、租户封禁表以「同步标记 + 全量重建」恢复，两个 durable 以 DeliverNew 创建](0031-apigw-state-loss-detection-and-recovery.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0026（落地约定 4 末项的 `DeliverByStartTime` 重放重建；落地约定 6 中 apigw 订阅 `dom.iam.permission.changed`） |
+| ADR-0032 | [代租户读操作由 apigw 审计：apigw 作为审计生产方，读审计以「同步发布并确认、失败即拒绝」代替 outbox](0032-apigw-delegation-read-audit.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0028（审计只由业务事务经 outbox 写入：增加 apigw 代租户读审计的例外） |
 | ADR-0033 | [下游以 product 的内部只读接口为权威来源并在进程内缓存，`dom.product.product.changed` 以 core 订阅广播失效各副本缓存，物模型发布事件携带累积存储 schema](0033-product-config-distribution-and-cache-invalidation.md) | 已接受 | 2026-12-19 | — |
 | ADR-0034 | [全平台唯一的设备侧业务键（productKey）由服务库中的平台级路由表保证唯一并定位租户，路由表由租户接口在业务事务内写入](0034-global-business-key-routing-table.md) | 已接受 | 2026-12-19 | — |
 | ADR-0035 | [connector 经 device 内部接口取得设备认证上下文（含明文密钥）并在进程内缓存，`dom.device.device.changed` 以 core 广播失效各副本缓存，踢线由 connector 消费 `dom.device.device.access_revoked` 执行](0035-device-auth-context-distribution-and-revocation.md) | 已接受 | 2026-12-19 | — |
@@ -51,20 +51,25 @@
 | ADR-0039 | [设备证书绑定不可变设备 ID，按指纹核验并发布签名吊销列表](0039-pki-device-certificate-binding.md) | 已接受 | 2026-12-22 | — |
 | ADR-0040 | [定时器经 scheduler 内部接口按版本登记与取消，到期消息经新增的 TIMERS 流投递给所属服务](0040-scheduler-timers-grpc-and-timers-stream.md) | 已接受 | 2026-12-22 | — |
 | ADR-0041 | [消费者以状态条件更新或下游幂等代替 inbox，部分取代 ADR-0008「幂等」第 3 条](0041-state-conditional-update-idempotency.md) | 已接受 | 2026-12-22 | 部分取代 ADR-0008（「幂等」第 3 条中指令下发一类的 inbox 要求，含离线补发定时器、不含离线防抖） |
+| ADR-0042 | [script-runner 在受限的执行子进程中运行租户脚本](0042-script-execution-subprocess.md) | 已接受 | 2026-12-24 | — |
+| ADR-0043 | [没有 PostgreSQL 的服务对登记过的写操作同步发布审计，执行前后各写一条](0043-synchronous-audit-without-postgresql.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0028（落地约定第 2 条的 outbox 写入与第 4 条的「每个资源一条、只记录成功」，只限登记的方法） |
+| ADR-0044 | [定时器配额按有时限的缓存计数近似判定，部分取代 ADR-0040 约定 9 的硬上限](0044-scheduler-timer-quota-approximation.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0040（落地约定第 9 条中「会使该（owner, 租户）超限的条目结果为 `QUOTA_EXCEEDED` 且不生效」的硬上限） |
+| ADR-0045 | [会话吊销、租户停用与用户授权变化广播给每个 push 副本，约 5 秒内生效，广播丢失时以令牌到期兜底](0045-push-session-revocation-broadcast.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0026（落地约定第 10 条的按版本接受，只限 push） |
+| ADR-0046 | [data-api 的 TDengine 查询通道不能阻止写入，接受剩余风险并以补偿措施上线](0046-tdengine-reader-write-risk-acceptance.md) | 提议 | 2026-12-24 | — |
 
-下一个可用编号：**0042**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
+下一个可用编号：**0047**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 
 ### 按主题浏览
 
 | 主题 | ADR |
 |---|---|
 | 工程与流程 | 0001 记录架构决策、0002 多模块工作区、0030 项目命名与模块路径、0003 Go 工具链（已被 0024 取代）、0024 go 指令 1.27.3、0009 手动依赖注入、0015 文档与改动记录 |
-| 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等、0033 产品配置的下游读取与缓存失效广播、0035 设备认证上下文的缓存失效广播与踢线、0036 长任务框架（任务表 + TASKS 分步消息）、0040 scheduler 定时器登记与 TIMERS 流、0041 状态条件更新与下游幂等代替 inbox |
-| 存储 | 0005 TDengine、0006 PostgreSQL、0038 RLS 表不加 LEAKPROOF 与索引条件、0029 PostgreSQL 数据访问改用 GORM、0034 全平台唯一业务键的平台级路由表、0013 S3 对象存储、0037 自托管 SeaweedFS 集群、0036 导入导出结果文件与预签名下载、0017 Valkey、0019 TDengine STMT2 技术验证、0023 自研 GCRA 限流 |
+| 消息与可靠性 | 0004 NATS JetStream、0008 存储提交点与幂等、0033 产品配置的下游读取与缓存失效广播、0035 设备认证上下文的缓存失效广播与踢线、0036 长任务框架（任务表 + TASKS 分步消息）、0040 scheduler 定时器登记与 TIMERS 流、0044 定时器配额近似判定、0041 状态条件更新与下游幂等代替 inbox |
+| 存储 | 0005 TDengine、0006 PostgreSQL、0038 RLS 表不加 LEAKPROOF 与索引条件、0029 PostgreSQL 数据访问改用 GORM、0034 全平台唯一业务键的平台级路由表、0013 S3 对象存储、0037 自托管 SeaweedFS 集群、0036 导入导出结果文件与预签名下载、0017 Valkey、0019 TDengine STMT2 技术验证、0046 TDengine 查询通道的写入风险、0023 自研 GCRA 限流 |
 | 接入与协议 | 0007 MQTT 接入网关、0014 类 Alink 设备协议、0020 mochi 提交点与会话接管验证、0021 LwM2M 基于 go-coap 自研、0022 GB28181 技术验证（sipgo + ZLMediaKit）、0035 设备认证上下文的分发 |
 | API 与标识 | 0018 grpc-gateway 与 Google AIP、0010 UUIDv7 |
-| 运行时与安全 | 0012 脚本执行隔离、0016 规则与告警统一运行时 |
-| 身份、权限与审计 | 0025 登录标识与租户路由、0026 会话 / refresh 令牌族与吊销分发、0027 内部主体令牌密钥与服务调用身份、0028 业务审计管道、0031 apigw 吊销表与租户封禁表的丢失检测与恢复、0032 代租户读操作由 apigw 审计、0039 设备证书绑定与签名吊销列表 |
+| 运行时与安全 | 0012 脚本执行隔离、0042 脚本在受限子进程中执行、0016 规则与告警统一运行时 |
+| 身份、权限与审计 | 0025 登录标识与租户路由、0026 会话 / refresh 令牌族与吊销分发、0045 push 的吊销广播、0027 内部主体令牌密钥与服务调用身份、0028 业务审计管道、0031 apigw 吊销表与租户封禁表的丢失检测与恢复、0032 代租户读操作由 apigw 审计、0043 没有 PostgreSQL 的服务同步审计、0039 设备证书绑定与签名吊销列表 |
 | 可观测性 | 0011 可观测性标准栈 |
 
 ## 状态含义
@@ -103,7 +108,7 @@ stateDiagram-v2
 ## 如何新增 ADR
 
 1. 执行 `make next-change-id`，按 [文档规范](../standards/documentation.md) 新建本次修改的改动记录。写 ADR 本身也是一次修改。
-2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前最大编号为 0041，下一个为 0042）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
+2. 确定 ADR 编号：取本目录下现有最大编号加 1（当前最大编号为 0046，下一个为 0047）。目前没有预留编号（P0 技术验证预留的 0019、0020、0022 均已使用）。ADR 编号与改动记录编号互不相关。
 3. 复制模板 `docs/templates/adr.md` 为 `docs/adr/NNNN-<kebab-case 英文短名>.md`，`status` 写「提议」。
 4. 按模板写清背景与问题、决策驱动因素、备选方案及优缺点（被否决的方案要写明理由）、决策结果与影响、确认方式和相关链接。图只用 Mermaid。
 5. 评审（仓库所有者 + 架构组）。通过后把 `status` 改为「已接受」，`date` 改为接受日期；未通过则改为「已否决」。

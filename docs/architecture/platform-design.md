@@ -365,13 +365,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 
 - **租户隔离**：
   - 由应用层强制：data 服务是唯一访问方，所有查询都带 `tenant_id` 标签条件，并按库路由。
-  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，读写边界由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则补偿，并由 NetworkPolicy 限定 data-api 只能访问专用实例（`database-tdengine.md` TD-52、TD-54、TD-55）。
+  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，删除与 DDL 语句由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则阻止，写入不能阻止（ADR-0046，提议），并由 NetworkPolicy 限定 data-api 只能访问专用实例（`database-tdengine.md` TD-52、TD-54、TD-55）。
 
 - **安全补偿**（这些能力在开源版中缺失）：
   - 传输加密：服务网格 mTLS。
   - 静态加密：磁盘加密（LUKS 或云盘加密）。
   - IP 白名单：NetworkPolicy，只放行 data 服务与 `iotctl` Job；data-writer 与 `iotctl` Job 只能访问写入用的 taosAdapter，data-api 只能访问其专用 taosAdapter（TD-54）。
-  - 按库授权：代码路径隔离 + data-api 专用 taosAdapter 拒绝 DDL 与写入语句。
+  - 按库授权：代码路径隔离（data-api 只持有只读句柄）+ 专用 taosAdapter 拒绝 DDL 与删除语句；不能拒绝写入，剩余风险与补偿见 TD-55。
   - 审计：在应用层完成。
 
 **Valkey key 归属**（ACL 按 key 模式授权）
@@ -522,7 +522,7 @@ sequenceDiagram
   - access token：JWT（EdDSA），15 分钟，带 kid。
   - refresh token：存哈希，每次轮换，检测到重放即吊销。
   - 携带 `perm_ver`，权限变更即时生效。
-  - apigw 检查会话吊销表。
+  - apigw 检查会话吊销表；push 按吊销广播断开连接（ADR-0045）。
 - **授权**：
   - 权限码格式为 `{模块}:{资源}:{动作}`，声明在 proto option 上，CI 校验。
   - 每个服务的拦截器统一校验（零信任）。
@@ -884,7 +884,7 @@ services/<svc>/
 - **格式**：slog JSON，固定字段包括 service、version、env、trace_id、span_id、request_id、tenant_id、user_id、device_id。
 - **错误记录**：只在边界处记一次。
 - **安全与性能**：用 LogValuer 脱敏；高频路径采样。
-- **分工**：apigw 只产生访问日志（代租户的非审计方法除外：由 apigw 补写业务审计，ADR-0032）；业务审计由各服务通过 outbox 发出。
+- **分工**：apigw 只产生访问日志（代租户的非审计方法除外：由 apigw 补写业务审计，ADR-0032）；业务审计由各服务通过 outbox 发出，没有 PostgreSQL 的服务对登记过的写操作同步发布（ADR-0043）。
 
 ### 7.5 数据库规范（参考《阿里巴巴开发手册》数据库规约）
 

@@ -16,7 +16,7 @@
 | 检查项 | 工具 / 门禁 |
 |---|---|
 | 查询三要素（时间范围、`tenant_id`、LIMIT） | `pkg/tdx` 查询构造器强制，缺任一要素即拒绝生成语句；data-api 单元测试覆盖 |
-| DDL 只由 schema 管理器执行 | 账号权限（reader 只读）+ NetworkPolicy + 代码评审 |
+| DDL 只由 schema 管理器执行 | 只读句柄 + 专用 taosAdapter 的拒绝规则 + NetworkPolicy + 代码评审（TD-55） |
 | 行长与列数预算 | 物模型发布校验（`protocol` 模块的 TSL 校验器，单元测试 + fuzz） |
 | 写入幂等、自动建表、加列 | 集成测试（testcontainers，`make test-integration`）+ P0 技术验证 ④ |
 | 命名、标签、类型映射 | 代码评审（第 14 节速查表） |
@@ -228,7 +228,7 @@ INSERT INTO ? USING event TAGS (?, ?, ?) VALUES (?, ?, ?, ?, ?)
 - **TD-45 必须**：连接时区统一为 UTC。按租户时区对齐日界时，用 INTERVAL 的 offset 参数表达，offset =（24h − 租户时区的 UTC 偏移）mod 24h，UTC+8 对应 16h。日界边界用测试固定；有夏令时的时区在设计文档中说明误差。
 - **TD-46 推荐**：状态分析用 `STATE_WINDOW`、`EVENT_WINDOW`、`COUNT_WINDOW`、`STATEDURATION`、`ELAPSED`；插值用 `INTERP`；时间加权平均用 `TWA`；变化量用 `SPREAD`、`DIFF`。
 - **TD-47 必须**：每个租户的查询都有并发上限、超时和最大点数限制（默认值见下表，以 data 服务配置为准）。超出并发或点数上限返回 `RESOURCE_EXHAUSTED`，时间范围超出保留期返回 `OUT_OF_RANGE`（见 [错误码规范](error-codes.md)）。
-- **TD-48 必须**：查询使用 reader 账号（只读）。
+- **TD-48 必须**：查询使用 `iot_reader` 账号与 `pkg/tdx` 的只读句柄（账号本身不构成授权边界，TD-52）。
 
 | 保护项 | 默认值 |
 |---|---|
@@ -315,7 +315,7 @@ LIMIT 1000;
 | 静态加密 | 磁盘加密（LUKS 或云盘加密） |
 | 审计 | 应用层审计：DDL 与删除写 AUDIT 流；查询由 data-api 的访问日志与业务审计覆盖 |
 | IP 白名单 | NetworkPolicy 只放行 data 与 `iotctl` |
-| 按库授权（`GRANT`） | 代码路径隔离：DDL 只经 `pkg/tdx` 的 schema 操作、由 schema 管理器调用（TD-26），data-api 不引用这些方法（代码评审）；data-api 使用独立的 taosAdapter 实例（多端点，TD-37），用其 `rejectQuerySqlRegex` 拒绝 DDL 与写入语句，并由 NetworkPolicy 限定 data-api 只能访问该实例（TD-54）；P2 验证覆盖 SQL 查询接口与 STMT / STMT2、schemaless 等写入接口，以及 NetworkPolicy 的拦截，验证通过前 data-api 不上线，不通过时记录残余风险或评估企业版并写 ADR；凭据按账号分离、定期轮换 |
+| 按库授权（`GRANT`） | 代码路径隔离：DDL 只由 schema 管理器执行（TD-26），data-api 只持有 `pkg/tdx` 的只读句柄。data-api 使用独立的 taosAdapter（多端点，TD-37），以 `rejectQuerySqlRegex` 只放行 `SELECT` 开头的语句、关闭全部协议插件，NetworkPolicy 限定 data-api 只能访问该实例（TD-54）。实测（3.4.3.9）：DDL、`DELETE`、`SHOW` 被拒绝；**`INSERT`、STMT、STMT2 与 WebSocket schemaless 写入未被拒绝**，其中 schemaless 还能新建超级表、给已有的表加列、加标签与加宽字符串列。补偿：开启 SQL 与 STMT 日志，出现写入记录即告警；schema 管理器定期核对结构，发现平台没有创建的表、列、标签即告警（schemaless 写入不进入日志，不改变结构的写入检测不到）；凭据按账号分离、定期轮换。剩余风险见 ADR-0046（提议），接受且补偿措施全部到位之前 data-api 不在生产环境上线；升级 TDengine 或 taosAdapter 时重新执行隔离测试 |
 | 分级存储 | 按保留档位分库；降采样写入 `iot_rollup`；按需导出归档到 S3 `iot-archive` |
 | 跨集群复制 | CSI 卷快照 + taosdump 异地备份；恢复期间由 NATS EVENTS 缓冲补写 |
 

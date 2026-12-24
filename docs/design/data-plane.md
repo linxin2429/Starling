@@ -2055,7 +2055,7 @@ func (r *Reader) GetMany(ctx context.Context, tenantID uuid.UUID, deviceIDs []uu
 | Q4 | 生产 UPLINK、EVENTS 是否设置 `sync_interval: always` | 按 P5 压测的吞吐代价决定 | P5 |
 | Q5 | 去重窗口在百万设备下约 1.3 GB | P5 按实测重发率评估缩短窗口或只对事件类与应答去重 | P5、processor |
 | Q6 | push 多副本时每个副本收到全部活动租户的消息 | P2 单副本足够；P5 评估按租户分配副本 | push 设计、P5 |
-| Q7 | push 上的会话吊销与租户停用最晚在一个访问令牌有效期（15 分钟）内生效，慢于 apigw 的 5 s（剩余风险） | 如需 5 s 内生效，二选一：新写 ADR，把 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 作为 MQ-19 受控例外发给 push 的每个副本（丢失时以令牌 `exp` 兜底）；或 push 每 30 s 按连接上的 `sid` 与租户向 iam 新增的内部只读方法批量复核。不得让多个副本共用一个 durable | 仓库所有者、push 设计 |
+| Q7 | push 上的会话吊销、租户停用与用户授权变化原定最晚在一个访问令牌有效期（15 分钟）内生效，慢于 apigw 的 5 s | 已决定（2026-12-24）：`dom.iam.token.revoked` 与 `dom.iam.tenant.disabled` 广播给 push 的每个副本，约 5 s 内生效，丢失时以令牌到期兜底（ADR-0045）；第 5.15、6.5、11.1 节随 push 设计（0107）修订 | 仓库所有者 |
 
 ## 18. 需同步修订的文档
 

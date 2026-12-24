@@ -43,10 +43,11 @@ message TenantUpdatedPayload {
 // TenantStateChangedPayload 对应 dom.iam.tenant.disabled 与 dom.iam.tenant.enabled
 //（iot.iam.tenant.disabled.v1 / iot.iam.tenant.enabled.v1）：租户停用或重新启用。
 // apigw 据此拒绝 / 放行该租户的全部请求，接入服务（P2 起）据此踢线 / 允许设备接入。aggregate 为 tenant，
-// aggregate_version 为租户 revision：订阅方必须保存每个租户的 (state, aggregate_version)，只接受版本更大的事件
+// aggregate_version 为租户 revision：保存租户状态的订阅方必须保存每个租户的 (state, aggregate_version)，只接受版本更大的事件
 //（多副本共用 durable 时 ack 丢失会让旧的 disabled 在 enabled 之后重投；封禁条目没有 TTL，不比较版本会无限期封禁租户）。
 // 停用时 iam 不逐用户发 token.revoked：停用之前建立的会话在刷新时一律被拒（tenant.sessions_not_before），
-// apigw 的租户封禁条目保持到收到版本更大的 enabled 为止。
+// apigw 的租户封禁条目保持到收到版本更大的 enabled 为止。push 不保存租户状态：每个副本经 core 订阅收到 disabled 后，
+// 关闭令牌 iat 早于 change_time 加 5 秒的连接，不比较版本（ADR-0045）。
 message TenantStateChangedPayload {
   // 是否已停用（disabled 事件为 true，enabled 事件为 false）。
   bool disabled = 1;
@@ -94,7 +95,7 @@ message PermissionChangedPayload {
 //   - refresh_allowed 为 true（角色或部门变化）：apigw 拒绝该用户令牌声明 uv 小于 min_user_version 的访问令牌（返回需刷新），
 //     会话仍有效，客户端刷新即可拿到带新 uv 的令牌。
 // aggregate 为 user，aggregate_version 为 0：apigw 按 (租户, 会话) 取并集、按 (租户, 用户) 对 min_user_version 取最大值合并，
-// 重复与乱序都安全，不得按版本丢弃。
+// 重复与乱序都安全，不得按版本丢弃。push 的每个副本另经 core 订阅收到，按同样的规则关闭连接或要求换令牌（ADR-0045）。
 message TokenRevokedPayload {
   // Reason 令牌失效的原因。
   enum Reason {

@@ -31,6 +31,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 	"github.com/linxin2429/Starling/services/apigw/conf"
+	"github.com/linxin2429/Starling/services/apigw/internal/data"
 )
 
 // T3 的装配集成测试（设计第 16、18 节）：在 T2 的环境（Valkey、进程内 NATS、TCP 假 iam InternalService）之上，假 iam
@@ -144,12 +145,18 @@ func (e *t3Env) newKey(allow ...string) string {
 // 纪元刚由首个请求初始化，处于 nonce 恢复窗口，时间戳不晚于纪元加余量的签名会被拒绝（设计第 6.1 节）。
 func (e *t3Env) signed(t *testing.T, ak string, headers map[string]string) *http.Request {
 	t.Helper()
+	return e.signedAt(t, ak, headers, time.Minute)
+}
+
+// signedAt 与 signed 相同，签名时间为当前时间加 offset。
+func (e *t3Env) signedAt(t *testing.T, ak string, headers map[string]string, offset time.Duration) *http.Request {
+	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, e.baseURL+usersPath, http.NoBody)
 	require.NoError(t, err)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	s, err := authn.NewAKSKSigner(ak, []byte(akSecretValue), offsetClock{clock.Real(), time.Minute})
+	s, err := authn.NewAKSKSigner(ak, []byte(akSecretValue), offsetClock{clock.Real(), offset})
 	require.NoError(t, err)
 	require.NoError(t, s.Sign(req))
 	return req
@@ -259,6 +266,36 @@ func TestAccessKeyAuth(t *testing.T) {
 
 	assert.NotContains(t, e.logs.String(), akSecretValue, "SK 不进日志")
 	assert.NotContains(t, e.metrics(t), akSecretValue, "SK 不进指标")
+}
+
+// TestAccessKeyNonceLossRecovery：纪元与 nonce 一起丢失后，已用过的签名请求仍被拒绝，重新签名的请求放行
+// （ADR-0031 约定 8）。
+func TestAccessKeyNonceLossRecovery(t *testing.T) {
+	t.Parallel()
+	e := startT3(t, "", "", nil)
+	ctx := context.Background()
+	ak := e.newKey()
+
+	// 纪元早于恢复窗口：按当前时间签名的请求放行，重放由 nonce 拒绝
+	require.NoError(t, e.rdb.Set(ctx, data.KeyEpoch, time.Now().Add(-time.Hour).UnixMilli(), 0).Err())
+	captured := e.signedAt(t, ak, nil, 0)
+	r := e.send(t, captured.Clone(ctx))
+	require.Equal(t, http.StatusOK, r.status, r.raw)
+	r = e.send(t, captured.Clone(ctx))
+	require.Equal(t, http.StatusUnauthorized, r.status, r.raw)
+	require.Equal(t, "NONCE_REPLAYED", r.body.Reason)
+
+	// 两者一起丢失：重放的请求初始化新纪元，签名时间早于新纪元加余量，因此被拒绝，不会到达后端
+	nonceKey := "iot:nonce:apigw:" + ak + ":" + captured.Header.Get(authn.HeaderNonce)
+	n, err := e.rdb.Del(ctx, data.KeyEpoch, nonceKey).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(2), n, "纪元与 nonce 都存在并被删除")
+	r = e.send(t, captured.Clone(ctx))
+	assert.Equal(t, http.StatusUnauthorized, r.status, r.raw)
+	assert.Equal(t, "SIGNATURE_EXPIRED", r.body.Reason)
+
+	r = e.call(t, ak, nil)
+	assert.Equal(t, http.StatusOK, r.status, r.raw)
 }
 
 // TestAccessKeyInvalidation：dom.iam.app.changed 失效列出的 AK 与整个租户；NATS 重连后清空缓存。

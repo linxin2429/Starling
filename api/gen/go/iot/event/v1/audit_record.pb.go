@@ -29,9 +29,9 @@ type AuditRecord_Result int32
 const (
 	// 未指定（按成功处理，兼容只写成功记录的生产方）。
 	AuditRecord_RESULT_UNSPECIFIED AuditRecord_Result = 0
-	// 操作成功并已提交。
+	// 操作成功并已提交；action 以 _requested 结尾时只表示请求已受理，不表示已执行（ADR-0043）。
 	AuditRecord_RESULT_SUCCEEDED AuditRecord_Result = 1
-	// 操作失败（拒绝或出错）；P1 只记录成功操作，失败审计随拦截器能力补齐。
+	// 操作失败（拒绝或出错）。经 outbox 的审计在 P1 只记录成功操作，失败审计随拦截器能力补齐；同步发布的两项例外记录失败。
 	AuditRecord_RESULT_FAILED AuditRecord_Result = 2
 )
 
@@ -79,6 +79,8 @@ func (AuditRecord_Result) EnumDescriptor() ([]byte, []int) {
 // AuditRecord 是业务审计记录，全平台共用一种消息类型（ADR-0028）。
 // 各服务在业务事务内经 outbox 发布到 AUDIT 流，主题为 audit.{svc}.{entity}.{action}，
 // ce-type 固定为 iot.audit.record.created.v1；iam 的 iam-audit 消费者落库，保留不少于 180 天。
+// 同步发布的例外有两项（logging.md LOG-01）：apigw 对代租户读操作的审计（ADR-0032）；没有 PostgreSQL 的服务对登记过的写操作，
+// 执行前后各写一条（ADR-0043）。
 // 记录中不得出现机密字段的明文：old_value / new_value 在生产方按字段敏感级别脱敏后再写入。
 // 发布授权：audit.{svc}.> 只允许服务 {svc} 的 NATS 用户发布，唯一例外是 data-api 的 DLQ 重放（原主题、原 ce-id 与消息体，
 // messaging-nats.md 第 13 节）。iam 落库前校验：id 等于 ce-id；source 等于主题第 2 段；tenant_id 非空且等于 ce-tenant；
@@ -106,11 +108,12 @@ type AuditRecord struct {
 	Method string `protobuf:"bytes,7,opt,name=method,proto3" json:"method,omitempty"`
 	// 方法声明的权限码，如 iam:user:update；无权限码时为空。
 	Permission string `protobuf:"bytes,8,opt,name=permission,proto3" json:"permission,omitempty"`
-	// 动作，与主题末段一致，小写过去式，如 created、updated、deleted、disabled。
+	// 动作，与主题末段一致，小写过去式，如 created、updated、deleted、disabled；代租户读固定为 access（ADR-0032），
+	// 执行前的「已请求」记录以 _requested 结尾（ADR-0043）。
 	Action string `protobuf:"bytes,9,opt,name=action,proto3" json:"action,omitempty"`
-	// 资源类型，如 iam.iot/User。
+	// 资源类型，如 iam.iot/User；代租户读为路由模板（ADR-0032）。
 	ResourceType string `protobuf:"bytes,10,opt,name=resource_type,json=resourceType,proto3" json:"resource_type,omitempty"`
-	// 资源名，如 users/0190f3c2-…；批量操作时为集合名，如 users。
+	// 资源名，如 users/0190f3c2-…；批量操作时为集合名，如 users；代租户读取路径变量，列表请求为空（ADR-0032）。
 	ResourceName string `protobuf:"bytes,11,opt,name=resource_name,json=resourceName,proto3" json:"resource_name,omitempty"`
 	// 变更前的值（已脱敏）；创建类操作为空。
 	OldValue *structpb.Struct `protobuf:"bytes,12,opt,name=old_value,json=oldValue,proto3" json:"old_value,omitempty"`
