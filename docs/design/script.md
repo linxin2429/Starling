@@ -356,7 +356,7 @@ sequenceDiagram
 ```
 
 - **启动**：父进程启动可执行文件自身（`os.Executable()`）的子命令 `worker --memory-limit-bytes=<worker.memory_limit_bytes>`。环境变量只传 `TZ=UTC`、`GOMAXPROCS=2`、`GOMEMLIMIT`（内存上限的 3/4）与 `GOTRACEBACK=none`，不继承服务进程的环境；除标准输入、标准输出与标准错误外不继承文件描述符。
-- **内存上限**：子命令入口先以 `setrlimit(RLIMIT_DATA)` 把参数给出的值设为硬上限，再进入 `sandbox` 的主循环 `Serve(r, w)`，由主循环发送 READY。设置失败时退出，父进程报告子进程启动失败，不会在没有上限的状态下执行脚本。
+- 子命令入口以 `setrlimit(RLIMIT_DATA)` 设定数据段的软、硬**内存上限**，同时收紧 `RLIMIT_AS`。后者取「启动时 `VmSize` 加配置的内存上限」与继承的软上限中较小者。Go 启动时已预留大块地址空间，第二道限制约束启动后的额外映射。设置成功后才进入 `sandbox` 的主循环 `Serve(r, w)` 并发送 READY，失败时退出，父进程报告子进程启动失败。
 - **通信**：父子进程经标准输入输出管道一问一答，帧格式为「类型 1 字节、长度 4 字节、内容」。帧类型为 READY、LOAD、LOADED、RUN、RESULT。长度超过该类型上限的帧按子进程异常处理。READY 携带构建版本，与父进程不同则拒绝使用。
 - **时限（D8）**：子进程的 50 ms 定时器到期时，读取本进程自该条开始的 CPU 时间，不足 50 ms 则按差额重新计时，用满后才 `Interrupt`。父进程的时限到期时读取子进程的 CPU 时间（`clock_gettime`，按 pid 取得的进程时钟），执行不足 50 ms、编译不足其时限时继续等待，总计最迟 250 ms。到 250 ms 仍未返回的按超时处理，不返回 `UNAVAILABLE`：宿主繁忙时失控脚本也必须计入熔断。整批预算先用完时提前终止，原因按第 6.1 节判断。LOADED 与 RESULT 帧携带本次的墙钟与 CPU 时间。
 - **归因**：一问一答使同一时刻只有一次编译或一条输入在执行，子进程退出时只有它承担结果，已完成的条目不受影响。
@@ -378,6 +378,7 @@ sequenceDiagram
 
 - 前两项在请求进入时检查，先租户后副本，都在回源之前，因为请求数据此时已占用内存。
 - **分配次序**：有空闲槽位时，在符合上述限制的等待批中，先选当前执行批数最少的租户，相同时按到达先后。
+- **多个租户同时追赶积压**时，若已有至少两个租户在执行，且其中一个占用多个槽位，最后一个空闲槽位还要求申请者只有这一批在途。例如 A 占两槽、B 占一槽时，积压多批的 C 仍在队列中，单批的 D 可以先执行。A 释放一槽或 C 只剩一批时重新判断。此限制避免 A、B、C 三个积压租户占满所有槽位，代价是 C 的首批可能多等一次释放。
 - **等待到期**：排队期间，该租户至少有一批在执行的累计时间超过准备时间的一半，说明它一直占有执行名额，返回 `SCRIPT_TENANT_BUSY`；其他情况（没有分到槽位，或时间主要用于回源）属于平台原因，返回 `UNAVAILABLE`。两种情况下脚本都没有执行，调用方都延后处理；区别是 `UNAVAILABLE` 计入按池熔断，持续出现会暂停整个池。
 - 三个关卡都用有界计数与等待，不启动后台 goroutine；等待受 context 与预算约束。
 
@@ -601,18 +602,79 @@ proto 之外由 service 层执行的检查（返回 `INVALID_ARGUMENT`，metadat
 
 | 维度 | 估算值 | 依据 / 假设 | 压测实测 |
 |---|---|---|---|
-| 执行速率 | 全部池约 2000 次/秒，每副本约 500 次/秒 | 1 万 msg/s × 透传占比 10%，每条上行执行一次解码、一次应答编码（`sys.ack = 1`）；command 的下行编码约 10 次/秒；2 个池 × 2 副本 | S7 回填 |
-| 槽位占用 | 每副本约 0.6 / 4 | 单条约 1 ms 脚本 + 0.2 ms 运行时与管道开销 | S7 回填 |
-| 副本执行上限 | 约 3300 次/秒 | 4 个槽位 ÷ 1.2 ms | S7 回填 |
-| 单租户上限 | 每副本约 1600 次/秒；单条 40 ms 的脚本约 50 次/秒 | 2 个槽位 ÷ 单条耗时；超出后在调用方与本服务排队（第 6.3 节） | S7 回填 |
-| 在途调用 | 每租户 ≤ 2 × 调用方进程数；每池 ≤ 32 × processor 副本数 | `pkg/scriptclient` 的限制与 processor 的并发上限；4 个 processor 副本时 128，低于副本准入 256 批 | — |
-| 回源 | 每副本冷启动约 1000 次，稳态接近 0 | 2 万产品 × 10% 透传 ÷ 2 个池，每个脚本版本每副本一次 | — |
-| 服务进程内存 | `GOMEMLIMIT` 640 MiB | 请求 128 MiB（含解码副本约 256 MiB）、4 × 16 MiB 输出及编码副本 128 MiB、源码缓存 64 MiB、运行时约 100 MiB | S7 回填 |
-| 执行子进程内存（`VmData`） | 上限 4 × 256 MiB；空闲时每个约 80～110 MiB，不超过 128 MiB | `RLIMIT_DATA`；新子进程约 80 MiB，其余为堆与编译缓存；批末更换阈值 | S7 回填 |
-| 容器规格 | 内存限额 2 GiB；CPU 请求 1、限额 4 | 内存 ≥ `GOMEMLIMIT` + 槽位数 × 子进程上限 + 256 MiB（1920 MiB）；CPU 限额不低于槽位数，使失控脚本占满自己的槽位时其他槽位仍有 CPU | S7 回填 |
+| 执行速率 | 全部池约 2000 次/秒，每副本约 500 次/秒 | 1 万 msg/s × 透传占比 10%，每条上行执行一次解码、一次应答编码（`sys.ack = 1`）；command 的下行编码约 10 次/秒；2 个池 × 2 副本 | 单副本 498.7 次/秒，3000 条全部成功，批耗时 P99 为 4.52 ms |
+| 槽位占用 | 每副本约 0.6 / 4 | 单条约 1 ms 脚本 + 0.2 ms 运行时与管道开销 | 每秒约 500 次时平均 0.55 / 4，满载 3.90 / 4 |
+| 副本执行上限 | 约 3300 次/秒 | 4 个槽位 ÷ 1.2 ms | 8 个租户连续发满批，成功 2108 次/秒 |
+| 单租户上限 | 每副本约 1600 次/秒；单条 40 ms 的脚本约 50 次/秒 | 2 个槽位 ÷ 单条耗时；超出后在调用方与本服务排队（第 6.3 节） | 1 / 10 / 40 ms 目标对应成功 1488 / 321 / 90 次/秒，各组全部成功 |
+| 在途调用 | 每租户 ≤ 2 × 调用方进程数；每池 ≤ 32 × processor 副本数 | `pkg/scriptclient` 的限制与 processor 的并发上限；4 个 processor 副本时 128，低于副本准入 256 批 | 32 租户并发读不同版本，服务端在途峰值 32 批；单租户满批时为 2 批 |
+| 回源 | 每副本冷启动约 1000 次，稳态接近 0 | 2 万产品 × 10% 透传 ÷ 2 个池，每个脚本版本每副本一次 | 2、4 核容器各读 1000 个产品，首次均回源 1000 次，重放均为 0 次 |
+| 服务进程内存 | `GOMEMLIMIT` 640 MiB | 请求 128 MiB（含解码副本约 256 MiB）、4 × 16 MiB 输出及编码副本 128 MiB、源码缓存 64 MiB、运行时约 100 MiB | 父进程 RSS 采样峰值 49.6 MiB，含压测客户端 |
+| 执行子进程内存（`VmData`） | 上限 4 × 256 MiB；空闲时每个约 80～110 MiB，不超过 128 MiB | `RLIMIT_DATA`；新子进程约 80 MiB，其余为堆与编译缓存；批末更换阈值 | 基线结束时单个子进程 83.6～83.9 MiB，满批和慢租户场景结束时最高 88.6 MiB |
+| 容器规格 | 内存限额 2 GiB；CPU 请求 1、限额 4 | 内存 ≥ `GOMEMLIMIT` + 槽位数 × 子进程上限 + 256 MiB（1920 MiB）；CPU 限额不低于槽位数，使失控脚本占满自己的槽位时其他槽位仍有 CPU | 限额 4 核、2 GiB，`memory.current` 采样峰值 81.9 MiB，未发生容器 OOM |
 | 副本数 | P2 每池 2；生产按 CPU 使用率 60% 扩容 | 生产基线 10 万 msg/s 约 2 万次/秒，约需 6 个副本的执行能力，按 2 倍余量为 12 个 | P5 |
 
+在 `services/script` 下执行以下命令即可复测**单副本容量**。
+
+```sh
+GOWORK=off go test -tags=integration -run '^$' -bench '^BenchmarkReplica$' -benchtime=1x -timeout=6m -count=1 -v ./server
+```
+
+测试分别设置 2 核和 4 核限额。共享主机为 Ryzen 7 9800X3D，Linux amd64，Go 1.27.5。容器内使用正式脚本服务和受限子进程，product 由本地 gRPC 服务提供固定版本源码，客户端通过 TCP 发送带签名的请求。基线持续 6 秒，解码与编码各半，每批一条。满载与单租户场景各持续 4 秒，每批 16 条。需要将测试容器绑定到指定逻辑核心时可设置 `IOT_TEST_SCRIPT_CPUSET`，例如双核下设置 `0,2` 并选择 `-bench '^BenchmarkReplica$/^2$'`。
+
+上表的吞吐、内存与槽位占用来自 4 核短测。以 4 租户共 20 次草稿试跑的执行时长中位数换算循环次数，50000 次循环测得 9.35 ms。目标时长依校准换算，不同并发度下实际耗时会变化。每 97 ms 采集一次槽位和内存，错开 100 ms 的发包周期，采样峰值可能漏掉短时分配。测试客户端直接调 gRPC，在途峰值反映该组输入下服务端同时处理的批数。
+
+验证**同副本隔离**时，轻量租户每秒发送 100 个单条请求，先测 3 秒，随后另一租户依次执行死循环、不可中断原生函数、回溯正则和申请 1 GiB 内存，各测 3 秒。每个失控版本触发熔断后换用新版本。轻量租户各组均成功 300/300，批耗时 P99 从 4.69 ms 变为 10.27 / 7.24 / 8.45 / 7.99 ms。失控脚本均未返回成功，服务进程维持运行。
+
+在**多个慢租户同池**的场景下，第 6.3 节的 50 个轻量租户合计每秒 20 批，分别与 2、3 个慢租户同测 10 秒。每个慢租户持续保持 4 批在途，单条耗时目标 45 ms，分别用校准后的循环次数和脚本内部的 `Date.now()` 控制。两核绑定 0、2，四核绑定 0～3，均使用两个物理核心。以下各组轻量租户均成功 3200/3200 条，表内为轻量租户排队 P99。
+
+| 容器核数 | 2 个慢租户，循环校准 | 3 个慢租户，循环校准 | 2 个慢租户，墙钟 45 ms | 3 个慢租户，墙钟 45 ms |
+|---|---|---|---|---|
+| 2 | 31.88 ms | 46.12 ms | 100.98 ms | 32.87 ms |
+| 4 | 0.028 ms | 6.81 ms | 10.42 ms | 26.29 ms |
+
+三个慢租户自己仍有部分请求未能及时分到槽位。按循环校准、固定墙钟的顺序，慢租户得到 `UNAVAILABLE` 的条数在两核下为 16、64，四核下为 48、64。四核的两个与三个慢租户组分别有 1 条、3 条超时。其余未执行的慢租户请求均为 `SCRIPT_TENANT_BUSY`。短测不包含调用方转存和补处理，需在链路压测中另验最终结果，另做多副本和 24 小时内存验证。
+
+**宿主 CPU 争用复测**时，16 个逻辑核心的主机一分钟平均负载升到约 100，2 核与 4 核容器校准 50000 次循环分别耗时 37.69、30.79 ms。基线为每个租户最多一个在途请求，实际发送速率被等待时间限制。两组均未达到每秒 500 条目标。下表是轻量租户执行结果，每个慢租户仍保持 4 批在途。除按校准次数循环外，另以脚本内部的 `Date.now()` 控制单条持续约 45 ms，分开观察定长占用。混合组每组 3200 条，未成功的条目均为平台返回 `UNAVAILABLE`，未误判为脚本异常。
+
+| 容器核数 | 基线成功速率 | 2 个慢租户，循环校准 | 3 个慢租户，循环校准 | 2 个慢租户，墙钟 45 ms | 3 个慢租户，墙钟 45 ms |
+|---|---|---|---|---|---|
+| 2 | 340.7 条/秒 | 3168 条 | 2224 条 | 2608 条 | 2256 条 |
+| 4 | 281.4 条/秒 | 2720 条 | 2032 条 | 2768 条 | 2176 条 |
+
+同一轮中四类失控脚本仍全部失败或熔断，2、4 核容器的轻量租户分别成功 1192/1192、1196/1196 条，P99 最大增量分别为 12.18、17.25 ms。CPU 限额只约束上限，宿主过载时不能保证分配到相应核数。此轮混合组未达到持续满载时轻量租户零拒绝的目标。
+
 **瓶颈与扩展方式**：首个瓶颈是单租户的执行槽位（慢脚本），其次是副本 CPU。总量不足时增加副本；单个大租户使同池排队变长时，为它配置专属池。单条平均耗时超过约 10 ms 的脚本，在流量较大或积压恢复时可能延后处理，超出转存上限的部分得到 6801（第 6.3 节），product 的脚本编辑页应提示耗时。
+
+### 12.1 单副本连续内存测试
+
+S7 的长测通过额外的 `scriptsoak` 测试标签和显式时长启动。以下命令在仓库根目录执行，需要 Linux、Docker 和 Bash 或 Zsh。它会启动独立测试容器，不依赖已部署的服务。默认集成测试和容量基准不会触发长测。
+
+```sh
+mkdir -p tmp
+report=$(mktemp -d "$PWD/tmp/script-soak.XXXXXXXX")
+export GOWORK=off TMPDIR="$report" GOTMPDIR="$report"
+cd services/script
+set -o pipefail
+IOT_TEST_SCRIPT_SOAK_DURATION=24h IOT_TEST_SCRIPT_SOAK_INTERVAL=1m \
+IOT_TEST_SCRIPT_SOAK_RATE=500 IOT_TEST_SCRIPT_SOAK_CORES=4 \
+go test -v -count=1 -tags=integration,scriptsoak -run '^TestReplicaSoak$' \
+  -timeout=25h ./server 2>&1 | tee "$report/soak.log"
+```
+
+| 环境变量 | 设置 |
+|---|---|
+| `IOT_TEST_SCRIPT_SOAK_DURATION` | 显式设置 2 秒至 24 小时。测试超时应额外覆盖静态编译、容器启停和最后一批请求的处理 |
+| `IOT_TEST_SCRIPT_SOAK_INTERVAL` | 默认取 1 分钟与时长一半的较小值。至少 1 秒，需将时长等分为 2～2880 段，以限制日志量 |
+| `IOT_TEST_SCRIPT_SOAK_RATE` | 每秒 1～500 条，默认 500。每批一条，按租户交替发解码和编码请求 |
+| `IOT_TEST_SCRIPT_SOAK_CORES` | 容器 CPU 限额 1～4，默认 4。可另用 `IOT_TEST_SCRIPT_CPUSET` 指定可用的逻辑核心 |
+
+负载使用与单副本短测相同的静态程序、真实签名 gRPC 调用和受限子进程。容器为非 root、只读根文件系统、丢弃全部 capabilities，内存 2 GiB。父进程的 `GOMEMLIMIT` 为 640 MiB，4 个子进程分别限制数据段为 256 MiB。运行前以 20 次草稿请求校准循环次数。随后最多 50 个租户错开发包，24 小时目标 4320 万条。长测仅保留累计计数，不积累逐条耗时与排队时间。
+
+按上述配置，开始与结束均采样，共 1441 个点。每条 `SOAK_SAMPLE` 后的 JSON 包含 UTC 时间、已过毫秒数、父进程 RSS、各子进程的 PID、RSS 和 `VmData`、子进程数、容器内存以及累计的解码、编码、成功、失败、过载、熔断和进程退出计数。在线日志断线时，结束后用容器完整日志回填，读取时按 `index` 排序。父进程包含测试客户端与模拟 product。RSS 汇总会重复计算共享映射，核对容器限额应查看 `container_kib`。采样峰值可能漏掉短时分配。
+
+结束时 `SOAK_SUMMARY` 给出实际持续时间、目标和实发数量、成功与失败数、三项内存采样峰值。未达到目标发送量、请求失败、启动失败、异常退出、容器 OOM、首末子进程数不符或缺少采样点都会令测试失败。结合首末值与中间走势检查是否持续增长，并通过 PID 和回收计数核对内存下降是否来自子进程更换。
+
+本次仅验证了 **30 秒短测**，未执行完整 24 小时。把上例的时长、间隔、速率和核数分别改为 `30s`、`5s`、`10`、`1`，测试超时设为 `5m` 即可复测采样和退出行为。7 个点均有 4 个子进程，解码与编码各 150 条，全部成功。该结果仅说明驱动可运行，无法判断长期内存趋势。
 
 ## 13. 可靠性
 
@@ -694,7 +756,7 @@ proto 之外由 service 层执行的检查（返回 `INVALID_ARGUMENT`，metadat
 
 **日志**：熔断打开为 WARN，关闭为 INFO；执行子进程因 `timeout`、`memory` 退出为 WARN，`crash` 为 ERROR（含 Go 运行时错误的首行，截断到 200 字节）；源码内容不符为 ERROR；都带 `tenant_id`、`product_id`、`script_version`、`function`。租户配额拒绝按租户每分钟至多一条 WARN。gRPC 访问日志由 pkg 输出，`SCRIPT_CIRCUIT_OPEN` 与 `SCRIPT_TENANT_BUSY` 为 INFO。
 
-**追踪**：`script.Execute`（属性 `iot.tenant_id`、`iot.product_id`、`script.version`、`script.function`、条数与失败数）、`script.LoadSource`（只在回源时创建）。不为单条输入创建 span。
+**追踪**以批次为单位。`script.Execute` 记录 `iot.tenant_id`、`iot.product_id`、`script.version`、`script.function`、条数与失败数，进入排队阶段时还记录 `script.queue_wait_ns`。只有回源时才创建 `script.LoadSource`。不为单条输入创建 span。执行与排队耗时直方图将采样的 trace ID 附在 exemplar 上。
 
 **看板** `iot-script.json`：请求速率与错误、燃烧率、批耗时、单条耗时、失败原因、熔断与拒绝、槽位占用与等待、子进程退出、源码缓存、草稿、内部调用、CPU（含限流）与内存，按 `pool` 筛选。
 
@@ -768,13 +830,13 @@ type Source struct {
 // SourceProvider 返回已发布脚本的源码，由 data 层以缓存加回源实现，返回前已核对版本与摘要。
 // 不存在时返回 ErrScriptNotFound，内容不符返回 INTERNAL，依赖故障返回 UNAVAILABLE。
 type SourceProvider interface {
-    Load(ctx context.Context, key Key) (Source, error)
+    Load(ctx context.Context, key Key, fn Function) (Source, error)
 }
 
 // Engine 管理执行子进程。Acquire 取得一个空闲子进程，直到 ctx 结束；
 // 每租户的执行数与等待次序由 biz 控制。
 type Engine interface {
-    Acquire(ctx context.Context) (Session, error)
+    Acquire(ctx context.Context, key Key, fn Function) (Session, error)
 }
 
 // Session 是一批输入对一个执行子进程的独占使用，不能并发调用，用完必须 Release 一次。
@@ -941,7 +1003,7 @@ processor 另有 `script.draining_pools`（默认空），只在移除池时使�
 | `github.com/sony/gobreaker/v2` | v2.4.0 | MIT | 由 script、processor、command 中先合入的服务新增，其余只补使用方 |
 | `github.com/dlclark/regexp2/v2` | v2.11.0 | MIT | goja 的间接依赖；`ATTRIB` 注明源自 Go（BSD-3-Clause）与 .NET（MIT）的代码 |
 | `github.com/go-sourcemap/sourcemap` | v2.1.3+incompatible | BSD-2-Clause | goja 的间接依赖 |
-| `github.com/google/pprof` | v0.0.0-20230207041349-798e818bf904 | Apache-2.0 | goja 的间接依赖，只链接 `profile` 包 |
+| `github.com/google/pprof` | v0.0.0-20260802141513-ef3492d7dac3 | Apache-2.0 | goja 的间接依赖，只链接 `profile` 包；版本随工作区同步 |
 | `golang.org/x/text`、`golang.org/x/sys` | 以工作区版本为准 | BSD-3-Clause | 已在清单中，补使用方 |
 
 - go-licenses 对 goja 及其依赖运行 `check --disallowed_types=forbidden,restricted` 通过。

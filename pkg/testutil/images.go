@@ -2,6 +2,9 @@ package testutil
 
 // 集成测试使用的镜像（与 docs/0004 §3.5.1 A 中 compose 固定的版本一致）。
 const (
+	// ServiceRuntimeImage 是服务发布镜像的运行时基线（须与 deploy/docker/Dockerfile 的 RUNTIME_IMAGE 一致）。
+	ServiceRuntimeImage = "gcr.io/distroless/static-debian13:nonroot@" +
+		"sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329"
 	// PostgresImage 为 PostgreSQL 镜像。
 	PostgresImage = "postgres:17.11"
 	// ValkeyImage 为 Valkey 镜像。

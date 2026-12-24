@@ -223,6 +223,15 @@ linters:
           deny:
             - pkg: github.com/dop251/goja
               desc: 租户脚本只能在 script-runner 中执行（SEC-03），请通过 gRPC 调用 script 服务
+        script-sandbox:
+          list-mode: lax
+          files:
+            # 运行租户脚本的 goja 只能由受限子进程使用（SEC-80）。
+            - "**/services/script/**"
+            - "!**/services/script/internal/data/sandbox/**"
+          deny:
+            - pkg: github.com/dop251/goja
+              desc: goja 只能在执行子进程的 internal/data/sandbox 中使用
         deprecated-and-archived:
           list-mode: lax
           files:

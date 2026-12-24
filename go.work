@@ -12,5 +12,6 @@ use (
 	./services/pki
 	./services/product
 	./services/scheduler
+	./services/script
 	./test
 )
