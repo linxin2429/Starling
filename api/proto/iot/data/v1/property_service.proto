@@ -1,0 +1,447 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/data/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// PropertyService 查询设备属性：最新值、原始数据与窗口聚合（设计文档第 5.5、6.6、6.7 节）。
+// 对象级授权：每次调用经 device 的 ResolveDeviceTargets 按调用者的数据范围核对设备（TD-23、D16），不存在、已删除、属于他租户与
+// 不在数据范围内的设备一律按 DATA_DEVICE_NOT_FOUND 处理。
+// 公共错误：属性不在产品物模型中返回 DATA_PROPERTY_NOT_FOUND；时间范围超出保留期返回 DATA_QUERY_RANGE_EXCEEDED；点数超限返回
+// DATA_QUERY_POINTS_EXCEEDED；最新值与聚合的响应超过 2 MiB 返回 DATA_RESPONSE_SIZE_EXCEEDED；租户并发查询超限（含 device
+// 返回的限流）返回 RATE_LIMITED；TDengine 或 device 不可用返回 UNAVAILABLE；查询超时返回 TIMEOUT。最新值接口在无法从 TDengine
+// 补齐（不可用、超时或租户并发查询超限）时仍返回已有的取值，以 incomplete 标注。
+service PropertyService {
+  // GetLatestProperties 读取一台设备的属性最新值：优先读 Valkey，设备数据缺失或尚未回填时从 TDengine 补齐（TD-59）。
+  // 设备从未上报时 samples 为空，不报错；暂时无法从 TDengine 补齐时返回已有的部分，incomplete 为 true。
+  // 最新值按采样时间取大，可能滞后于刚收到的上报（经 EVENTS 异步写入，通常 1 秒内）。
+  rpc GetLatestProperties(GetLatestPropertiesRequest) returns (LatestProperties) {
+    option (google.api.http) = {get: "/api/v1/{name=devices/*/latestProperties}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // BatchGetLatestProperties 批量读取最多 100 台设备的属性最新值（TD-47），设备可以属于不同产品。
+  // 任意一台设备不可见时整个请求返回 DATA_DEVICE_NOT_FOUND（metadata devices 列出前 10 台），不返回部分结果。
+  // incomplete 按设备分别标注。
+  rpc BatchGetLatestProperties(BatchGetLatestPropertiesRequest) returns (BatchGetLatestPropertiesResponse) {
+    option (google.api.http) = {get: "/api/v1/latestProperties:batchGet"};
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListPropertyRecords 按采样时间倒序（或正序）分页列出一台设备在 [start_time, end_time) 内的属性原始数据，游标分页（TD-43）。
+  // 同一采样时间的多个属性合并为一条记录，记录只含该时间有取值的属性；所请求的属性都没有取值的时间不产生记录。一页的编码大小达到
+  // 2 MiB 时提前结束，因此返回条数可能少于 page_size，但只要还有数据就至少返回一条，以 next_page_token 判断是否结束。翻页期间
+  // 写入的迟到数据可能不出现在已翻过的区间。
+  // (-- api-linter: core::0132::method-signature=disabled
+  //     aip.dev/not-precedent: 时间范围与属性列表是必填参数（TD-40），签名须包含全部必填字段。 --)
+  rpc ListPropertyRecords(ListPropertyRecordsRequest) returns (ListPropertyRecordsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/propertyRecords"};
+    option (google.api.method_signature) = "parent,property_ids,start_time,end_time";
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // AggregatePropertyRecords 按时间窗口聚合一个产品下若干设备的属性：每个（设备, 属性, 函数）返回一条序列（TD-44）。不属于 parent
+  // 产品的设备按 DATA_DEVICE_NOT_FOUND 处理。函数与属性类型的允许组合见 AggregateFunction，不允许的组合返回
+  // DATA_AGGREGATION_UNSUPPORTED。每条序列不超过 10000 个窗口，序列数 × 窗口数不超过 50000。
+  // 窗口边界按 time_zone 的当地时间取整（TD-45，如 1 天窗口从当地 00:00 开始），首尾窗口可能只含范围内的部分数据。
+  // (-- api-linter: core::0136::http-method=disabled
+  //     aip.dev/not-precedent: 只读的自定义方法使用 GET（API-20）。 --)
+  rpc AggregatePropertyRecords(AggregatePropertyRecordsRequest) returns (AggregatePropertyRecordsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=products/*}/propertyRecords:aggregate"};
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// LatestProperties 是一台设备的属性最新值（设备的单例子资源）。
+message LatestProperties {
+  option (google.api.resource) = {
+    type: "data.iot/LatestProperties"
+    pattern: "devices/{device}/latestProperties"
+    singular: "latestProperties"
+    plural: "latestProperties"
+  };
+
+  // 资源名，格式 devices/{device}/latestProperties，{device} 为设备 ID。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 各属性的最新取值，按 property_id 升序；从未上报的属性不出现。
+  repeated PropertySample samples = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 为 true 表示暂时无法从 TDengine 补齐（不可用、超时或租户并发查询超限），samples 可能缺少部分属性或不是最新值；稍后重试可取得
+  // 完整结果。
+  bool incomplete = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// PropertySample 是一个属性在某一时刻的取值。
+message PropertySample {
+  // 属性标识符（物模型 identifier）；模块属性为 {模块}:{属性}。
+  string property_id = 1;
+  // 取值。
+  PropertyValue value = 2;
+  // 采样时间（设备时间，经 processor 校验），UTC Unix 毫秒。
+  int64 ts = 3;
+}
+
+// PropertyRecord 是一台设备在同一采样时间的属性取值。
+message PropertyRecord {
+  // 采样时间，UTC Unix 毫秒。
+  int64 ts = 1;
+  // 该时间有取值的属性：属性标识符 → 取值，只含请求的属性。
+  map<string, PropertyValue> values = 2;
+}
+
+// PropertySeries 是一条聚合序列。
+message PropertySeries {
+  // 设备资源名，格式 devices/{device}。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 属性路径，与请求中的取值相同。
+  string property_path = 2;
+  // 聚合函数。
+  AggregateFunction aggregate_function = 3;
+  // 各窗口的结果，按窗口起始时间升序；fill 为 NONE 时不含没有数据的窗口。
+  repeated PropertyWindow windows = 4;
+}
+
+// PropertyWindow 是一个聚合窗口的结果。
+message PropertyWindow {
+  // 窗口起始时间（含），UTC Unix 毫秒。
+  int64 ts = 1;
+  // 聚合结果，使用的字段见 AggregateFunction；窗口没有数据且未被填充时为空（COUNT 为 0）。
+  PropertyValue value = 2;
+}
+
+// GetLatestPropertiesRequest 读取属性最新值的请求。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: property_ids 用于只取部分属性；属性标识符是数据而不是消息字段，不能用 read_mask 表达。 --)
+message GetLatestPropertiesRequest {
+  // 资源名，格式 devices/{device}/latestProperties。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/LatestProperties",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/latestProperties$"
+  ];
+  // 只返回这些属性；为空表示全部。不在物模型中的属性返回 DATA_PROPERTY_NOT_FOUND。
+  repeated string property_ids = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {
+          max_len: 64
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+}
+
+// BatchGetLatestPropertiesRequest 批量读取属性最新值的请求。
+// (-- api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 同 GetLatestPropertiesRequest。 --)
+message BatchGetLatestPropertiesRequest {
+  // 资源名列表，格式 devices/{device}/latestProperties，1～100 个，不重复。
+  repeated string names = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/LatestProperties",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/latestProperties$"}
+      }
+    }
+  ];
+  // 只返回这些属性；为空表示全部。设备属于不同产品时，某个产品没有的属性在其设备中省略，全部产品都没有的属性返回
+  // DATA_PROPERTY_NOT_FOUND。
+  repeated string property_ids = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {
+          max_len: 64
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+}
+
+// BatchGetLatestPropertiesResponse 批量读取属性最新值的响应。
+message BatchGetLatestPropertiesResponse {
+  // 与请求 names 同序、等长。
+  repeated LatestProperties latest_properties = 1;
+}
+
+// ListPropertyRecordsRequest 列出属性原始数据的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围、属性列表与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+message ListPropertyRecordsRequest {
+  // 设备资源名，格式 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 每页记录数，默认 100；超过 1000 时按 1000 处理，负数报错。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 要查询的属性，1～20 个；struct 属性整体返回 JSON。
+  repeated string property_ids = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 20
+      unique: true
+      items: {
+        string: {
+          max_len: 64
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // 起始时间（含），不早于租户档位的保留期。
+  google.protobuf.Timestamp start_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时间（不含），必须晚于 start_time。
+  google.protobuf.Timestamp end_time = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 排序方向，未指定时按时间倒序。
+  SortDirection sort_direction = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "time_range"
+    message: "end_time 必须晚于 start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// ListPropertyRecordsResponse 列出属性原始数据的响应。
+message ListPropertyRecordsResponse {
+  // 当前页的记录。
+  repeated PropertyRecord property_records = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// AggregatePropertyRecordsRequest 窗口聚合的请求。
+message AggregatePropertyRecordsRequest {
+  // FillMode 是没有数据的窗口的填充方式。COUNT 始终为实际个数，空窗口为 0，不参与填充；PREVIOUS、NEXT、LINEAR 在时间范围的首尾
+  // 找不到可参照的窗口时，取值为空。
+  enum FillMode {
+    // 未指定，按 NONE 处理。
+    FILL_MODE_UNSPECIFIED = 0;
+    // 不返回空窗口。
+    FILL_MODE_NONE = 1;
+    // 返回空窗口，取值为空。
+    FILL_MODE_NULL = 2;
+    // 用前面最近一个有数据的窗口的取值填充。
+    FILL_MODE_PREVIOUS = 3;
+    // 用后面最近一个有数据的窗口的取值填充。
+    FILL_MODE_NEXT = 4;
+    // 在前后两个有数据的窗口之间按窗口起始时间线性插值，结果字段为 int_value 时四舍五入。
+    FILL_MODE_LINEAR = 5;
+  }
+
+  // 产品资源名，格式 products/{product}；devices 中的设备都须属于该产品。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 设备资源名列表，格式 devices/{device}，1～100 个，不重复。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 属性路径，1～10 个：属性标识符，或 struct 属性的 {属性标识符}.{字段标识符}。写入扩展表的属性（array、超长 text 等）不支持聚合。
+  repeated string property_paths = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // 聚合函数，1～10 个，对每个属性路径各计算一次。
+  repeated AggregateFunction functions = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 起始时间（含），不早于租户档位的保留期。
+  google.protobuf.Timestamp start_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时间（不含），必须晚于 start_time。
+  google.protobuf.Timestamp end_time = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 窗口长度：1 秒～366 天，整秒。
+  google.protobuf.Duration interval = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 31622400}
+    }
+  ];
+  // 空窗口的填充方式，未指定时为 NONE。LINEAR 只支持数值类型的属性，其他类型返回 DATA_AGGREGATION_UNSUPPORTED。
+  FillMode fill = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 计算窗口边界所用的时区（IANA 名称，如 Asia/Shanghai），未指定时为 UTC。有夏令时的时区在整个范围内都使用 start_time 时刻的偏移。
+  string time_zone = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "time_range"
+    message: "end_time 必须晚于 start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// AggregatePropertyRecordsResponse 窗口聚合的响应。
+message AggregatePropertyRecordsResponse {
+  // 聚合序列，按请求中设备、属性路径、函数的顺序排列；整个时间范围都没有数据的设备返回空序列，与填充方式无关。
+  repeated PropertySeries series = 1;
+}
+
+// AggregateFunction 是窗口聚合函数。数值类型（int、long、float、double）支持全部函数；date 支持 COUNT、FIRST、LAST、MIN、MAX；
+// bool、enum、text 支持 COUNT、FIRST、LAST。
+// 结果使用的 PropertyValue 字段：COUNT 为 int_value；MIN、MAX、FIRST、LAST 与属性取值相同；AVG、SUM、TWA、SPREAD、DIFF 为
+// double_value，整数属性也是，绝对值超过 2^53 时不再精确。填充出的取值使用同一字段。
+enum AggregateFunction {
+  // 未指定，不是有效取值。
+  AGGREGATE_FUNCTION_UNSPECIFIED = 0;
+  // 平均值。
+  AGGREGATE_FUNCTION_AVG = 1;
+  // 最小值。
+  AGGREGATE_FUNCTION_MIN = 2;
+  // 最大值。
+  AGGREGATE_FUNCTION_MAX = 3;
+  // 合计。
+  AGGREGATE_FUNCTION_SUM = 4;
+  // 非空取值的个数。
+  AGGREGATE_FUNCTION_COUNT = 5;
+  // 窗口内最早的取值。
+  AGGREGATE_FUNCTION_FIRST = 6;
+  // 窗口内最晚的取值。
+  AGGREGATE_FUNCTION_LAST = 7;
+  // 时间加权平均。
+  AGGREGATE_FUNCTION_TWA = 8;
+  // 最大值与最小值之差。
+  AGGREGATE_FUNCTION_SPREAD = 9;
+  // 窗口内最晚取值减最早取值（变化量），不处理计数器归零。
+  AGGREGATE_FUNCTION_DIFF = 10;
+}

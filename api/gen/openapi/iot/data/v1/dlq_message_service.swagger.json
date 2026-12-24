@@ -1,0 +1,391 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DlqMessageService",
+      "description": "DlqMessageService 查看、重放与丢弃死信（MQ-59、MQ-60，设计文档第 6.9、6.10 节）。\n死信跨全部租户与服务，只供平台运维使用：调用者必须是平台租户的用户主体，应用主体、普通租户用户与平台管理员代租户操作\n（主体租户不是平台租户）一律返回 PERMISSION_DENIED。\n重放只能把 DLQ 流中已有的死信原样发布回它的原 subject：接口不接受消息内容、subject 或消息头，请求者不能构造消息。\n查看正文、重放与丢弃都写业务审计，审计提交成功之后才执行；执行失败或结果未知时再写一条失败审计。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/dlqConsumers": {
+      "get": {
+        "summary": "ListDlqConsumers 列出当前有死信的消费者与条数，按消费者名升序。数据来自 DLQ 流各 subject 的计数，总数受已登记的消费者数限制\n（不超过 200），因此不分页（API-53）。",
+        "operationId": "DlqMessageService_ListDlqConsumers",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDlqConsumersResponse"
+            }
+          }
+        },
+        "tags": [
+          "DlqMessageService"
+        ]
+      }
+    },
+    "/api/v1/dlqMessages": {
+      "get": {
+        "summary": "ListDlqMessages 按进入 DLQ 的先后（流序号升序）列出死信的元数据，不含消息正文。可过滤字段（AIP-160 的 AND 子集）：\nconsumer（= \"dlqConsumers/{service}.{durable}\"），不带时列出全部消费者的死信。过滤不合法返回 INVALID_ARGUMENT。",
+        "operationId": "DlqMessageService_ListDlqMessages",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDlqMessagesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 50 时按 50 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DlqMessageService"
+        ]
+      }
+    },
+    "/api/v1/dlqMessages/{dlqMessage}": {
+      "get": {
+        "summary": "GetDlqMessage 读取一条死信，含消息正文；正文可能含租户业务数据，每次调用写审计（记录序号、mid 与租户，不记录正文）。\n错误：序号不存在、已过期、已重放或已丢弃返回 DLQ_MESSAGE_NOT_FOUND。",
+        "operationId": "DlqMessageService_GetDlqMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqMessage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DlqMessageService"
+        ]
+      }
+    },
+    "/api/v1/dlqMessages/{dlqMessage}:discard": {
+      "post": {
+        "summary": "DiscardDlqMessage 从 DLQ 永久删除一条死信，不可恢复。错误同 GetDlqMessage。",
+        "operationId": "DlqMessageService_DiscardDlqMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DiscardDlqMessageResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqMessageService.DiscardDlqMessageBody"
+            }
+          }
+        ],
+        "tags": [
+          "DlqMessageService"
+        ]
+      }
+    },
+    "/api/v1/dlqMessages/{dlqMessage}:replay": {
+      "post": {
+        "summary": "ReplayDlqMessage 把一条死信重新发布到原 subject：ce-id 与消息体不变，Nats-Msg-Id 为 \u003cmid\u003e-r\u003cn\u003e，带 Iot-Replay: \u003cn\u003e\n（n 为该消息已重放次数加 1）。收到 PubAck 后从 DLQ 删除该条；再次失败的消息会作为新的死信回到 DLQ。重放的消息会被该\nsubject 的全部消费者收到，由各消费者的幂等手段吸收。\n重复提交是安全的：已重放的死信返回 DLQ_MESSAGE_NOT_FOUND；上次发布成功但没有删除时，重复发布由目标流的去重窗口或消费者的\n幂等手段吸收。\n错误：来源消费者未登记、原 subject 不在该消费者的过滤范围或不允许重放，返回 DLQ_MESSAGE_NOT_REPLAYABLE；\n目标流写满、NATS 不可用或等待 PubAck 超时（可能已发布）返回 UNAVAILABLE，死信保留，可以再次重放。",
+        "operationId": "DlqMessageService_ReplayDlqMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ReplayDlqMessageResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqMessageService.ReplayDlqMessageBody"
+            }
+          }
+        ],
+        "tags": [
+          "DlqMessageService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.DiscardDlqMessageResponse": {
+      "type": "object",
+      "title": "DiscardDlqMessageResponse 丢弃死信的响应。"
+    },
+    "iot.data.v1.DlqConsumer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 dlqConsumers/{service}.{durable}，如 dlqConsumers/device.device-status。"
+        },
+        "service": {
+          "type": "string",
+          "title": "服务名。",
+          "readOnly": true
+        },
+        "durable": {
+          "type": "string",
+          "title": "durable 名。",
+          "readOnly": true
+        },
+        "messageCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "DLQ 中该消费者的死信条数。",
+          "readOnly": true
+        },
+        "replayable": {
+          "type": "boolean",
+          "title": "是否允许重放：来源消费者已登记且其 subject 允许重放。",
+          "readOnly": true
+        }
+      },
+      "title": "DlqConsumer 是一个消费者的死信概况，对应 subject dlq.{service}.{durable}。"
+    },
+    "iot.data.v1.DlqMessage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 dlqMessages/{sequence}，{sequence} 为该条在 DLQ 流中的序号（十进制）：死信不落库，流序号是它唯一稳定的标识。"
+        },
+        "consumer": {
+          "type": "string",
+          "title": "来源消费者，格式 dlqConsumers/{service}.{durable}。",
+          "readOnly": true
+        },
+        "mid": {
+          "type": "string",
+          "title": "原消息的 mid（ce-id）。",
+          "readOnly": true
+        },
+        "eventType": {
+          "type": "string",
+          "title": "原消息的 ce-type。",
+          "readOnly": true
+        },
+        "tenant": {
+          "type": "string",
+          "title": "原消息所属租户，格式 tenants/{tenant}；节点级消息为空。",
+          "readOnly": true
+        },
+        "subject": {
+          "type": "string",
+          "title": "原 subject。",
+          "readOnly": true
+        },
+        "origin": {
+          "type": "string",
+          "title": "原 stream 与序号，格式 {stream}/{sequence}。",
+          "readOnly": true
+        },
+        "deliveryCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "进入 DLQ 之前的投递次数。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "原因分类与错误 reason，如 permanent:TDENGINE_INVALID_DATA、max_deliver。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "进入 DLQ 的时间。",
+          "readOnly": true
+        },
+        "eventTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "原消息的事件时间（ce-time）。",
+          "readOnly": true
+        },
+        "replayCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "此前已重放的次数（Iot-Replay）。",
+          "readOnly": true
+        },
+        "payloadSizeBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "消息体字节数。",
+          "readOnly": true
+        },
+        "replayable": {
+          "type": "boolean",
+          "title": "是否允许重放，规则同 DlqConsumer.replayable，并核对本条的原 subject。",
+          "readOnly": true
+        },
+        "payloadJson": {
+          "type": "string",
+          "title": "消息体按 ce-type 解码得到的 JSON，机密字段已遮盖；ce-type 未登记或解码失败时为空。只由 GetDlqMessage 返回。",
+          "readOnly": true
+        },
+        "payload": {
+          "type": "string",
+          "format": "byte",
+          "title": "消息体原文；只在 payload_json 为空时返回，用于排查解码失败，超过 64 KiB 截断。只由 GetDlqMessage 返回。",
+          "readOnly": true
+        }
+      },
+      "title": "DlqMessage 是一条死信。"
+    },
+    "iot.data.v1.DlqMessageService.DiscardDlqMessageBody": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "title": "丢弃理由，写入审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；重复提交返回 DLQ_MESSAGE_NOT_FOUND。"
+        }
+      },
+      "title": "DiscardDlqMessageRequest 丢弃死信的请求。",
+      "required": [
+        "reason"
+      ]
+    },
+    "iot.data.v1.DlqMessageService.ReplayDlqMessageBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重，重复提交的结果见方法注释。"
+        }
+      },
+      "title": "ReplayDlqMessageRequest 重放死信的请求。"
+    },
+    "iot.data.v1.ListDlqConsumersResponse": {
+      "type": "object",
+      "properties": {
+        "dlqConsumers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.DlqConsumer"
+          },
+          "title": "有死信的消费者。"
+        }
+      },
+      "title": "ListDlqConsumersResponse 列出有死信的消费者的响应。"
+    },
+    "iot.data.v1.ListDlqMessagesResponse": {
+      "type": "object",
+      "properties": {
+        "dlqMessages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.DlqMessage"
+          },
+          "title": "当前页的死信，不含 payload_json 与 payload。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListDlqMessagesResponse 列出死信的响应。"
+    },
+    "iot.data.v1.ReplayDlqMessageResponse": {
+      "type": "object",
+      "properties": {
+        "replayCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次重放次数 n（Iot-Replay）。"
+        },
+        "duplicate": {
+          "type": "boolean",
+          "title": "为 true 表示目标流的去重窗口内已有同一次重放的消息，本次没有产生新消息。"
+        }
+      },
+      "title": "ReplayDlqMessageResponse 重放死信的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

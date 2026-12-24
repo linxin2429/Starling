@@ -1,0 +1,264 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DlqReplayTaskService 管理死信批量重放任务（API-70～73，设计文档第 6.10 节，pkg/lro）：把一个消费者的死信按序号升序分步重放，
+// 每步最多 100 条，规则与 DlqMessageService.ReplayDlqMessage 相同。
+// 只供平台运维使用，调用者限制同 DlqMessageService。任务归属平台租户：数据范围为全部数据的调用者可以访问全部任务，其他调用者
+// 只能访问自己创建的任务，不可访问的任务按不存在处理（ADR-0036 约定 8）。
+// 终态任务保留 30 天。
+service DlqReplayTaskService {
+  // CreateDlqReplayTask 创建批量重放任务，立即返回 QUEUED 的任务。范围在创建时固定：只处理序号不大于创建时 DLQ 末尾序号的
+  // 死信，重放后再次失败、重新进入 DLQ 的消息不会被同一任务再次处理。
+  // 错误：来源消费者没有死信返回 DLQ_MESSAGE_NOT_FOUND；来源消费者未登记或不允许重放返回 DLQ_MESSAGE_NOT_REPLAYABLE；
+  // 活动任务数超过上限返回 QUOTA_EXCEEDED（metadata quota=active_dlq_replay_tasks）。
+  rpc CreateDlqReplayTask(CreateDlqReplayTaskRequest) returns (DlqReplayTask) {
+    option (google.api.http) = {
+      post: "/api/v1/dlqReplayTasks"
+      body: "dlq_replay_task"
+    };
+    option (google.api.method_signature) = "dlq_replay_task";
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqReplayTask:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetDlqReplayTask 获取任务，不存在返回 DLQ_REPLAY_TASK_NOT_FOUND。
+  rpc GetDlqReplayTask(GetDlqReplayTaskRequest) returns (DlqReplayTask) {
+    option (google.api.http) = {get: "/api/v1/{name=dlqReplayTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqReplayTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListDlqReplayTasks 按创建时间倒序分页列出任务。可过滤字段（AIP-160 的 AND 子集）：state（STATE_QUEUED 等）、
+  // consumer（= "dlqConsumers/{service}.{durable}"）、create_time（RFC 3339，< <= > >=）。过滤不合法返回 INVALID_ARGUMENT。
+  rpc ListDlqReplayTasks(ListDlqReplayTasksRequest) returns (ListDlqReplayTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/dlqReplayTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqReplayTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CancelDlqReplayTask 取消任务：排队中的直接变为 CANCELED；运行中的记录取消请求，不再开始新的一批，已重放的消息不撤回，
+  // 正在发布的一批（至多 100 条）计入 unconfirmed_count，其死信保留。
+  // 已请求取消或已是 CANCELED 时返回当前任务（不写审计）。
+  // 错误：任务不存在返回 DLQ_REPLAY_TASK_NOT_FOUND；已成功或已失败返回 DLQ_REPLAY_TASK_FINISHED。
+  rpc CancelDlqReplayTask(CancelDlqReplayTaskRequest) returns (DlqReplayTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=dlqReplayTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqReplayTask:cancel"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// DlqReplayTask 是死信批量重放任务（API-72）。
+message DlqReplayTask {
+  option (google.api.resource) = {
+    type: "data.iot/DlqReplayTask"
+    pattern: "dlqReplayTasks/{dlq_replay_task}"
+    singular: "dlqReplayTask"
+    plural: "dlqReplayTasks"
+  };
+
+  // State 任务状态（API-72）。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成；存在未能重放的消息时仍为完成，见 result。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error；result 为失败前已提交的累计计数，其中最后一批死信可能还没有从 DLQ 删除，再次重放由消费者的幂等手段吸收。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 资源名，格式 dlqReplayTasks/{dlq_replay_task}，{dlq_replay_task} 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100：按已处理条数与创建时的条数计算（结束前至多 99）。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始执行的时间，排队中为空。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间，未结束时为空。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 来源消费者，格式 dlqConsumers/{service}.{durable}。
+  string consumer = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "data.iot/DlqConsumer",
+    (buf.validate.field).string.pattern = "^dlqConsumers/[a-z][a-z0-9_-]{0,31}[.][a-z][a-z0-9-]{0,63}$"
+  ];
+  // 只重放进入 DLQ 的时间不早于该时间的死信；为空表示从最早的一条开始。用于只重放某次故障期间的死信。
+  google.protobuf.Timestamp message_start_time = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+  // 重放结果，执行过程中随步骤累计。
+  DlqReplayResult result = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因（google.rpc.Status，details 含 ErrorInfo）；只在 STATE_FAILED 时填写。
+  google.rpc.Status error = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者的主体标识，格式 user:<ID>。
+  string creator = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DlqReplayResult 是批量重放的结果计数。
+message DlqReplayResult {
+  // 创建时统计的死信条数。
+  int64 total_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已重放的条数，不含 unconfirmed_count。
+  int64 replayed_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 跳过的条数：执行时已不存在（被单条重放、丢弃或过期），或早于 message_start_time。
+  int64 skipped_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 不允许重放的条数（原 subject 与来源消费者不符等），仍保留在 DLQ。
+  int64 rejected_count = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 前 20 条不允许重放的死信，格式 dlqMessages/{sequence}。
+  repeated string rejected_messages = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "data.iot/DlqMessage"
+  ];
+  // 任务取消或失败时正在处理的一批的条数：可能已经重放，也可能没有，死信仍保留在 DLQ，可以再次重放。
+  int64 unconfirmed_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateDlqReplayTaskRequest 创建批量重放任务的请求。
+message CreateDlqReplayTaskRequest {
+  // 要创建的任务。
+  DlqReplayTask dlq_replay_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；绕过 apigw 的重复提交会再创建一个任务，两个任务
+  // 处理同一条死信时只重放一次。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetDlqReplayTaskRequest 获取任务的请求。
+message GetDlqReplayTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DlqReplayTask",
+    (buf.validate.field).string.pattern = "^dlqReplayTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDlqReplayTasksRequest 列出任务的请求。
+message ListDlqReplayTasksRequest {
+  // 每页条数，默认 20；超过 100 时按 100 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListDlqReplayTasksResponse 列出任务的响应。
+message ListDlqReplayTasksResponse {
+  // 当前页的任务。
+  repeated DlqReplayTask dlq_replay_tasks = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// CancelDlqReplayTaskRequest 取消任务的请求。
+message CancelDlqReplayTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DlqReplayTask",
+    (buf.validate.field).string.pattern = "^dlqReplayTasks/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；重复提交返回当前任务。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

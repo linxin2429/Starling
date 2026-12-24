@@ -1,0 +1,293 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DlqMessageService 查看、重放与丢弃死信（MQ-59、MQ-60，设计文档第 6.9、6.10 节）。
+// 死信跨全部租户与服务，只供平台运维使用：调用者必须是平台租户的用户主体，应用主体、普通租户用户与平台管理员代租户操作
+//（主体租户不是平台租户）一律返回 PERMISSION_DENIED。
+// 重放只能把 DLQ 流中已有的死信原样发布回它的原 subject：接口不接受消息内容、subject 或消息头，请求者不能构造消息。
+// 查看正文、重放与丢弃都写业务审计，审计提交成功之后才执行；执行失败或结果未知时再写一条失败审计。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     aip.dev/not-precedent: DlqConsumer 是死信按来源消费者的分组统计，列表一次返回全部，不需要单独读取。 --)
+service DlqMessageService {
+  // ListDlqConsumers 列出当前有死信的消费者与条数，按消费者名升序。数据来自 DLQ 流各 subject 的计数，总数受已登记的消费者数限制
+  //（不超过 200），因此不分页（API-53）。
+  rpc ListDlqConsumers(ListDlqConsumersRequest) returns (ListDlqConsumersResponse) {
+    option (google.api.http) = {get: "/api/v1/dlqConsumers"};
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqMessage:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListDlqMessages 按进入 DLQ 的先后（流序号升序）列出死信的元数据，不含消息正文。可过滤字段（AIP-160 的 AND 子集）：
+  // consumer（= "dlqConsumers/{service}.{durable}"），不带时列出全部消费者的死信。过滤不合法返回 INVALID_ARGUMENT。
+  rpc ListDlqMessages(ListDlqMessagesRequest) returns (ListDlqMessagesResponse) {
+    option (google.api.http) = {get: "/api/v1/dlqMessages"};
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqMessage:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetDlqMessage 读取一条死信，含消息正文；正文可能含租户业务数据，每次调用写审计（记录序号、mid 与租户，不记录正文）。
+  // 错误：序号不存在、已过期、已重放或已丢弃返回 DLQ_MESSAGE_NOT_FOUND。
+  rpc GetDlqMessage(GetDlqMessageRequest) returns (DlqMessage) {
+    option (google.api.http) = {get: "/api/v1/{name=dlqMessages/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqMessage:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ReplayDlqMessage 把一条死信重新发布到原 subject：ce-id 与消息体不变，Nats-Msg-Id 为 <mid>-r<n>，带 Iot-Replay: <n>
+  //（n 为该消息已重放次数加 1）。收到 PubAck 后从 DLQ 删除该条；再次失败的消息会作为新的死信回到 DLQ。重放的消息会被该
+  // subject 的全部消费者收到，由各消费者的幂等手段吸收。
+  // 重复提交是安全的：已重放的死信返回 DLQ_MESSAGE_NOT_FOUND；上次发布成功但没有删除时，重复发布由目标流的去重窗口或消费者的
+  // 幂等手段吸收。
+  // 错误：来源消费者未登记、原 subject 不在该消费者的过滤范围或不允许重放，返回 DLQ_MESSAGE_NOT_REPLAYABLE；
+  // 目标流写满、NATS 不可用或等待 PubAck 超时（可能已发布）返回 UNAVAILABLE，死信保留，可以再次重放。
+  rpc ReplayDlqMessage(ReplayDlqMessageRequest) returns (ReplayDlqMessageResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=dlqMessages/*}:replay"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqMessage:replay"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DiscardDlqMessage 从 DLQ 永久删除一条死信，不可恢复。错误同 GetDlqMessage。
+  rpc DiscardDlqMessage(DiscardDlqMessageRequest) returns (DiscardDlqMessageResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=dlqMessages/*}:discard"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,reason";
+    option (iot.common.v1.auth) = {
+      permission: "data:dlqMessage:discard"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// DlqConsumer 是一个消费者的死信概况，对应 subject dlq.{service}.{durable}。
+message DlqConsumer {
+  option (google.api.resource) = {
+    type: "data.iot/DlqConsumer"
+    pattern: "dlqConsumers/{dlq_consumer}"
+    singular: "dlqConsumer"
+    plural: "dlqConsumers"
+  };
+
+  // 资源名，格式 dlqConsumers/{service}.{durable}，如 dlqConsumers/device.device-status。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 服务名。
+  string service = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // durable 名。
+  string durable = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // DLQ 中该消费者的死信条数。
+  int64 message_count = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否允许重放：来源消费者已登记且其 subject 允许重放。
+  bool replayable = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DlqMessage 是一条死信。
+message DlqMessage {
+  option (google.api.resource) = {
+    type: "data.iot/DlqMessage"
+    pattern: "dlqMessages/{dlq_message}"
+    singular: "dlqMessage"
+    plural: "dlqMessages"
+  };
+
+  // 资源名，格式 dlqMessages/{sequence}，{sequence} 为该条在 DLQ 流中的序号（十进制）：死信不落库，流序号是它唯一稳定的标识。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 来源消费者，格式 dlqConsumers/{service}.{durable}。
+  string consumer = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "data.iot/DlqConsumer"
+  ];
+  // 原消息的 mid（ce-id）。
+  string mid = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原消息的 ce-type。
+  string event_type = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原消息所属租户，格式 tenants/{tenant}；节点级消息为空。
+  string tenant = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/Tenant"
+  ];
+  // 原 subject。
+  string subject = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原 stream 与序号，格式 {stream}/{sequence}。
+  string origin = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进入 DLQ 之前的投递次数。
+  int64 delivery_count = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原因分类与错误 reason，如 permanent:TDENGINE_INVALID_DATA、max_deliver。
+  string reason = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进入 DLQ 的时间。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原消息的事件时间（ce-time）。
+  google.protobuf.Timestamp event_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 此前已重放的次数（Iot-Replay）。
+  int32 replay_count = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 消息体字节数。
+  int32 payload_size_bytes = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否允许重放，规则同 DlqConsumer.replayable，并核对本条的原 subject。
+  bool replayable = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 消息体按 ce-type 解码得到的 JSON，机密字段已遮盖；ce-type 未登记或解码失败时为空。只由 GetDlqMessage 返回。
+  string payload_json = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 消息体原文；只在 payload_json 为空时返回，用于排查解码失败，超过 64 KiB 截断。只由 GetDlqMessage 返回。
+  bytes payload = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ListDlqConsumersRequest 列出有死信的消费者的请求。
+// (-- api-linter: core::0158::request-page-size-field=disabled
+//     api-linter: core::0158::request-page-token-field=disabled
+//     aip.dev/not-precedent: 条目数由已登记的消费者数限定，很小且确定，一次返回全部。 --)
+message ListDlqConsumersRequest {}
+
+// ListDlqConsumersResponse 列出有死信的消费者的响应。
+// (-- api-linter: core::0158::response-next-page-token-field=disabled
+//     aip.dev/not-precedent: 同 ListDlqConsumersRequest。 --)
+message ListDlqConsumersResponse {
+  // 有死信的消费者。
+  repeated DlqConsumer dlq_consumers = 1;
+}
+
+// ListDlqMessagesRequest 列出死信的请求。
+message ListDlqMessagesRequest {
+  // 每页条数，默认 20；超过 50 时按 50 处理，负数报错。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤条件，可用字段见方法注释。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListDlqMessagesResponse 列出死信的响应。
+message ListDlqMessagesResponse {
+  // 当前页的死信，不含 payload_json 与 payload。
+  repeated DlqMessage dlq_messages = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// GetDlqMessageRequest 读取死信的请求。
+message GetDlqMessageRequest {
+  // 资源名，格式 dlqMessages/{sequence}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DlqMessage",
+    (buf.validate.field).string.pattern = "^dlqMessages/[1-9][0-9]{0,18}$"
+  ];
+}
+
+// ReplayDlqMessageRequest 重放死信的请求。
+message ReplayDlqMessageRequest {
+  // 资源名，格式 dlqMessages/{sequence}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DlqMessage",
+    (buf.validate.field).string.pattern = "^dlqMessages/[1-9][0-9]{0,18}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重，重复提交的结果见方法注释。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ReplayDlqMessageResponse 重放死信的响应。
+message ReplayDlqMessageResponse {
+  // 本次重放次数 n（Iot-Replay）。
+  int32 replay_count = 1;
+  // 为 true 表示目标流的去重窗口内已有同一次重放的消息，本次没有产生新消息。
+  bool duplicate = 2;
+}
+
+// DiscardDlqMessageRequest 丢弃死信的请求。
+message DiscardDlqMessageRequest {
+  // 资源名，格式 dlqMessages/{sequence}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DlqMessage",
+    (buf.validate.field).string.pattern = "^dlqMessages/[1-9][0-9]{0,18}$"
+  ];
+  // 丢弃理由，写入审计。
+  string reason = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；重复提交返回 DLQ_MESSAGE_NOT_FOUND。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DiscardDlqMessageResponse 丢弃死信的响应。
+message DiscardDlqMessageResponse {}

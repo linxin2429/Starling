@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 11 个，reason 111 个。
+- 错误枚举 12 个，reason 122 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -78,6 +78,28 @@
 | reason | 类别 | HTTP 状态 | 说明 |
 |---|---|---|---|
 | `DEVICE_SESSION_NOT_FOUND` | `NOT_FOUND` | 404 | 设备当前没有会话。设备不存在、属于其他租户、超出数据范围与设备离线不区分，避免枚举设备。metadata：device\_session（请求中的资源名，不表示设备是否存在）。 |
+
+## iot.data.v1
+
+### DataErrorReason
+
+- 定义：`iot/data/v1/errors.proto` 中的 `iot.data.v1.DataErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：DataErrorReason 是 data 域（ErrorInfo.domain = data.iot）的错误原因。生成的 Reason() 去掉 DATA\_ERROR\_REASON\_ 前缀，例如 DATA\_PROPERTY\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：租户并发查询超限与 device 返回的限流 RATE\_LIMITED；TDengine、NATS 或 device 不可用UNAVAILABLE；查询超时 TIMEOUT；字段格式、窗口参数与分页令牌 INVALID\_ARGUMENT（metadata field.\*）；活动任务数超限 QUOTA\_EXCEEDED；死信接口的调用者不是平台租户用户 PERMISSION\_DENIED。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `DATA_DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 设备不存在、已删除、属于他租户或不在调用者的数据范围内，不区分（BOLA）；窗口聚合时还包括设备不属于 parent 产品。metadata：devices（最多前 10 台，逗号分隔）。 |
+| `DATA_PROPERTY_NOT_FOUND` | `INVALID_ARGUMENT` | 400 | 请求的属性不在产品已发布物模型的累积要素中，或产品尚未发布物模型。metadata：property\_ids（最多前 10 个，逗号分隔）。 |
+| `DATA_AGGREGATION_UNSUPPORTED` | `INVALID_ARGUMENT` | 400 | 属性类型不支持所请求的聚合函数或填充方式，或属性存储在扩展表而不支持聚合。metadata：property\_path、function 或 fill。 |
+| `DATA_QUERY_RANGE_EXCEEDED` | `OUT_OF_RANGE` | 400 | 起始时间早于租户档位（报文与连接日志为 15 天）的保留期。metadata：earliest\_time（RFC 3339）。 |
+| `DATA_QUERY_POINTS_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 单条序列的窗口数或整个响应的点数超过上限。metadata：limit、requested。 |
+| `DATA_RESPONSE_SIZE_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 不分页的响应（最新值、窗口聚合）超过大小上限，不返回截断的结果；调用方应减少设备或属性，聚合还可以加大窗口。metadata：limit\_bytes。 |
+| `MESSAGE_TRACE_NOT_FOUND` | `NOT_FOUND` | 404 | 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分。metadata：message\_trace。 |
+| `DLQ_MESSAGE_NOT_FOUND` | `NOT_FOUND` | 404 | 死信不存在：序号无效、已过期、已重放或已丢弃；创建批量重放任务时表示来源消费者没有死信。metadata：dlq\_message 或dlq\_consumer。 |
+| `DLQ_MESSAGE_NOT_REPLAYABLE` | `FAILED_PRECONDITION` | 400 | 死信不允许重放。metadata：rule：consumer\_unregistered（来源消费者不在重放登记表中）、subject\_mismatch（原 subject 不在该消费者的过滤范围内）、subject\_denied（原 subject 不可重放，如 task.> 与 core 广播）、headers\_invalid（ce-id、ce-type、ce-source、Iot-Dlq-Subject、Iot-Dlq-Consumer 缺失或格式非法，或 Iot-Dlq-Consumer 与来源消费者不符）。 |
+| `DLQ_REPLAY_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 批量重放任务不存在。metadata：dlq\_replay\_task。 |
+| `DLQ_REPLAY_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 任务已成功或已失败，不能取消。metadata：state。 |
 
 ## iot.device.v1
 

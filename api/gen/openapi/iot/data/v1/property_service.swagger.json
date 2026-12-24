@@ -1,0 +1,536 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "PropertyService",
+      "description": "PropertyService 查询设备属性：最新值、原始数据与窗口聚合（设计文档第 5.5、6.6、6.7 节）。\n对象级授权：每次调用经 device 的 ResolveDeviceTargets 按调用者的数据范围核对设备（TD-23、D16），不存在、已删除、属于他租户与\n不在数据范围内的设备一律按 DATA_DEVICE_NOT_FOUND 处理。\n公共错误：属性不在产品物模型中返回 DATA_PROPERTY_NOT_FOUND；时间范围超出保留期返回 DATA_QUERY_RANGE_EXCEEDED；点数超限返回\nDATA_QUERY_POINTS_EXCEEDED；最新值与聚合的响应超过 2 MiB 返回 DATA_RESPONSE_SIZE_EXCEEDED；租户并发查询超限（含 device\n返回的限流）返回 RATE_LIMITED；TDengine 或 device 不可用返回 UNAVAILABLE；查询超时返回 TIMEOUT。最新值接口在无法从 TDengine\n补齐（不可用、超时或租户并发查询超限）时仍返回已有的取值，以 incomplete 标注。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices/{device}/latestProperties": {
+      "get": {
+        "summary": "GetLatestProperties 读取一台设备的属性最新值：优先读 Valkey，设备数据缺失或尚未回填时从 TDengine 补齐（TD-59）。\n设备从未上报时 samples 为空，不报错；暂时无法从 TDengine 补齐时返回已有的部分，incomplete 为 true。\n最新值按采样时间取大，可能滞后于刚收到的上报（经 EVENTS 异步写入，通常 1 秒内）。",
+        "operationId": "PropertyService_GetLatestProperties",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.LatestProperties"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "propertyIds",
+            "description": "只返回这些属性；为空表示全部。不在物模型中的属性返回 DATA_PROPERTY_NOT_FOUND。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          }
+        ],
+        "tags": [
+          "PropertyService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/propertyRecords": {
+      "get": {
+        "summary": "ListPropertyRecords 按采样时间倒序（或正序）分页列出一台设备在 [start_time, end_time) 内的属性原始数据，游标分页（TD-43）。\n同一采样时间的多个属性合并为一条记录，记录只含该时间有取值的属性；所请求的属性都没有取值的时间不产生记录。一页的编码大小达到\n2 MiB 时提前结束，因此返回条数可能少于 page_size，但只要还有数据就至少返回一条，以 next_page_token 判断是否结束。翻页期间\n写入的迟到数据可能不出现在已翻过的区间。",
+        "operationId": "PropertyService_ListPropertyRecords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListPropertyRecordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页记录数，默认 100；超过 1000 时按 1000 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "propertyIds",
+            "description": "要查询的属性，1～20 个；struct 属性整体返回 JSON。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "startTime",
+            "description": "起始时间（含），不早于租户档位的保留期。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时间（不含），必须晚于 start_time。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "sortDirection",
+            "description": "排序方向，未指定时按时间倒序。\n\n - SORT_DIRECTION_UNSPECIFIED: 未指定，按 DESCENDING 处理。\n - SORT_DIRECTION_DESCENDING: 时间倒序。\n - SORT_DIRECTION_ASCENDING: 时间正序。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "SORT_DIRECTION_UNSPECIFIED",
+              "SORT_DIRECTION_DESCENDING",
+              "SORT_DIRECTION_ASCENDING"
+            ],
+            "default": "SORT_DIRECTION_UNSPECIFIED"
+          }
+        ],
+        "tags": [
+          "PropertyService"
+        ]
+      }
+    },
+    "/api/v1/latestProperties:batchGet": {
+      "get": {
+        "summary": "BatchGetLatestProperties 批量读取最多 100 台设备的属性最新值（TD-47），设备可以属于不同产品。\n任意一台设备不可见时整个请求返回 DATA_DEVICE_NOT_FOUND（metadata devices 列出前 10 台），不返回部分结果。\nincomplete 按设备分别标注。",
+        "operationId": "PropertyService_BatchGetLatestProperties",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.BatchGetLatestPropertiesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "names",
+            "description": "资源名列表，格式 devices/{device}/latestProperties，1～100 个，不重复。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "propertyIds",
+            "description": "只返回这些属性；为空表示全部。设备属于不同产品时，某个产品没有的属性在其设备中省略，全部产品都没有的属性返回\nDATA_PROPERTY_NOT_FOUND。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          }
+        ],
+        "tags": [
+          "PropertyService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/propertyRecords:aggregate": {
+      "get": {
+        "summary": "AggregatePropertyRecords 按时间窗口聚合一个产品下若干设备的属性：每个（设备, 属性, 函数）返回一条序列（TD-44）。不属于 parent\n产品的设备按 DATA_DEVICE_NOT_FOUND 处理。函数与属性类型的允许组合见 AggregateFunction，不允许的组合返回\nDATA_AGGREGATION_UNSUPPORTED。每条序列不超过 10000 个窗口，序列数 × 窗口数不超过 50000。\n窗口边界按 time_zone 的当地时间取整（TD-45，如 1 天窗口从当地 00:00 开始），首尾窗口可能只含范围内的部分数据。",
+        "operationId": "PropertyService_AggregatePropertyRecords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.AggregatePropertyRecordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "devices",
+            "description": "设备资源名列表，格式 devices/{device}，1～100 个，不重复。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "propertyPaths",
+            "description": "属性路径，1～10 个：属性标识符，或 struct 属性的 {属性标识符}.{字段标识符}。写入扩展表的属性（array、超长 text 等）不支持聚合。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "functions",
+            "description": "聚合函数，1～10 个，对每个属性路径各计算一次。\n\n - AGGREGATE_FUNCTION_UNSPECIFIED: 未指定，不是有效取值。\n - AGGREGATE_FUNCTION_AVG: 平均值。\n - AGGREGATE_FUNCTION_MIN: 最小值。\n - AGGREGATE_FUNCTION_MAX: 最大值。\n - AGGREGATE_FUNCTION_SUM: 合计。\n - AGGREGATE_FUNCTION_COUNT: 非空取值的个数。\n - AGGREGATE_FUNCTION_FIRST: 窗口内最早的取值。\n - AGGREGATE_FUNCTION_LAST: 窗口内最晚的取值。\n - AGGREGATE_FUNCTION_TWA: 时间加权平均。\n - AGGREGATE_FUNCTION_SPREAD: 最大值与最小值之差。\n - AGGREGATE_FUNCTION_DIFF: 窗口内最晚取值减最早取值（变化量），不处理计数器归零。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "AGGREGATE_FUNCTION_UNSPECIFIED",
+                "AGGREGATE_FUNCTION_AVG",
+                "AGGREGATE_FUNCTION_MIN",
+                "AGGREGATE_FUNCTION_MAX",
+                "AGGREGATE_FUNCTION_SUM",
+                "AGGREGATE_FUNCTION_COUNT",
+                "AGGREGATE_FUNCTION_FIRST",
+                "AGGREGATE_FUNCTION_LAST",
+                "AGGREGATE_FUNCTION_TWA",
+                "AGGREGATE_FUNCTION_SPREAD",
+                "AGGREGATE_FUNCTION_DIFF"
+              ]
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "startTime",
+            "description": "起始时间（含），不早于租户档位的保留期。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时间（不含），必须晚于 start_time。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "interval",
+            "description": "窗口长度：1 秒～366 天，整秒。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "fill",
+            "description": "空窗口的填充方式，未指定时为 NONE。LINEAR 只支持数值类型的属性，其他类型返回 DATA_AGGREGATION_UNSUPPORTED。\n\n - FILL_MODE_UNSPECIFIED: 未指定，按 NONE 处理。\n - FILL_MODE_NONE: 不返回空窗口。\n - FILL_MODE_NULL: 返回空窗口，取值为空。\n - FILL_MODE_PREVIOUS: 用前面最近一个有数据的窗口的取值填充。\n - FILL_MODE_NEXT: 用后面最近一个有数据的窗口的取值填充。\n - FILL_MODE_LINEAR: 在前后两个有数据的窗口之间按窗口起始时间线性插值，结果字段为 int_value 时四舍五入。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "FILL_MODE_UNSPECIFIED",
+              "FILL_MODE_NONE",
+              "FILL_MODE_NULL",
+              "FILL_MODE_PREVIOUS",
+              "FILL_MODE_NEXT",
+              "FILL_MODE_LINEAR"
+            ],
+            "default": "FILL_MODE_UNSPECIFIED"
+          },
+          {
+            "name": "timeZone",
+            "description": "计算窗口边界所用的时区（IANA 名称，如 Asia/Shanghai），未指定时为 UTC。有夏令时的时区在整个范围内都使用 start_time 时刻的偏移。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "PropertyService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.AggregateFunction": {
+      "type": "string",
+      "enum": [
+        "AGGREGATE_FUNCTION_UNSPECIFIED",
+        "AGGREGATE_FUNCTION_AVG",
+        "AGGREGATE_FUNCTION_MIN",
+        "AGGREGATE_FUNCTION_MAX",
+        "AGGREGATE_FUNCTION_SUM",
+        "AGGREGATE_FUNCTION_COUNT",
+        "AGGREGATE_FUNCTION_FIRST",
+        "AGGREGATE_FUNCTION_LAST",
+        "AGGREGATE_FUNCTION_TWA",
+        "AGGREGATE_FUNCTION_SPREAD",
+        "AGGREGATE_FUNCTION_DIFF"
+      ],
+      "default": "AGGREGATE_FUNCTION_UNSPECIFIED",
+      "description": "- AGGREGATE_FUNCTION_UNSPECIFIED: 未指定，不是有效取值。\n - AGGREGATE_FUNCTION_AVG: 平均值。\n - AGGREGATE_FUNCTION_MIN: 最小值。\n - AGGREGATE_FUNCTION_MAX: 最大值。\n - AGGREGATE_FUNCTION_SUM: 合计。\n - AGGREGATE_FUNCTION_COUNT: 非空取值的个数。\n - AGGREGATE_FUNCTION_FIRST: 窗口内最早的取值。\n - AGGREGATE_FUNCTION_LAST: 窗口内最晚的取值。\n - AGGREGATE_FUNCTION_TWA: 时间加权平均。\n - AGGREGATE_FUNCTION_SPREAD: 最大值与最小值之差。\n - AGGREGATE_FUNCTION_DIFF: 窗口内最晚取值减最早取值（变化量），不处理计数器归零。",
+      "title": "AggregateFunction 是窗口聚合函数。数值类型（int、long、float、double）支持全部函数；date 支持 COUNT、FIRST、LAST、MIN、MAX；\nbool、enum、text 支持 COUNT、FIRST、LAST。\n结果使用的 PropertyValue 字段：COUNT 为 int_value；MIN、MAX、FIRST、LAST 与属性取值相同；AVG、SUM、TWA、SPREAD、DIFF 为\ndouble_value，整数属性也是，绝对值超过 2^53 时不再精确。填充出的取值使用同一字段。"
+    },
+    "iot.data.v1.AggregatePropertyRecordsRequest.FillMode": {
+      "type": "string",
+      "enum": [
+        "FILL_MODE_UNSPECIFIED",
+        "FILL_MODE_NONE",
+        "FILL_MODE_NULL",
+        "FILL_MODE_PREVIOUS",
+        "FILL_MODE_NEXT",
+        "FILL_MODE_LINEAR"
+      ],
+      "default": "FILL_MODE_UNSPECIFIED",
+      "description": "- FILL_MODE_UNSPECIFIED: 未指定，按 NONE 处理。\n - FILL_MODE_NONE: 不返回空窗口。\n - FILL_MODE_NULL: 返回空窗口，取值为空。\n - FILL_MODE_PREVIOUS: 用前面最近一个有数据的窗口的取值填充。\n - FILL_MODE_NEXT: 用后面最近一个有数据的窗口的取值填充。\n - FILL_MODE_LINEAR: 在前后两个有数据的窗口之间按窗口起始时间线性插值，结果字段为 int_value 时四舍五入。",
+      "title": "FillMode 是没有数据的窗口的填充方式。COUNT 始终为实际个数，空窗口为 0，不参与填充；PREVIOUS、NEXT、LINEAR 在时间范围的首尾\n找不到可参照的窗口时，取值为空。"
+    },
+    "iot.data.v1.AggregatePropertyRecordsResponse": {
+      "type": "object",
+      "properties": {
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.PropertySeries"
+          },
+          "title": "聚合序列，按请求中设备、属性路径、函数的顺序排列；整个时间范围都没有数据的设备返回空序列，与填充方式无关。"
+        }
+      },
+      "title": "AggregatePropertyRecordsResponse 窗口聚合的响应。"
+    },
+    "iot.data.v1.BatchGetLatestPropertiesResponse": {
+      "type": "object",
+      "properties": {
+        "latestProperties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.LatestProperties"
+          },
+          "title": "与请求 names 同序、等长。"
+        }
+      },
+      "title": "BatchGetLatestPropertiesResponse 批量读取属性最新值的响应。"
+    },
+    "iot.data.v1.LatestProperties": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 devices/{device}/latestProperties，{device} 为设备 ID。"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.PropertySample"
+          },
+          "title": "各属性的最新取值，按 property_id 升序；从未上报的属性不出现。",
+          "readOnly": true
+        },
+        "incomplete": {
+          "type": "boolean",
+          "title": "为 true 表示暂时无法从 TDengine 补齐（不可用、超时或租户并发查询超限），samples 可能缺少部分属性或不是最新值；稍后重试可取得\n完整结果。",
+          "readOnly": true
+        }
+      },
+      "title": "LatestProperties 是一台设备的属性最新值（设备的单例子资源）。"
+    },
+    "iot.data.v1.ListPropertyRecordsResponse": {
+      "type": "object",
+      "properties": {
+        "propertyRecords": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.PropertyRecord"
+          },
+          "title": "当前页的记录。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListPropertyRecordsResponse 列出属性原始数据的响应。"
+    },
+    "iot.data.v1.PropertyRecord": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "int64",
+          "title": "采样时间，UTC Unix 毫秒。"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/iot.data.v1.PropertyValue"
+          },
+          "title": "该时间有取值的属性：属性标识符 → 取值，只含请求的属性。"
+        }
+      },
+      "title": "PropertyRecord 是一台设备在同一采样时间的属性取值。"
+    },
+    "iot.data.v1.PropertySample": {
+      "type": "object",
+      "properties": {
+        "propertyId": {
+          "type": "string",
+          "title": "属性标识符（物模型 identifier）；模块属性为 {模块}:{属性}。"
+        },
+        "value": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "取值。"
+        },
+        "ts": {
+          "type": "string",
+          "format": "int64",
+          "title": "采样时间（设备时间，经 processor 校验），UTC Unix 毫秒。"
+        }
+      },
+      "title": "PropertySample 是一个属性在某一时刻的取值。"
+    },
+    "iot.data.v1.PropertySeries": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名，格式 devices/{device}。"
+        },
+        "propertyPath": {
+          "type": "string",
+          "title": "属性路径，与请求中的取值相同。"
+        },
+        "aggregateFunction": {
+          "$ref": "#/definitions/iot.data.v1.AggregateFunction",
+          "title": "聚合函数。"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.PropertyWindow"
+          },
+          "title": "各窗口的结果，按窗口起始时间升序；fill 为 NONE 时不含没有数据的窗口。"
+        }
+      },
+      "title": "PropertySeries 是一条聚合序列。"
+    },
+    "iot.data.v1.PropertyValue": {
+      "type": "object",
+      "properties": {
+        "intValue": {
+          "type": "string",
+          "format": "int64",
+          "title": "int、long、enum、date（UTC 毫秒）取值；聚合结果使用的字段见 AggregateFunction。"
+        },
+        "doubleValue": {
+          "type": "number",
+          "format": "double",
+          "title": "float、double 取值；聚合结果使用的字段见 AggregateFunction。"
+        },
+        "boolValue": {
+          "type": "boolean",
+          "title": "bool 取值。"
+        },
+        "stringValue": {
+          "type": "string",
+          "title": "text 取值。"
+        },
+        "jsonValue": {
+          "type": "string",
+          "title": "struct、array 取值的 JSON 文本；保留原文而不用 google.protobuf.Struct，避免其中的大整数丢失精度。"
+        }
+      },
+      "title": "PropertyValue 是属性取值，与 iot.event.v1.PropertyValue 一一对应。int64 在 JSON 中为字符串，避免大整数丢失精度（API-91）。"
+    },
+    "iot.data.v1.PropertyWindow": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "int64",
+          "title": "窗口起始时间（含），UTC Unix 毫秒。"
+        },
+        "value": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "聚合结果，使用的字段见 AggregateFunction；窗口没有数据且未被填充时为空（COUNT 为 0）。"
+        }
+      },
+      "title": "PropertyWindow 是一个聚合窗口的结果。"
+    },
+    "iot.data.v1.SortDirection": {
+      "type": "string",
+      "enum": [
+        "SORT_DIRECTION_UNSPECIFIED",
+        "SORT_DIRECTION_DESCENDING",
+        "SORT_DIRECTION_ASCENDING"
+      ],
+      "default": "SORT_DIRECTION_UNSPECIFIED",
+      "description": "- SORT_DIRECTION_UNSPECIFIED: 未指定，按 DESCENDING 处理。\n - SORT_DIRECTION_DESCENDING: 时间倒序。\n - SORT_DIRECTION_ASCENDING: 时间正序。",
+      "title": "SortDirection 是原始数据按时间的排序方向。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

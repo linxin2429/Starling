@@ -1,0 +1,516 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "MessageTraceService",
+      "description": "MessageTraceService 按 mid 查一条消息的全链路（设计文档第 6.8 节）：上行报文的处理记录与它产出的事件，连接与上下线记录，\n指令流水与设备应答报文。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/messageTraces/{messageTrace}": {
+      "get": {
+        "summary": "GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。\n属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。\n数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine\n不可用期间落后更多。报文与连接日志保留 15 天；报文记录过期或缺失时仍可按 mid 查到上下线记录与指令，事件只有在设备时间\n处于 mid 产生时刻之前 120 秒到之后 60 秒之间时才能查到。\n错误：mid 不存在、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。",
+        "operationId": "MessageTraceService_GetMessageTrace",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageTrace"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "messageTrace",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MessageTraceService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.CommandLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "指令 mid（UUID）。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "记录版本，每次状态变化加 1。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.data.v1.CommandLog.Type",
+          "title": "指令类型。"
+        },
+        "mode": {
+          "$ref": "#/definitions/iot.data.v1.CommandLog.Mode",
+          "title": "调用方式。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.CommandLog.State",
+          "title": "指令状态。",
+          "readOnly": true
+        },
+        "method": {
+          "type": "string",
+          "title": "下行报文的方法名，自定义 Topic 下行为空。"
+        },
+        "topic": {
+          "type": "string",
+          "title": "下行 Topic。"
+        },
+        "qos": {
+          "type": "integer",
+          "format": "int32",
+          "title": "下行 QoS。"
+        },
+        "deviceMessageId": {
+          "type": "string",
+          "title": "下发报文的 id。"
+        },
+        "paramsJson": {
+          "type": "string",
+          "title": "输入参数的 JSON 文本；超长时为摘要对象（数据面契约 §7.4）。"
+        },
+        "replyCode": {
+          "type": "integer",
+          "format": "int32",
+          "title": "设备应答码，未应答为 0。"
+        },
+        "replyMessage": {
+          "type": "string",
+          "title": "设备应答说明。"
+        },
+        "outputJson": {
+          "type": "string",
+          "title": "设备应答数据的 JSON 文本；超长时为摘要对象。"
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "平台侧失败原因（errorx reason）。"
+        },
+        "creator": {
+          "type": "string",
+          "title": "指令创建者的主体标识，格式 user:\u003cID\u003e、app:\u003cID\u003e 或 system:\u003c服务名\u003e。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。"
+        },
+        "sendTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次写出到设备连接的时间，未下发时为空。"
+        },
+        "deliverTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "设备确认收到的时间，未确认时为空。"
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "进入终态的时间，未终结时为空。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "指令有效期，同步指令为空。"
+        },
+        "attemptCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "下发尝试次数。"
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "state 的变化时间，用于判断归档状态落后多少。"
+        }
+      },
+      "title": "CommandLog 是归档的指令流水（cmd_log 中该指令 revision 最大的一行）。"
+    },
+    "iot.data.v1.CommandLog.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_SYNC",
+        "MODE_ASYNC"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定。\n - MODE_SYNC: 同步。\n - MODE_ASYNC: 异步。",
+      "title": "Mode 是调用方式。"
+    },
+    "iot.data.v1.CommandLog.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_CREATED",
+        "STATE_QUEUED",
+        "STATE_SENT",
+        "STATE_DELIVERED",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_TIMEOUT",
+        "STATE_EXPIRED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_CREATED: 已创建，尚未下发。\n - STATE_QUEUED: 在离线队列中。\n - STATE_SENT: 已写出到设备连接。\n - STATE_DELIVERED: 设备已确认收到。\n - STATE_SUCCEEDED: 成功。\n - STATE_FAILED: 失败。\n - STATE_TIMEOUT: 同步调用超时。\n - STATE_EXPIRED: 有效期内未完成。\n - STATE_CANCELED: 已取消。",
+      "title": "State 是指令状态，含义见 iot.event.v1.CommandState。"
+    },
+    "iot.data.v1.CommandLog.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_PROPERTY_SET",
+        "TYPE_PROPERTY_GET",
+        "TYPE_SERVICE_INVOKE",
+        "TYPE_RAW",
+        "TYPE_CUSTOM"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_PROPERTY_SET: 属性设置。\n - TYPE_PROPERTY_GET: 属性获取。\n - TYPE_SERVICE_INVOKE: 服务调用。\n - TYPE_RAW: 透传下行。\n - TYPE_CUSTOM: 自定义 Topic 下行。",
+      "title": "Type 是指令类型。"
+    },
+    "iot.data.v1.ConnectionLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "记录 ID（UUID）；连接建立与断开时等于对应上下线记录的 mid。"
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.data.v1.ConnectionLog.Kind",
+          "title": "种类。"
+        },
+        "occurTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "发生时间；聚合记录为窗口内首次发生的时间。"
+        },
+        "node": {
+          "type": "string",
+          "title": "接入节点 ID。"
+        },
+        "epoch": {
+          "type": "string",
+          "format": "int64",
+          "title": "会话 epoch，尚未建立会话时为 0。"
+        },
+        "remoteAddr": {
+          "type": "string",
+          "title": "设备来源地址。"
+        },
+        "protocol": {
+          "type": "string",
+          "title": "接入协议，如 mqtt。"
+        },
+        "mqttVersion": {
+          "type": "string",
+          "title": "MQTT 协议版本，3.1.1 或 5。"
+        },
+        "reasonCode": {
+          "type": "integer",
+          "format": "int32",
+          "title": "MQTT 原因码，没有时为 0。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "原因，如 session_taken_over；连接建立时为空。"
+        },
+        "detail": {
+          "type": "string",
+          "title": "补充说明，如被拒绝的 Topic。"
+        },
+        "occurrenceCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发生次数，聚合记录大于等于 1，其他为 1。"
+        },
+        "authMethod": {
+          "type": "string",
+          "title": "认证方式，如 secret、x509。"
+        },
+        "keepalive": {
+          "type": "string",
+          "title": "协商后的 Keep Alive，只在连接建立时有值。"
+        }
+      },
+      "title": "ConnectionLog 是一条连接事件。"
+    },
+    "iot.data.v1.ConnectionLog.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_CONNECTED",
+        "KIND_CONNECT_REJECTED",
+        "KIND_DISCONNECTED",
+        "KIND_PUBLISH_REJECTED",
+        "KIND_SUBSCRIBE_REJECTED"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_CONNECTED: 连接建立。\n - KIND_CONNECT_REJECTED: 连接被拒绝。\n - KIND_DISCONNECTED: 连接断开。\n - KIND_PUBLISH_REJECTED: 发布被拒绝（按窗口聚合）。\n - KIND_SUBSCRIBE_REJECTED: 订阅被拒绝（按窗口聚合）。",
+      "title": "Kind 是连接事件种类。"
+    },
+    "iot.data.v1.EventLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "事件 mid（UUID），可用于 GetMessageTrace。"
+        },
+        "eventId": {
+          "type": "string",
+          "title": "事件标识符（物模型 identifier）；模块事件为 {模块}:{事件}。"
+        },
+        "level": {
+          "type": "string",
+          "title": "事件级别：info、alert、error。"
+        },
+        "paramsJson": {
+          "type": "string",
+          "title": "事件输出参数的 JSON 对象文本；保留原文，避免大整数丢失精度。"
+        },
+        "eventTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "事件时间。"
+        },
+        "receiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "平台接收时间。"
+        },
+        "eventTimeCorrected": {
+          "type": "boolean",
+          "title": "为 true 表示设备时间异常，event_time 已改用接收时间。"
+        },
+        "backfill": {
+          "type": "boolean",
+          "title": "为 true 表示迟到或补传的数据。"
+        }
+      },
+      "title": "EventLog 是一条设备事件。"
+    },
+    "iot.data.v1.MessageLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "报文 mid（UUID），可用于 GetMessageTrace。"
+        },
+        "receiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "平台接收时间。"
+        },
+        "topic": {
+          "type": "string",
+          "title": "上行 Topic。"
+        },
+        "method": {
+          "type": "string",
+          "title": "由 Topic 推导的方法，如 thing.property.post；自定义 Topic 为空。"
+        },
+        "deviceMessageId": {
+          "type": "string",
+          "title": "报文中的消息 id，无法解析或不带 id 时为空。"
+        },
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "title": "处理结果码（设备协议 §4.4），200 为成功。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "失败原因，成功时为空。"
+        },
+        "payloadSizeBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "报文原始字节数。"
+        },
+        "payload": {
+          "type": "string",
+          "format": "byte",
+          "title": "报文原文，只在产品开启调试或处理出错时有值，超过 16 KiB 截断。"
+        },
+        "eventCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "产出的标准事件数。"
+        },
+        "processLatency": {
+          "type": "string",
+          "title": "从接收到处理完成的耗时。"
+        },
+        "node": {
+          "type": "string",
+          "title": "接入节点 ID，在线调试注入时为空。"
+        },
+        "qos": {
+          "type": "integer",
+          "format": "int32",
+          "title": "上行 QoS。"
+        },
+        "protocol": {
+          "type": "string",
+          "title": "接入协议，如 mqtt。"
+        },
+        "simulated": {
+          "type": "boolean",
+          "title": "为 true 表示在线调试注入的模拟报文。"
+        },
+        "duplicate": {
+          "type": "boolean",
+          "title": "为 true 表示命中去重窗口，本次未产出事件。"
+        },
+        "dropped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "被丢弃的数据点（宽松校验模式）：属性标识符或 {identifier}@{time}。"
+        },
+        "droppedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。"
+        }
+      },
+      "title": "MessageLog 是一条上行报文的处理记录。"
+    },
+    "iot.data.v1.MessageTrace": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 messageTraces/{mid}，{mid} 为请求的 mid。"
+        },
+        "device": {
+          "type": "string",
+          "title": "所属设备，格式 devices/{device}。",
+          "readOnly": true
+        },
+        "messageLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.MessageLog"
+          },
+          "title": "上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。",
+          "readOnly": true
+        },
+        "eventLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.EventLog"
+          },
+          "title": "报文产出的设备事件；在线调试注入的模拟报文不写入事件，列表为空。",
+          "readOnly": true
+        },
+        "connectionLog": {
+          "$ref": "#/definitions/iot.data.v1.ConnectionLog",
+          "title": "连接事件（mid 为连接事件时）。",
+          "readOnly": true
+        },
+        "statusLog": {
+          "$ref": "#/definitions/iot.data.v1.StatusLog",
+          "title": "上下线记录（mid 为连接或断开时）；离线防抖期内重新上线时没有对应记录。",
+          "readOnly": true
+        },
+        "commandLog": {
+          "$ref": "#/definitions/iot.data.v1.CommandLog",
+          "title": "指令流水：mid 为指令时为该指令，mid 为应答报文时为它应答的指令。",
+          "readOnly": true
+        }
+      },
+      "title": "MessageTrace 是一条消息的全链路视图。"
+    },
+    "iot.data.v1.StatusLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "连接或断开信封的 mid（UUID），可用于 GetMessageTrace。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.StatusLog.State",
+          "title": "状态。",
+          "readOnly": true
+        },
+        "epoch": {
+          "type": "string",
+          "format": "int64",
+          "title": "会话 epoch，同一设备单调递增。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "原因，如 connect、keepalive_timeout、node_down（设备协议 §11.7）。"
+        },
+        "changeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "连接或断开发生的时间。"
+        },
+        "protocol": {
+          "type": "string",
+          "title": "接入协议，如 mqtt。"
+        }
+      },
+      "title": "StatusLog 是一条上下线记录。"
+    },
+    "iot.data.v1.StatusLog.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ONLINE",
+        "STATE_OFFLINE",
+        "STATE_SLEEP"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ONLINE: 在线。\n - STATE_OFFLINE: 离线。\n - STATE_SLEEP: 休眠。",
+      "title": "State 是连接状态。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

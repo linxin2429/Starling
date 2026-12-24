@@ -1,0 +1,99 @@
+syntax = "proto3";
+
+// 本文件是 data 写入业务审计（iot.event.v1.AuditRecord 的 old_value / new_value）的摘要消息，设计文档第 10 节。
+package iot.data.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// SchemaChangeAuditSummary 是一次 TDengine 表结构变更的摘要（TD-31）：执行 DDL 之前写一条 schema_change_started，
+// 完成后写一条 schema_change_finished（失败时结果为失败并带 error_reason）。产品超级表的记录归产品所属租户，固定超级表归平台租户。
+message SchemaChangeAuditSummary {
+  // Trigger 是触发来源。
+  enum Trigger {
+    // 未指定。
+    TRIGGER_UNSPECIFIED = 0;
+    // 物模型发布事件（data-dom-tsl）。
+    TRIGGER_TSL_PUBLISHED = 1;
+    // 写入补偿（TD-28）。
+    TRIGGER_WRITE_COMPENSATION = 2;
+    // leader 当选后创建固定超级表。
+    TRIGGER_STARTUP = 3;
+  }
+
+  // 库名。
+  string database = 1;
+  // 超级表名。
+  string stable = 2;
+  // 触发来源。
+  Trigger trigger = 3;
+  // 存储 schema 对应的物模型版本，固定超级表为 0。
+  int64 schema_version = 4;
+  // 是否新建超级表。
+  bool created = 5;
+  // 新增或加宽的列，格式 {op} {column} {type} v{first_version}，如 "add_column c_temperature DOUBLE v3"，first_version 为首次声明该列的
+  // 物模型版本；固定超级表没有版本部分。最多 200 条。
+  repeated string column_changes = 6;
+  // 新增或加宽的列总数。
+  int32 column_change_count = 7;
+}
+
+// DlqMessageAuditSummary 是一条死信的摘要，用于查看正文、重放与丢弃的审计；不含消息体。记录归死信所属租户，没有合法租户时归平台租户。
+message DlqMessageAuditSummary {
+  // DLQ 流序号。
+  int64 sequence = 1;
+  // 来源消费者，格式 {service}.{durable}。
+  string consumer = 2;
+  // 原消息的 mid。
+  string mid = 3;
+  // 原消息的 ce-type。
+  string event_type = 4;
+  // 原消息所属租户 ID，可空。
+  string origin_tenant_id = 5;
+  // 原 subject。
+  string subject = 6;
+  // 本次重放次数 n，查看与丢弃时为 0。
+  int32 replay_count = 7;
+  // 丢弃理由，其他操作为空。
+  string discard_reason = 8;
+}
+
+// DlqReplayBatchAuditSummary 是批量重放任务一步的摘要：在发布这些消息之前提交（MQ-59）。一步内的死信按所属租户分组，每组一条
+// 记录，归该租户；没有合法租户的归平台租户。
+message DlqReplayBatchAuditSummary {
+  // 任务资源名，格式 dlqReplayTasks/{id}。
+  string task = 1;
+  // 步骤号。
+  int64 step = 2;
+  // 本步将重放、属于该租户的死信，最多 100 条。
+  repeated DlqReplayAuditItem items = 3;
+}
+
+// DlqReplayAuditItem 是批量重放审计中的一条死信。
+message DlqReplayAuditItem {
+  // DLQ 流序号。
+  int64 sequence = 1;
+  // 原消息的 mid。
+  string mid = 2;
+  // 原 subject。
+  string subject = 3;
+  // 本次重放次数 n。
+  int32 replay_count = 4;
+}
+
+// TaskCleanupAuditSummary 是任务清理的摘要（PG-28）。
+message TaskCleanupAuditSummary {
+  // 删除的过期任务数。
+  int32 deleted_count = 1;
+  // 置为失败的卡住任务数。
+  int32 failed_count = 2;
+}
+
+// TenantStorageAuditSummary 是租户档位库变更的摘要。
+message TenantStorageAuditSummary {
+  // 库名，如 iot_d90。
+  string database = 1;
+  // 该库开始接收新数据的时间。
+  google.protobuf.Timestamp effective_time = 2;
+  // 依据的租户聚合版本。
+  int64 aggregate_version = 3;
+}

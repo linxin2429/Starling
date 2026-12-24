@@ -1,0 +1,378 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DlqReplayTaskService",
+      "description": "DlqReplayTaskService 管理死信批量重放任务（API-70～73，设计文档第 6.10 节，pkg/lro）：把一个消费者的死信按序号升序分步重放，\n每步最多 100 条，规则与 DlqMessageService.ReplayDlqMessage 相同。\n只供平台运维使用，调用者限制同 DlqMessageService。任务归属平台租户：数据范围为全部数据的调用者可以访问全部任务，其他调用者\n只能访问自己创建的任务，不可访问的任务按不存在处理（ADR-0036 约定 8）。\n终态任务保留 30 天。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/dlqReplayTasks": {
+      "get": {
+        "summary": "ListDlqReplayTasks 按创建时间倒序分页列出任务。可过滤字段（AIP-160 的 AND 子集）：state（STATE_QUEUED 等）、\nconsumer（= \"dlqConsumers/{service}.{durable}\"）、create_time（RFC 3339，\u003c \u003c= \u003e \u003e=）。过滤不合法返回 INVALID_ARGUMENT。",
+        "operationId": "DlqReplayTaskService_ListDlqReplayTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDlqReplayTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 100 时按 100 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数（按偏移翻页，用于控制台跳页），不超过 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160 的 AND 子集），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DlqReplayTaskService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDlqReplayTask 创建批量重放任务，立即返回 QUEUED 的任务。范围在创建时固定：只处理序号不大于创建时 DLQ 末尾序号的\n死信，重放后再次失败、重新进入 DLQ 的消息不会被同一任务再次处理。\n错误：来源消费者没有死信返回 DLQ_MESSAGE_NOT_FOUND；来源消费者未登记或不允许重放返回 DLQ_MESSAGE_NOT_REPLAYABLE；\n活动任务数超过上限返回 QUOTA_EXCEEDED（metadata quota=active_dlq_replay_tasks）。",
+        "operationId": "DlqReplayTaskService_CreateDlqReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqReplayTask",
+            "description": "要创建的任务。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqReplayTask"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；绕过 apigw 的重复提交会再创建一个任务，两个任务\n处理同一条死信时只重放一次。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DlqReplayTaskService"
+        ]
+      }
+    },
+    "/api/v1/dlqReplayTasks/{dlqReplayTask}": {
+      "get": {
+        "summary": "GetDlqReplayTask 获取任务，不存在返回 DLQ_REPLAY_TASK_NOT_FOUND。",
+        "operationId": "DlqReplayTaskService_GetDlqReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqReplayTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DlqReplayTaskService"
+        ]
+      }
+    },
+    "/api/v1/dlqReplayTasks/{dlqReplayTask}:cancel": {
+      "post": {
+        "summary": "CancelDlqReplayTask 取消任务：排队中的直接变为 CANCELED；运行中的记录取消请求，不再开始新的一批，已重放的消息不撤回，\n正在发布的一批（至多 100 条）计入 unconfirmed_count，其死信保留。\n已请求取消或已是 CANCELED 时返回当前任务（不写审计）。\n错误：任务不存在返回 DLQ_REPLAY_TASK_NOT_FOUND；已成功或已失败返回 DLQ_REPLAY_TASK_FINISHED。",
+        "operationId": "DlqReplayTaskService_CancelDlqReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dlqReplayTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DlqReplayTaskService.CancelDlqReplayTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "DlqReplayTaskService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.data.v1.DlqReplayResult": {
+      "type": "object",
+      "properties": {
+        "totalCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "创建时统计的死信条数。",
+          "readOnly": true
+        },
+        "replayedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已重放的条数，不含 unconfirmed_count。",
+          "readOnly": true
+        },
+        "skippedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "跳过的条数：执行时已不存在（被单条重放、丢弃或过期），或早于 message_start_time。",
+          "readOnly": true
+        },
+        "rejectedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "不允许重放的条数（原 subject 与来源消费者不符等），仍保留在 DLQ。",
+          "readOnly": true
+        },
+        "rejectedMessages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "前 20 条不允许重放的死信，格式 dlqMessages/{sequence}。",
+          "readOnly": true
+        },
+        "unconfirmedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "任务取消或失败时正在处理的一批的条数：可能已经重放，也可能没有，死信仍保留在 DLQ，可以再次重放。",
+          "readOnly": true
+        }
+      },
+      "title": "DlqReplayResult 是批量重放的结果计数。"
+    },
+    "iot.data.v1.DlqReplayTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 dlqReplayTasks/{dlq_replay_task}，{dlq_replay_task} 为 UUIDv7。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.DlqReplayTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "进度百分比，0～100：按已处理条数与创建时的条数计算（结束前至多 99）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始执行的时间，排队中为空。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间，未结束时为空。",
+          "readOnly": true
+        },
+        "consumer": {
+          "type": "string",
+          "title": "来源消费者，格式 dlqConsumers/{service}.{durable}。"
+        },
+        "messageStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "只重放进入 DLQ 的时间不早于该时间的死信；为空表示从最早的一条开始。用于只重放某次故障期间的死信。"
+        },
+        "result": {
+          "$ref": "#/definitions/iot.data.v1.DlqReplayResult",
+          "title": "重放结果，执行过程中随步骤累计。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败原因（google.rpc.Status，details 含 ErrorInfo）；只在 STATE_FAILED 时填写。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "是否已请求取消。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者的主体标识，格式 user:\u003cID\u003e。",
+          "readOnly": true
+        }
+      },
+      "title": "DlqReplayTask 是死信批量重放任务（API-72）。",
+      "required": [
+        "consumer"
+      ]
+    },
+    "iot.data.v1.DlqReplayTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中。\n - STATE_RUNNING: 运行中。\n - STATE_SUCCEEDED: 已完成；存在未能重放的消息时仍为完成，见 result。\n - STATE_FAILED: 失败，原因见 error；result 为失败前已提交的累计计数，其中最后一批死信可能还没有从 DLQ 删除，再次重放由消费者的幂等手段吸收。\n - STATE_CANCELED: 已取消。",
+      "title": "State 任务状态（API-72）。"
+    },
+    "iot.data.v1.DlqReplayTaskService.CancelDlqReplayTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。data 只接受、不去重；重复提交返回当前任务。"
+        }
+      },
+      "title": "CancelDlqReplayTaskRequest 取消任务的请求。"
+    },
+    "iot.data.v1.ListDlqReplayTasksResponse": {
+      "type": "object",
+      "properties": {
+        "dlqReplayTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.DlqReplayTask"
+          },
+          "title": "当前页的任务。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListDlqReplayTasksResponse 列出任务的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

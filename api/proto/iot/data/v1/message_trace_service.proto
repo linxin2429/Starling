@@ -1,0 +1,207 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/data/v1/device_log_service.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// MessageTraceService 按 mid 查一条消息的全链路（设计文档第 6.8 节）：上行报文的处理记录与它产出的事件，连接与上下线记录，
+// 指令流水与设备应答报文。
+// (-- api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: MessageTrace 是按 mid 从多张流水表计算的视图，没有可枚举的集合；按设备浏览报文用 ListMessageLogs。 --)
+service MessageTraceService {
+  // GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。
+  // 属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。
+  // 数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine
+  // 不可用期间落后更多。报文与连接日志保留 15 天；报文记录过期或缺失时仍可按 mid 查到上下线记录与指令，事件只有在设备时间
+  // 处于 mid 产生时刻之前 120 秒到之后 60 秒之间时才能查到。
+  // 错误：mid 不存在、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。
+  rpc GetMessageTrace(GetMessageTraceRequest) returns (MessageTrace) {
+    option (google.api.http) = {get: "/api/v1/{name=messageTraces/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:messageTrace:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// MessageTrace 是一条消息的全链路视图。
+message MessageTrace {
+  option (google.api.resource) = {
+    type: "data.iot/MessageTrace"
+    pattern: "messageTraces/{message_trace}"
+    singular: "messageTrace"
+    plural: "messageTraces"
+  };
+
+  // 资源名，格式 messageTraces/{mid}，{mid} 为请求的 mid。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 所属设备，格式 devices/{device}。
+  string device = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。
+  repeated MessageLog message_logs = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 报文产出的设备事件；在线调试注入的模拟报文不写入事件，列表为空。
+  repeated EventLog event_logs = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 连接事件（mid 为连接事件时）。
+  ConnectionLog connection_log = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 上下线记录（mid 为连接或断开时）；离线防抖期内重新上线时没有对应记录。
+  StatusLog status_log = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 指令流水：mid 为指令时为该指令，mid 为应答报文时为它应答的指令。
+  CommandLog command_log = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CommandLog 是归档的指令流水（cmd_log 中该指令 revision 最大的一行）。
+message CommandLog {
+  // Type 是指令类型。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // 属性设置。
+    TYPE_PROPERTY_SET = 1;
+    // 属性获取。
+    TYPE_PROPERTY_GET = 2;
+    // 服务调用。
+    TYPE_SERVICE_INVOKE = 3;
+    // 透传下行。
+    TYPE_RAW = 4;
+    // 自定义 Topic 下行。
+    TYPE_CUSTOM = 5;
+  }
+
+  // Mode 是调用方式。
+  enum Mode {
+    // 未指定。
+    MODE_UNSPECIFIED = 0;
+    // 同步。
+    MODE_SYNC = 1;
+    // 异步。
+    MODE_ASYNC = 2;
+  }
+
+  // State 是指令状态，含义见 iot.event.v1.CommandState。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 已创建，尚未下发。
+    STATE_CREATED = 1;
+    // 在离线队列中。
+    STATE_QUEUED = 2;
+    // 已写出到设备连接。
+    STATE_SENT = 3;
+    // 设备已确认收到。
+    STATE_DELIVERED = 4;
+    // 成功。
+    STATE_SUCCEEDED = 5;
+    // 失败。
+    STATE_FAILED = 6;
+    // 同步调用超时。
+    STATE_TIMEOUT = 7;
+    // 有效期内未完成。
+    STATE_EXPIRED = 8;
+    // 已取消。
+    STATE_CANCELED = 9;
+  }
+
+  // 指令 mid（UUID）。
+  string mid = 1;
+  // 记录版本，每次状态变化加 1。
+  int64 revision = 2;
+  // 指令类型。
+  Type type = 3;
+  // 调用方式。
+  Mode mode = 4;
+  // 指令状态。
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下行报文的方法名，自定义 Topic 下行为空。
+  string method = 6;
+  // 下行 Topic。
+  string topic = 7;
+  // 下行 QoS。
+  int32 qos = 8;
+  // 下发报文的 id。
+  string device_message_id = 9;
+  // 输入参数的 JSON 文本；超长时为摘要对象（数据面契约 §7.4）。
+  string params_json = 10;
+  // 设备应答码，未应答为 0。
+  int32 reply_code = 11;
+  // 设备应答说明。
+  string reply_message = 12;
+  // 设备应答数据的 JSON 文本；超长时为摘要对象。
+  string output_json = 13;
+  // 平台侧失败原因（errorx reason）。
+  string error_reason = 14;
+  // 指令创建者的主体标识，格式 user:<ID>、app:<ID> 或 system:<服务名>。
+  string creator = 15;
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 16;
+  // 首次写出到设备连接的时间，未下发时为空。
+  google.protobuf.Timestamp send_time = 17;
+  // 设备确认收到的时间，未确认时为空。
+  google.protobuf.Timestamp deliver_time = 18;
+  // 进入终态的时间，未终结时为空。
+  google.protobuf.Timestamp finish_time = 19;
+  // 指令有效期，同步指令为空。
+  google.protobuf.Timestamp expire_time = 20;
+  // 下发尝试次数。
+  int32 attempt_count = 21;
+  // state 的变化时间，用于判断归档状态落后多少。
+  google.protobuf.Timestamp update_time = 22;
+}
+
+// GetMessageTraceRequest 按 mid 查全链路的请求。
+message GetMessageTraceRequest {
+  // 资源名，格式 messageTraces/{mid}，{mid} 为 UUIDv7。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/MessageTrace",
+    (buf.validate.field).string.pattern = "^messageTraces/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+}

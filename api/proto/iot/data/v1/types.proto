@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+// PropertyValue 是属性取值，与 iot.event.v1.PropertyValue 一一对应。int64 在 JSON 中为字符串，避免大整数丢失精度（API-91）。
+message PropertyValue {
+  // 取值；整个字段未设置表示没有数据（如填充出的空窗口）。
+  oneof value {
+    // int、long、enum、date（UTC 毫秒）取值；聚合结果使用的字段见 AggregateFunction。
+    int64 int_value = 1;
+    // float、double 取值；聚合结果使用的字段见 AggregateFunction。
+    double double_value = 2;
+    // bool 取值。
+    bool bool_value = 3;
+    // text 取值。
+    string string_value = 4;
+    // struct、array 取值的 JSON 文本；保留原文而不用 google.protobuf.Struct，避免其中的大整数丢失精度。
+    string json_value = 5;
+  }
+}
+
+// SortDirection 是原始数据按时间的排序方向。
+enum SortDirection {
+  // 未指定，按 DESCENDING 处理。
+  SORT_DIRECTION_UNSPECIFIED = 0;
+  // 时间倒序。
+  SORT_DIRECTION_DESCENDING = 1;
+  // 时间正序。
+  SORT_DIRECTION_ASCENDING = 2;
+}
