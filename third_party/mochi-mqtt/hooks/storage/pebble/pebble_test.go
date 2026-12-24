@@ -445,7 +445,8 @@ func TestOnQosPublishThenQOSComplete(t *testing.T) {
 		TopicName: "a/b/c",
 	}
 
-	h.OnQosPublish(client, pk, time.Now().Unix(), 0)
+	const sent int64 = 1_700_000_123
+	h.OnQosPublish(client, pk, sent, 0)
 
 	r := new(storage.Message)
 	err = h.getKv(inflightKey(client, pk), r)
@@ -453,9 +454,8 @@ func TestOnQosPublishThenQOSComplete(t *testing.T) {
 	require.Equal(t, pk.TopicName, r.TopicName)
 	require.Equal(t, pk.Payload, r.Payload)
 
-	// ensure dates are properly saved
-	require.True(t, r.Sent > 0)
-	require.True(t, time.Now().Unix()-1 < r.Sent)
+	// 持久化结果应与发送时刻相同，写入及读取可以跨秒。
+	require.Equal(t, sent, r.Sent)
 
 	// OnQosDropped is a passthrough to OnQosComplete here
 	h.OnQosDropped(client, pk)

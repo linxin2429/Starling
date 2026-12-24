@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -122,7 +121,7 @@ func TestHTTPHealthCheckServeAndCloseMethodNotAllowed(t *testing.T) {
 }
 
 func TestHTTPHealthCheckServeTLSAndClose(t *testing.T) {
-	l := NewHTTPHealthCheck(testTLSConfig(t))
+	l := NewHTTPHealthCheck(httpTLSConfig(t))
 	err := l.Init(logger)
 	require.NoError(t, err)
 
@@ -132,6 +131,7 @@ func TestHTTPHealthCheckServeTLSAndClose(t *testing.T) {
 		o <- true
 	}(o)
 
-	time.Sleep(time.Millisecond)
+	waitForHTTP(t, l.Address())
 	l.Close(MockCloser)
+	<-o
 }

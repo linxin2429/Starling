@@ -584,9 +584,11 @@ func TestClientReadDone(t *testing.T) {
 func TestClientStop(t *testing.T) {
 	cl, _, _ := newTestClient()
 	require.Equal(t, int64(0), cl.StopTime())
+	before := time.Now().Unix()
 	cl.Stop(nil)
 	require.Equal(t, nil, cl.State.stopCause.Load())
-	require.InDelta(t, time.Now().Unix(), cl.State.disconnected, 1.0)
+	require.GreaterOrEqual(t, cl.StopTime(), before)
+	require.LessOrEqual(t, cl.StopTime(), time.Now().Unix())
 	require.Equal(t, cl.State.disconnected, cl.StopTime())
 	require.True(t, cl.Closed())
 	require.Equal(t, nil, cl.StopCause())

@@ -604,7 +604,8 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 	n, err := func() (int64, error) {
 		cl.Lock()
 		defer cl.Unlock()
-		if len(cl.State.outbound) == 0 {
+		// 即将关闭连接的 DISCONNECT 不能留在写缓冲区。
+		if pk.FixedHeader.Type == packets.Disconnect || len(cl.State.outbound) == 0 {
 			if cl.Net.outbuf == nil {
 				return buf.WriteTo(cl.Net.Conn)
 			}

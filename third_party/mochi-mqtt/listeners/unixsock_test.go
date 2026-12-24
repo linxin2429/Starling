@@ -6,9 +6,7 @@ package listeners
 
 import (
 	"errors"
-	"net"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -59,21 +57,7 @@ func TestUnixSockServeAndClose(t *testing.T) {
 	err := l.Init(logger)
 	require.NoError(t, err)
 
-	o := make(chan bool)
-	go func(o chan bool) {
-		l.Serve(MockEstablisher)
-		o <- true
-	}(o)
-
-	time.Sleep(time.Millisecond)
-
-	var closed bool
-	l.Close(func(id string) {
-		closed = true
-	})
-
-	require.True(t, closed)
-	<-o
+	checkSocketClose(t, l, nil)
 
 	l.Close(MockCloser)      // coverage: close closed
 	l.Serve(MockEstablisher) // coverage: serve closed
@@ -84,19 +68,5 @@ func TestUnixSockEstablishThenEnd(t *testing.T) {
 	err := l.Init(logger)
 	require.NoError(t, err)
 
-	o := make(chan bool)
-	established := make(chan bool)
-	go func() {
-		l.Serve(func(id string, c net.Conn) error {
-			established <- true
-			return errors.New("ending") // return an error to exit immediately
-		})
-		o <- true
-	}()
-
-	time.Sleep(time.Millisecond)
-	_, _ = net.Dial("unix", l.listen.Addr().String())
-	require.Equal(t, true, <-established)
-	l.Close(MockCloser)
-	<-o
+	checkSocketClose(t, l, errors.New("ending"))
 }

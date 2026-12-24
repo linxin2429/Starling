@@ -76,7 +76,7 @@ func (h *DenyHook) OnACLCheck(cl *Client, topic string, write bool) bool     { r
 
 type DelayHook struct {
 	HookBase
-	DisconnectDelay time.Duration
+	resume <-chan struct{}
 }
 
 func (h *DelayHook) SetOpts(l *slog.Logger, opts *HookOptions) {
@@ -93,7 +93,7 @@ func (h *DelayHook) Provides(b byte) bool {
 }
 
 func (h *DelayHook) OnDisconnect(cl *Client, err error, expire bool) {
-	time.Sleep(h.DisconnectDelay)
+	<-h.resume
 }
 
 func newServer() *Server {
@@ -330,13 +330,11 @@ func TestServerServe(t *testing.T) {
 	err = s.Serve()
 	require.NoError(t, err)
 
-	time.Sleep(time.Millisecond)
-
 	require.Equal(t, 1, s.Listeners.Len())
 	listener, ok := s.Listeners.Get("t1")
 
 	require.Equal(t, true, ok)
-	require.Equal(t, true, listener.(*listeners.MockListener).IsServing())
+	require.Eventually(t, listener.(*listeners.MockListener).IsServing, 3*time.Second, time.Millisecond)
 }
 
 func TestServerServeFromConfig(t *testing.T) {
@@ -355,13 +353,11 @@ func TestServerServeFromConfig(t *testing.T) {
 	err := s.Serve()
 	require.NoError(t, err)
 
-	time.Sleep(time.Millisecond)
-
 	require.Equal(t, 1, s.Listeners.Len())
 	listener, ok := s.Listeners.Get("mock")
 
 	require.Equal(t, true, ok)
-	require.Equal(t, true, listener.(*listeners.MockListener).IsServing())
+	require.Eventually(t, listener.(*listeners.MockListener).IsServing, 3*time.Second, time.Millisecond)
 }
 
 func TestServerServeFromConfigListenerError(t *testing.T) {
@@ -680,10 +676,12 @@ func TestEstablishConnectionInheritExisting(t *testing.T) {
 // See https://github.com/mochi-mqtt/server/issues/173
 func TestEstablishConnectionInheritExistingTrueTakeover(t *testing.T) {
 	s := newServer()
-	d := new(DelayHook)
-	d.DisconnectDelay = time.Millisecond * 200
-	_ = s.AddHook(d, nil)
 	defer s.Close()
+	// 第一条连接的断开钩子延迟到第二条连接已写出 CONNACK，显式复现 #173 的清理顺序。
+	ready := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(ready) })
+	defer resume()
+	require.NoError(t, s.AddHook(&DelayHook{resume: ready}, nil))
 
 	// Clean session, 0 session expiry interval
 	cl1RawBytes := []byte{
@@ -699,74 +697,56 @@ func TestEstablishConnectionInheritExistingTrueTakeover(t *testing.T) {
 		'z', 'e', 'n', // Client ID "zen"
 	}
 
-	// Make first connection
 	r1, w1 := net.Pipe()
-	o1 := make(chan error)
-	go func() {
-		err := s.EstablishConnection("tcp", r1)
-		o1 <- err
-	}()
-	go func() {
-		_, _ = w1.Write(cl1RawBytes)
-	}()
-
-	// receive the first connack
-	recv := make(chan []byte)
-	go func() {
-		buf, err := io.ReadAll(w1)
+	defer r1.Close()
+	defer w1.Close()
+	require.NoError(t, w1.SetDeadline(time.Now().Add(5*time.Second)))
+	o1 := make(chan error, 1)
+	go func() { o1 <- s.EstablishConnection("tcp", r1) }()
+	_, err := w1.Write(cl1RawBytes)
+	require.NoError(t, err)
+	expect := func(c net.Conn, want []byte) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		_, err := io.ReadFull(c, buf)
 		require.NoError(t, err)
-		recv <- buf
-	}()
-
-	// Get the first client pointer
-	time.Sleep(time.Millisecond * 50)
-	cl1, ok := s.Clients.Get(packets.TPacketData[packets.Connect].Get(packets.TConnectUserPass).Packet.Connect.ClientIdentifier)
-	require.True(t, ok)
-	cl1.State.Subscriptions.Add("a/b/c", packets.Subscription{Filter: "a/b/c", Qos: 1})
-	cl1.State.Subscriptions.Add("d/e/f", packets.Subscription{Filter: "d/e/f", Qos: 0})
-	time.Sleep(time.Millisecond * 50)
-
-	// Make the second connection
-	r2, w2 := net.Pipe()
-	o2 := make(chan error)
-	go func() {
-		err := s.EstablishConnection("tcp", r2)
-		o2 <- err
-	}()
-	go func() {
-		x := packets.TPacketData[packets.Connect].Get(packets.TConnectUserPass).RawBytes[:]
-		x[19] = '.' // differentiate username bytes in debugging
-		_, _ = w2.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectUserPass).RawBytes)
-	}()
-
-	// receive the second connack
-	recv2 := make(chan []byte)
-	go func() {
-		buf, err := io.ReadAll(w2)
-		require.NoError(t, err)
-		recv2 <- buf
-	}()
-
-	// Capture first Client pointer
+		require.Equal(t, want, buf)
+	}
+	expect(w1, packets.TPacketData[packets.Connack].Get(packets.TConnackMinCleanMqtt5).RawBytes)
+	// 仅发送 PINGREQ 固定头的首字节，让旧连接确定地停在读循环内等待剩余长度。
+	_, err = w1.Write([]byte{packets.Pingreq << 4})
+	require.NoError(t, err)
 	clp1, ok := s.Clients.Get("zen")
 	require.True(t, ok)
 	require.Empty(t, clp1.Properties.Username)
-	require.NotEmpty(t, clp1.State.Subscriptions.GetAll())
+	clp1.State.Subscriptions.Add("a/b/c", packets.Subscription{Filter: "a/b/c", Qos: 1})
+	clp1.State.Subscriptions.Add("d/e/f", packets.Subscription{Filter: "d/e/f", Qos: 0})
+	require.Len(t, clp1.State.Subscriptions.GetAll(), 2)
 
-	err1 := <-o1
-	require.Error(t, err1)
-	require.ErrorIs(t, err1, io.ErrClosedPipe)
-
-	// Capture second Client pointer
+	r2, w2 := net.Pipe()
+	defer r2.Close()
+	defer w2.Close()
+	require.NoError(t, w2.SetDeadline(time.Now().Add(5*time.Second)))
+	o2 := make(chan error, 1)
+	go func() { o2 <- s.EstablishConnection("tcp", r2) }()
+	// 测试只改写自己的 CONNECT 副本，不能修改共享的协议样本。
+	second := bytes.Clone(packets.TPacketData[packets.Connect].Get(packets.TConnectUserPass).RawBytes)
+	second[19] = '.'
+	_, err = w2.Write(second)
+	require.NoError(t, err)
+	expect(w1, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectTakeover).RawBytes)
+	expect(w2, packets.TPacketData[packets.Connack].Get(packets.TConnackAcceptedSessionExists).RawBytes)
+	resume()
+	require.ErrorIs(t, <-o1, io.ErrClosedPipe)
 	clp2, ok := s.Clients.Get("zen")
 	require.True(t, ok)
+	require.NotSame(t, clp1, clp2)
 	require.Equal(t, []byte(".ochi"), clp2.Properties.Username)
-	require.NotEmpty(t, clp2.State.Subscriptions.GetAll())
+	require.Len(t, clp2.State.Subscriptions.GetAll(), 2)
 	require.Empty(t, clp1.State.Subscriptions.GetAll())
-
-	_, _ = w2.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
+	_, err = w2.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
+	require.NoError(t, err)
 	require.NoError(t, <-o2)
-
 	require.True(t, clp1.IsTakenOver())
 	require.False(t, clp2.IsTakenOver())
 }
@@ -3141,12 +3121,14 @@ func TestServerProcessPacketDisconnect(t *testing.T) {
 	s.loop.willDelayed.Add(cl.ID, packets.Packet{TopicName: "a/b/c", Payload: []byte("hello")})
 	require.Equal(t, 1, s.loop.willDelayed.Len())
 
+	before := time.Now().Unix()
 	err := s.processPacket(cl, *packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectMqtt5).Packet)
 	require.NoError(t, err)
 
 	require.Equal(t, 0, s.loop.willDelayed.Len())
 	require.True(t, cl.Closed())
-	require.Equal(t, time.Now().Unix(), atomic.LoadInt64(&cl.State.disconnected))
+	require.GreaterOrEqual(t, cl.StopTime(), before)
+	require.LessOrEqual(t, cl.StopTime(), time.Now().Unix())
 }
 
 func TestServerProcessPacketDisconnectNonZeroExpiryViolation(t *testing.T) {
@@ -3481,36 +3463,34 @@ func TestServerClose(t *testing.T) {
 	s := newServer()
 
 	hook := new(modifiedHookBase)
-	_ = s.AddHook(hook, nil)
+	require.NoError(t, s.AddHook(hook, nil))
 
-	cl, r, _ := newTestClient()
+	cl, r, w := newTestClient()
+	defer r.Close()
+	defer w.Close()
 	cl.Net.Listener = "t1"
 	cl.Properties.ProtocolVersion = 5
 	s.Clients.Add(cl)
 
 	err := s.AddListener(listeners.NewMockListener("t1", ":1882"))
 	require.NoError(t, err)
-	_ = s.Serve()
-
-	// receive the disconnect
-	recv := make(chan []byte)
-	go func() {
-		buf, err := io.ReadAll(r)
-		require.NoError(t, err)
-		recv <- buf
-	}()
-
-	time.Sleep(time.Millisecond)
+	require.NoError(t, s.Serve())
 	require.Equal(t, 1, s.Listeners.Len())
-
 	listener, ok := s.Listeners.Get("t1")
-	require.Equal(t, true, ok)
-	require.Equal(t, true, listener.(*listeners.MockListener).IsServing())
+	require.True(t, ok)
+	mock := listener.(*listeners.MockListener)
+	require.Eventually(t, mock.IsServing, 3*time.Second, time.Millisecond)
 
-	_ = s.Close()
-	time.Sleep(time.Millisecond)
-	require.Equal(t, false, listener.(*listeners.MockListener).IsServing())
-	require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectShuttingDown).RawBytes, <-recv)
+	// 等到网络关闭后核对实际写出的 DISCONNECT，避免以固定等待判断监听器状态。
+	require.NoError(t, r.SetReadDeadline(time.Now().Add(5*time.Second)))
+	done := make(chan error, 1)
+	go func() { done <- s.Close() }()
+	recv, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	require.False(t, mock.IsServing())
+	require.True(t, cl.Closed())
+	require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectShuttingDown).RawBytes, recv)
 }
 
 func TestServerClearExpiredInflights(t *testing.T) {

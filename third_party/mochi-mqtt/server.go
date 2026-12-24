@@ -473,7 +473,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 
 	s.hooks.OnSessionEstablished(cl, pk)
 
-	err = cl.Read(s.receivePacket)
+	err = s.readClient(cl)
 	if err != nil {
 		s.sendLWT(cl)
 		cl.Stop(err)
@@ -492,6 +492,31 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	}
 
 	return err
+}
+
+// readClient 只在 CONNECT 完成后的读循环中发送协议原因。处理报文时已断开的连接不再写入。
+func (s *Server) readClient(cl *Client) error {
+	// Read 同样会返回写响应时的错误。只有读报文超时才表示心跳超时。
+	var handledErr error
+	err := cl.Read(func(client *Client, pk packets.Packet) error {
+		handledErr = s.receivePacket(client, pk)
+		return handledErr
+	})
+	if err == nil || handledErr != nil || cl.Closed() || cl.Properties.ProtocolVersion != 5 {
+		return err
+	}
+	var netErr net.Error
+	var reason packets.Code
+	switch {
+	case errors.Is(err, packets.ErrPacketTooLarge):
+		reason = packets.ErrPacketTooLarge
+	case cl.State.Keepalive > 0 && errors.As(err, &netErr) && netErr.Timeout():
+		reason = packets.ErrKeepAliveTimeout
+	default:
+		return err
+	}
+	_ = s.DisconnectClient(cl, reason)
+	return reason
 }
 
 // readConnectionPacket reads the first incoming header for a connection, and if
@@ -520,7 +545,7 @@ func (s *Server) readConnectionPacket(cl *Client) (pk packets.Packet, err error)
 func (s *Server) receivePacket(cl *Client, pk packets.Packet) error {
 	err := s.processPacket(cl, pk)
 	if err != nil {
-		if code, ok := err.(packets.Code); ok &&
+		if code, ok := err.(packets.Code); ok && !cl.Closed() &&
 			cl.Properties.ProtocolVersion == 5 &&
 			code.Code >= packets.ErrUnspecifiedError.Code {
 			_ = s.DisconnectClient(cl, code)
@@ -1415,6 +1440,15 @@ func (s *Server) processDisconnect(cl *Client, pk packets.Packet) error {
 
 // DisconnectClient sends a Disconnect packet to a client and then closes the client connection.
 func (s *Server) DisconnectClient(cl *Client, code packets.Code) error {
+	// 写锁可能正被另一笔阻塞的写操作占有。计时器须在尝试获取锁前启动。
+	timer := time.AfterFunc(time.Second, func() { cl.Stop(code) })
+	defer timer.Stop()
+	if code == packets.ErrKeepAliveTimeout && cl.Net.Conn != nil {
+		// refreshDeadline 同时设置了读写期限。心跳超时后先恢复写窗口，才有机会送达 0x8D。
+		if err := cl.Net.Conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			s.Log.Debug("reset disconnect write deadline", "error", err, "client", cl.ID)
+		}
+	}
 	out := packets.Packet{
 		FixedHeader: packets.FixedHeader{
 			Type: packets.Disconnect,

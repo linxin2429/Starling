@@ -39,6 +39,13 @@ func httpTestConfig(t *testing.T) Config {
 	return cfg
 }
 
+func httpTLSConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := testTLSConfig(t)
+	cfg.Address = httpTestConfig(t).Address
+	return cfg
+}
+
 func waitForHTTP(t *testing.T, addr string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -116,12 +123,54 @@ func TestDeleteListener(t *testing.T) {
 	require.Nil(t, l.internal["t1"])
 }
 
+// checkSocketClose 先等待实际连接进入回调，再验证监听器关闭及 Serve 退出。
+func checkSocketClose(t *testing.T, l Listener, establishErr error) {
+	t.Helper()
+	defer l.Close(MockCloser)
+	accepted := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Serve(func(id string, c net.Conn) error {
+			_ = c.Close()
+			accepted <- id
+			return establishErr
+		})
+	}()
+	conn, err := net.DialTimeout(l.Protocol(), l.Address(), 3*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	select {
+	case id := <-accepted:
+		require.Equal(t, l.ID(), id)
+	case <-time.After(3 * time.Second):
+		t.Fatal("监听器未接受测试连接")
+	}
+	var closed string
+	l.Close(func(id string) { closed = id })
+	require.Equal(t, l.ID(), closed)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("关闭后 Serve 未退出")
+	}
+}
+
+// waitServing 等待异步启动的监听器实际进入 Serve，再测试 Close 与关闭回调。
+func waitServing(t *testing.T, l *Listeners, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		listener, ok := l.Get(id)
+		require.True(t, ok)
+		require.Eventually(t, listener.(*MockListener).IsServing, 3*time.Second, time.Millisecond)
+	}
+}
+
 func TestServeListener(t *testing.T) {
 	l := New()
 	l.Add(NewMockListener("t1", testAddr))
 	l.Serve("t1", MockEstablisher)
-	time.Sleep(time.Millisecond)
-	require.True(t, l.internal["t1"].(*MockListener).IsServing())
+	waitServing(t, l, "t1")
 
 	l.Close("t1", MockCloser)
 	require.False(t, l.internal["t1"].(*MockListener).IsServing())
@@ -133,11 +182,7 @@ func TestServeAllListeners(t *testing.T) {
 	l.Add(NewMockListener("t2", testAddr))
 	l.Add(NewMockListener("t3", testAddr))
 	l.ServeAll(MockEstablisher)
-	time.Sleep(time.Millisecond)
-
-	require.True(t, l.internal["t1"].(*MockListener).IsServing())
-	require.True(t, l.internal["t2"].(*MockListener).IsServing())
-	require.True(t, l.internal["t3"].(*MockListener).IsServing())
+	waitServing(t, l, "t1", "t2", "t3")
 
 	l.Close("t1", MockCloser)
 	l.Close("t2", MockCloser)
@@ -153,12 +198,13 @@ func TestCloseListener(t *testing.T) {
 	mocked := NewMockListener("t1", testAddr)
 	l.Add(mocked)
 	l.Serve("t1", MockEstablisher)
-	time.Sleep(time.Millisecond)
+	waitServing(t, l, "t1")
 	var closed bool
 	l.Close("t1", func(id string) {
 		closed = true
 	})
 	require.True(t, closed)
+	require.False(t, mocked.IsServing())
 }
 
 func TestCloseAllListeners(t *testing.T) {
@@ -167,10 +213,7 @@ func TestCloseAllListeners(t *testing.T) {
 	l.Add(NewMockListener("t2", testAddr))
 	l.Add(NewMockListener("t3", testAddr))
 	l.ServeAll(MockEstablisher)
-	time.Sleep(time.Millisecond)
-	require.True(t, l.internal["t1"].(*MockListener).IsServing())
-	require.True(t, l.internal["t2"].(*MockListener).IsServing())
-	require.True(t, l.internal["t3"].(*MockListener).IsServing())
+	waitServing(t, l, "t1", "t2", "t3")
 
 	closed := make(map[string]bool)
 	l.CloseAll(func(id string) {
@@ -182,4 +225,7 @@ func TestCloseAllListeners(t *testing.T) {
 	require.True(t, closed["t1"])
 	require.True(t, closed["t2"])
 	require.True(t, closed["t3"])
+	for _, id := range []string{"t1", "t2", "t3"} {
+		require.False(t, l.internal[id].(*MockListener).IsServing())
+	}
 }

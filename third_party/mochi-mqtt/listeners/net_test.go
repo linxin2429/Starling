@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -12,6 +11,7 @@ import (
 func TestNewNet(t *testing.T) {
 	n, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	defer n.Close()
 
 	l := NewNet("t1", n)
 	require.Equal(t, "t1", l.id)
@@ -20,6 +20,7 @@ func TestNewNet(t *testing.T) {
 func TestNetID(t *testing.T) {
 	n, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	defer n.Close()
 
 	l := NewNet("t1", n)
 	require.Equal(t, "t1", l.ID())
@@ -28,6 +29,7 @@ func TestNetID(t *testing.T) {
 func TestNetAddress(t *testing.T) {
 	n, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	defer n.Close()
 
 	l := NewNet("t1", n)
 	require.Equal(t, n.Addr().String(), l.Address())
@@ -36,6 +38,7 @@ func TestNetAddress(t *testing.T) {
 func TestNetProtocol(t *testing.T) {
 	n, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	defer n.Close()
 
 	l := NewNet("t1", n)
 	require.Equal(t, "tcp", l.Protocol())
@@ -59,21 +62,7 @@ func TestNetServeAndClose(t *testing.T) {
 	err = l.Init(logger)
 	require.NoError(t, err)
 
-	o := make(chan bool)
-	go func(o chan bool) {
-		l.Serve(MockEstablisher)
-		o <- true
-	}(o)
-
-	time.Sleep(time.Millisecond)
-
-	var closed bool
-	l.Close(func(id string) {
-		closed = true
-	})
-
-	require.True(t, closed)
-	<-o
+	checkSocketClose(t, l, nil)
 
 	l.Close(MockCloser)      // coverage: close closed
 	l.Serve(MockEstablisher) // coverage: serve closed
@@ -87,19 +76,5 @@ func TestNetEstablishThenEnd(t *testing.T) {
 	err = l.Init(logger)
 	require.NoError(t, err)
 
-	o := make(chan bool)
-	established := make(chan bool)
-	go func() {
-		l.Serve(func(id string, c net.Conn) error {
-			established <- true
-			return errors.New("ending") // return an error to exit immediately
-		})
-		o <- true
-	}()
-
-	time.Sleep(time.Millisecond)
-	_, _ = net.Dial("tcp", n.Addr().String())
-	require.Equal(t, true, <-established)
-	l.Close(MockCloser)
-	<-o
+	checkSocketClose(t, l, errors.New("ending"))
 }

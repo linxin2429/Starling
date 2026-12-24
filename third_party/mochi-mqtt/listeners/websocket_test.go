@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -51,8 +50,8 @@ func TestWebsocketInit(t *testing.T) {
 }
 
 func TestWebsocketServeAndClose(t *testing.T) {
-	l := NewWebsocket(basicConfig)
-	_ = l.Init(logger)
+	l := NewWebsocket(httpTestConfig(t))
+	require.NoError(t, l.Init(logger))
 
 	o := make(chan bool)
 	go func(o chan bool) {
@@ -60,7 +59,7 @@ func TestWebsocketServeAndClose(t *testing.T) {
 		o <- true
 	}(o)
 
-	time.Sleep(time.Millisecond)
+	waitForHTTP(t, l.Address())
 
 	var closed bool
 	l.Close(func(id string) {
@@ -72,7 +71,7 @@ func TestWebsocketServeAndClose(t *testing.T) {
 }
 
 func TestWebsocketServeTLSAndClose(t *testing.T) {
-	l := NewWebsocket(testTLSConfig(t))
+	l := NewWebsocket(httpTLSConfig(t))
 	err := l.Init(logger)
 	require.NoError(t, err)
 
@@ -82,7 +81,7 @@ func TestWebsocketServeTLSAndClose(t *testing.T) {
 		o <- true
 	}(o)
 
-	time.Sleep(time.Millisecond)
+	waitForHTTP(t, l.Address())
 	var closed bool
 	l.Close(func(id string) {
 		closed = true

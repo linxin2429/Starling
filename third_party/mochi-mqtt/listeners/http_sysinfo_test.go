@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/mochi-mqtt/server/v2/system"
 
@@ -106,7 +105,7 @@ func TestHTTPStatsServeTLSAndClose(t *testing.T) {
 		Version: "test",
 	}
 
-	l := NewHTTPStats(testTLSConfig(t), sysInfo)
+	l := NewHTTPStats(httpTLSConfig(t), sysInfo)
 
 	err := l.Init(logger)
 	require.NoError(t, err)
@@ -117,8 +116,9 @@ func TestHTTPStatsServeTLSAndClose(t *testing.T) {
 		o <- true
 	}(o)
 
-	time.Sleep(time.Millisecond)
+	waitForHTTP(t, l.Address())
 	l.Close(MockCloser)
+	<-o
 }
 
 func TestHTTPStatsFailedToServe(t *testing.T) {
