@@ -16,6 +16,7 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +49,9 @@ const (
 
 // tokenPattern 是 subject 中 entity / action 段的格式（小写下划线，MQ-13）。
 var tokenPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// reasonPattern 只接受 ERR-01 的原因码，拒绝把原始错误消息或凭据带入审计。
+var reasonPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`)
 
 // Actor 是审计记录的操作者。
 type Actor struct {
@@ -98,6 +102,10 @@ type Entry struct {
 	Method string
 	// Permission 覆盖权限码；为空时取方法 (iot.common.v1.auth) 声明的权限码。
 	Permission string
+	// Result 是被审计操作的结果，零值按成功处理。
+	Result eventv1.AuditRecord_Result
+	// ErrorReason 为失败时必填的错误原因码（ERR-01），成功时必须为空。
+	ErrorReason string
 }
 
 // EventWriter 在事务中写入待发布事件（outbox.Writer 实现）。
@@ -176,7 +184,8 @@ func (r *Recorder) Build(ctx context.Context, e Entry) (*eventv1.AuditRecord, er
 		Action:        e.Action,
 		ResourceType:  e.ResourceType,
 		ResourceName:  e.ResourceName,
-		Result:        eventv1.AuditRecord_RESULT_SUCCEEDED,
+		Result:        cmp.Or(e.Result, eventv1.AuditRecord_RESULT_SUCCEEDED),
+		ErrorReason:   e.ErrorReason,
 		RequestId:     grpcx.RequestID(ctx),
 		OccurTime:     timestamppb.New(occur),
 	}
@@ -206,6 +215,18 @@ func (e Entry) validate() error {
 	if e.Old != nil && e.New != nil &&
 		e.Old.ProtoReflect().Descriptor().FullName() != e.New.ProtoReflect().Descriptor().FullName() {
 		return errors.New("audit: 变更前后的值必须是同一种消息")
+	}
+	switch e.Result {
+	case eventv1.AuditRecord_RESULT_UNSPECIFIED, eventv1.AuditRecord_RESULT_SUCCEEDED:
+		if e.ErrorReason != "" {
+			return errors.New("audit: 成功记录不能包含 error_reason")
+		}
+	case eventv1.AuditRecord_RESULT_FAILED:
+		if !reasonPattern.MatchString(e.ErrorReason) {
+			return errors.New("audit: 失败记录必须包含合法的 error_reason")
+		}
+	default:
+		return fmt.Errorf("audit: 未知的操作结果 %d", e.Result)
 	}
 	return nil
 }

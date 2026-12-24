@@ -126,6 +126,56 @@ func TestRecord(t *testing.T) {
 	assert.NotContains(t, rec.String(), "n3w")
 }
 
+func TestRecordResult(t *testing.T) {
+	t.Parallel()
+	const (
+		success = eventv1.AuditRecord_RESULT_SUCCEEDED
+		failure = eventv1.AuditRecord_RESULT_FAILED
+	)
+	for _, tt := range []struct {
+		name   string
+		result eventv1.AuditRecord_Result
+		reason string
+		want   eventv1.AuditRecord_Result
+	}{
+		{name: "零值", want: success},
+		{name: "明确成功", result: success, want: success},
+		{name: "明确失败", result: failure, reason: "TIMEOUT", want: failure},
+		{name: "允许最长原因码", result: failure, reason: strings.Repeat("A", 63), want: failure},
+		{name: "失败缺原因", result: failure},
+		{name: "原因过长", result: failure, reason: strings.Repeat("A", 64)},
+		{name: "原始错误消息", result: failure, reason: "rpc: internal failure"},
+		{name: "成功带原因", result: success, reason: "INTERNAL"},
+		{name: "零值带原因", reason: "INTERNAL"},
+		{name: "未知结果", result: 99},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newRecorder(t)
+			err := r.Record(t.Context(), nil, audit.Entry{
+				TenantID: tenantA, Entity: "task", Action: "replayed", ResourceType: "data.iot/DeadLetter",
+				Actor: new(audit.SystemActor("data")), Result: tt.result, ErrorReason: tt.reason,
+			})
+			if tt.want == 0 {
+				require.Error(t, err)
+				assert.Empty(t, w.events)
+				if tt.reason != "" {
+					assert.NotContains(t, err.Error(), tt.reason)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, w.events, 1)
+			body, err := proto.Marshal(w.events[0].Payload)
+			require.NoError(t, err)
+			var got eventv1.AuditRecord
+			require.NoError(t, proto.Unmarshal(body, &got))
+			assert.Equal(t, tt.want, got.GetResult())
+			assert.Equal(t, tt.reason, got.GetErrorReason())
+		})
+	}
+}
+
 func TestRecordActors(t *testing.T) {
 	t.Parallel()
 	r, _ := newRecorder(t)
