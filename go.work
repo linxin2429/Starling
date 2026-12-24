@@ -11,5 +11,6 @@ use (
 	./services/iam
 	./services/pki
 	./services/product
+	./services/scheduler
 	./test
 )

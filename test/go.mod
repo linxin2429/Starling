@@ -20,6 +20,7 @@ require (
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/pki v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/scheduler v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
 	github.com/mochi-mqtt/server/v2 v2.7.9
@@ -185,5 +186,6 @@ replace (
 	github.com/linxin2429/Starling/services/iam => ../services/iam
 	github.com/linxin2429/Starling/services/pki => ../services/pki
 	github.com/linxin2429/Starling/services/product => ../services/product
+	github.com/linxin2429/Starling/services/scheduler => ../services/scheduler
 	github.com/mochi-mqtt/server/v2 => ../third_party/mochi-mqtt
 )

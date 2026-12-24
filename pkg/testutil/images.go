@@ -14,4 +14,6 @@ const (
 	TDengineImage = "tdengine/tsdb:3.4.3.9"
 	// SeaweedFSImage 为 SeaweedFS 镜像（S3 兼容对象存储，只用于开发与测试，ADR-0013 约定 8）。
 	SeaweedFSImage = "chrislusf/seaweedfs:4.52"
+	// PrometheusImage 为告警和抓取验证使用的 Prometheus 镜像，含 promtool。
+	PrometheusImage = "prom/prometheus:v3.16.0"
 )

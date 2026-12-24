@@ -27,7 +27,18 @@ type Postgres struct {
 
 // StartPostgres 启动 PostgreSQL 容器（随机映射端口），等待其可以接受连接。
 func StartPostgres(ctx context.Context) (*Postgres, error) {
-	ctr, err := postgres.Run(ctx, PostgresImage, postgres.BasicWaitStrategies())
+	return startPostgres(ctx, postgres.BasicWaitStrategies())
+}
+
+// StartDurablePostgres 在需要测量持久化提交开销的测试中显式开启刷盘。
+// testcontainers 的普通 PostgreSQL 容器默认关闭 fsync，StartPostgres 保留原有行为。
+func StartDurablePostgres(ctx context.Context) (*Postgres, error) {
+	return startPostgres(ctx, postgres.BasicWaitStrategies(),
+		testcontainers.WithCmd("postgres", "-c", "fsync=on", "-c", "synchronous_commit=on"))
+}
+
+func startPostgres(ctx context.Context, opts ...testcontainers.ContainerCustomizer) (*Postgres, error) {
+	ctr, err := postgres.Run(ctx, PostgresImage, opts...)
 	if err != nil {
 		if ctr != nil {
 			_ = testcontainers.TerminateContainer(ctr)

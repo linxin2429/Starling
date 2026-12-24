@@ -474,18 +474,26 @@ erDiagram
 
 ```sql
 -- 登记与取消：按主键顺序锁定一组身份（scheduler_app，RLS 生效）
+WITH keys AS MATERIALIZED (
+  SELECT k.kind, k.timer_key, (SELECT hit.id FROM timer hit
+      WHERE hit.tenant_id = ? AND hit.owner = ? AND hit.kind = k.kind AND hit.timer_key = k.timer_key) AS id
+  FROM unnest(?::text[], ?::text[]) AS k(kind, timer_key)
+  ORDER BY id
+)
 SELECT t.id, t.kind, t.timer_key, t.version, t.state, t.fire_id, t.fire_at, t.scheduled_at, t.payload, t.trace_parent
-FROM timer t
-JOIN unnest(?::text[], ?::text[]) AS k(kind, timer_key) ON t.kind = k.kind AND t.timer_key = k.timer_key
-WHERE t.tenant_id = ? AND t.owner = ?
-ORDER BY t.id
-FOR UPDATE OF t;
+FROM keys k CROSS JOIN LATERAL (
+  SELECT id, kind, timer_key, version, state, fire_id, fire_at, scheduled_at, payload, trace_parent
+  FROM timer t
+  WHERE t.tenant_id = ? AND t.owner = ? AND t.id = k.id AND t.kind = k.kind AND t.timer_key = k.timer_key
+  FOR UPDATE OF t
+) t
+WHERE k.id IS NOT NULL;
 
 -- 插入新行：各行按（kind, timer_key）排序，没有返回的行即与并发登记冲突（scheduler_app）
 INSERT INTO timer (id, tenant_id, owner, kind, timer_key, shard, version, state, fire_id, fire_at, scheduled_at, payload, trace_parent, ended_at)
 VALUES (…), (…)
 ON CONFLICT (tenant_id, owner, kind, timer_key) DO NOTHING
-RETURNING id;
+RETURNING kind, timer_key;
 
 -- 配额计数：数到上限加 1 为止
 SELECT count(*) FROM (
@@ -516,11 +524,12 @@ WITH l AS (
   WHERE tenant_id = ? AND id = ANY(?) AND state <> 'pending' AND ended_at < ?
   FOR UPDATE SKIP LOCKED
 )
-DELETE FROM timer t USING l WHERE t.id = l.id;
+DELETE FROM timer t USING l WHERE t.id = l.id AND t.tenant_id = ?;
 ```
 
 - 加锁规则在 PostgreSQL 17.11 上验证：16 个连接在 2000 个键上并发登记（每事务 8 个），2 个连接同时清理这些行，没有死锁；清理去掉 `SKIP LOCKED`，或新行不排序时，同样的负载都出现死锁。
-- 身份数组用 `db.Array` 传入（PG-74）。改用子查询生成键集时，规划器会高估行数，对租户的全部定时器做归并连接，单租户 10 万行时一次查找超过 25 ms。
+- 单个身份直接按租户、登记方、种类和业务键查找。多个身份用 `db.Array` 传入（PG-74）。每个身份由标量子查询按完整唯一键取回主键，按主键顺序物化后用 `LATERAL` 逐项锁定。查找和锁定两步使用相同的租户和登记方参数。锁定时再次给出完整身份，规划器可以按主键或身份唯一键点查。
+- 压测发现，直接将 `unnest` 与定时器表连接时，租户分布改变而统计信息尚未更新，可能出现大范围扫描。此前用派生键集做归并连接的原型，单租户 10 万行时一次查找超过 25 ms。集成测试覆盖 1、8、500 个键的执行计划，核对查找与锁定的索引条件和 `LockRows` 节点数。
 - 平台账号按 PG-03 带 `BYPASSRLS`，扫描直接沿部分索引读取 500 条后停止。没有这个属性时，策略条件使规划器低估行数，改为读取全部到期行再排序，每页代价随积压增长（第 12 节）。集成测试以与部署相同的角色属性断言扫描计划不含排序。
 
 ### 8.5 Valkey key
@@ -659,6 +668,38 @@ TDengine 与 S3 不涉及。
 | 实例 | 2 副本，各 1 核、512 MiB | 一页最大 500 × 4 KiB，8 页在途约 16 MiB |
 
 **瓶颈与扩展**：首个瓶颈是 PG 的提交速率，其次是单表的 autovacuum。增加副本可以分散投递与请求处理，但不能提高 PG 的写入上限；百万设备规模的处理办法见第 20 节 Q2。
+
+### 12.1 P2 服务级复测
+
+[0153](../0153-p2-scheduler.md) 在同一台主机启动两个独立的 scheduler 进程（各设 `GOMAXPROCS=1`），通过带服务令牌的 gRPC 提交请求。使用 PostgreSQL 17.11、NATS JetStream 和 Valkey 的测试容器，直接连接 PostgreSQL，启动后查询确认 `fsync=on`、`synchronous_commit=on`、`shared_buffers=128MB`。数据库从空表开始，各场景顺序执行。同步复制、PgBouncer 与跨主机网络时延不在本次测量中。
+
+每个场景持续 60 秒，登记和取消各按表中的速率发送，一次调用 8 条。每个登记携带 300 字节，计划在 1 秒后到期。取消使用独立业务键与版本上限，模拟 CONNECT 先到，实际写入取消记录，让登记的定时器全部进入投递流程。收到的每个 `fire_id` 都和成功登记返回的值、`Nats-Msg-Id` 逐一核对。
+
+宿主机为 AMD Ryzen 7 9800X3D，8 核 16 线程。测试驱动和服务进程共用逻辑核 0～7。PostgreSQL 使用 Docker 本地卷，底层为 ext4，WAL 采用 `fdatasync`。测试前停止同机编译与其他压测。在同版镜像和同类卷上用 `pg_test_fsync` 写入单个 8 KiB 块，`fdatasync` 平均每次 2.012 ms，`fsync` 平均每次 4.158 ms。第 12 节开头的原型测量使用了不同的库规模和缓存大小。
+
+| 场景 | 登记、取消各自速率（条/秒） | 登记 P99 | 取消 P99 | 写入 TIMERS 的时延 P99 | PubAck 时延 P99 所在桶上界 |
+|---|---|---|---|---|---|
+| 稳态，单租户 | 100 | 10.89 ms | 8.16 ms | 89.00 ms | 100 ms |
+| 尖峰，单租户 | 1700 | 11.12 ms | 10.31 ms | 102.26 ms | 200 ms |
+| 尖峰，1000 租户 | 1700 | 26.58 ms | 25.06 ms | 102.92 ms | 200 ms |
+| 尖峰，单租户断开 Valkey | 1700 | 13.22 ms | 12.40 ms | 102.67 ms | 200 ms |
+
+三组尖峰分别在 60.002、60.004、60.003 秒内完成登记和取消各 102000 条，无调用错误。四组 312000 条到期投递均在 1 秒内收到 PubAck。写流时延用 JetStream 消息时间计算。第 5.5 节的时延取两个副本累计直方图的增量，计到整页收到确认。另以单副本、单分片同时到期 2 万条测量，从计划到期到末页确认用时 936.138 ms，约 21364 条/秒。
+
+| 场景 | PG 提交/秒 | WAL（MB/s） | 每秒采样的最大待投递条数 | 平均 CPU 较高的副本（核） | 结束时较大的副本 RSS（MiB） |
+|---|---|---|---|---|---|
+| 稳态 | 373.9 | 0.25 | 104 | 0.115 | 59.1 |
+| 单租户尖峰 | 899.6 | 4.26 | 1850 | 0.358 | 61.6 |
+| 千租户尖峰 | 3853.2 | 4.37 | 1839 | 0.716 | 64.2 |
+| 单租户断开 Valkey | 930.6 | 5.76 | 1837 | 0.381 | 66.4 |
+
+提交速率取 `pg_stat_database` 的近似值，包含只读事务。WAL 按 LSN 差值计算，受检查点和各场景开始时已有数据的影响。这里每次登记还会产生一次到期标记，估算写入带宽时要计入这些更新。CPU 从发出请求统计到末批消息核对完成。并行编译时曾出现 25 个会话同时等待 WAL 写锁且调用超时，详见 [0153 的逐轮记录](../0153-p2-scheduler.md#23-验证结果)。部署时需要为同步刷盘预留独立的存储吞吐。
+
+第 20 节 Q1 中不依赖近端索引的方式在本次单租户尖峰满足时延目标。与开启索引的同速率组相比，断开 Valkey 后改用 200 ms 扫描，平均每秒多提交约 31 次，PubAck 的 P99 仍在 200 ms 桶内。当前仍按 ADR-0040 保留近端索引。是否移除由仓库所有者决定。
+
+另以四个进程测试默认配额。先写入同一租户的 99.5 万条待投递记录，各副本先后计数并各登记 8 条，首次调用耗时 69.81～85.32 ms。再将 85% 的请求路由到最后计数的副本，每秒登记 1700 条，持续 12 秒。最终 15168 条被拒，待投递总数 1000264 条，超出上限 0.0264%，符合 G7。超出幅度随实际计数耗时和请求速率变化。
+
+第 20 节 Q4 的三个告警保留第 15 节的阈值。单次尖峰中登记和取消各 10.2 万条，超过 `IotSchedulerInternalCallsBurst` 的 5 万条下限。该调用方无历史或此前每 10 分钟同类操作平均不足 1.02 万条时会触发信息级告警。稳态每秒 100 条维持 1 小时后，同速率下不会越过 10 倍基线。各组正常登记均无 `superseded`。一分钟的短定时器实验不覆盖长期离线库存，`IotSchedulerPendingHigh` 仍按 70 万稳态存量估算与 200 万阈值监控，需在生产持续观察。
 
 ## 13. 可靠性
 
