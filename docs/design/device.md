@@ -1561,6 +1561,8 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 
 **消费**
 
+`/readyz` 首次返回成功前，除了业务连接池与 NATS 检查通过，还须由 `mq.Consumer.Ready()` 确认 `device-dom-product` 和全部分区的 `device-status` 已建立 durable 并订阅通告。EVENTS 按兴趣保留，空环境应在此后才发布首批状态事件。运行中短暂暂停拉取不会撤销该首次启动信号，业务池与 NATS 仍持续接受检查。
+
 | Stream | Subject 过滤 | 消费者 | 有无副作用 | 幂等方式（MQ-32） | MaxDeliver / AckWait / HandlerTimeout / DLQ | 可容忍的依赖故障时长 |
 |---|---|---|---|---|---|---|
 | `DOMAIN` | `dom.product.product.deleted` | `device-dom-product` | 写墓碑、软删除设备 | 状态比较：墓碑只写一次、只删除未删除的窗口内设备（第 6.5 节），不用 inbox | 12 / 30s / 24s / `dlq.device.device-dom-product` | product 或 PG 约 10～18 分钟 |
@@ -1843,8 +1845,8 @@ services/device/
 ├── server/                        公开：装配（供 allinone 复用）
 │   ├── server.go                  Serve、Migrate、New、Register、Handle
 │   ├── infra.go                   db（业务池、查询池、内部池、DEK 小池、平台池）、nats、kms/envelope、oss、iam 客户端与
-│   │                              部门展开器、product 客户端与缓存、密钥集与两个令牌源（OnStop 与健康检查；就绪检查
-│   │                              只含业务池与 NATS，对象存储不可用只影响导入导出，不摘流量，第 13 节）
+│   │                              部门展开器、product 客户端与缓存、密钥集与两个令牌源（OnStop 与健康检查；持续检查
+│   │                              业务池与 NATS，对象存储不可用只影响导入导出，不摘流量，第 13 节）
 │   ├── wire.go                    wireCtx 与 registers 钩子表（钩子可返回 app.Component：T3 的消费者、T5 的两个任务执行者
 │   │                              与任务清理组件经它加入）。wireCtx 一次给全后续任务需要的依赖：tx（业务池）、queryTx
 │   │                              （查询池，每个事务内设置 query.statement_timeout）、internalTx（内部池）及绑定各池的 data / queryData / internalData（仓储
@@ -1859,7 +1861,7 @@ services/device/
 │   │                              启动时 mq.VerifyStreams 校验 DOMAIN、AUDIT、DLQ、TASKS、EVENTS_0..P-1
 │   ├── register_device.go         设备（T2）
 │   ├── register_internal.go       InternalService（T2 计数；T6 追加认证上下文、设备集合与设备身份）
-│   ├── register_consumers.go      device-dom-product、device-status（T3；T1 的桩不创建 consumer）
+│   ├── register_consumers.go      device-dom-product、device-status 及两者的首次就绪检查（T3）
 │   ├── register_group.go          分组（T4）
 │   ├── register_task.go           导入导出服务、lro.Store（终态钩子）、两个任务执行者与任务清理组件（T5；T1 的桩不创建）
 │   ├── migrate.go、tracing.go

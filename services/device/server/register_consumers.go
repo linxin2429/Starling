@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/health"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/device/conf"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
@@ -48,7 +51,24 @@ func registerConsumers(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	// EVENTS 按兴趣保留。首次就绪前须确保每个分区已有订阅，不能只检查 NATS 是否连通。
+	w.app.Health().Register(
+		consumerStartup(productDeletedDurable, deleted.Ready()),
+		consumerStartup(statusDurable, status.Ready()),
+	)
 	return []app.Component{deleted, status}, nil
+}
+
+// consumerStartup 只检查首次启动。Ready 在全部流建好 durable 并订阅通告后关闭，暂停拉取不影响它。
+func consumerStartup(name string, ready <-chan struct{}) health.Checker {
+	return health.Func(name, func(context.Context) error {
+		select {
+		case <-ready:
+			return nil
+		default:
+			return errors.New("device: 等待消费者建立全部 durable 并订阅通告")
+		}
+	})
 }
 
 // newProductDeletedConsumer 构造 device-dom-product（DOMAIN 上过滤 dom.product.product.deleted）。
