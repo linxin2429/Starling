@@ -144,6 +144,14 @@ func TestKickLostReconciled(t *testing.T) {
 	b := e.startNode(t, Config{Node: "b", KickTimeout: 200 * time.Millisecond}, "", nil)
 	old, err := dialV5(t, a.Addr(), "pk.dn", v5Config{})
 	require.NoError(t, err)
+	// CONNACK 发出后服务端还要复核注册表。等 SUBACK 确认已进入读循环，
+	// 避免新连接抢占被上线复核发现，提前关闭原本应由本次显式对账清理的旧连接。
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	ack, err := old.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	require.NotNil(t, ack)
+	require.Equal(t, []byte{1}, ack.Reasons)
 	require.NoError(t, a.subs[0].Unsubscribe()) // 模拟踢线指令丢失
 	require.NoError(t, a.conn.NATS().Flush())   // 确认服务端已处理取消订阅
 
