@@ -24,6 +24,8 @@ func TestDownlinkResults(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_NO_SESSION, n.Deliver(downlink("m0", "pk.none", 1)).GetResult())
+	// 服务端发出 CONNACK 之后才把会话标记为已建立，客户端连接成功时不一定已完成。
+	require.Eventually(t, func() bool { return n.sessions.latest("pk.dn") != nil }, waitFor, tick)
 	assert.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_NOT_SUBSCRIBED, n.Deliver(downlink("m1", "pk.dn", 1)).GetResult())
 
 	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
