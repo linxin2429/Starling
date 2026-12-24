@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package iot.connector.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// ConnectorErrorReason 定义 connector.iot 管理接口的专属错误。权限、参数校验、限流与依赖故障使用公共错误。
+// 设备侧的认证与连接失败用 MQTT 原因码表达（设备协议 §2.10、§11.7），不在此登记。
+enum ConnectorErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  CONNECTOR_ERROR_REASON_UNSPECIFIED = 0;
+  // 设备当前没有会话。设备不存在、属于其他租户、超出数据范围与设备离线不区分，避免枚举设备。
+  // metadata：device_session（请求中的资源名，不表示设备是否存在）。
+  CONNECTOR_ERROR_REASON_DEVICE_SESSION_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+}

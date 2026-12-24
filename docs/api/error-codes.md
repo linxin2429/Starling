@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 9 个，reason 108 个。
+- 错误枚举 10 个，reason 109 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -66,6 +66,18 @@
 | `ROUTE_NOT_FOUND` | `NOT_FOUND` | 404 | HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。 |
 | `METHOD_NOT_ALLOWED` | `UNIMPLEMENTED` | 405 | HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。metadata：无。 |
 | `REQUEST_BODY_TOO_LARGE` | `INVALID_ARGUMENT` | 413 | 请求体超过入口配置的大小上限（SEC-62）。metadata：limit\_bytes（上限字节数）。 |
+
+## iot.connector.v1
+
+### ConnectorErrorReason
+
+- 定义：`iot/connector/v1/errors.proto` 中的 `iot.connector.v1.ConnectorErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：ConnectorErrorReason 定义 connector.iot 管理接口的专属错误。权限、参数校验、限流与依赖故障使用公共错误。设备侧的认证与连接失败用 MQTT 原因码表达（设备协议 §2.10、§11.7），不在此登记。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `DEVICE_SESSION_NOT_FOUND` | `NOT_FOUND` | 404 | 设备当前没有会话。设备不存在、属于其他租户、超出数据范围与设备离线不区分，避免枚举设备。metadata：device\_session（请求中的资源名，不表示设备是否存在）。 |
 
 ## iot.device.v1
 

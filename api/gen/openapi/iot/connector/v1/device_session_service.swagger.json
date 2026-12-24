@@ -1,0 +1,173 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Connector API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceSessionService",
+      "description": "DeviceSessionService 查询与断开设备的当前接入会话，用于排障与压测。租户与数据范围来自认证主体，对象级授权由 device\n按发起者的数据范围核实（connector 设计第 9.3 节）。会话取自会话注册表，表示最近一次登记，不含历史；连接历史查询连接日志，\n在线设备列表使用 DeviceService.ListDevices 的 state 过滤。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/deviceSessions/{deviceSession}": {
+      "get": {
+        "summary": "GetDeviceSession 获取设备的当前会话。设备不可见与设备没有会话统一返回 DEVICE_SESSION_NOT_FOUND。",
+        "operationId": "DeviceSessionService_GetDeviceSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.connector.v1.DeviceSession"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceSession",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceSessionService"
+        ]
+      }
+    },
+    "/api/v1/deviceSessions/{deviceSession}:disconnect": {
+      "post": {
+        "summary": "DisconnectDeviceSession 断开设备的当前会话（设备协议 §11.7 的「管理员踢线」：MQTT 5 原因码 0x98，reason = kicked，\n立即离线、不防抖）。不改变设备的启用状态与凭证，设备退避后可以重新上线；需要阻止重新上线时禁用设备。\n设备不可见与设备没有会话统一返回 DEVICE_SESSION_NOT_FOUND；返回 UNAVAILABLE 时没有执行，可以用同一 request_id 重试；\n会话所在节点在 2 秒内没有应答且会话仍在登记时返回 TIMEOUT，结果未知，先用 GetDeviceSession 确认，再换新的 request_id 重试。\n执行开始后不受请求取消与超时影响：请求超时或连接断开时，用同一 request_id 重试取得首次结果，仍在处理时返回 CONFLICT。\n审计按 ADR-0043 写两条：执行前的 disconnect_requested 与执行后的 disconnected（connector 设计第 9.4 节）。",
+        "operationId": "DeviceSessionService_DisconnectDeviceSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.connector.v1.DisconnectDeviceSessionResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceSession",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.connector.v1.DeviceSessionService.DisconnectDeviceSessionBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceSessionService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.connector.v1.DeviceSession": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名 deviceSessions/{device_session}，其中 {device_session} 为设备 ID。"
+        },
+        "device": {
+          "type": "string",
+          "title": "会话所属设备的资源名。",
+          "readOnly": true
+        },
+        "productKey": {
+          "type": "string",
+          "title": "产品标识。",
+          "readOnly": true
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "设备名。",
+          "readOnly": true
+        },
+        "node": {
+          "type": "string",
+          "title": "会话所在的 connector 节点 ID，与连接日志的 node 相同。",
+          "readOnly": true
+        },
+        "connectionId": {
+          "type": "string",
+          "title": "连接 ID，与连接日志、报文日志的 connection_id 相同。",
+          "readOnly": true
+        },
+        "epoch": {
+          "type": "string",
+          "format": "int64",
+          "title": "会话代次：对同一设备单调递增，与设备状态事件的 epoch 相同，用于判断两次查询之间设备是否重新上线。",
+          "readOnly": true
+        },
+        "mqttVersion": {
+          "type": "string",
+          "title": "MQTT 协议版本，取值 3.1.1 或 5，与连接日志的 mqtt_version 相同。",
+          "readOnly": true
+        },
+        "connectTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上线时间。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceSession 是设备在接入层的当前会话。每台设备最多一个，由最近一次成功的上线登记，断开后删除。"
+    },
+    "iot.connector.v1.DeviceSessionService.DisconnectDeviceSessionBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4，24 小时内用同一值重试只断开一次并返回首次结果。为空时不去重，每次调用都会执行；\n北向 REST 客户端应使用 Idempotency-Key 请求头保证重试幂等。"
+        }
+      },
+      "title": "DisconnectDeviceSessionRequest 请求断开一台设备的当前会话。"
+    },
+    "iot.connector.v1.DisconnectDeviceSessionResponse": {
+      "type": "object",
+      "properties": {
+        "deviceSession": {
+          "$ref": "#/definitions/iot.connector.v1.DeviceSession",
+          "title": "被断开的会话（断开之前的内容）。",
+          "readOnly": true
+        }
+      },
+      "title": "DisconnectDeviceSessionResponse 是断开会话的结果。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

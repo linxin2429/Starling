@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+package iot.connector.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Connector API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceSessionService 查询与断开设备的当前接入会话，用于排障与压测。租户与数据范围来自认证主体，对象级授权由 device
+// 按发起者的数据范围核实（connector 设计第 9.3 节）。会话取自会话注册表，表示最近一次登记，不含历史；连接历史查询连接日志，
+// 在线设备列表使用 DeviceService.ListDevices 的 state 过滤。
+// (-- api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: 会话注册表按设备组织，没有租户索引，不提供列表；在线设备列表由 device 提供。 --)
+service DeviceSessionService {
+  // GetDeviceSession 获取设备的当前会话。设备不可见与设备没有会话统一返回 DEVICE_SESSION_NOT_FOUND。
+  rpc GetDeviceSession(GetDeviceSessionRequest) returns (DeviceSession) {
+    option (google.api.http) = {get: "/api/v1/{name=deviceSessions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "connector:deviceSession:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DisconnectDeviceSession 断开设备的当前会话（设备协议 §11.7 的「管理员踢线」：MQTT 5 原因码 0x98，reason = kicked，
+  // 立即离线、不防抖）。不改变设备的启用状态与凭证，设备退避后可以重新上线；需要阻止重新上线时禁用设备。
+  // 设备不可见与设备没有会话统一返回 DEVICE_SESSION_NOT_FOUND；返回 UNAVAILABLE 时没有执行，可以用同一 request_id 重试；
+  // 会话所在节点在 2 秒内没有应答且会话仍在登记时返回 TIMEOUT，结果未知，先用 GetDeviceSession 确认，再换新的 request_id 重试。
+  // 执行开始后不受请求取消与超时影响：请求超时或连接断开时，用同一 request_id 重试取得首次结果，仍在处理时返回 CONFLICT。
+  // 审计按 ADR-0043 写两条：执行前的 disconnect_requested 与执行后的 disconnected（connector 设计第 9.4 节）。
+  rpc DisconnectDeviceSession(DisconnectDeviceSessionRequest) returns (DisconnectDeviceSessionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=deviceSessions/*}:disconnect"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "connector:deviceSession:disconnect"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceSession 是设备在接入层的当前会话。每台设备最多一个，由最近一次成功的上线登记，断开后删除。
+message DeviceSession {
+  option (google.api.resource) = {
+    type: "connector.iot/DeviceSession"
+    pattern: "deviceSessions/{device_session}"
+    singular: "deviceSession"
+    plural: "deviceSessions"
+  };
+
+  // 资源名 deviceSessions/{device_session}，其中 {device_session} 为设备 ID。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 会话所属设备的资源名。
+  string device = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 产品标识。
+  string product_key = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备名。
+  string device_name = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话所在的 connector 节点 ID，与连接日志的 node 相同。
+  string node = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 连接 ID，与连接日志、报文日志的 connection_id 相同。
+  string connection_id = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话代次：对同一设备单调递增，与设备状态事件的 epoch 相同，用于判断两次查询之间设备是否重新上线。
+  int64 epoch = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // MQTT 协议版本，取值 3.1.1 或 5，与连接日志的 mqtt_version 相同。
+  string mqtt_version = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 上线时间。
+  google.protobuf.Timestamp connect_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetDeviceSessionRequest 请求读取一台设备的当前会话。
+message GetDeviceSessionRequest {
+  // 会话资源名 deviceSessions/{设备 ID}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "connector.iot/DeviceSession",
+    (buf.validate.field).string.pattern = "^deviceSessions/[0-9a-f-]{36}$"
+  ];
+}
+
+// DisconnectDeviceSessionRequest 请求断开一台设备的当前会话。
+message DisconnectDeviceSessionRequest {
+  // 会话资源名 deviceSessions/{设备 ID}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "connector.iot/DeviceSession",
+    (buf.validate.field).string.pattern = "^deviceSessions/[0-9a-f-]{36}$"
+  ];
+  // 调用方生成的 UUIDv4，24 小时内用同一值重试只断开一次并返回首次结果。为空时不去重，每次调用都会执行；
+  // 北向 REST 客户端应使用 Idempotency-Key 请求头保证重试幂等。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisconnectDeviceSessionResponse 是断开会话的结果。
+message DisconnectDeviceSessionResponse {
+  // 被断开的会话（断开之前的内容）。
+  DeviceSession device_session = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
