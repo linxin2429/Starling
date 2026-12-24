@@ -1,0 +1,19 @@
+version: 1
+name: smoke
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883']
+tenants: [demo]
+groups:
+  - {name: v5, profile: json4, count: 2}
+  - {name: v311, profile: json4, count: 2, mqtt: 3.1.1}
+  - {name: raw, profile: raw4, count: 2}
+connect: {rate: 6, margin: 10s}
+load:
+  rate: 6
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+downlink:
+  rate: 1
+  mix: {property_set: 60, service_async: 20, service_sync: 20}
+phases:
+  - {name: steady, duration: 1m, measure: true}
+  - {name: drain, duration: 15s, load_ratio: 0}

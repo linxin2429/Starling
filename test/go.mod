@@ -15,6 +15,7 @@ require (
 	github.com/icholy/digest v1.2.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/apps/simulator v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/sdk/device-go v0.0.0-00010101000000-000000000000
@@ -180,6 +181,7 @@ require (
 
 replace (
 	github.com/linxin2429/Starling/api => ../api
+	github.com/linxin2429/Starling/apps/simulator => ../apps/simulator
 	github.com/linxin2429/Starling/pkg => ../pkg
 	github.com/linxin2429/Starling/protocol => ../protocol
 	github.com/linxin2429/Starling/sdk/device-go => ../sdk/device-go

@@ -448,7 +448,7 @@ flowchart LR
   Y["外部故障注入（test/load）"] -.-> D
 ```
 
-- **时间片**：周期 = 分组的设备数 ÷ 分组的目标速率。10 万设备、1 万 msg/s 时周期为 10 秒，分为 1000 个 10 毫秒的时间片，每片 100 台设备。每个时间片由一个 goroutine 依次为其中的设备生成报文，以 `WithCompletion` 提交给 SDK：未完成的报文只占队列内存，不占 goroutine。
+- **时间片**：周期 = 分组的设备数 ÷ 分组的目标速率。10 万设备、1 万 msg/s 时周期为 10 秒，分为 1000 个 10 毫秒的时间片，每片 100 台设备。一个调度协程按时间片为设备分配任务，通过有界队列交给固定数量的工作协程。同一设备始终由一个工作协程按次序生成报文，以 `WithCompletion` 提交给 SDK。未完成的报文只占队列内存，不占 goroutine。批量断开单独执行，沿用每台设备的实际断开时刻。
 - **消息类别**：由场景种子与设备序号初始化的伪随机序列按配比决定，同一场景每次运行、任意分片数下每台设备的序列相同。
 - **基线配比**（共享契约 §13.1）：
 
@@ -465,7 +465,7 @@ flowchart LR
   - 每行属性都带 `seq`（`long`），按设备从 1 递增。核对失败时用 `seq` 的缺口定位丢失的行。
 - **产品与列集合**：5 种压测产品类型（profile），属性数（含 `seq`）分别为 4、8、16、32（JSON）与 4（透传）。80% 的属性上报带全部属性，20% 只带一半，用于覆盖按列集合拆批（ADR-0019 约定）。透传产品 1 万台，占 10%。压测产品使用严格校验模式与默认离线防抖 5 秒。
 - **超长属性**：`json32` 另有一个存入 `prop_ext` 的长文本属性，只在场景设置 `load.ext_ratio` 时随属性上报携带，基线不启用；TDengine 停机场景用它验证 `prop_ext` 补写完整。
-- **调度延迟**：实际调用 SDK 的时刻减去时间片的计划时刻。它反映压测端是否过载，与平台时延分开记录。
+- **调度延迟**：实际调用 SDK 的时刻减去时间片的计划时刻，包含工作队列中的等待时间。它反映压测端是否过载，与平台时延分开记录。
 - **离线设备的时间片**：`load.offline` 为 `buffer`（默认）时照常产生报文，由 SDK 待发队列保存并在重连后发出，`ts` 为产生时刻；为 `skip` 时跳过。
 - **不再重连的设备**（`hold: never` 与 `stay_offline_ratio`）从停止时起不再产生报文。simulator 取消它们未完成的报文，未确认的计入 `unresolved`（第 6.11 节），收尾阶段不等待。
 
@@ -518,7 +518,7 @@ flowchart LR
 - 断开后按动作的 `hold` 决定何时重连：固定时长、区间内随机，或在本次运行中不再重连。simulator 结束该设备的 `Run`，到点再次调用 `Run`；上一次 `Run` 还在等待处理函数时，等它返回后再调用。
 - 同一设备两次主动断开至少间隔 120 秒，避开共享契约 §5.2 的已知偏差（防抖期内重连后又断开，之后定时器重投）。
 - `on_connection_lost` 指定设备遇到非主动断开时的行为：默认由 SDK 退避重连，`stay_offline_ratio` 给出改为停止、不再重连的设备比例（第 6.6 节「不再重连的设备」）。kill connector 的场景中该比例为 20%，用来验证回收；其余设备重连，用来验证数据不丢。
-- `resend` 动作（只用于 JSON 分组）在收到首次应答之后，用 `protocol/alink` 以相同的 `id`、`ts` 与参数编码出相同的字节，经 SDK 的 `Publish` 再发一次，验证平台去重（共享契约 §12.7「重投保持幂等」）。平台在发出首次应答之前已写入去重记录，这次重发必须命中，因此只记为 `replayed`，不放宽上行核对的上限（第 6.11 节）。补足的指令应答同样经 `Publish` 写出。
+- `resend` 动作（只用于 JSON 分组）在收到首次应答之后，用 `protocol/alink` 以相同的 `id`、`ts` 与参数编码出相同的字节，经 SDK 的 `Publish` 再发一次，验证平台去重（共享契约 §12.7「重投保持幂等」）。平台在发出首次应答之前已写入去重记录，这次重发必须命中。重发得到成功 PUBACK 后计入 `replayed`，失败或结果未知时运行无效。重发不放宽上行核对的上限（第 6.11 节）。补足的指令应答同样经 `Publish` 写出。
 
 ### 6.8 分片运行
 
@@ -909,18 +909,19 @@ erDiagram
 
 | 文件 | 每行内容 |
 |---|---|
-| `run.json` | 启动时写出：`run_id`、场景名与 SHA-256 摘要、分片 `i/n`、运行区间 `start_ms` 与 `end_ms`、`phases[]`（名称、起止毫秒）、程序版本、主机、设备数。结束时补写：各项有效性检查与结论。不含凭据与配置原文 |
+| `run.json` | 启动时写入 `run_id`、场景名与 SHA-256 摘要、分片 `i/n`、运行区间 `start_ms` 与 `end_ms`、`phases[]`（名称、起止毫秒）、程序版本、主机、设备数及产品清单。`products[].needs_ext` 表示需要核对超长属性。结束时补写各项有效性检查与结论及抽样记录数 `samples`（省略为 0）。不含凭据与配置原文 |
 | `uplink.jsonl` | `device_id`、`product_id`、`tenant_id`、`kind`（`property` / `event` / `ext`）、`base_ms`（首个窗口起点）、`acked[]`、`unresolved[]`、`rejected[]`、`resent[]`、`replayed[]`（每窗口一项，含义见第 6.11 节）、`excluded[]`（因未归属的透传应答不参与核对的窗口序号）；`property` 行另有 `max_acked_seq`、`max_sent_seq`，以及 `id_prefix`、`id_steps[]`、`id_rows[]`：按入队顺序，每条含属性行的报文各一项，分别为 `id` 序号相对上一条的增量与属性行数，用于由 `seq` 推出 `id` |
 | `connections.jsonl` | `device_id`、`t_ms`、`event`（`up` / `down`）、`by`（`sim` / `server` / `network`）、`mode`（`graceful` / `reset` / `mute`，主动断开时）、`closed_by`（`mute` 时实际关闭连接的一方）、`final`（`down` 时：按 `hold: never` 或 `stay_offline_ratio` 不再重连）、`code`（原因码）、`target`（接入地址） |
-| `downlinks.jsonl` | 每个（设备，`id`）一行：`device_id`、`id`、`method`、`received`（收到次数）、`executed`（执行次数）、`code`、`first_ms`、`replied_ms` |
+| `downlinks.jsonl` | 每个（设备，`id`）一行：`device_id`、`id`、`method`、`received`（收到次数）、`executed`（执行次数）、`code`、`first_ms`、`second_ms`（第二次收到时记录）、`replied_ms` |
 | `commands.jsonl` | 北向下发：`id`（指令 `mid`，没有取得时为空）、`device_id`、类型、北向结果（第 6.10 节）、耗时毫秒 |
 | `samples.jsonl` | 抽样上行：`device_id`、`method`、`id`、`sent_ms`、`acked_ms`、`replied_ms`、`code`、行时间列表 |
 | `anomalies.jsonl` | 非 200 应答、否定确认、放弃的上行，上限 10 万行，超出只计数 |
-| `report.json` | 合计、按阶段与分组的成功率和时延分位数、有效性检查、`verify` 结论 |
+| `report.json` | 合计、按阶段与分组的成功率和时延分位数、有效性检查、`verify` 结论。`p2-script-alloc` 与 `p2-script-pool-down` 另有按阶段起点划分的每秒统计 `seconds[]`，以实际首次写出时间归入半开区间，供编排方按实际注入窗口核对成功率、应答时延和收到首个成功应答的时刻 |
 
 - 窗口计数在内存中为每设备 × 类别 × 窗口的定长数组，它与下行记录都在运行结束时一次写出。`run.json` 没有有效性结论表示运行未结束或异常退出，`report` 与 `verify uplink`、`downlink`、`latest` 拒绝执行；异常退出的运行作废。
 - `up` 的 `t_ms` 为收到成功 CONNACK 的时刻。平台在写出 CONNACK 之前登记会话，旧会话已清理时两者只差应答的传输时间；`down` 的取值见第 6.7 节。收到 CONNACK 后没有完成订阅就断开的连接同样写 `up` 与 `down`：平台已经产生这个会话的上线与断开。
 - 连接事件边运行边写，每秒刷新一次，供 `verify presence` 与 `verify offline` 在运行中读取。读取时忽略最后一条不完整的行。
+- `verify uplink`、`verify offline` 和 `verify downlink` 在运行目录的 `verify-<类别>.json` 中以 `rows_by_kind` 分别记录各类数据的预期与实际行数。TDengine 停机场景除了逐台核对 OFFLINE，也按成功建连次数核对 ONLINE。指令核对按产品和运行区间独立枚举归档，检查双向缺失、重复以及内容一致性。`repeated_ids` 统计设备重复收到的指令数。`repeated_executed_ids` 只计在本次运行中创建且前两次接收都在运行区间内、执行一次、应答 200、成功终结且归档唯一完整的指令。
 - 文件没有自动过期，由 `make load-clean` 删除；默认目录为仓库 `tmp/load/`。
 
 ## 9. 公开接口
@@ -1198,7 +1199,7 @@ SDK 与 simulator 不发布、不订阅 NATS，不定义事件。核对所依赖
 | `mqtt.server_name` | 空 | 对应 `TLS.ServerName`；为空时取接入地址的主机名 |
 | `mqtt.allow_insecure_transport` | `false` | 对应 `AllowInsecureTransport` |
 | `source.cidr` | `127.0.64.0/26` | 源地址池；为空时不绑定源地址 |
-| `memory_limit_bytes` | 4 GiB | 设为 Go 运行时软上限 |
+| `memory_limit_bytes` | 4 GiB | Go 运行时软上限。单机容量验收与压测环境显式设为 4093640704 字节（3904 MiB），以进程 RSS 峰值检查 4 GiB 目标 |
 
 账号以别名为键的映射表示，而不是列表：环境变量不能寻址列表元素。别名匹配 `^[a-z0-9]+(_[a-z0-9]+)*$`，环境变量中写大写。
 
@@ -1243,6 +1244,7 @@ phases:
 | `groups[].on_connection_lost.stay_offline_ratio` | 0 | 0～1，非主动断开后不再重连的设备比例 |
 | `groups[].weight` | 1 | 1～10，该组每台设备的上行速率相对其他组的倍数 |
 | `groups[].mix` | 同 `load.mix` | 该组自己的消息类别配比，格式与 `load.mix` 相同 |
+| `groups[].column_sets` | 省略 | DA-10 列集合验证。仅限 `json8` 纯属性分组，取 2～5。每台设备从 8 列开始，每次减少 1 列，达到指定集合数后循环。省略时仍按第 6.6 节的 80% 全列、20% 半列生成 |
 | `load.rate` | 0 | 全部设备合计的每秒上行数，按 `weight` 分到每台设备 |
 | `load.mix` | `rate` 大于 0 时必填 | `property`、`event`、`batch`、`reply` 的百分比，合计 100 |
 | `load.batch.time_groups`、`event_points` | 3、2 | 每条批量上报的属性时间组数与事件数 |
@@ -1306,6 +1308,8 @@ phases:
 | paho.mqtt.golang（3.1.1） | 2 万 | 10 | 41.1 → 41.2 KB | 2000 条/秒：0.43 核 |
 
 10 万连接在约 10 秒内建立（并发 200，无认证），进程总内存约 1.9 GB。内存为进程 RSS 增量除以连接数。测量不含 SDK 自身状态、TLS 与应答接收，SDK-4 与 SIM-2 用实现代码复测。
+
+[SIM-2 单机复测](../0161-p2-simulator.md)采用独立的[回环对端](../../test/load/mochiserver/README.md)和 3904 MiB Go 内存软上限。10 万设备以每秒 1 万条运行 10 分钟，3 万台同时离线 123.983 秒并全部恢复。峰值 RSS 为 3859008 KiB（3.680 GiB），平均 CPU 为 1.34 核，计量期间约 1.54 核，调度延迟 P99 为 44.78 毫秒。这组数据只覆盖模拟器单进程。30 分钟的全链路基线另行验收。
 
 simulator 预算（10 万设备：9 万 MQTT 5、1 万 3.1.1，1 万 msg/s）：
 

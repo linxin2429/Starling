@@ -1,0 +1,69 @@
+version: 1
+name: p2-script-alloc
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, b, c, e]
+script_pools:
+  same:
+    - [a, b]
+    - [a, e]
+  different:
+    - [a, c]
+groups:
+  - name: a
+    profile: raw4
+    count: 200
+    tenant: a
+    mix: {property: 100}
+  - name: b
+    profile: raw4
+    count: 200
+    tenant: b
+    mix: {property: 100}
+  - name: c
+    profile: raw4
+    count: 200
+    tenant: c
+    mix: {property: 100}
+  - name: e
+    profile: raw4
+    count: 300
+    tenant: e
+    weight: 5
+    mix: {property: 100}
+connect: {rate: 1000}
+load:
+  rate: 210
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: before, duration: 5m, measure: true}
+  - {name: fault, duration: 9m, measure: true}
+  - {name: crash, duration: 5m, measure: true}
+  - {name: recover, duration: 10m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: fault+0m
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 3m
+    fault: native
+  - at: fault+3m
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 3m
+    fault: regex
+  - at: fault+6m
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 3m
+    fault: alloc
+  - at: crash
+    type: raw_fault
+    select: {group: e}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 40ms

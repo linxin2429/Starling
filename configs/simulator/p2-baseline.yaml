@@ -1,0 +1,23 @@
+version: 1
+name: p2-baseline
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [load_a, load_b]
+groups:
+  - {name: json4, profile: json4, count: 25000}
+  - {name: json8, profile: json8, count: 25000}
+  - {name: json16, profile: json16, count: 25000}
+  - {name: json32, profile: json32, count: 5000}
+  - {name: json32-v311, profile: json32, count: 10000, mqtt: 3.1.1}
+  - {name: raw4, profile: raw4, count: 10000}
+connect: {rate: 1000}
+load:
+  rate: 10000
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+downlink:
+  rate: 100
+  mix: {property_set: 60, service_async: 20, service_sync: 20}
+phases:
+  - {name: warmup, duration: 3m, load_ratio: 0.2}
+  - {name: steady, duration: 30m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}

@@ -32,6 +32,7 @@ type options struct {
 	metrics     *Metrics
 	clk         clock.Clock
 	dialTimeout time.Duration
+	localAddr   netip.Addr
 	tp          trace.TracerProvider
 }
 
@@ -66,6 +67,10 @@ func WithClock(c clock.Clock) Option { return func(o *options) { o.clk = c } }
 // WithDialTimeout 设置单个 IP 的连接超时（默认 DefaultDialTimeout）；Client 以 Config.DialTimeout 为准。
 func WithDialTimeout(d time.Duration) Option { return func(o *options) { o.dialTimeout = d } }
 
+// WithLocalAddr 指定 TCP 连接的本地源 IP。端口始终由系统分配，零值沿用系统选址。
+// 仅改变本地绑定地址，目标解析、端口与地址策略仍按每次拨号检查。
+func WithLocalAddr(addr netip.Addr) Option { return func(o *options) { o.localAddr = addr } }
+
 // Dialer 是受出站策略约束的 TCP 拨号器，可并发使用。
 //
 // 拨号过程：校验网络类型与端口 → 主机为 IP 字面量时直接校验，为域名时先校验名单再解析 →
@@ -85,6 +90,9 @@ func NewDialer(policy *Policy, opts ...Option) *Dialer {
 	}
 	d := &Dialer{policy: policy, resolver: o.resolver, metrics: o.metrics}
 	d.net = net.Dialer{Timeout: o.dialTimeout, KeepAlive: DefaultKeepAlive, ControlContext: d.control}
+	if o.localAddr.IsValid() {
+		d.net.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(o.localAddr.Unmap(), 0))
+	}
 	return d
 }
 

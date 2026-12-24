@@ -1,0 +1,29 @@
+{
+  "schema": "starling.tsl/v1",
+  "properties": [
+    {"identifier": "seq", "name": "序号", "dataType": {"type": "long"}, "accessMode": "r"},
+    {"identifier": "v1", "name": "测量值1", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v2", "name": "测量值2", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v3", "name": "测量值3", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v4", "name": "测量值4", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v5", "name": "测量值5", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v6", "name": "测量值6", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v7", "name": "测量值7", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v8", "name": "测量值8", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v9", "name": "测量值9", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v10", "name": "测量值10", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v11", "name": "测量值11", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v12", "name": "测量值12", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v13", "name": "测量值13", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v14", "name": "测量值14", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v15", "name": "测量值15", "dataType": {"type": "double"}, "accessMode": "rw"}
+  ],
+  "events": [
+    {"identifier": "sample", "name": "采样", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]}
+  ],
+  "services": [
+    {"identifier": "echo", "name": "回显", "callType": "sync", "inputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "slow", "name": "延时", "callType": "async", "inputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "count", "name": "执行次数", "callType": "sync", "inputs": [], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]}
+  ]
+}

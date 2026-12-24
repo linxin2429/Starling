@@ -1,0 +1,36 @@
+version: 1
+name: p2-script-pool-down
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, b, c, d]
+script_pools:
+  same:
+    - [a, b]
+  different:
+    - [a, c]
+groups:
+  - name: a
+    profile: raw4
+    count: 200
+    tenant: a
+    mix: {property: 100}
+  - name: b
+    profile: raw4
+    count: 200
+    tenant: b
+    mix: {property: 100}
+  - name: c
+    profile: raw4
+    count: 200
+    tenant: c
+    mix: {property: 100}
+  - {name: d, profile: json4, count: 1000, tenant: d}
+connect: {rate: 1000}
+load:
+  rate: 160
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: before, duration: 5m, measure: true}
+  - {name: fault, duration: 10m, measure: true}
+  - {name: recover, duration: 10m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}

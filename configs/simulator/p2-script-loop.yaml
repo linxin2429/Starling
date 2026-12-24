@@ -1,0 +1,41 @@
+version: 1
+name: p2-script-loop
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, b]
+script_pools:
+  same:
+    - [a, b]
+groups:
+  - name: x
+    profile: raw4
+    count: 200
+    tenant: a
+    mix: {property: 100}
+    product: x
+  - name: y
+    profile: raw4
+    count: 200
+    tenant: a
+    mix: {property: 100}
+    product: y
+  - name: b
+    profile: raw4
+    count: 200
+    tenant: b
+    mix: {property: 100}
+connect: {rate: 1000}
+load:
+  rate: 60
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: before, duration: 5m, measure: true}
+  - {name: fault, duration: 5m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: fault
+    type: raw_fault
+    select: {group: x}
+    probability: 1
+    duration: 5m
+    fault: loop

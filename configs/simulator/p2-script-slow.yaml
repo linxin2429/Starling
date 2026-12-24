@@ -1,0 +1,68 @@
+version: 1
+name: p2-script-slow
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, b, d]
+script_pools:
+  same:
+    - [a, b]
+groups:
+  - name: a
+    profile: raw4
+    count: 2000
+    tenant: a
+    mix: {property: 100}
+  - name: b
+    profile: raw4
+    count: 40
+    tenant: b
+    mix: {property: 100}
+  - {name: d, profile: json4, count: 18000, tenant: d}
+connect: {rate: 1000}
+load:
+  rate: 10020
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: before, duration: 5m, measure: true}
+  - {name: slow, duration: 15m, measure: true}
+  - {name: catch-up, duration: 20m}
+  - {name: large, duration: 10m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: before
+    type: load_scale
+    select: {group: a}
+    duration: 5m
+    factor: 0.1
+  - at: slow
+    type: load_scale
+    select: {group: a}
+    duration: 15m
+    factor: 0.1
+  - at: slow
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 15m
+    fault: busy
+    decode_cost: 45ms
+    encode_cost: 45ms
+  - at: catch-up
+    type: load_scale
+    select: {group: a}
+    duration: 20m
+    factor: 0
+  - at: large
+    type: load_scale
+    select: {group: a}
+    duration: 10m
+    factor: 0.1
+  - at: large
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 10m
+    fault: busy
+    decode_cost: 45ms
+    encode_cost: 45ms
+    frame_bytes: 65536

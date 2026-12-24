@@ -3,6 +3,7 @@ go 1.27.5
 use (
 	./api
 	./apps/iotctl
+	./apps/simulator
 	./pkg
 	./protocol
 	./sdk/device-go
