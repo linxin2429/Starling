@@ -33,6 +33,8 @@ func TestConfigValidate(t *testing.T) {
 		{"只有口令", valid(func(c *Config) { c.Password = "p" }), "nats.user"},
 		{"证书与私钥不成对", valid(func(c *Config) { c.TLS.CertPath = "/c" }), "同时配置"},
 		{"负时长", valid(func(c *Config) { c.DrainTimeout = -time.Second }), "drain_timeout"},
+		{"异步发布不限时", valid(func(c *Config) { c.AsyncPublishTimeout = 0 }), ""},
+		{"异步发布负时长", valid(func(c *Config) { c.AsyncPublishTimeout = -1 }), "async_publish_timeout"},
 		{"负数量", valid(func(c *Config) { c.MaxPingsOut = -1 }), "max_pings_out"},
 		{"分区数越界", valid(func(c *Config) { c.Partitions = 2000 }), "partitions"},
 	}
@@ -54,6 +56,8 @@ func TestConfigWithDefaults(t *testing.T) {
 	got := Config{Servers: []string{"x"}}.withDefaults()
 	want := DefaultConfig()
 	want.Servers = []string{"x"}
+	assert.Equal(t, 5*time.Second, want.AsyncPublishTimeout)
+	want.AsyncPublishTimeout = 0 // 显式 0 表示不限时
 	assert.Equal(t, want, got)
 }
 

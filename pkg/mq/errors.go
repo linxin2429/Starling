@@ -12,6 +12,21 @@ import (
 // ErrSkip 由 handler 返回，表示消息无需处理（例如不认识的 ce-type，MQ-51）：Ack 并计为 skipped。
 var ErrSkip = errors.New("mq: 跳过消息")
 
+// holdError 标记熔断期间的依赖故障，消息留待恢复后本地重试。
+type holdError struct{ err error }
+
+func (e *holdError) Error() string { return "hold: " + e.err.Error() }
+func (e *holdError) Unwrap() error { return e.err }
+
+// Hold 标记依赖整体故障。先调用 Pause 再返回 Hold，消费者保留并续期该投递直至 Resume。
+// 未暂停时按普通错误处理。err 为 nil 时返回 nil。
+func Hold(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &holdError{err: err}
+}
+
 // permanentError 标记不可重试的错误。
 type permanentError struct{ err error }
 

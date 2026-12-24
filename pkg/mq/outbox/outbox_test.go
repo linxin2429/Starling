@@ -126,6 +126,7 @@ func (s *memStore) add(subject string) uuid.UUID {
 	s.recs[id] = &memRec{record: record{id: id, subject: subject, header: nats.Header{
 		mq.HeaderSpecVersion: {"1.0"}, mq.HeaderID: {id.String()}, mq.HeaderType: {"iot.a.b.c.v1"},
 		mq.HeaderSource: {"/iot/a"}, mq.HeaderTime: {"2026-11-08T08:00:00.000Z"},
+		mq.HeaderContentType: {mq.ContentTypeProto},
 	}, payload: []byte("x")}}
 	return id
 }

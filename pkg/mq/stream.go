@@ -16,16 +16,18 @@ import (
 
 // 标准 stream 名称（分区流为 <前缀>_<p>，SINK 为 SINK_<分组>）。
 const (
-	StreamUplink = "UPLINK"
-	StreamEvents = "EVENTS"
-	StreamTrace  = "TRACE"
-	StreamDomain = "DOMAIN"
-	StreamTasks  = "TASKS"
-	StreamNotify = "NOTIFY"
-	StreamAudit  = "AUDIT"
-	StreamSink   = "SINK"
-	StreamSub    = "SUB"
-	StreamDLQ    = "DLQ"
+	StreamUplink      = "UPLINK"
+	StreamEvents      = "EVENTS"
+	StreamTrace       = "TRACE"
+	StreamDomain      = "DOMAIN"
+	StreamTasks       = "TASKS"
+	StreamTimers      = "TIMERS"
+	StreamScriptRetry = "SCRIPT_RETRY"
+	StreamNotify      = "NOTIFY"
+	StreamAudit       = "AUDIT"
+	StreamSink        = "SINK"
+	StreamSub         = "SUB"
+	StreamDLQ         = "DLQ"
 )
 
 // 标准 stream 参数（MQ-06 表）。
@@ -91,7 +93,25 @@ func TraceStreamNames(partitions int) []string { return partitionNames(StreamTra
 func UplinkStream(p int, o StreamOptions) jetstream.StreamConfig {
 	return o.apply(jetstream.StreamConfig{
 		Name: PartitionStreamName(StreamUplink, p), Description: "上行原始消息（connector → processor）",
-		Subjects: []string{UplinkSubject(p)}, Retention: jetstream.WorkQueuePolicy,
+		Subjects: []string{UplinkSubject(p), UplinkSimSubject(p)}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: dataMaxAge, Discard: jetstream.DiscardNew, Duplicates: dataDuplicates,
+	})
+}
+
+// TimerStream 返回 TIMERS：WorkQueue，7d，满时拒绝新消息，去重窗口 10m。
+func TimerStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamTimers, Description: "到期定时器（scheduler → 登记服务）",
+		Subjects: []string{"timer.>"}, Retention: jetstream.WorkQueuePolicy,
+		MaxAge: weekMaxAge, Discard: jetstream.DiscardNew, Duplicates: internalDuplicates,
+	})
+}
+
+// ScriptRetryStream 返回 SCRIPT_RETRY：WorkQueue，24h，满时拒绝新消息，去重窗口 2m。
+func ScriptRetryStream(o StreamOptions) jetstream.StreamConfig {
+	return o.apply(jetstream.StreamConfig{
+		Name: StreamScriptRetry, Description: "按脚本池延后处理的上行信封",
+		Subjects: []string{"iot.scriptretry.>"}, Retention: jetstream.WorkQueuePolicy,
 		MaxAge: dataMaxAge, Discard: jetstream.DiscardNew, Duplicates: dataDuplicates,
 	})
 }
@@ -190,16 +210,16 @@ func DLQStream(o StreamOptions) jetstream.StreamConfig {
 }
 
 // StandardStreams 返回设计文档 §5.4 的全部标准 stream：UPLINK / EVENTS / TRACE 各 partitions 个分区，
-// 以及 DOMAIN、TASKS、NOTIFY、AUDIT、SUB、DLQ 和默认分组 SINK_default（sink.>）。
+// 以及 DOMAIN、TASKS、TIMERS、SCRIPT_RETRY、NOTIFY、AUDIT、SUB、DLQ 和默认分组 SINK_default（sink.>）。
 // 按租户拆分 SINK 分组时，用 SinkStream 构造各分组并替换默认分组。
 func StandardStreams(partitions int, o StreamOptions) []jetstream.StreamConfig {
 	partitions = max(partitions, 1)
-	out := make([]jetstream.StreamConfig, 0, 3*partitions+7)
+	out := make([]jetstream.StreamConfig, 0, 3*partitions+9)
 	for p := range partitions {
 		out = append(out, UplinkStream(p, o), EventsStream(p, o), TraceStream(p, o))
 	}
 	return append(out,
-		DomainStream(o), TasksStream(o), NotifyStream(o), AuditStream(o),
+		DomainStream(o), TasksStream(o), TimerStream(o), ScriptRetryStream(o), NotifyStream(o), AuditStream(o),
 		SinkStream("default", nil, 0, o), SubStream(o), DLQStream(o),
 	)
 }

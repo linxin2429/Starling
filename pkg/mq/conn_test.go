@@ -266,3 +266,65 @@ func writeTestCert(t *testing.T, dir string) (caPath, certPath, keyPath string) 
 	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
 	return certPath, certPath, keyPath
 }
+
+func TestFlushAndSubscription(t *testing.T) {
+	t.Parallel()
+	checkSubscription(t, newEnv(t))
+}
+
+func checkSubscription(t *testing.T, env *testEnv) {
+	t.Helper()
+	ctx := t.Context()
+	sender, err := nats.Connect(env.url)
+	require.NoError(t, err)
+	defer sender.Close()
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	received := 0
+	sub, err := env.conn.Subscribe(ctx, RealtimeFilter(tenantA), SubscribeOptions{PendingMsgs: 1}, func(context.Context, *Message) {
+		received++
+		if received == 1 {
+			close(started)
+			<-unblock
+		}
+	})
+	require.NoError(t, err)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, env.conn.Flush(canceled), context.Canceled)
+	require.NoError(t, env.conn.Flush(ctx))
+	subject := RealtimeSubject(tenantA, "prop")
+	require.NoError(t, sender.Publish(subject, nil))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Flush 后另一连接发布的首条消息未到达")
+	}
+	// 阻住处理器，等待全部消息到达后再排空，计数应等于实际丢弃条数。
+	const n = 10
+	for range n {
+		require.NoError(t, sender.Publish(subject, nil))
+	}
+	require.NoError(t, sender.Flush())
+	require.NoError(t, env.conn.Flush(ctx))
+	dropped, err := sub.Dropped()
+	require.NoError(t, err)
+	require.Positive(t, dropped)
+	require.NoError(t, sub.Drain())
+	select {
+	case <-sub.Closed():
+		t.Fatal("回调尚未返回，订阅不应关闭")
+	default:
+	}
+	release()
+	select {
+	case <-sub.Closed():
+		assert.Equal(t, n+1, dropped+received)
+	case <-time.After(5 * time.Second):
+		t.Fatal("未完成订阅排空")
+	}
+	_, err = sub.Dropped()
+	require.ErrorIs(t, err, nats.ErrBadSubscription)
+}

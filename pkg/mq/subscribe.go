@@ -41,7 +41,22 @@ type SubscribeOptions struct {
 }
 
 // Subscription 是 core 订阅。
-type Subscription struct{ sub *nats.Subscription }
+type Subscription struct {
+	sub    *nats.Subscription
+	closed <-chan struct{}
+}
+
+// Closed 在取消订阅、排空或连接关闭且最后一次回调已返回后关闭，供回收处理器资源。
+func (s *Subscription) Closed() <-chan struct{} { return s.closed }
+
+// Dropped 返回此订阅因待处理上限而丢弃的累计条数（MQ-56），取消后无法读取。
+func (s *Subscription) Dropped() (int, error) {
+	n, err := s.sub.Dropped()
+	if err != nil {
+		return 0, fmt.Errorf("mq: 查询订阅 %s 的丢弃条数: %w", s.sub.Subject, err)
+	}
+	return n, nil
+}
 
 // Unsubscribe 立即取消订阅。
 func (s *Subscription) Unsubscribe() error {
@@ -99,9 +114,12 @@ func (c *Conn) Subscribe(ctx context.Context, subject string, opts SubscribeOpti
 	if pb <= 0 {
 		pb = DefaultPendingBytes
 	}
+	// 先安装回调，再借 SetPendingLimits 在订阅锁下校验仍有效，覆盖注册回调前连接已关闭的竞态。
+	closed := make(chan struct{})
+	sub.SetClosedHandler(func(string) { close(closed) })
 	if err := sub.SetPendingLimits(pm, pb); err != nil {
 		_ = sub.Unsubscribe() // 设置失败时回滚订阅
 		return nil, fmt.Errorf("mq: 设置 %s 的待处理上限: %w", subject, err)
 	}
-	return &Subscription{sub: sub}, nil
+	return &Subscription{sub: sub, closed: closed}, nil
 }

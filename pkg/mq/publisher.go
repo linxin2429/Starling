@@ -197,6 +197,8 @@ func (p *Publisher) PublishMsgs(ctx context.Context, msgs []*nats.Msg) []Publish
 			metrics.ObserveCtx(ctx, p.conn.metrics.publishSeconds.WithLabelValues(streamFamily(w.subject)),
 				p.conn.clock.Since(start).Seconds())
 			continue
+		case <-p.conn.Closed():
+			err = fmt.Errorf("mq: 等待 %s 的 PubAck: %w", w.subject, nats.ErrConnectionClosed)
 		case perr := <-w.future.Err():
 			err = fmt.Errorf("mq: 异步发布到 %s: %w", w.subject, perr)
 		case <-ctx.Done():
@@ -217,9 +219,29 @@ func (p *Publisher) PublishCore(ctx context.Context, ev Event) error {
 		p.recordError(span, ev.Subject, errKindInvalid, err)
 		return err
 	}
+	return p.publishCore(span, msg)
+}
+
+// ForwardCore 将已有消息原样转发到另一个 core subject，保留全部标准头、追踪上下文和消息体。
+// 不转发原消息的 Reply，避免把应答投递到旧请求的临时收件箱。
+func (p *Publisher) ForwardCore(ctx context.Context, subject string, msg *Message) error {
+	_, span := p.startSpan(ctx, subject)
+	defer span.End()
+	out := &nats.Msg{Subject: subject}
+	if msg != nil {
+		out.Header, out.Data = msg.Header, msg.Data
+	}
+	if err := checkMsg(out); err != nil {
+		p.recordError(span, subject, errKindInvalid, err)
+		return err
+	}
+	return p.publishCore(span, out)
+}
+
+func (p *Publisher) publishCore(span trace.Span, msg *nats.Msg) error {
 	if err := p.conn.nc.PublishMsg(msg); err != nil {
-		err = fmt.Errorf("mq: core 发布到 %s: %w", ev.Subject, err)
-		p.recordError(span, ev.Subject, errorKind(err), err)
+		err = fmt.Errorf("mq: core 发布到 %s: %w", msg.Subject, err)
+		p.recordError(span, msg.Subject, errorKind(err), err)
 		return err
 	}
 	return nil
@@ -285,7 +307,9 @@ func checkMsg(msg *nats.Msg) error {
 	if err := ValidateSubject(msg.Subject); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidEvent, err)
 	}
-	for _, k := range []string{HeaderMsgID, HeaderSpecVersion, HeaderID, HeaderType, HeaderSource, HeaderTime} {
+	for _, k := range []string{
+		HeaderMsgID, HeaderSpecVersion, HeaderID, HeaderType, HeaderSource, HeaderTime, HeaderContentType,
+	} {
 		if len(msg.Header[k]) == 0 || msg.Header[k][0] == "" {
 			return fmt.Errorf("%w: 缺少消息头 %s", ErrInvalidEvent, k)
 		}
@@ -295,15 +319,16 @@ func checkMsg(msg *nats.Msg) error {
 
 // errorKind 把发布错误归类为低基数的指标标签。
 func errorKind(err error) string {
-	var apiErr *jetstream.APIError
+	_, rejected := errors.AsType[*jetstream.APIError](err)
 	switch {
 	case errors.Is(err, ErrInvalidEvent):
 		return errKindInvalid
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout),
+		errors.Is(err, jetstream.ErrAsyncPublishTimeout):
 		return errKindTimeout
 	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, jetstream.ErrNoStreamResponse):
 		return errKindNoResponder
-	case errors.As(err, &apiErr):
+	case rejected:
 		return errKindRejected
 	default:
 		return errKindOther

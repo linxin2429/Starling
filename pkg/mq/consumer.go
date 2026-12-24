@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -60,6 +59,10 @@ var errDedupBusy = errors.New("mq: 同一消息正在处理中")
 // Handler 处理一条 JetStream 消息。返回值语义见 Consumer。
 type Handler func(ctx context.Context, d *Delivery) error
 
+// BatchHandler 按接收顺序处理一批消息，结果必须与 ds 等长同序，逐条沿用 Handler 的确认语义。
+// 一批中可能有多个租户，不能复用首条消息的身份。每条消息的租户与追踪上下文由 Delivery.Context 还原。
+type BatchHandler func(ctx context.Context, ds []*Delivery) []error
+
 // Deduper 是消费端去重存储（mq/inbox 的 Valkey 与内存实现满足该接口）。
 // 每个键有「处理中」（带租期）与「已完成」两种状态：处理中的消息稍后重投，已完成的消息直接确认。
 type Deduper interface {
@@ -75,8 +78,9 @@ type Deduper interface {
 // Delivery 是一次 JetStream 投递。
 type Delivery struct {
 	Message
-	msg  jetstream.Msg
-	meta *jetstream.MsgMetadata
+	msg     jetstream.Msg
+	meta    *jetstream.MsgMetadata
+	service string
 }
 
 // Stream 返回消息所在的 stream。
@@ -108,7 +112,7 @@ type ConsumerSpec struct {
 	FilterSubjects []string
 	// AckWait 为确认等待时长，默认 30s（MQ-48）。
 	AckWait time.Duration
-	// HandlerTimeout 为单条消息处理超时，默认 AckWait 的一半；不得超过 AckWait 的 80%，
+	// HandlerTimeout 为单条消息或整批消息的处理超时，默认 AckWait 的一半；不得超过 AckWait 的 80%，
 	// 余量用于给已拉取、尚未开始处理的消息续期（InProgress）与确认。
 	HandlerTimeout time.Duration
 	// MaxDeliver 为最大投递次数，默认 8（有副作用的消费者建议 5，MQ-50）。
@@ -141,15 +145,25 @@ type ConsumerSpec struct {
 	DeliverPolicy jetstream.DeliverPolicy
 	// MetricsInterval 为积压指标的刷新间隔，默认 15s。
 	MetricsInterval time.Duration
-	// Handler 为消息处理函数；必填。
+	// Handler 为单条消息处理函数，与 BatchHandler 二选一。
 	Handler Handler
+	// BatchHandler 为批量处理函数，不能与 Dedup 一起使用，Concurrency 为每个 stream 的并发批数。
+	BatchHandler BatchHandler
+	// MaxBatch 为批量处理时一次调用最多交付的消息数。
+	MaxBatch int
+	// MaxWait 为批量处理时从首条消息开始凑批的时长上限。
+	MaxWait time.Duration
 	// OnGap 为可选的缺口回调，用于消费者维护的派生状态在漏消息时自行修复（如 apigw 覆盖吊销纪元，ADR-0031）。
-	// 确保 durable 时，若 durable 将新建（不存在），或已存在但有未消费的消息已被 stream 删除
-	// （AckFloor.Stream + 1 < stream 的 FirstSeq），在创建或开始拉取之前调用；返回错误时不创建、不拉取，
+	// 确保 durable 时，若 durable 将新建（不存在），或已存在但有消息可能遗漏（见 CoveredUntil），
+	// 在创建或开始拉取之前调用。返回错误时不创建、不拉取，
 	// 退避后重新确保。进程重启、重试与多副本并发启动都可能让它重复执行，须幂等。为 nil 时不做缺口判定。
 	// durable 新建且 DeliverPolicy 为 DeliverNew 时，durable 按起始序号创建，起点是回调之前记录的 stream 位置，
 	// 回调执行期间发布的消息不会丢失（可能重复投递，由消费端幂等吸收）。
 	OnGap func(ctx context.Context) error
+	// CoveredUntil 可选，仅与 OnGap 一起使用。返回派生状态已覆盖的发布时刻（含），零值表示没有覆盖。
+	// 有消息被删除时，流中最早消息的时间（空流取 LastTime）不晚于此时刻则无缺口。返回错误时退避重试。
+	// 未配置时沿用 AckFloor.Stream + 1 < FirstSeq 判定。
+	CoveredUntil func(ctx context.Context) (time.Time, error)
 	// OnDeadLetter 为可选的 DLQ 回调：消息经 Permanent、超过 MaxDeliver、MAX_DELIVERIES 通告补转三条路径
 	// 写入 DLQ 成功且不是重复写入时同步调用，class 为 DLQReasonPermanent / DLQReasonMaxDeliver / DLQReasonAdvisory。
 	// 回调在消费路径上执行，不得阻塞（只置标记，由后台组件处理），也不得在返回后继续使用 ctx。
@@ -174,6 +188,9 @@ func (s ConsumerSpec) withDefaults() ConsumerSpec {
 	}
 	if s.Concurrency <= 0 {
 		s.Concurrency = 1
+	}
+	if s.BatchHandler == nil {
+		s.MaxBatch = 1
 	}
 	if s.Retry.Base <= 0 && s.Retry.Max <= 0 {
 		s.Retry = DefaultBackoff()
@@ -203,8 +220,8 @@ func (s ConsumerSpec) validate() error {
 			errs = append(errs, err)
 		}
 	}
-	if s.Handler == nil {
-		errs = append(errs, errors.New("handler 不能为空"))
+	if err := s.validateHandlers(); err != nil {
+		errs = append(errs, err)
 	}
 	if s.MaxDeliver <= 0 {
 		errs = append(errs, fmt.Errorf("MaxDeliver 必须为正，实际为 %d", s.MaxDeliver))
@@ -218,23 +235,39 @@ func (s ConsumerSpec) validate() error {
 	return errors.Join(errs...)
 }
 
+func (s ConsumerSpec) validateHandlers() error {
+	switch {
+	case (s.Handler == nil) == (s.BatchHandler == nil):
+		return errors.New("handler 与 BatchHandler 必须且只能设置一个")
+	case s.BatchHandler != nil && s.Dedup != nil:
+		return errors.New("BatchHandler 不能与 Dedup 同时配置")
+	case s.BatchHandler != nil && (s.MaxBatch <= 0 || s.MaxWait <= 0):
+		return errors.New("配置 BatchHandler 时 MaxBatch 与 MaxWait 必须为正数")
+	case s.CoveredUntil != nil && s.OnGap == nil:
+		return errors.New("CoveredUntil 需要同时设置 OnGap")
+	default:
+		return nil
+	}
+}
+
 // Consumer 是 JetStream pull consumer 组件（实现 app.Component）：在每个 stream 上幂等创建 durable
 // （失败按 1s 起、上限 30s 退避重试，不让进程退出；见 Run），每次拉取至多 BatchSize 条消息，
-// 由 Concurrency 个协程逐条处理，并按 handler 的返回值处理：
+// 由 Concurrency 个协程逐条或按批处理，并按 handler 的返回值处理：
 //
 //   - nil：Ack；
 //   - ErrSkip（如不认识的 ce-type）、inbox 判定已处理完成：Ack，计为 skipped；
 //   - inbox 判定同一消息正在别处处理：按剩余租期（以 HandlerTimeout 为上限）NakWithDelay；
 //     最后一次投递时先在本地等待租约结束再判定一次，仍在处理中才按 MaxDeliver 转入 DLQ；
 //   - Retry(err, delay)：NakWithDelay(delay)；
+//   - Hold(err)：暂停时保留到恢复，未暂停时按普通错误处理；
 //   - Permanent(err)：发布到 DLQ（收到 PubAck）后 Term；
 //   - 其他错误：按投递次数指数退避后 Nak；
 //   - 已达 MaxDeliver 仍失败：发布到 DLQ 后 Term；DLQ 发布失败时退避后 Nak，不丢消息。
 //
-// 已拉取、尚未开始处理的消息每隔 (AckWait-HandlerTimeout)/2 调用一次 InProgress，排队时间不计入 AckWait；
-// 当前批次的消息全部开始处理后才发起下一次拉取，本地缓冲不超过 BatchSize 条。
-// handler 的 ctx 已续接消息头中的追踪上下文，并携带租户与系统主体（MQ-52）。
-// ctx 取消后停止拉取，已开始处理的消息完成后再确认，已拉取未处理的消息立即 Nak 交还（MQ-62、MQ-63）。
+// 排队、凑批与保留的消息周期调用 InProgress，排队时间不计入 AckWait。每个流的本地在途消息数
+// 至多约为 BatchSize + Concurrency × MaxBatch（逐条模式 MaxBatch 视为 1）。
+// 单条处理的 ctx 续接消息的追踪上下文，携带租户与系统主体；批量处理使用 Delivery.Context（MQ-52）。
+// ctx 取消后停止拉取，已开始处理的消息完成后再确认；排队消息在非暂停状态下 Nak 交还（MQ-62、MQ-63）。
 type Consumer struct {
 	conn        *Conn
 	spec        ConsumerSpec
@@ -243,6 +276,8 @@ type Consumer struct {
 	ensureRetry Backoff // 确保 durable 失败后的重试退避
 	mu          sync.Mutex
 	stream      map[string]jetstream.Stream
+	queues      map[*msgQueue]struct{}
+	paused      bool
 }
 
 // 确保 durable 失败后的重试退避：1s 起翻倍，上限 30s（ADR-0031 约定 3）。
@@ -258,6 +293,8 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		return nil, fmt.Errorf("mq: 消费者配置非法: %w", err)
 	}
 	preinitDLQ(conn.metrics, spec)
+	conn.metrics.replayed.WithLabelValues(spec.Durable)
+	conn.metrics.paused.WithLabelValues(spec.Durable).Set(0)
 	conn.metrics.ensureErrors.WithLabelValues(spec.Durable) // 预置为 0，首次失败即可被 increase() 观察到
 	return &Consumer{
 		conn:        conn,
@@ -266,6 +303,7 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		pub:         NewPublisher(conn, PublisherOptions{Service: spec.Service}),
 		ensureRetry: Backoff{Base: ensureRetryBase, Max: ensureRetryMax},
 		stream:      make(map[string]jetstream.Stream, len(spec.Streams)),
+		queues:      make(map[*msgQueue]struct{}, len(spec.Streams)),
 	}, nil
 }
 
@@ -286,6 +324,30 @@ func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 
 // Name 返回组件名。
 func (c *Consumer) Name() string { return "mq-consumer-" + c.spec.Durable }
+
+// Pause 暂停所有流的拉取和新处理，不中断在途拉取与 handler，排队消息保持续期。可并发重复调用。
+func (c *Consumer) Pause() { c.setPaused(true) }
+
+// Resume 恢复全部流，每个流按本地接收顺序交还保留的消息，无需重新创建 durable。可并发重复调用。
+func (c *Consumer) Resume() { c.setPaused(false) }
+
+func (c *Consumer) setPaused(paused bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paused == paused {
+		return
+	}
+	c.paused = paused
+	for q := range c.queues {
+		q.setPaused(paused)
+	}
+	gauge := c.conn.metrics.paused.WithLabelValues(c.spec.Durable)
+	if paused {
+		gauge.Set(1)
+	} else {
+		gauge.Set(0)
+	}
+}
 
 // Run 确保各 stream 上的 durable、订阅 MAX_DELIVERIES 通告并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
 //
@@ -316,7 +378,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 	for name, cons := range consumers {
 		g.Go(func() error { return c.consume(gctx, name, cons) })
 	}
-	g.Go(func() error { c.refreshMetrics(gctx, consumers); return nil })
+	g.Go(func() error { return c.refreshMetrics(gctx, consumers) })
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("mq: 消费者 %s: %w", c.spec.Durable, err)
 	}
@@ -416,12 +478,14 @@ func (c *Consumer) checkGap(ctx context.Context, s jetstream.Stream,
 		startSeq = info.State.LastSeq + 1
 	} else {
 		existing = cons.CachedInfo()
-		ackFloor, firstSeq := existing.AckFloor.Stream, info.State.FirstSeq
-		if ackFloor+1 >= firstSeq {
+		reason, err = c.gapReason(ctx, &info.State, existing.AckFloor.Stream)
+		if err != nil {
+			return 0, nil, fmt.Errorf("mq: 查询 %s 上 durable %s 的覆盖时刻: %w", streamName, c.spec.Durable, err)
+		}
+		if reason == "" {
 			return 0, existing, nil
 		}
 		level = slog.LevelWarn
-		reason = fmt.Sprintf("未消费的消息已被删除（AckFloor.Stream = %d，FirstSeq = %d）", ackFloor, firstSeq)
 	}
 	c.logger.Log(ctx, level, "durable 存在缺口，执行缺口回调", "stream", streamName, "reason", reason)
 	if err = c.spec.OnGap(ctx); err != nil {
@@ -430,24 +494,56 @@ func (c *Consumer) checkGap(ctx context.Context, s jetstream.Stream,
 	return startSeq, existing, nil
 }
 
+// gapReason 判定已存在的 durable 是否可能遗漏事件，返回空串表示没有缺口。
+// AckFloor 也会随未确认消息过期而前移，故启用覆盖时刻后仅以保留边界判断。
+func (c *Consumer) gapReason(ctx context.Context, state *jetstream.StreamState, ackFloor uint64) (string, error) {
+	if state.FirstSeq <= 1 {
+		return "", nil
+	}
+	if c.spec.CoveredUntil == nil {
+		if ackFloor >= state.FirstSeq-1 {
+			return "", nil
+		}
+		return fmt.Sprintf("未消费的消息已被删除（AckFloor.Stream = %d，FirstSeq = %d）", ackFloor, state.FirstSeq), nil
+	}
+	covered, err := c.spec.CoveredUntil(ctx)
+	if err != nil {
+		return "", err
+	}
+	retained := state.FirstTime
+	if state.Msgs == 0 {
+		retained = state.LastTime
+	}
+	if !retained.IsZero() && !retained.After(covered) {
+		return "", nil
+	}
+	return fmt.Sprintf("已删除消息可能尚未覆盖（保留边界 R = %s，覆盖时刻 w = %s）",
+		retained.UTC().Format(time.RFC3339Nano), covered.UTC().Format(time.RFC3339Nano)), nil
+}
+
 // consume 拉取一个 stream 的消息并分发给 Concurrency 个处理协程，ctx 取消后停止拉取并交还未处理的消息。
 func (c *Consumer) consume(ctx context.Context, streamName string, cons jetstream.Consumer) error {
-	q := newMsgQueue()
-	// AfterFunc 只负责唤醒阻塞在队列上的协程；是否已取消由 pop 在锁内同步检查 ctx，
-	// 因此 ctx 取消之后不会再有排队消息开始处理（AfterFunc 异步执行，不能单独依赖它）。
-	stop := context.AfterFunc(ctx, q.close)
-	defer stop()
+	q := newMsgQueue(c.spec.MaxBatch)
+	c.mu.Lock()
+	q.setPaused(c.paused)
+	c.queues[q] = struct{}{}
+	c.mu.Unlock()
 	// 处理在独立的 ctx 中进行：退出时不打断已开始的处理（由 HandlerTimeout 约束）。
 	base := context.WithoutCancel(ctx)
 	var workers sync.WaitGroup
 	for range c.spec.Concurrency {
 		workers.Go(func() {
 			for {
-				m, ok := q.pop(ctx)
-				if !ok {
+				items := q.pop(ctx, c.conn.clock, c.spec.MaxWait)
+				if items == nil {
 					return
 				}
-				c.process(base, m)
+				if c.spec.BatchHandler == nil {
+					c.process(base, q, items[0])
+				} else {
+					c.processBatch(base, q, items)
+				}
+				clear(items)
 			}
 		})
 	}
@@ -455,10 +551,12 @@ func (c *Consumer) consume(ctx context.Context, streamName string, cons jetstrea
 	var keeper sync.WaitGroup
 	keeper.Go(func() { c.keepAlive(kctx, q) })
 	loopErr := c.fetchLoop(ctx, cons, q)
-	q.close()
-	for _, m := range q.drain() {
-		c.handBack(m)
+	for _, it := range q.close() {
+		c.handBack(it.msg)
 	}
+	c.mu.Lock()
+	delete(c.queues, q)
+	c.mu.Unlock()
 	kcancel()
 	keeper.Wait()
 	workers.Wait()
@@ -468,9 +566,9 @@ func (c *Consumer) consume(ctx context.Context, streamName string, cons jetstrea
 	return nil
 }
 
-// fetchLoop 循环拉取：上一批消息全部开始处理后再发起下一次拉取，使本地排队的消息不超过 BatchSize 条。
+// fetchLoop 循环拉取。暂停时允许本次拉取结束，已经发起的请求不会被取消。
 func (c *Consumer) fetchLoop(ctx context.Context, cons jetstream.Consumer, q *msgQueue) error {
-	for q.waitEmpty() {
+	for q.waitFetch(ctx) {
 		fctx, cancel := context.WithTimeout(ctx, pullExpires)
 		err := c.fetchOnce(fctx, cons, q)
 		cancel()
@@ -549,10 +647,9 @@ func (c *Consumer) keepAlive(ctx context.Context, q *msgQueue) {
 	}
 }
 
-// heartbeat 返回排队消息的续期间隔：(AckWait - HandlerTimeout) / 2。
-// 消息最后一次续期后至多再排队一个间隔就开始处理，处理至多 HandlerTimeout，合计仍小于 AckWait。
+// heartbeat 保证排队消息每个 AckWait 至少续期三次，且一个续期间隔加处理时限仍小于 AckWait。
 func (c *Consumer) heartbeat() time.Duration {
-	return max((c.spec.AckWait-c.spec.HandlerTimeout)/2, time.Millisecond)
+	return max(min((c.spec.AckWait-c.spec.HandlerTimeout)/2, c.spec.AckWait/3), time.Nanosecond)
 }
 
 // handBack 在退出过程中把已拉取、未开始处理的消息 Nak 交还给其他实例。
@@ -563,19 +660,35 @@ func (c *Consumer) handBack(msg jetstream.Msg) {
 	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, ResultNak).Inc()
 }
 
-// process 处理单条消息：续接追踪、注入身份、去重、调用 handler、按结果确认。
-func (c *Consumer) process(base context.Context, msg jetstream.Msg) {
+// delivery 解析本次投递。Hold 后交还的是同一次投递，不重复累计重投与重放。
+func (c *Consumer) delivery(it *queued) *Delivery {
+	msg := it.msg
 	meta, err := msg.Metadata()
 	if err != nil {
-		// 非 JetStream 投递的消息（理论上不会出现）：无法确认，直接记录。
 		c.logger.Error("消息缺少 JetStream 元数据", log.Err(err))
-		return
+		return nil
 	}
 	d := &Delivery{
-		Message: Message{Subject: msg.Subject(), Header: msg.Headers(), Data: msg.Data()},
-		msg:     msg, meta: meta,
+		Subject: msg.Subject(), Header: msg.Headers(), Data: msg.Data(),
+		msg: msg, meta: meta, service: c.spec.Service,
 	}
-	ctx := ExtractTrace(base, d.Header)
+	if !it.held {
+		if d.NumDelivered() > 1 {
+			c.conn.metrics.redelivered.WithLabelValues(c.spec.Durable).Inc()
+		} else if _, replay := d.Header[HeaderReplay]; replay {
+			c.conn.metrics.replayed.WithLabelValues(c.spec.Durable).Inc()
+		}
+	}
+	return d
+}
+
+// process 处理单条消息：续接追踪、注入身份、去重、调用 handler、按结果确认。
+func (c *Consumer) process(ctx context.Context, q *msgQueue, it *queued) {
+	d := c.delivery(it)
+	if d == nil {
+		return
+	}
+	ctx = d.Context(ctx)
 	ctx, span := c.conn.tracer.Start(ctx, "process "+c.spec.Durable,
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(
@@ -587,16 +700,15 @@ func (c *Consumer) process(base context.Context, msg jetstream.Msg) {
 			attribute.Int64("messaging.message.delivery_count", int64(min(d.NumDelivered(), 1<<62))),
 		))
 	defer span.End()
-	ctx = c.withIdentity(ctx, d)
-	if d.NumDelivered() > 1 {
-		c.conn.metrics.redelivered.WithLabelValues(c.spec.Durable).Inc()
-	}
 	start := c.conn.clock.Now()
 	herr := c.handle(ctx, d)
 	metrics.ObserveCtx(ctx, c.conn.metrics.handlerSeconds.WithLabelValues(c.spec.Durable),
 		c.conn.clock.Since(start).Seconds())
-	result := c.settle(ctx, d, herr)
-	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, result).Inc()
+	if isHold(herr) && c.retain(ctx, q, []*queued{it}) {
+		span.SetAttributes(attribute.String("messaging.result", "hold"))
+		return
+	}
+	result := c.finish(ctx, d, herr)
 	span.SetAttributes(attribute.String("messaging.result", result))
 	if herr != nil && !errors.Is(herr, ErrSkip) && !errors.Is(herr, errDuplicate) {
 		span.RecordError(herr)
@@ -604,9 +716,21 @@ func (c *Consumer) process(base context.Context, msg jetstream.Msg) {
 	}
 }
 
-// withIdentity 把租户与系统主体放入 ctx（MQ-52），并添加日志字段。
-func (c *Consumer) withIdentity(ctx context.Context, d *Delivery) context.Context {
-	p := &principal.Principal{Type: principal.TypeService, ID: "system:" + c.spec.Service, Name: c.spec.Service}
+func (c *Consumer) finish(ctx context.Context, d *Delivery, err error) string {
+	result := c.settle(ctx, d, err)
+	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, result).Inc()
+	return result
+}
+
+func servicePrincipal(service string) *principal.Principal {
+	return &principal.Principal{Type: principal.TypeService, ID: "system:" + service, Name: service}
+}
+
+// Context 根据消息头续接追踪，设置当前投递的租户、系统主体和日志字段（MQ-52）。
+// 批量处理时以批次 ctx 为父上下文逐条调用，保留批次时限，避免混用不同消息的租户。
+func (d *Delivery) Context(ctx context.Context) context.Context {
+	ctx = ExtractTrace(ctx, d.Header)
+	p := servicePrincipal(d.service)
 	attrs := []slog.Attr{slog.String("mid", d.ID())}
 	if t := d.Tenant(); t != uuid.Nil {
 		p.TenantID = t.String()
@@ -628,7 +752,7 @@ func (c *Consumer) handle(ctx context.Context, d *Delivery) error {
 	herr := c.invokeWithTimeout(ctx, d)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	if herr == nil || errors.Is(herr, ErrSkip) {
+	if herr == nil || (!isHold(herr) && errors.Is(herr, ErrSkip)) {
 		if err := dedup.Complete(sctx, key, c.spec.DedupTTL); err != nil {
 			c.logger.WarnContext(ctx, "inbox 登记失败，重投时可能重复处理", log.Err(err))
 		}
@@ -701,20 +825,22 @@ func (c *Consumer) invoke(ctx context.Context, d *Delivery) (err error) {
 
 // settle 按结果语义表确认消息，返回 result 标签。
 func (c *Consumer) settle(ctx context.Context, d *Delivery, err error) string {
+	// Hold 未被保留时统一按普通错误退避，即使其内部的错误也有标记。
+	hold := isHold(err)
 	switch {
 	case err == nil:
 		c.ack(ctx, d)
 		return ResultAck
-	case errors.Is(err, ErrSkip), errors.Is(err, errDuplicate):
+	case !hold && (errors.Is(err, ErrSkip) || errors.Is(err, errDuplicate)):
 		c.ack(ctx, d)
 		return ResultSkipped
-	case IsPermanent(err):
+	case !hold && IsPermanent(err):
 		return c.deadLetter(ctx, d, DLQReasonPermanent, err)
 	case d.NumDelivered() >= uint64(c.spec.MaxDeliver): //nolint:gosec // MaxDeliver 已校验为正数
 		return c.deadLetter(ctx, d, DLQReasonMaxDeliver, err)
 	}
 	delay, ok := RetryDelay(err)
-	if !ok {
+	if !ok || hold {
 		delay = c.spec.Retry.Delay(d.NumDelivered())
 	}
 	c.logger.WarnContext(ctx, "消息处理失败，稍后重投", "delivered", d.NumDelivered(),
@@ -864,12 +990,16 @@ func (c *Consumer) onAdvisory(m *nats.Msg) {
 }
 
 // refreshMetrics 定期刷新各 stream 上 durable 的积压与在途数（KEDA 扩缩与告警依据）。
-func (c *Consumer) refreshMetrics(ctx context.Context, consumers map[string]jetstream.Consumer) {
+// 若服务端明确告知 durable 或流已删除，暂停拉取期间也要通知 Run 退出。
+func (c *Consumer) refreshMetrics(ctx context.Context, consumers map[string]jetstream.Consumer) error {
 	t := c.conn.clock.NewTicker(c.spec.MetricsInterval)
 	defer t.Stop()
 	for {
 		for name, cons := range consumers {
 			info, err := cons.Info(ctx)
+			if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+				return fmt.Errorf("查询 %s 上的 durable: %w", name, err)
+			}
 			if err != nil {
 				continue // 暂时性错误：下个周期再试
 			}
@@ -878,88 +1008,8 @@ func (c *Consumer) refreshMetrics(ctx context.Context, consumers map[string]jets
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-t.C():
 		}
 	}
-}
-
-// msgQueue 是已拉取、尚未开始处理的消息队列（并发安全）。关闭后不再接收与弹出消息。
-type msgQueue struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	items  []jetstream.Msg
-	closed bool
-}
-
-func newMsgQueue() *msgQueue {
-	q := &msgQueue{}
-	q.cond = sync.NewCond(&q.mu)
-	return q
-}
-
-// push 追加消息；队列已关闭时返回 false。
-func (q *msgQueue) push(m jetstream.Msg) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.closed {
-		return false
-	}
-	q.items = append(q.items, m)
-	q.cond.Broadcast()
-	return true
-}
-
-// pop 阻塞直到取到消息；队列关闭或 ctx 已取消时返回 false（剩余消息由 drain 取走）。
-// ctx 在锁内同步检查：取消之后即使队列尚未关闭也不再弹出消息。调用方须保证 ctx 取消时会关闭队列以唤醒等待者。
-func (q *msgQueue) pop(ctx context.Context) (jetstream.Msg, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for len(q.items) == 0 && !q.closed && ctx.Err() == nil {
-		q.cond.Wait()
-	}
-	if q.closed || ctx.Err() != nil {
-		return nil, false
-	}
-	m := q.items[0]
-	q.items[0] = nil
-	q.items = q.items[1:]
-	if len(q.items) == 0 {
-		q.cond.Broadcast()
-	}
-	return m, true
-}
-
-// waitEmpty 阻塞直到队列为空；队列关闭时返回 false。
-func (q *msgQueue) waitEmpty() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for len(q.items) > 0 && !q.closed {
-		q.cond.Wait()
-	}
-	return !q.closed
-}
-
-// waiting 返回当前排队消息的快照。
-func (q *msgQueue) waiting() []jetstream.Msg {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.Clone(q.items)
-}
-
-// close 关闭队列并唤醒所有等待者。
-func (q *msgQueue) close() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.closed = true
-	q.cond.Broadcast()
-}
-
-// drain 取走全部剩余消息。
-func (q *msgQueue) drain() []jetstream.Msg {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	out := q.items
-	q.items = nil
-	return out
 }

@@ -219,3 +219,34 @@ func TestPublishTracePropagation(t *testing.T) {
 	}
 	assert.True(t, producer, "发布时创建 producer span")
 }
+
+func TestForwardCore(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	ctx := t.Context()
+	dest := RPCReplySubject(tenantA)
+	pub := NewPublisher(env.conn, PublisherOptions{Service: "command"})
+	sub, err := env.conn.nc.SubscribeSync(dest)
+	require.NoError(t, err)
+	require.NoError(t, env.conn.Flush(ctx))
+	require.ErrorIs(t, pub.ForwardCore(ctx, dest, nil), ErrInvalidEvent)
+	require.ErrorIs(t, pub.ForwardCore(ctx, ">", &Message{}), ErrInvalidEvent)
+	src, parent := env.tp.Tracer("test").Start(ctx, "upstream")
+	ev := domainEvent(uuid.Must(uuid.NewV7()))
+	msg, err := NewBuilder("processor", nil, nil).Build(src, &ev)
+	parent.End()
+	require.NoError(t, err)
+	msg.Reply = "old"
+	m := messageFrom(msg)
+	require.NoError(t, pub.ForwardCore(ctx, dest, m))
+	got, err := sub.NextMsg(time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, dest, got.Subject)
+	assert.Equal(t, msg.Subject, m.Subject)
+	assert.Empty(t, got.Reply)
+	assert.Equal(t, msg.Header, got.Header)
+	assert.NotEmpty(t, got.Header.Get(HeaderTraceparent))
+	assert.Equal(t, msg.Data, got.Data)
+	env.conn.nc.Close()
+	require.ErrorIs(t, pub.ForwardCore(ctx, dest, m), nats.ErrConnectionClosed)
+}

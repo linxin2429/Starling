@@ -156,7 +156,8 @@ func Connect(ctx context.Context, cfg Config, opts ...Option) (*Conn, error) {
 	}
 	c.nc = nc
 	c.metrics.connected.Set(1)
-	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(cfg.AsyncMaxPending))
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(cfg.AsyncMaxPending),
+		jetstream.WithPublishAsyncTimeout(cfg.AsyncPublishTimeout))
 	if err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("mq: 初始化 JetStream: %w", err)
@@ -283,6 +284,26 @@ func (c *Conn) onAsyncError(_ *nats.Conn, sub *nats.Subscription, err error) {
 	if event == eventSlowConsumer {
 		c.notify(ConnEvent{Kind: ConnSlowConsumer, Subject: subject})
 	}
+}
+
+// Flush 等待一次服务器往返，成功时此前在本连接上发起的 core 订阅均已生效。
+// 连接已断开或超时则返回错误，调用方应取消刚建立的订阅。ctx 没有截止时间时采用 PublishTimeout。
+func (c *Conn) Flush(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("mq: 等待服务器确认: %w", err)
+	}
+	if !c.nc.IsConnected() {
+		return fmt.Errorf("mq: 等待服务器确认: %w", nats.ErrDisconnected)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.PublishTimeout)
+		defer cancel()
+	}
+	if err := c.nc.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("mq: 等待服务器确认: %w", err)
+	}
+	return nil
 }
 
 // NATS 返回底层 core 连接（仅供本仓库的基础库使用，业务代码不得直接调用，MQ-02）。

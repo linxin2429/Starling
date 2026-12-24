@@ -124,7 +124,12 @@ func newEnv(t *testing.T) *env {
 		_, rb := e.b.state()
 		return ra == 1 && rb == 1
 	}, 5*time.Second, 10*time.Millisecond)
-	assert.Zero(t, testutil.CollectAndCount(e.bc.resets), "订阅确认后的重置不计入 resets")
+	assert.Equal(t, 4, testutil.CollectAndCount(e.bc.resets), "每个 subject 与原因均预置")
+	for _, subject := range []string{subjectA, subjectB} {
+		for _, reason := range []string{ResetReconnected, ResetSlowConsumer} {
+			assert.Zero(t, testutil.ToFloat64(e.bc.resets.WithLabelValues(subject, reason)), "订阅确认后的重置不计入 resets")
+		}
+	}
 	return e
 }
 
@@ -224,7 +229,7 @@ func TestBroadcastMetrics(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		"iot_testclient_broadcast_messages_total": "测试缓存失效广播的处理次数，result 为 applied / ignored / invalid。",
-		"iot_testclient_broadcast_resets_total":   "因 NATS 重连或 slow consumer 重置本地缓存的次数，reason 为 reconnected / slow_consumer。",
+		"iot_testclient_broadcast_resets_total":   "因 NATS 重连或 slow consumer 通知处理器的次数，reason 为 reconnected / slow_consumer。",
 	}, help, "指标名由子系统给出，帮助文本由说明拼出")
 	assert.Equal(t, testConfig.Name, e.bc.Name())
 }
