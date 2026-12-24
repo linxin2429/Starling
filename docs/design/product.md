@@ -6,15 +6,15 @@
 | 负责人 | product 设计者（P1） |
 | 评审人 | 仓库所有者 + 架构组 |
 | 状态 | **待评审**（第 1、2 轮评审意见已处理，见第 21 节；ADR-0033、ADR-0034 已接受，第 20 节开放问题待评审与所有者决定） |
-| 日期 | 2026-12-06 |
-| 实施阶段 | P1；第 3 节列出后移到 P2、P4、P6、P8、P9 的部分 |
-| 关联 ADR | [ADR-0033 下游读取产品配置与缓存失效广播](../adr/0033-product-config-distribution-and-cache-invalidation.md)（已接受）；[ADR-0034 全平台唯一业务键的平台级路由表](../adr/0034-global-business-key-routing-table.md)（已接受）；依据：ADR-0005（TDengine）、ADR-0006（PG 分库与 RLS）、ADR-0012（脚本只在 script-runner 执行）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0019（STMT2 与在线加列实测）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）（索引见 [ADR 索引](../adr/README.md)） |
-| 关联改动记录 | [0046 P1 product 设计与契约](../0046-product-design-and-contracts.md)；实现：0047（P-C1）、0048（P-C2）、0049（T1）、0050（T2）、0051（T3）、0052（T4）、0053（T5）、0054（T6）、0055（T7），见第 19 节 |
-| 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.1、§5.3、§5.5、§6「product」、§10 P1；[设备协议](../protocol/device-protocol-v1.md) §2、§3.3、§4.4～§4.10、§5、§9、§10.2、§10.3、§11；[iam 设计](iam.md) §8.4、§9.2、§9.5、附录 A N-13；[apigw 设计](apigw.md) §8.2、附录 A G-N-1、G-N-6 |
+| 日期 | 2026-12-06（P1）；2026-12-24（P2：解析脚本、数据损坏的错误分类、调用方登记） |
+| 实施阶段 | P1；P2 交付 G9、G10（第 19.2 节）；第 3 节列出后移到 P4、P6、P8、P9 的部分 |
+| 关联 ADR | [ADR-0033 下游读取产品配置与缓存失效广播](../adr/0033-product-config-distribution-and-cache-invalidation.md)（已接受）；[ADR-0034 全平台唯一业务键的平台级路由表](../adr/0034-global-business-key-routing-table.md)（已接受）；依据：ADR-0005（TDengine）、ADR-0006（PG 分库与 RLS）、ADR-0012（脚本只在 script-runner 执行）、ADR-0014（类 Alink 协议，校验器在 `protocol`）、ADR-0019（STMT2 与在线加列实测）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0028（审计管道）、ADR-0029（GORM）、ADR-0042（脚本执行子进程）（索引见 [ADR 索引](../adr/README.md)） |
+| 关联改动记录 | [0046 P1 product 设计与契约](../0046-product-design-and-contracts.md)；实现：0047（P-C1）、0048（P-C2）、0049（T1）、0050（T2）、0051（T3）、0052（T4）、0053（T5）、0054（T6）、0055（T7），见第 19.1 节；[0117 product 的 P2 修订设计](../0117-product-p2-revision-design.md)，任务见第 19.2 节 |
+| 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.1、§5.3、§5.5、§6「product」、§10 P1；[P2 数据面共享契约](data-plane.md) §5.9、§5.10、§6.4、§8.3、§8.4、§16.8；[script-runner 设计](script.md) §5、§6.4、§6.5；[设备协议](../protocol/device-protocol-v1.md) §2、§3.3、§4.4～§4.10、§5、§9、§10.2、§10.3、§11；[iam 设计](iam.md) §8.4、§9.2、§9.5、附录 A N-13；[apigw 设计](apigw.md) §8.2、附录 A G-N-1、G-N-6 |
 
 ## 1. 背景
 
-- **业务场景**：产品是一类设备的模型定义。租户先建产品（节点类型、数据格式、认证方式、运行参数），定义物模型（属性、事件、服务、自定义模块），发布物模型后才能接入设备并上报物模型类数据。product 管理品类与标准模板、产品、物模型（草稿、版本、回溯、导入导出、兼容性与行长预算检查）和自定义 Topic 类，并把已发布的配置与物模型提供给 device、connector、processor、command、data（总体设计 §2、§6）。
+- **业务场景**：产品是一类设备的模型定义。租户先建产品（节点类型、数据格式、认证方式、运行参数），定义物模型（属性、事件、服务、自定义模块），发布物模型后才能接入设备并上报物模型类数据。product 管理品类与标准模板、产品、物模型（草稿、版本、回溯、导入导出、兼容性与行长预算检查）、解析脚本（草稿、版本、调试运行）和自定义 Topic 类，并把已发布的配置与物模型提供给 device、connector、processor、command、data，把已发布的脚本源码提供给 script-runner（总体设计 §2、§6）。
 - **现状与问题**：`pkg/tdx` 已有 TDengine 类型映射（`FromTSL`）与预算校验（`CheckBudget`），事件契约登记了 `dom.product.tsl.published`，信封已有 `product_id` / `product_key` 字段；但 `protocol` 模块只有 `doc.go`，没有 TSL 与 Topic 校验库，并且以下问题在文档与代码中没有答案：
   - 物模型标识符字符集（协议 §2.1：允许大写与前导下划线）与 TDengine 列名（`pkg/tdx.ValidateIdent`：`[a-z][a-z0-9_]*`、不超过 64 字节）冲突：大小写不同的标识符映射到同一列；`c_{mod}__{prop}__{field}` 可能超过 64 字节；标识符自身含 `__` 时与 struct 字段列撞名。
   - 行长预算口径两处不同：TD-50 写「属性列合计」，`tdx.CheckBudget` 的 `RowBytes` 含 ts；不一致会出现「product 允许发布、data 建表失败」。
@@ -23,7 +23,8 @@
   - 下游的产品配置缓存没有失效事件（只有物模型发布事件），缓存在每个副本进程内，而 MQ-19 只允许 ADR 批准的广播。
   - 删除产品要求其设备全部删除（TD-60），但 device 尚未实现。
   - 「存储档位」被总体设计列为产品配置，而 iam 已把 `storage_tier` 定为租户级（TD-10）。
-- **与其他服务的关系**：apigw 把北向 REST 转码到 product；product 经 `pkg/iamclient` 调用 iam 解析角色权限，并订阅权限变更广播；device（P1）、connector / processor / command / data（P2）经 `InternalService` 读取已发布配置与物模型，经 `dom.product.product.changed` 广播失效缓存；data 消费 `dom.product.tsl.published` 执行 DDL；审计经 AUDIT 流交给 iam。
+  - 数据格式为「透传 / 自定义」的产品与绑定脚本的自定义 Topic，依赖租户的解析脚本，而脚本只能在 script-runner 中执行（SEC-80），由谁存储、如何编号与发布需要确定（P2）。
+- **与其他服务的关系**：apigw 把北向 REST 转码到 product；product 经 `pkg/iamclient` 调用 iam 解析角色权限，并订阅权限变更广播；device（P1）、connector / processor / command / data（P2）经 `InternalService` 读取已发布配置与物模型，经 `dom.product.product.changed` 广播失效缓存；script-runner（P2）经 `InternalService` 按版本读取已发布脚本，product 经 `pkg/scriptclient` 调用 script-runner 做脚本的调试运行与发布检查；data 消费 `dom.product.tsl.published` 执行 DDL；审计经 AUDIT 流交给 iam。
 
 ## 2. 目标
 
@@ -37,13 +38,17 @@
 | G6 | 下游契约：`InternalService`（配置、物模型、存储 schema、动态注册签名）、`dom.product.product.changed` 广播、`dom.product.tsl.published` 携带累积存储 schema、`dom.product.product.deleted`；`pkg/productclient` | 内部接口 P99 < 20ms（不含物模型文档 > 100 KiB 的情形；T5 以基准测试测量并记入改动记录，P5 压测确认；SLO 告警阈值见第 15 节）；每类写操作在同一事务内写出事件（outbox 断言）；`productclient` 的广播失效、在途回源不回填旧值、回源期间到达更大广播不误判为回退（一次读取最多回源 3 次）、权威 revision 回退后自愈、订阅确认与重连后标记待复核并限速回源（不清除已观测 revision）、负缓存（含与 `CHANGE_CREATED` 的竞态）用例通过 |
 | G7 | 安全与多租户：全部租户表 RLS；BOLA 统一 `*_NOT_FOUND`；全部变更审计；服务主体按调用方白名单（N-13） | 越权矩阵覆盖全部对外 RPC × 主体类型（USER / APP / SERVICE）× 有无权限码 × 他租户资源；未登记的服务主体调用内部接口被拒并计数 |
 | G8 | 接入与运维：apigw 后端登记（G-N-1）与 HTTP 指标方案（G-N-6）；iam 菜单与角色模板登记；指标、追踪、日志、看板、告警、SLO、runbook；compose 部署与 e2e | `make up` 后经 apigw 走通 e2e；`iot-product` 看板与告警规则测试通过 |
+| G9 | 解析脚本（P2）：草稿、不可变版本、调试运行、发布与回溯；Topic 类绑定脚本；`DATA_FORMAT_RAW` 产品发布前要求已有脚本；script-runner 按版本读取 | USER 与 APP 主体都能完成「保存草稿 → 调试运行 → 发布 → 启用 Topic 类 → 发布产品」；不能编译、顶层代码抛出异常或超时、缺少必需入口、内容未变的草稿不能发布；发布提交后 `ResolveProductScript` 立即返回该版本，processor 在秒级使用新版本；最新版本源码损坏时，以相同内容重新发布得到新版本；script-runner 不可用时只有调试运行与发布失败，已发布的脚本不受影响 |
+| G10 | 下游能区分单个产品的数据损坏与 product 整体故障（P2） | 第 9.5 节列出的情形都返回带 `cause=data_corrupted` 与 `product_id` 的 `INTERNAL`；panic 与数据库未预期错误不带 `cause` |
 
 ## 3. 非目标
 
 | 能力 | 处理 | 理由 |
 |---|---|---|
-| 解析脚本（存储、版本管理、「调试运行」）与 Topic 类绑定脚本 | **P2**，与 script-runner、processor 同批（proto 兼容新增） | 脚本只在 script-runner 执行（ADR-0012、AGENTS.md §8）；P1 没有消费者，提前存储只会固化未经验证的 schema |
-| 数据格式「透传 / 自定义」的运行效果 | P1 只保存 `DATA_FORMAT_RAW`；P2 起 processor 生效 | 依赖解析脚本 |
+| 解析脚本的执行、语法解析与运行环境 | 归 script-runner（[script 设计](script.md)） | 脚本只在 script-runner 执行（ADR-0012、AGENTS.md §8）；product 只存储源码，不引入 JS 引擎（SEC-82） |
+| 调试运行返回脚本抛出的消息与 `console` 输出 | 不做（D24、第 20 节 Q11） | 错误类型、行列号与完整返回值已能定位问题；任意文字会让设备数据多一条进入响应与浏览器的路径 |
+| 直接切换到旧脚本版本、停用或删除已发布脚本 | 不做：回溯后重新发布（D25）；停止使用时关闭 Topic 类的 `script_enabled` | `script_version` 是最新已发布版本，下游的缓存与熔断都以版本号为键 |
+| 数据格式「透传 / 自定义」的编解码 | 归 processor、command，经 script-runner 执行 | product 只保存 `DATA_FORMAT_RAW` 与脚本，并保证已发布的透传产品有可用脚本 |
 | 动态注册与 JITP 的运行链路 | **P4**（总体设计 §10）；P1 保存开关，并交付 `VerifyProductSignature` 契约与实现 | device / connector / pki 的运行链路在 P4 |
 | 产品设备数配额（免预注册模式）、按套餐区分的产品数与物模型存储配额 | **P4**，随 iam 配额体系（附录 A P-N-12、P-N-16）；P1 使用部署级配额（D14） | 协议 §2.6 没有给出数值；配额体系在 P4 |
 | 删除产品的 saga（清理 TDengine `prop_{pid}`） | **P4**（TD-60）；P1 删除要求「无设备」，`DROP STABLE` 由 P4 saga 执行 | 删除 saga 在 P4 |
@@ -51,8 +56,8 @@
 | 边缘节点类型的点位映射 / 视频节点类型的联动 | **P8 / P9**（附录 A P-N-15）；P1 可以创建这两种节点类型的产品 | 依赖 edge、video |
 | 产品级存储档位 | **不做**：存储档位为租户级（iam `storage_tier`、TD-10）；如需产品级覆盖，由 data 设计提出 | 档位库路由由 data 按租户维护，产品级档位会使同一租户的数据分散在多个档位库 |
 | 产品级「协议主版本」配置 | 不建字段：当前只有 v1；协议 v2 发布时兼容新增（缺省即 v1） | 只有一个合法取值的字段没有用途 |
-| 物模型运行时校验器（`protocol/tsl`，产出 6101～6108） | **P2**，processor 的前置任务实现（附录 A P-N-3）；本设计只确定它的职责边界与必须满足的要求（第 5.6 节），API 由该任务确定 | product 只在发布时做静态检查，运行时校验的消费者是 processor、command |
-| `protocol/topic` 的 Topic 过滤匹配（ACL） | **P2**，connector 的前置任务实现 | product 只需要 Topic 类校验 |
+| 物模型运行时校验器（`protocol/tsl`，产出 6101～6108） | **P2**，已由 processor 的前置任务交付（0115，附录 A P-N-3）；职责边界、要求与 API 见第 5.6 节 | product 只在发布时做静态检查，运行时校验的消费者是 processor、command |
+| `protocol/topic` 的 Topic 过滤匹配（ACL） | **P2**，已由 connector 的前置任务交付（0113，附录 A P-N-4） | product 只需要 Topic 类校验 |
 | 租户自定义品类 | 不做；租户以「复制产品」复用模型 | 品类是平台目录 |
 | Alink 原格式物模型的导入 | **P6** 云云对接适配前评估（附录 A P-N-9） | 规范格式已覆盖导入导出；格式转换需要对照验证，云云对接是第一个需要它的场景 |
 | 产品的部门数据范围 | 不做（D15） | 产品是租户内共享的模型定义 |
@@ -64,12 +69,12 @@
 flowchart LR
   subgraph callers["调用方"]
     GW["apigw（REST 转码、用户 / 应用主体令牌）"]
-    DN["下游服务：device（P1）、connector、processor、command、data（P2）"]
+    DN["下游服务：device（P1）、connector、processor、command、data、script-runner（P2）"]
   end
   subgraph product["services/product（product serve）"]
     direction TB
-    SRV["service 传输层<br/>CategoryService · ProductService · ThingModelService · TopicClassService · InternalService"]
-    BIZ["biz 领域层<br/>品类 · 产品与配置规则 · 物模型发布（protocol/tsl）· Topic 类（protocol/topic）· 配额"]
+    SRV["service 传输层<br/>CategoryService · ProductService · ThingModelService · ScriptService · TopicClassService · InternalService"]
+    BIZ["biz 领域层<br/>品类 · 产品与配置规则 · 物模型发布（protocol/tsl）· 解析脚本 · Topic 类（protocol/topic）· 配额"]
     DATA["data 数据层<br/>GORM 仓储 · 路由表 · outbox / 审计 · DEKStore · productSecret 加解密 · device 计数客户端"]
     BG["后台组件<br/>outbox relay（leader outbox.product）· iam 权限变更广播订阅"]
     SRV --> BIZ
@@ -81,6 +86,7 @@ flowchart LR
     BUS[["NATS JetStream DOMAIN / AUDIT"]]
     IAM["iam InternalService（ResolveRolePermissions）"]
     DEV["device InternalService（产品设备数，device P1 交付）"]
+    SCR["script-runner InternalService（RunDraftScript，租户所在池，P2）"]
     KMS["KMS / OpenBao Transit"]
   end
   GW -->|"gRPC + apigw 签发的内部主体令牌"| SRV
@@ -88,6 +94,7 @@ flowchart LR
   DATA --> PG
   DATA --> KMS
   DATA -->|"删除产品前计数"| DEV
+  DATA -->|"pkg/scriptclient：草稿调试运行、发布检查"| SCR
   BIZ -.->|"pkg/iamclient：角色权限"| IAM
   BG -->|"outbox → dom.product.* / audit.product.*"| BUS
   BUS -->|"core 订阅 dom.iam.permission.changed"| BG
@@ -99,12 +106,12 @@ flowchart LR
 | 组件 | 职责 | 部署单元 / 副本 | 备注 |
 |---|---|---|---|
 | service | proto ↔ 领域模型、update_mask 白名单、AIP-160 过滤、分页令牌、proto ↔ `tsl.Model` 转换 | `product serve`，≥ 2 副本 | grpcx 拦截器完成认证、主体类型、权限码与 protovalidate；服务主体按调用方白名单（D18） |
-| biz | 用例编排；产品配置的默认值与跨字段规则、状态机、配额；经 `protocol/tsl` 做物模型结构 / 兼容 / 预算判定；经 `protocol/topic` 做 Topic 类校验 | 同上 | 不依赖 proto / pgx / GORM / nats / pkg/crypto（depguard）；可依赖 `protocol` 模块 |
-| data | GORM 仓储、Transactor（RLS）、平台级表、outbox 与审计写入、DEKStore、`productSecret` 的生成与信封加密、device 计数客户端 | 同上 | `internal/data/{migrations,models_*.go}` |
+| biz | 用例编排；产品配置的默认值与跨字段规则、状态机、配额；经 `protocol/tsl` 做物模型结构 / 兼容 / 预算判定；解析脚本的发布规则与版本；经 `protocol/topic` 做 Topic 类校验 | 同上 | 不依赖 proto / pgx / GORM / nats / pkg/crypto（depguard）；可依赖 `protocol` 模块 |
+| data | GORM 仓储、Transactor（RLS）、平台级表、outbox 与审计写入、DEKStore、`productSecret` 的生成与信封加密、device 计数客户端、草稿运行客户端（`pkg/scriptclient`） | 同上 | `internal/data/{migrations,models_*.go}` |
 | 后台组件 | outbox relay（leader `outbox.product`）；`pkg/iamclient.Broadcast` 订阅 `dom.iam.permission.changed` | 每副本运行，relay 只在 leader 上运行 | 均为 `app.Component` |
 | `product migrate` | goose 迁移（含平台级品类种子、`mq_outbox` / `mq_inbox`、DEK 表与角色参数化 GRANT） | K8s Job / compose 一次性服务 | 账号 `product_migrator` |
 
-product 不使用 Valkey（物模型计算类操作的限流按副本在进程内执行（D14），没有验证码与去重状态；下游缓存在调用方进程内），也没有 JetStream durable consumer（只有 iam 权限广播的 core 订阅），因此不需要 Valkey ACL 用户与 DLQ 发布权。
+product 不使用 Valkey（物模型与解析脚本操作的限流按副本在进程内执行（D14），没有验证码与去重状态；下游缓存在调用方进程内），也没有 JetStream durable consumer（只有 iam 权限广播的 core 订阅），因此不需要 Valkey ACL 用户与 DLQ 发布权。
 
 **关键设计决策**
 
@@ -113,9 +120,9 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | D1 | `productKey` 为 11 位 base62（`crypto/rand` 拒绝采样），由平台生成；全平台唯一由平台级路由表 `product_key_route` 的唯一约束保证，并同时用于「按 `productKey` 定位租户」：路由行与产品行在同一租户事务内写入，删除只写墓碑，键永不复用。路由行以 `INSERT … ON CONFLICT (product_key) DO NOTHING RETURNING id` 写入，没有返回行即键已被占用，在同一事务内换键重插（不产生会使事务中止的 23505），最多 3 次。产品表另有全局唯一索引 `uk_product_product_key` 作为第二道约束（唯一约束不受 RLS 影响）。路由表的写入由数据库约束：按租户的写入策略与列级 GRANT（第 8.3 节）。PG-27 增加「路由表」例外 | ADR-0034；协议 §2.1；PG-22、PG-27、PG-28 |
 | D2 | `productSecret` 为 32 位 `[A-Za-z0-9]`，`pkg/crypto.Envelope` 信封加密存 `secret_cipher` + `key_version`（AAD `{tenant_id, product, secret, 产品 ID}`），事务外加密后再进事务写行（与 iam 相同，PG-43）；`Product` 资源不含密钥字段，明文只在 `ResetProductSecret` 与 `RevealProductSecret` 的专用响应中出现（两者只允许用户主体，查看有单独权限码并且审计提交后才返回明文，第 6.6 节）；创建与复制后需要明文时经 `RevealProductSecret` 查看，每次明文暴露都有审计。因此返回 `Product` 的写方法都可由 apigw 回放，只有这两个方法不可回放（apigw D10）。动态注册签名由 product 在 `VerifyProductSignature` 中按协议拼接待签名串并以常量时间校验，密钥不离开 product | SEC-04、SEC-23、SEC-25、PG-63；协议 §2.6；apigw D10 |
 | D3 | 品类与标准模板是**平台级表** `product_category`（PG-27 原文点名「标准品类模板」）：标准品类以迁移种子写入（PG-56 允许平台级表种子数据），之后由平台级接口维护；写方法要求调用方的操作者租户（`Principal.ActorTenantID()`）为平台租户 `00000000-0000-7000-8000-000000000001`；模板只在创建产品时复制，之后与产品无关 | PG-27、PG-56；iam D3 |
-| D4 | 产品状态机只有「开发中 / 已发布」（第 7.1 节）。`node_type`、`data_format`、`category` 创建后不可改；已发布时锁定 `access`（接入配置）、禁止删除、Topic 类只能新增；`display_name`、`description`、`runtime` 任何状态都可改；物模型在任何状态下都只能兼容发布（D8），与产品状态无关 | 已上线设备依赖接入配置与 Topic 类；运行配置可在线调整 |
+| D4 | 产品状态机只有「开发中 / 已发布」（第 7.1 节）。`node_type`、`data_format`、`category` 创建后不可改；已发布时锁定 `access`（接入配置）、禁止删除、Topic 类只能新增或开关解析脚本（D26）；`display_name`、`description`、`runtime` 任何状态都可改；物模型在任何状态下都只能兼容发布（D8），解析脚本在任何状态下都可以发布新版本，两者与产品状态无关 | 已上线设备依赖接入配置与 Topic 类；运行配置与脚本可在线调整 |
 | D5 | 物模型以**整体文档**存储：草稿表每产品一行（规范化 TSL JSON 的字节原样存入 `text` 列，不用 jsonb，第 5.5 节；etag = `revision`）；版本表每次发布一行，不可变；台账表每产品一行，保存累积的要素签名与存储列。不采用逐要素表：草稿总是整体编辑、整体校验，发布需要完整模型，版本是不可变快照，没有按要素查询的需求；逐要素表会把一次发布变成数千行写入与复杂的差异计算 | PG-17（物模型定义快照）；文档上限 512 KiB 超过 PG-17 推荐的 64KB，见 Q4 |
-| D6 | 并发控制：草稿更新与发布都校验草稿 etag；版本号 = 当前最新 + 1，`uk_product_tsl_version_tenant_id_product_id_version` 兜底；物模型发布与 Topic 类变更都递增产品 `revision`。**统一加锁顺序**：一切写事务先 `SELECT product … FOR UPDATE`（物模型草稿的更新、导入、回溯与发布、Topic 类、删除；复制对源产品为 `FOR SHARE`），再写草稿、版本、台账、Topic 类，**最后**条件更新租户用量行 `product_tenant_usage`（创建与复制没有已存在的产品行，同样把用量行放在最后），使全租户共用的用量行持锁最短，并消除「草稿行与用量行」逆序加锁的死锁 | API-40～42、PG-44、PG-45 |
+| D6 | 并发控制：草稿更新与发布都校验草稿 etag；版本号 = 当前最新 + 1，`uk_product_tsl_version_tenant_id_product_id_version` 兜底；物模型发布与 Topic 类变更都递增产品 `revision`。**统一加锁顺序**：一切写事务先 `SELECT product … FOR UPDATE`（物模型草稿的更新、导入、回溯与发布，脚本草稿的更新、回溯与发布，Topic 类、删除；复制对源产品为 `FOR SHARE`），再写草稿、版本、台账、Topic 类，**最后**条件更新租户用量行 `product_tenant_usage`（创建与复制没有已存在的产品行，同样把用量行放在最后），使全租户共用的用量行持锁最短，并消除「草稿行与用量行」逆序加锁的死锁 | API-40～42、PG-44、PG-45 |
 | D7 | 标识符在**定义期**收紧为 `^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$`（协议 §2.1 字符集的子集：不以下划线开头或结尾、不含连续下划线），不超过 64 字节；同一作用域内不区分大小写唯一。作用域：**顶层作用域**为全部模块标识符与默认模块的属性、事件、服务标识符合计（默认模块的 struct 属性 `pump` 的字段 `speed` 与模块 `pump` 的属性 `speed` 都展开为 `c_pump__speed`，必须放在同一作用域）；每个自定义模块内的属性、事件、服务合计；同一 struct 的字段；同一参数列表。struct 字段（含 array 元素 struct 的字段）不得命名为 `value`、`time`（不区分大小写），使属性上报的包装形式没有歧义（协议 §5.1）。带模块前缀的完整标识符 `{module}:{identifier}` 不超过 64 字节（`event.event_id` 为 `VARCHAR(64)`）；展开后的列名（小写）超过 64 字节时发布被拒。不采用序号或哈希映射：列名保持可读并可由任何服务按规则推导（ADR-0033 约定 8） | TD-12、TD-16；`pkg/tdx.ValidateIdent`；协议 §5.1 |
 | D8 | 兼容性以**发布台账**（全部已发布版本的累积要素与存储列）为准，不只比较上一版本：已发布的标识符不能改类型、不能改存储位置、不能改要素种类与大小写；删除即废弃（列保留并继续占用预算，标识符只能以原类型恢复）。删除最新已发布版本中的要素（模块、属性、事件、服务、参数、struct 字段）与收紧取值约束（缩小范围、删除枚举项、缩短文本或数组上限、读写改只读、改事件级别或服务调用方式）都是收紧项，发布须 `acknowledge_warnings = true`：严格校验模式下设备继续上报已删除的属性会使整条报文被拒（协议 §5.1），比删除枚举项的影响更大；其余变化兼容 | 总体设计 §5.3；TD-30；第 5.4 节 |
 | D9 | 行长预算口径与 `pkg/tdx.CheckBudget` 完全一致：`8（ts）+ Σ 累积列字节数 < 40960`；`1 + 累积列数 + 3（标签）≤ 4096`；累积列含已废弃列，VARCHAR 取历史最大宽度。`protocol` 不能依赖 `pkg`，常量与映射在 `protocol/tsl` 中保留一份，由 product 的 data 层对照测试（golden）保证两边结果相同；TD-50 文字随本设计改为「含 ts」 | TD-49、TD-50；AGENTS.md §3.1 |
@@ -123,15 +130,21 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | D11 | 下游以 `InternalService` 为权威来源并在进程内缓存（按 `productKey` / 产品 ID，记录 `revision`；物模型按版本缓存）；任何改变下游可见配置的写操作递增 `revision` 并在同一事务内发布 `dom.product.product.changed`。各副本 core 订阅后按 `productKey` 与产品 ID 两种键记录已观测到的最大 `revision`：缓存条目小于它即失效；回源结果小于它时不写入缓存并重新回源（在途回源不回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警，不出现无法自愈的不可用）；回源期间到达更大的广播属于正常竞态，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存；processor 遇到不存在的标识符、connector 自定义 Topic ACL 未命中时按键限速复核（第 6.3 节）；内部接口只读主库；订阅确认、NATS 重连与 slow consumer 时把全部条目标记为待复核，在 TTL 内继续使用并限速回源（不整体清空，避免全局回源风暴；已观测 revision 保留）；TTL 5 分钟（± 10% 抖动）兜底（MQ-19 第三项受控例外） | ADR-0033；LAY-43 |
 | D12 | `dom.product.tsl.published` 携带**累积存储 schema**（列名、类型、宽度、首次版本、是否废弃，`prop_ext` 属性清单及每个属性取值的编码，累积行长），不携带物模型全文；processor / command 经 `ResolveThingModel` 取规范化文档；data-writer 各副本在进程内缓存存储 schema，版本落后、出现未知属性或写入补偿时经 `ResolveStorageSchema` 回源（ADR-0033 约定 7）。累积列为空时 data 不建 `prop_{pid}`，累积列首次非空时再建（TDengine 超级表至少需要一个数据列）；累积量由发布预算限定（第 5.4 节），单个事件大小有界；事件总量由发布频率上限与「事件存储 schema 字节计入租户物模型存储配额」限定（D14） | ADR-0033；TD-27、TD-28；`pkg/tdx` schema 校验 |
 | D13 | 删除产品要求「开发中」且「无设备」：删除前经 device 的内部接口取该产品的设备数（device P1 交付契约，附录 A P-N-1）。计数客户端以 product 的服务身份调用：用同一组 `service_token.keys` 另建受众为 `iot-internal` 的服务令牌源（`authn.NewServiceTokenSource`），出站前清除上游主体令牌（与 `pkg/iamclient` 的 `asService` 相同），使请求以 SERVICE(product) 到达 device，用户令牌不被转发；删除为软删除（`deleted_at`）+ 路由墓碑 + 同事务发布 `product.deleted` 与 `product.changed`；device 消费 `product.deleted`，在本库写入产品墓碑并清理删除前竞态窗口内创建的设备，建设备的事务按墓碑串行化判定，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节、P-N-2）；`DROP STABLE prop_{pid}` 由 P4 删除 saga 执行。过渡：仓库中尚无 device 服务时，`DeviceCounter` 的实现为「平台中不存在设备」；device T2（0064）交付计数接口，T8（0075）在部署 device 的同一提交中把它替换为 device 内部接口客户端（device 不可达时 `UNAVAILABLE`，不放行），部署时先升级 product 再开放建设备（第 18 节，[device 设计](device.md) 第 18、19 节）；device 的清理只删除竞态窗口内创建的设备，更早的设备只告警，计数被绕过时也不会误删存量设备 | TD-60；第 6.5 节 |
-| D14 | 配额与限流。**配额**：每租户产品数（`quota.products_per_tenant`，默认 1000，只计未删除的产品）与每租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）记在租户用量表 `product_tenant_usage`，按 PG-46 用条件 UPDATE 原子增减（没有返回行即超额）。`tsl_bytes` 的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节（发布事件的总量因此受配额约束）；每个产品（含软删除未清理的）固定 4 KiB（覆盖产品行、路由行、台账等，使「反复建产品再删除」受配额约束）；软删除产品的字节在 P4 saga 清理时才退还。每产品已发布版本 500 个（发布事务内 `SELECT product … FOR UPDATE` 后以 `thing_model_version` 判定）、Topic 类 50 个（协议常量，创建事务内锁产品行后计数）；物模型要素数量为结构上限（第 5.3 节）。超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。**限流**：解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算，发布）按租户在每个副本内用 `pkg/ratelimit.Local` 令牌桶限流（`ratelimit.tsl_compute`，默认每副本每租户 2 次/秒、突发 10），发布另有频率上限（`ratelimit.tsl_publish`，默认每副本每租户 10 次/分钟）；限流在事务之前判定，超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，无副作用，API-82）。按副本计数，平台总量为「副本数 × 每副本限额」。按套餐区分的配额随 P4 配额体系（P-N-16） | 协议 §3.3；PG-46；设计 §10 P4；第 12 节「单租户滥用」 |
+| D14 | 配额与限流。**配额**：每租户产品数（`quota.products_per_tenant`，默认 1000，只计未删除的产品）与每租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）记在租户用量表 `product_tenant_usage`，按 PG-46 用条件 UPDATE 原子增减（没有返回行即超额）。`tsl_bytes` 的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节（发布事件的总量因此受配额约束）；每个产品（含软删除未清理的）固定 4 KiB（覆盖产品行、路由行、台账等，使「反复建产品再删除」受配额约束）；解析脚本草稿与每个脚本版本的源码字节也计入 `tsl_bytes`（D23）；软删除产品的字节在 P4 saga 清理时才退还。每产品已发布版本 500 个（发布事务内 `SELECT product … FOR UPDATE` 后以 `thing_model_version` 判定；脚本版本另计 500 个，以 `script_version` 判定）、Topic 类 50 个（协议常量，创建事务内锁产品行后计数）；物模型要素数量为结构上限（第 5.3 节）。超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。**限流**：解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算，发布）按租户在每个副本内用 `pkg/ratelimit.Local` 令牌桶限流（`ratelimit.tsl_compute`，默认每副本每租户 2 次/秒、突发 10），发布另有频率上限（`ratelimit.tsl_publish`，默认每副本每租户 10 次/分钟）；解析脚本的草稿更新、回溯、调试运行与发布以同样方式限流（`ratelimit.script_draft`、`ratelimit.script_publish`，默认值与物模型相同）；限流在事务之前判定，超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，无副作用，API-82）。按副本计数，平台总量为「副本数 × 每副本限额」。按套餐区分的配额随 P4 配额体系（P-N-16） | 协议 §3.3；PG-46；设计 §10 P4；第 12 节「单租户滥用」 |
 | D15 | 产品**不受部门数据范围约束**：产品是租户内共享的模型定义（设备按部门归属，在 device 中受数据范围约束），按租户隔离（RLS + 显式 `tenant_id` 条件），访问由权限码控制；他租户资源统一 `*_NOT_FOUND` | iam §8.4（数据范围契约只约束「受数据范围约束的资源」）；SEC-52 |
-| D16 | 审计：全部变更方法 `audit: true`，在业务事务内经 `pkg/audit.Recorder` 写 outbox（`audit.product.{entity}.{action}`）；实体 `product`、`category`（审计租户为平台租户）、`thing_model_draft`、`thing_model_version`、`topic_class`；物模型两类实体的 Old / New 使用 `ThingModelAuditSummary`（`content_sha256`、版本号、要素计数），不记全文（审计单值上限 32 KiB）；`RevealProductSecret` 记 `product.secret_revealed`（不含密钥），审计提交后才返回明文（第 6.6 节） | ADR-0028；SEC-25、SEC-120 |
+| D16 | 审计：全部变更方法 `audit: true`，在业务事务内经 `pkg/audit.Recorder` 写 outbox（`audit.product.{entity}.{action}`）；实体 `product`、`category`（审计租户为平台租户）、`thing_model_draft`、`thing_model_version`、`script_draft`、`script_version`、`topic_class`；物模型两类实体的 Old / New 使用 `ThingModelAuditSummary`（`content_sha256`、版本号、要素计数），解析脚本两类实体使用 `ScriptAuditSummary`（`source_sha256`、字节数、版本号、已实现的入口），都不记全文（审计单值上限 32 KiB）；调试运行没有写操作，但会执行租户代码，每次执行记 `script_draft.executed`（`ScriptRunAuditSummary`，不含源码、输入与输出）；`RevealProductSecret` 记 `product.secret_revealed`（不含密钥），审计提交后才返回明文（第 6.6 节） | ADR-0028；SEC-25、SEC-120 |
 | D17 | 导入导出使用规范 TSL JSON（`starling.tsl/v1`，第 5.5 节）：同步执行（文档 ≤ 512 KiB、解析校验在毫秒级），不建任务资源；导出只针对已发布版本，导入只覆盖草稿。解析分两个入口：导入等不受信的输入用严格解析 `tsl.Parse`（未知字段、重复键、超深嵌套一律拒绝）；读取 product 产出的规范文档（库内回读、`ResolveThingModel` 的调用方、SDK 与模拟器读取导出文档）用宽容解析 `tsl.ParseCanonical`（忽略未知的可选字段，遇到未知的 schema 版本、数据类型或枚举取值显式报错）；格式只按第 5.5 节的演进规则变化 | API-70 的「超过 30 秒」前提不成立；SEC-60；协议 §4.10「宽进严出」 |
 | D18 | 鉴权：grpcx 的 `Authorizer` 为调用方白名单包装器（P-C2 从 iam `server/authorizer.go` 抽取到 `pkg/authz`）：USER / APP 委托 `authz.New(iamclient, authz.WithStrictServiceScopes())`；SERVICE 按 `internal.callers`（服务名 → 权限码）逐方法放行，放行与拒绝都经结果回调计数（未登记的调用方归为 `unknown`，拒绝序列按「调用方 × 内部方法」预先初始化）。对外写方法允许 USER 与 APP（开放平台集成），但 `ResetProductSecret`、`RevealProductSecret` 与品类写方法只允许 USER | iam 遗留 N-13、§9.2；API-121 |
 | D19 | apigw 接入时 G-N-6 选方案 (b)：`iot_http_request_duration_seconds` 不再按路由区分，实现为保留 `route` 标签、取值固定为 `*`（`pkg/httpx` 新增选项，P-C2）：标签名集合与帮助文本不变，allinone 中与按路由取值的入口共用一个 Registry 时仍能同时注册（client_golang 要求同名指标的标签维度一致）；按 RPC 的延迟由后端 `grpc_server_handling_seconds` 提供；`iot_http_requests_total` 的 `route` 照常取路由模板 | apigw 附录 A G-N-6；OBS-12：product 新增 29 条路由，与 iam 的约 68 个组合合计约 97 个，按 13 条序列 / 组合约 1260 条，超过单指标 1000 的上限，device、pki 接入后继续增长；方案 (a) 的例外会随服务数无界扩大 |
 | D20 | 数据访问用 GORM（ADR-0029）；列表、过滤、字段掩码、etag、分页辅助与编码注册表使用与 iam 共用的公共包（附录 A P-N-6，0059 抽取）：列表类型与 filter / order_by 解析用 `pkg/listing`（biz 可引用），列白名单与过滤、排序、分页的 SQL 用 `pkg/db` 的 `FilterColumn` / `ApplyFilter` / `ApplyOrder` / `ApplyPage`，page_token 用 `pkg/pagination.Pager`，字段掩码、etag、资源名解析与编码注册表 `Codec` 用 service 层的 `pkg/aip` | PG-38、PG-39、PG-71～PG-74 |
 | D21 | 校验器、规则与 TSL 到 TDengine 列的映射都在 `protocol/tsl`（TD-17、TD-50、ADR-0014、协议 §4.5）：映射由 product 在发布时计算并经 `StorageSchema` 下发，data 只把 `StorageColumn` 转为 `tdx.Column`；总体设计 §5.3 的 `pkg/tsl` 与 TD-17 的「由 data 实现映射」随本设计改正 | 文档优先级（AGENTS.md）；ADR-0033 方案 G 的缺点 |
-| D22 | 任务拆分：P-C1（`protocol/tsl`、`protocol/topic`）、P-C2（pkg 补强）→ T1～T7（第 19 节） | apigw D15 的拆分方式 |
+| D22 | 任务拆分：P-C1（`protocol/tsl`、`protocol/topic`）、P-C2（pkg 补强）→ T1～T7（第 19.1 节）；P2 为 PS-1～PS-4（第 19.2 节） | apigw D15 的拆分方式 |
+| D23 | 解析脚本的存储：每个产品一份，与数据格式无关。草稿表每产品至多一行，首次保存时插入；版本表每次发布一行，只插入。源码（≤ 128 KiB）原样存 `text` 列，不用对象存储：脚本通常几 KiB，与产品的版本号、配额在同一事务内提交更简单，读取是一次主键级查询。源码字节计入租户用量 `tsl_bytes`，不另设租户级配额：两者占用同一个库，一个上限、一次条件 UPDATE、一条告警即可约束 | SEC-62；PG-46；数据面契约 §8.4；第 20 节 Q12 |
+| D24 | 发布前经 script-runner 检查：以空报文调用一次 `RunDraftScript`，由响应的 `implemented_functions` 得到脚本定义了哪些入口，结果写入版本行；该字段为空说明源码不能编译、顶层代码没有正常执行完，或没有任何入口，草稿不能发布。`DATA_FORMAT_RAW` 产品必须实现 `rawDataToProtocol`，有 Topic 类启用脚本时必须实现 `transformPayload`。检查在事务之外进行，事务内按草稿的 `revision` 确认内容没有变化。调试运行只针对已保存的草稿，返回错误类型、行列号、耗时与完整输出，不返回脚本抛出的消息与 `console` 输出 | product 不解析脚本（SEC-80、SEC-82）；PG-43；script 设计 §6.5；第 20 节 Q11 |
+| D25 | 版本号按产品从 1 递增，`script_version` 恒为最新已发布版本。回到旧版本分两步：`RevertScriptDraft` 把旧版本写回草稿，`PublishScriptDraft` 生成新版本，做法与物模型相同。最新版本存储的源码与其摘要不符时，允许以相同内容重新发布 | 数据面契约 §8.4；下游缓存与熔断以（租户, 产品, 版本）为键，指回旧版本号会沿用它的熔断状态；`IotScriptSourceMismatch` 的处置是重新发布 |
+| D26 | `TopicClass.script_enabled` 可写。启用要求 Topic 类有 `pub` 权限，且最新脚本版本实现了 `transformPayload`；与产品的数据格式无关。已发布的产品也可以开关：它只改变平台对上行的处理，不影响设备的发布与订阅权限。产品行锁使「启用 Topic 类」与「发布脚本」串行化，任一时刻都满足「有 Topic 类启用脚本，则最新版本实现了 `transformPayload`」。复制产品时一律复位为关闭 | 协议 §10.2；数据面契约 §5.10、§8.4；第 20 节 Q13 |
+| D27 | `ResolveProductScript` 原样返回存储的源码与摘要，不自行核对，也不限流。核对由 script-runner 完成：它以 `cause=source_mismatch` 只隔离该版本；product 若因摘要不符返回 `INTERNAL`，script-runner 会按依赖故障返回 `UNAVAILABLE`，一个产品的数据损坏就会打开整个池的熔断。出于同样的原因，它不读取也不解码产品的接入与运行配置：除数据库故障外，单个产品的数据问题不会使它返回 `INTERNAL`（第 6.9 节）。限流也会产生同样的后果，而调用量由 script-runner 的缓存与 singleflight 约束（第 12 节） | 数据面契约 §8.3、§8.4；script 设计 §6.4 |
+| D28 | 服务标识符不得以 `_reply` 结尾（含模块内的服务）：服务 `x_reply` 的请求 Topic 与服务 `x` 的应答 Topic 相同，平台与 SDK 都会把它识别为应答。由 `Ledger.Plan` 判定，只约束台账中没有的服务，在试算与发布时报告；不放进 `Validate`，因为 `ParseCanonical` 会执行它，已发布的物模型将无法读取 | [0113](../0113-protocol-topic-acl.md) 第 2.4 节；协议 §3.2；第 18 节「已发布的台账不能变为非法」 |
 
 ## 5. 领域模型
 
@@ -147,8 +160,10 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | 物模型草稿 | 每产品一份，可随时编辑 | `product_tsl_draft` |
 | 物模型版本 | 发布产生，不可变，版本号按产品从 1 递增 | `product_tsl_version` |
 | 发布台账 Ledger | 全部已发布版本的累积要素签名与存储列，兼容性与预算的基准 | `product_tsl_ledger` |
-| Topic 类 TopicClass | 自定义 Topic 的模板与设备权限 | `product_topic_class` |
-| 租户用量 | 每租户的产品数与物模型存储字节数，配额的原子计数 | `product_tenant_usage` |
+| 脚本草稿 | 解析脚本的可编辑源码，每产品至多一份 | `product_script_draft` |
+| 脚本版本 | 发布产生，不可变，版本号按产品从 1 递增；记录源码摘要与已实现的入口函数 | `product_script_version` |
+| Topic 类 TopicClass | 自定义 Topic 的模板、设备权限与是否经解析脚本转换 | `product_topic_class` |
+| 租户用量 | 每租户的产品数与物模型、解析脚本的存储字节数，配额的原子计数 | `product_tenant_usage` |
 
 ### 5.2 产品身份与配置
 
@@ -162,7 +177,7 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | 配置 | 字段 | 默认 / 范围 | 消费方 | 阶段 |
 |---|---|---|---|---|
 | 节点类型 | `node_type` | 必填；创建后不可改 | connector（子设备直连拒绝）、device（挂载校验 6206） | P1 存储，P2 / P4 生效 |
-| 数据格式 | `data_format` | `ALINK_JSON`；创建后不可改 | processor、command | P2 生效 |
+| 数据格式 | `data_format` | `ALINK_JSON`；创建后不可改；`RAW` 产品的系统 Topic 报文经解析脚本编解码（第 5.7 节） | processor、command | P2 生效 |
 | 认证方式 | `access.auth_types` | `[DEVICE_SECRET]`；1～3 个 | connector | P2 |
 | 动态注册 | `access.dynamic_registration{enabled, mode}` | 关闭；开启时模式默认预注册 | device、connector | P4（签名校验 P1） |
 | JITP | `access.jitp_enabled` | 关闭 | connector、pki | P4 |
@@ -186,7 +201,7 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | `jitp_requires_x509` | `jitp_enabled` 要求 `auth_types` 含 `X509` |
 | `dynamic_registration_requires_device_secret` | 开启动态注册要求 `auth_types` 含 `DEVICE_SECRET`（注册结果是 `deviceSecret`） |
 
-**状态相关的限制**：已发布产品修改 `access.*` 返回 `PRODUCT_PUBLISHED_IMMUTABLE`（metadata `field`）；`PublishProduct` 要求 `thing_model_version > 0`；`DeleteProduct` 要求开发中且无设备。
+**状态相关的限制**：已发布产品修改 `access.*` 返回 `PRODUCT_PUBLISHED_IMMUTABLE`（metadata `field`）；`PublishProduct` 要求 `thing_model_version > 0`，`DATA_FORMAT_RAW` 产品还要求 `script_version > 0`，不满足时返回 `PRODUCT_NOT_PUBLISHABLE`（metadata `rule` 为 `thing_model_not_published` 或 `script_not_published`，两者都不满足时给出前者）；`DeleteProduct` 要求开发中且无设备。脚本要求只在发布产品时检查：在本规则生效前已发布、又没有脚本的 `RAW` 产品保持已发布，其上行在发布脚本之前一律应答 6800（协议 §10.2）。
 
 ### 5.3 物模型规则
 
@@ -219,6 +234,8 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 | 空对象 `{}` | 合法（全部字段缺失） |
 
 **struct 字段的保留名**：协议 §5.1 允许属性值写成 `{"value": …, "time": …}` 的包装形式。struct 字段（含 array 元素 struct 的字段，以及参数中的 struct）不得命名为 `value`、`time`（不区分大小写，`rule=reserved_field_name`），于是「JSON 对象含 `value` 键」就能确定是包装形式，两种写法不会混淆。
+
+**服务标识符的保留后缀**：服务标识符不得以 `_reply` 结尾（精确匹配小写，含自定义模块中的服务，`rule=reserved_service_identifier`）。服务 `x_reply` 的请求 Topic `/sys/{pk}/{dn}/thing/service/x_reply` 与服务 `x` 的应答 Topic 相同，协议 §3.2 的归类先按应答识别，平台与设备 SDK 都无法把它当作服务调用。规则由 `Ledger.Plan` 检查，只约束台账中没有的服务：试算（`CheckThingModelDraft`）与发布时报告，保存草稿时不报告；品类模板与标准模板种子经空台账的 `Plan` 同样受约束。
 
 **取值的最坏编码长度**（`rule=value_size_exceeded`）：定义期按类型约束计算取值规范化后 JSON 编码的最坏长度，超过存储或报文上限的定义被拒，使满足类型约束的取值一定放得下：
 
@@ -261,6 +278,7 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 |---|---|---|---|
 | `type_changed` | 错误 | 属性、struct 字段、参数的类型签名与台账不同（含 int↔long、float↔double、text↔struct、struct 字段类型变化、array 元素类型变化） | TDengine 不能改非 VARCHAR 列的类型（TD-30） |
 | `storage_relocated` | 错误 | 属性的存储位置与台账不同（按列存储的 text 加长超过台账记录的列宽上限、struct 新增超阈值 text 字段） | 改变位置会使历史查询断开 |
+| `reserved_service_identifier` | 错误（`PRODUCT_TSL_INVALID`） | 台账中没有的服务，标识符以 `_reply` 结尾（第 5.3 节） | 无；台账中已有的服务不受约束，否则已发布的物模型将无法再发布 |
 | `kind_changed` | 错误 | 同一作用域内的标识符曾以另一种类发布（顶层作用域含模块，如曾是默认模块属性的 `pump` 改作模块标识符） | 避免下游缓存与历史数据语义混淆；顶层作用域的种类不变也保证跨版本的列名不重合 |
 | `identifier_case_changed` | 错误 | 与台账中的标识符小写相同但大小写不同 | 列名相同，设备 JSON 键不同 |
 | `column_name_conflict` | 错误（`PRODUCT_TSL_INCOMPATIBLE`；模型内部的重名在结构校验阶段以同名规则返回 `PRODUCT_TSL_INVALID`） | 新列名与台账中来源路径不同的列相同（结构校验已排除模型内部的重名，D7 的作用域与 `kind_changed` 使它不会出现，仍作为防御检查） | — |
@@ -543,6 +561,46 @@ func MatchFilter(filter, topic string) bool
 
 fuzz 测试（TEST-32、TEST-33）：`Parse` 与 `ParseCanonical`（不 panic；`Parse` 成功则 `ParseCanonical` 也成功且结果相同；成功则 `Marshal` 后再 `Parse` 等价，`Marshal` 结果是不动点）、`Ledger.Plan`（任意两份合法模型：结果可序列化，`RowBytes` 与列字节和一致，台账单调，`Next` 的列名互不相同，累积上限不被突破）、`ColumnName`（结果满足 `[a-z][a-z0-9_]*` 且 ≤ 64 或返回错误；通过 `Validate` 的模型中两条不同路径的结果不相等）、`ValidateUserClass`。另有 golden 测试冻结 `Marshal` 的输出（第 5.5 节）；子包 `protocol/tsl/tsltest` 导出最坏台账的构造函数（最多列、最长列名、最多 `prop_ext` 属性），供 product 测量事件的编码大小（第 10 节）。
 
+### 5.7 解析脚本
+
+一个产品至多一份脚本，三个入口函数写在同一份源码中，按需实现。运行环境与内建函数白名单见 [script 设计](script.md) 第 5.2～5.4 节；product 只保存、检查和分发源码。
+
+| 入口函数 | 使用时机 | 何时必须实现 |
+|---|---|---|
+| `rawDataToProtocol(bytes)` | `DATA_FORMAT_RAW` 产品经 `up_raw` 上报的报文 | 产品为 `DATA_FORMAT_RAW` |
+| `protocolToRawData(json)` | `DATA_FORMAT_RAW` 产品的应答与下行指令 | 不强制。只上报、不接受指令的产品不需要它；缺少时应答改用 JSON，下行无法编码（协议 §10.3），由 `ScriptVersion.implemented_functions` 告诉调用方 |
+| `transformPayload(topic, bytes)` | 启用脚本的自定义 Topic 类的上行 | 产品有 Topic 类 `script_enabled = true` |
+
+**源码**：UTF-8，不超过 131072 字节（SEC-62），不得含 NUL（PostgreSQL `text` 不能存储），按提交的字节原样保存，不做换行或编码转换。`source_sha256` 是同一字节序列的 SHA-256。
+
+**草稿**：单例资源，可随时编辑，保存时不检查语法。产品从未保存过草稿时没有对应的行，读取得到空源码、`base_version = 0`、etag 等同 revision 1；首次写入在产品行锁内插入 revision 2 的行。这样新建产品不多写一行，本次发布之前创建的产品也不需要回填。
+
+**版本**：不可变，`version` 从 1 递增；`product.script_version` 恒为最新版本号，0 表示从未发布。没有「停用」或「删除已发布脚本」：需要停止转换时关闭 Topic 类的 `script_enabled`；`DATA_FORMAT_RAW` 产品不能没有解码脚本。
+
+**不能运行或发布的规则**（返回 `PRODUCT_SCRIPT_INVALID`，metadata `product_id`、`rule`；与物模型不同，每次只报告第一个命中的规则，判定次序同下表）
+
+| rule | 判定 | 附加 metadata |
+|---|---|---|
+| `empty_source` | 草稿为空字符串；调试运行与发布都检查 | — |
+| `load_failed` | 检查调用的 `implemented_functions` 为空：源码不能编译，顶层代码抛出异常或超时，或没有定义任何入口函数；只在发布时检查，调试运行在响应的 `outcome` 中表达 | `detail`：script-runner 给出的说明与行列号，如「脚本异常 ReferenceError（1:9）」 |
+| `function_required` | 缺少上表中当前必须实现的入口，按 `rawDataToProtocol`、`transformPayload` 的次序报告第一个 | `function`、`required_by`（`data_format` 或 `topic_class`） |
+
+内容与最新版本相同返回 `PRODUCT_SCRIPT_UNCHANGED`。唯一例外是最新版本存储的源码与它的摘要不符（存储损坏）：此时不视为相同，允许以同样的内容重新发布，使 script-runner 换用新的版本号（`IotScriptSourceMismatch` 的处置，script 设计第 15 节）。
+
+**Topic 类绑定**（`TopicClass.script_enabled`）
+
+| 条件 | 不满足时 |
+|---|---|
+| `access` 为 `pub` 或 `all`：脚本只处理上行 | `TOPIC_CLASS_INVALID`（`rule=script_requires_publish`） |
+| 产品有已发布的脚本，且最新版本实现了 `transformPayload` | `PRODUCT_SCRIPT_REQUIRED`（metadata `product_id`、`function=transformPayload`） |
+
+- 与产品的数据格式无关：`ALINK_JSON` 产品的自定义 Topic 同样可以使用二进制报文。
+- 创建时可以直接启用，之后在任何产品状态下都可以开关；已发布产品的 `access` 与 `description` 仍不可改。
+- 两条件按更新后的取值判断：把已启用脚本的类改为只有订阅权限时同样被拒，须在同一次更新中关闭脚本。
+- 更新请求省略 `update_mask` 时，`false` 按 API-31 视为未提供，关闭脚本必须显式指定该字段（REST 为 `?updateMask=script_enabled`，第 9.1 节）。
+- 两条件由 Topic 类变更与脚本发布共同维持：两者都先锁产品行，因此发布不会移除正在使用的 `transformPayload`，启用时看到的一定是最新版本。
+- 启用的脚本版本不在 Topic 类中记录：processor 总是使用 `ProductConfig.script_version` 指定的版本。
+
 ## 6. 关键流程
 
 ### 6.1 创建产品
@@ -577,7 +635,7 @@ sequenceDiagram
   G-->>C: 200
 ```
 
-`CopyProduct` 相同，区别是配置、Topic 类与草稿取自源产品（源产品在同一事务内 `FOR SHARE` 读取），审计动作为 `copied`：与创建相同，旧值为空、新值为新产品；`AuditRecord` 没有来源字段，`changed_fields` 只含 `source:products/{源 ID}` 一项，标明复制来源。创建与复制都不返回 `productSecret` 明文，需要时经 `RevealProductSecret` 查看（第 6.6 节）。
+`CopyProduct` 相同，区别是配置、Topic 类与草稿取自源产品（源产品在同一事务内 `FOR SHARE` 读取），审计动作为 `copied`：与创建相同，旧值为空、新值为新产品；`AuditRecord` 没有来源字段，`changed_fields` 只含 `source:products/{源 ID}` 一项，标明复制来源。源产品有脚本草稿时一并复制，字节计入新产品的用量；已发布的脚本版本不复制，所以新产品的 `script_version` 为 0，复制出的 Topic 类 `script_enabled` 一律为 false，发布脚本后再启用。创建与复制都不返回 `productSecret` 明文，需要时经 `RevealProductSecret` 查看（第 6.6 节）。
 
 ### 6.2 发布物模型
 
@@ -765,6 +823,119 @@ sequenceDiagram
 - `ResetProductSecret` 是普通变更：事务外生成并加密新值，事务内覆盖密文、递增 `revision`，并写 `product.changed`（`CHANGE_SECRET_RESET`）与审计，提交后返回新值明文。
 - 单测：审计写入失败时响应不含明文；解密失败时没有审计记录；用例覆盖应用主体被拒。
 
+### 6.7 发布解析脚本
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 客户端
+  participant S as product biz
+  participant D as PostgreSQL
+  participant R as script-runner（租户所在池）
+  participant N as NATS DOMAIN
+  participant DN as 下游副本（core 订阅）
+  C->>S: PublishScriptDraft（etag、description）
+  S->>S: 按租户限流（script_draft、script_publish，事务之前；超出返回 RATE_LIMITED）
+  S->>D: 只读快照：产品、草稿（校验 etag 与存储摘要）、最新版本
+  alt 草稿为空，或与最新版本相同
+    S-->>C: PRODUCT_SCRIPT_INVALID（empty_source）/ PRODUCT_SCRIPT_UNCHANGED
+  else 需要检查
+    S->>R: RunDraftScript（草稿源码、rawDataToProtocol、空报文）
+    R-->>S: implemented_functions、逐条状态与说明
+    alt 租户在该池已有草稿在运行，或 script-runner 不可用
+      S-->>C: RATE_LIMITED / UNAVAILABLE（未写库）
+    else implemented_functions 为空
+      S-->>C: PRODUCT_SCRIPT_INVALID（load_failed）
+    else 得到已定义的入口集合
+      S->>D: InTx：SELECT product FOR UPDATE，复核草稿 revision 与检查时相同
+      S->>S: 复核必须实现的入口（数据格式、已启用脚本的 Topic 类）与版本数配额
+      alt 复核不通过
+        S-->>C: CONFLICT / PRODUCT_SCRIPT_INVALID（function_required）/ QUOTA_EXCEEDED
+      else 通过
+        S->>D: INSERT product_script_version（版本号 + 1），UPDATE 草稿 base_version、product（script_version、revision + 1）
+        S->>D: outbox：dom.product.product.changed（CHANGE_SCRIPT_PUBLISHED）+ audit.product.script_version.published
+        S->>D: 最后：条件 UPDATE 用量行的 tsl_bytes（+ 源码字节；无返回行则 QUOTA_EXCEEDED 并回滚）
+        D-->>S: 提交
+        S-->>C: ScriptVersion（不含源码）
+        S->>N: relay 发布 product.changed
+        N-->>DN: 按 revision 失效产品缓存，后续消息改用新版本
+      end
+    end
+  end
+```
+
+- **判断依据**：只看 `RunDraftScriptResponse.implemented_functions`。script-runner 在顶层代码正常执行完之后填写它，与请求的入口是否存在、执行结果如何无关，因此固定以空报文调用 `rawDataToProtocol`，脚本只实现其他入口时同样有效。逐条状态不参与判断：入口对空报文抛出异常是解码脚本的正常行为，而顶层代码抛出异常的脚本对任何报文都会失败，两者的状态同为 `STATUS_EXCEPTION`。
+- **字段为空时**：以 `load_failed` 拒绝，`detail` 取 script-runner 的说明。编译或顶层代码的耗时接近时限的源码可能偶尔被拒，重试即可，不会写入错误的版本。入口处理空报文时使执行子进程被终止（不可中断的原生函数、超出内存上限）的脚本同样被拒：设备每上报一条空报文，它都会终止一个执行子进程。
+- **检查的范围**：只证明入口存在，不证明解码正确，因此控制台应引导用户先以真实报文调试运行。每条报文都会重新执行顶层代码，按当前时间或随机数决定是否定义入口的脚本，判定结果只代表检查时的一次执行。
+- **事务边界**：外部调用全部在事务之外（PG-43）。检查期间草稿被修改时 `revision` 已变化，返回 `CONFLICT`，由用户确认新内容后重试；检查期间启用了 Topic 类脚本、或另一次发布先完成，由事务内的复核发现。
+- **生效时间**：下游收到 `product.changed` 后按新的 `script_version` 执行，广播丢失时由缓存 TTL（5 分钟）与按失败触发的复核兜底（第 6.3 节）。生效前在途的消息仍用旧版本，两个版本在切换期间并存；脚本作者须保证新版本能处理旧固件的报文，与物模型发布的要求相同。
+- **单调性**：版本号在产品行锁内取 `script_version + 1`，唯一索引兜底；同一产品的并发发布由行锁串行化，后到者因草稿 `base_version` 更新使 `revision` 变化而返回 `CONFLICT`。
+
+### 6.8 调试运行草稿
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as 客户端
+  participant S as product biz
+  participant D as PostgreSQL
+  participant R as script-runner（租户所在池）
+  C->>S: RunScriptDraft（入口函数、Topic、输入、etag）
+  S->>S: 按租户限流（script_draft）
+  S->>D: 只读事务：读草稿（校验 etag 与存储摘要）
+  alt 草稿为空
+    S-->>C: PRODUCT_SCRIPT_INVALID（empty_source）
+  else
+    S->>R: RunDraftScript（草稿源码、一条输入）
+    alt SCRIPT_TENANT_BUSY
+      S-->>C: RATE_LIMITED（metadata retry_after_ms）
+    else 池不可用、超时
+      S-->>C: UNAVAILABLE
+    else 得到逐条结果（含编译错误、异常、超时）
+      S->>D: InTx：outbox 写 audit.product.script_draft.executed
+      S-->>C: 200：outcome、输出、错误说明、耗时、source_sha256
+    end
+  end
+```
+
+- 只运行已保存的草稿，不接受请求内的源码：运行的内容与之后发布的内容一致，`source_sha256` 供控制台核对。可以调试哪个入口不受 `data_format` 与 Topic 类配置限制。
+- 脚本自身的失败是编辑过程中的正常结果，用 HTTP 200 与 `outcome` 表达；只有平台原因返回错误。
+- 返回错误类型名与行列号，不返回脚本抛出的消息与 `console` 输出（第 20 节 Q11）。需要查看中间值时让入口函数返回它，输出上限 256 KiB。
+- 审计记录执行者、入口、结果与源码摘要，不含输入与输出（可能含设备数据）。审计写入失败时返回 `UNAVAILABLE`，不返回运行结果。脚本没有副作用，重试只会再运行一次。
+
+### 6.9 script-runner 读取脚本
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as processor / command
+  participant R as script-runner 副本
+  participant S as product InternalService
+  participant D as PostgreSQL（主库）
+  P->>R: DecodeRaw 等（租户、产品、script_version）
+  R->>R: 查源码缓存（租户, 产品, 版本）
+  opt 未命中（singleflight 合并）
+    R->>S: ResolveProductScript（租户、产品、版本）
+    S->>D: REPEATABLE READ 只读事务：读产品的 script_version，按（租户, 产品, 版本）读版本行
+    alt 产品不存在或已删除
+      S-->>R: PRODUCT_NOT_FOUND
+    else 版本不存在
+      S-->>R: PRODUCT_SCRIPT_NOT_FOUND
+    else 找到
+      S-->>R: 版本号、源码、source_sha256
+      R->>R: 核对摘要，一致才缓存并编译
+    end
+  end
+  R-->>P: 逐条结果
+```
+
+- **任何已发布版本都可读**，不限于最新版本：发布新版本后，下游副本在收到广播或缓存到期之前仍以旧版本号请求，而此时可能恰好有新启动的 script-runner 副本需要回源。
+- **读取范围**：产品行用专用查询，按租户、产品 ID 与未删除的条件只取 `script_version`，不经过 `ProductRepo.GetProduct`：后者会解码 `access_config` 与 `runtime_config`，配置损坏的产品会因此得到 `INTERNAL`（第 9.5 节）。script-runner 不识别这个 `cause`，按依赖故障返回 `UNAVAILABLE`，几个这样的请求就会打开整个池的熔断。因此除数据库故障外，单个产品的数据问题都不使本方法返回 `INTERNAL`。
+- **快照与主库**：产品行与版本行在同一个 REPEATABLE READ 只读事务中读取主库。`script_version` 只在提交后随 `ProductConfig` 与广播对外可见，因此下游得到版本号时该版本必然可读，`PRODUCT_SCRIPT_NOT_FOUND` 意味着请求的版本号有误或数据丢失。版本号不大于产品的 `script_version` 而版本行缺失时，product 另记一条 ERROR 日志（产品 ID 与版本号）；仍返回 `PRODUCT_SCRIPT_NOT_FOUND`，因为 script-runner 会把 `INTERNAL` 当作依赖故障而打开整个池的熔断（D27）。
+- **摘要原样返回**：`source_sha256` 取自版本行，product 不重新计算。源码与摘要不符时由 script-runner 以 `cause=source_mismatch` 隔离该版本并告警，处置是重新发布（第 5.7 节）。它不属于第 9.5 节的 `data_corrupted` 类错误。北向接口要返回、运行或复制的源码都先核对摘要（`GetScriptDraft`、`RunScriptDraft`、`PublishScriptDraft` 核对草稿，`GetScriptVersion`、`RevertScriptDraft` 核对该版本），不符返回 `INTERNAL`（`cause=data_corrupted`）；草稿损坏时以 `UpdateScriptDraft` 覆盖即可恢复。
+- **调用方**：白名单只有 script，配置校验拒绝把 `product:productScript:resolve` 授予其他服务。源码属于租户内容，processor 与 command 不需要它。
+- **不限流**：调用量由 script-runner 的源码缓存、singleflight 与失败缓存约束（第 12 节），product 侧只按调用方计数。
+
 ## 7. 状态机
 
 ### 7.1 产品
@@ -772,13 +943,13 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   [*] --> 开发中: CreateProduct / CopyProduct
-  开发中 --> 已发布: PublishProduct（已有发布的物模型版本）
+  开发中 --> 已发布: PublishProduct（已有发布的物模型版本，透传产品还须已有发布的解析脚本）
   已发布 --> 开发中: UnpublishProduct
   开发中 --> 已删除: DeleteProduct（无设备）
   已删除 --> [*]
   note right of 已发布
-    接入配置锁定、不能删除、Topic 类只能新增
-    运行配置与显示信息可改，物模型可兼容发布
+    接入配置锁定、不能删除、Topic 类只能新增或开关解析脚本
+    运行配置与显示信息可改，物模型可兼容发布，解析脚本可发布新版本
   end note
 ```
 
@@ -810,6 +981,22 @@ stateDiagram-v2
   end note
 ```
 
+### 7.4 解析脚本草稿与版本
+
+```mermaid
+stateDiagram-v2
+  [*] --> 未发布草稿: 创建产品（空草稿，不落行）
+  未发布草稿 --> 未发布草稿: UpdateScriptDraft
+  未发布草稿 --> 已发布且无改动: PublishScriptDraft（v1）
+  已发布且无改动 --> 有改动: Update / Revert（内容与最新版本不同）
+  有改动 --> 已发布且无改动: Publish（v + 1）
+  有改动 --> 已发布且无改动: Update / Revert（内容恢复为最新版本）
+  note right of 已发布且无改动
+    已发布版本不可变；changed 由草稿摘要与最新版本摘要比较得出
+    回到旧版本：Revert 到该版本，再 Publish 为新版本
+  end note
+```
+
 ## 8. 数据模型
 
 ### 8.1 实体关系
@@ -823,6 +1010,8 @@ erDiagram
   product ||..|| product_tsl_ledger : "product_id"
   product ||..o{ product_tsl_version : "product_id"
   product ||..o{ product_topic_class : "product_id"
+  product ||..o| product_script_draft : "product_id"
+  product ||..o{ product_script_version : "product_id"
   product_category {
     uuid id PK "平台级表，无 tenant_id"
     text code UK "全平台唯一"
@@ -850,6 +1039,7 @@ erDiagram
     jsonb runtime_config
     bytea secret_cipher
     bigint thing_model_version
+    bigint script_version "0 表示从未发布脚本"
     bigint revision
   }
   product_tsl_draft {
@@ -891,14 +1081,36 @@ erDiagram
     uuid product_id
     text path
     text access "pub / sub / all"
+    boolean is_script_enabled "上行是否经解析脚本转换"
     bigint revision
+  }
+  product_script_draft {
+    uuid id PK
+    uuid tenant_id
+    uuid product_id UK
+    text source "JavaScript 源码，原样字节"
+    text source_sha256
+    bigint base_version
+    bigint revision
+  }
+  product_script_version {
+    uuid id PK
+    uuid tenant_id
+    uuid product_id
+    bigint version "按产品递增"
+    text source "JavaScript 源码，原样字节"
+    text source_sha256
+    text description
+    boolean has_raw_to_protocol
+    boolean has_protocol_to_raw
+    boolean has_transform_payload
   }
   product_tenant_usage {
     uuid id PK
     uuid tenant_id UK
     integer product_count "未删除的产品数"
     bigint product_count_v2 "扩展期可空"
-    bigint tsl_bytes "物模型存储计费字节（D14）"
+    bigint tsl_bytes "物模型与解析脚本存储计费字节（D14）"
   }
 ```
 
@@ -910,19 +1122,21 @@ erDiagram
 |---|---|---|---|---|
 | `product_category` | **平台级**（无 RLS、无 `tenant_id`） | `code text`（`^[a-z][a-z0-9_]{1,63}$`）、`display_name`、`description`、`parent_id uuid`（可空=顶级）、`sort_order integer`、`sort_order_v2 bigint`（可空）、`thing_model text`（可空；规范 TSL JSON 字节，≤ 512 KiB，应用校验）、`thing_model_sha256 text`（可空）、`revision`、`deleted_at`（可空） | `uk_product_category_code`（含已删除行，编码不复用）；`idx_product_category_parent_id_sort_order`（`WHERE deleted_at IS NULL`） | ≤ 500 |
 | `product_key_route` | **平台级路由表**（ADR-0034；无 `tenant_id` 列，启用只约束写入的 RLS，第 8.3 节） | `product_key text`（`^[A-Za-z0-9]{8,32}$`）、`owner_tenant_id uuid`、`product_id uuid`、`deleted_at`（可空=有效；非空为墓碑） | `uk_product_key_route_product_key`；`uk_product_key_route_product_id`；`idx_product_key_route_owner_tenant_id` | = 产品总数（含已删除） |
-| `product` | 租户 | `product_key text`、`display_name`（≤ 64）、`description`（≤ 256）、`category_id uuid`（可空）、`node_type`（`direct`/`gateway`/`sub_device`/`edge`/`video`）、`data_format`（`alink_json`/`raw`）、`state`（`developing`/`published`）、`access_config jsonb`（`AccessConfig` 的 protojson，已填默认值）、`runtime_config jsonb`（同上）、`secret_cipher bytea`、`key_version integer`、`thing_model_version bigint NOT NULL DEFAULT 0`、`publish_time timestamptz`（可空）、`revision`、`deleted_at`（可空） | `uk_product_product_key`（全局，含已删除行）；`idx_product_tenant_id_created_at`（`WHERE deleted_at IS NULL`；`display_name` 前缀过滤在每租户 ≤ 1000 行内完成，不单独建索引，PG-35）；`idx_product_tenant_id_category_id`（同上） | 未删除的产品：每租户 ≤ 1000；含软删除未清理的行：每租户 ≤ 物模型存储配额 ÷ 4 KiB（默认 262144，D14） |
+| `product` | 租户 | `product_key text`、`display_name`（≤ 64）、`description`（≤ 256）、`category_id uuid`（可空）、`node_type`（`direct`/`gateway`/`sub_device`/`edge`/`video`）、`data_format`（`alink_json`/`raw`）、`state`（`developing`/`published`）、`access_config jsonb`（`AccessConfig` 的 protojson，已填默认值）、`runtime_config jsonb`（同上）、`secret_cipher bytea`、`key_version integer`、`thing_model_version bigint NOT NULL DEFAULT 0`、`script_version bigint NOT NULL DEFAULT 0`（`CHECK (script_version >= 0)`）、`publish_time timestamptz`（可空）、`revision`、`deleted_at`（可空） | `uk_product_product_key`（全局，含已删除行）；`idx_product_tenant_id_created_at`（`WHERE deleted_at IS NULL`；`display_name` 前缀过滤在每租户 ≤ 1000 行内完成，不单独建索引，PG-35）；`idx_product_tenant_id_category_id`（同上） | 未删除的产品：每租户 ≤ 1000；含软删除未清理的行：每租户 ≤ 物模型存储配额 ÷ 4 KiB（默认 262144，D14） |
 | `product_tsl_draft` | 租户 | `product_id`、`content text`（规范 TSL JSON 字节，≤ 512 KiB，第 5.5 节）、`content_sha256 text`、`base_version bigint`、`revision` | `uk_product_tsl_draft_tenant_id_product_id` | = 产品行数 |
 | `product_tsl_version` | 租户（只插入） | `product_id`、`version bigint`、`content text`、`content_sha256`、`description`（≤ 256）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`charged_bytes bigint`（计入 `tsl_bytes` 的字节：文档 + 事件存储 schema，P4 saga 据此退还） | `uk_product_tsl_version_tenant_id_product_id_version`（列表按版本降序也用它） | 每产品 ≤ 500 |
 | `product_tsl_ledger` | 租户 | `product_id`、`version bigint`、`ledger jsonb`（`tsl.Ledger`，≤ 2 MiB，由发布规则 `ledger_size_exceeded` 保证）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`revision` | `uk_product_tsl_ledger_tenant_id_product_id` | = 产品数 |
-| `product_topic_class` | 租户 | `product_id`、`path text`（≤ 150）、`access`（`pub`/`sub`/`all`）、`description`、`revision` | `uk_product_topic_class_tenant_id_product_id_path` | 每产品 ≤ 50 |
-| `product_tenant_usage` | 租户 | `product_count integer`（未删除的产品数）、`product_count_v2 bigint`（可空）、`tsl_bytes bigint`（物模型存储计费字节，口径见 D14，含软删除且未清理的产品）；`CHECK (product_count >= 0 AND tsl_bytes >= 0)` | `uk_product_tenant_usage_tenant_id` | 每租户 1 行 |
+| `product_topic_class` | 租户 | `product_id`、`path text`（≤ 150）、`access`（`pub`/`sub`/`all`）、`description`、`is_script_enabled boolean NOT NULL DEFAULT false`、`revision`；`CHECK (NOT is_script_enabled OR access IN ('pub', 'all'))` | `uk_product_topic_class_tenant_id_product_id_path` | 每产品 ≤ 50 |
+| `product_script_draft` | 租户 | `product_id`、`source text`（`CHECK (octet_length(source) <= 131072)`）、`source_sha256 text`（`CHECK` 64 位小写十六进制）、`base_version bigint`（≥ 0）、`revision` | `uk_product_script_draft_tenant_id_product_id` | ≤ 产品行数，只有保存过草稿的产品有行 |
+| `product_script_version` | 租户（只插入） | `product_id`、`version bigint`（≥ 1）、`source text`（1～131072 字节）、`source_sha256 text`（同上）、`description`（≤ 256）、`has_raw_to_protocol`、`has_protocol_to_raw`、`has_transform_payload`（`boolean NOT NULL`，发布检查的结果） | `uk_product_script_version_tenant_id_product_id_version`（列表按版本降序与 `ResolveProductScript` 也用它） | 每产品 ≤ 500 |
+| `product_tenant_usage` | 租户 | `product_count integer`（未删除的产品数）、`product_count_v2 bigint`（可空）、`tsl_bytes bigint`（物模型与解析脚本存储计费字节，口径见 D14，含软删除且未清理的产品）；`CHECK (product_count >= 0 AND tsl_bytes >= 0)` | `uk_product_tenant_usage_tenant_id` | 每租户 1 行 |
 | `tenant_data_key` | 租户（+ 平台策略） | `version`、`wrapped bytea`、`kek_version`（`pkg/crypto.DEKStore` 的 PG 实现，P-C2 抽取） | 与 iam 相同：`uk_tenant_data_key_tenant_id_version`、`idx_tenant_data_key_kek_version`、平台策略 `rls_tenant_data_key_platform` | 每租户数行 |
 | `mq_outbox` / `mq_inbox` | 基础设施（PG-21） | `pkg/mq/outbox.SchemaUp` | — | — |
 
-- 软删除的产品保留产品行、路由行、草稿、版本、台账与 Topic 类；P4 的删除 saga 清理草稿、版本、台账与 Topic 类（P-N-11），路由墓碑行永久保留（ADR-0034 约定 2）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在 saga 清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
+- 软删除的产品保留产品行、路由行、物模型与脚本的草稿和版本、台账与 Topic 类；P4 的删除 saga 清理除产品行与路由行之外的这些行（P-N-11），路由墓碑行永久保留（ADR-0034 约定 2）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在 saga 清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
 - 用量表按 PG-46 原子计数：首次使用时 `INSERT … ON CONFLICT (tenant_id) DO NOTHING` 建行；增加时产品数与字节数**各用一条**条件 UPDATE（先 `UPDATE … SET product_count = product_count + 1 WHERE tenant_id = $1 AND product_count < $limit RETURNING …`，再 `tsl_bytes`，条件为 `tsl_bytes + $delta <= $limit`），哪一条没有返回行就以哪一项返回 `QUOTA_EXCEEDED`（metadata `quota`），使错误、`iot_product_quota_rejections_total{quota}` 与告警能区分超的是哪一项；与业务写入同一事务，按 D6 放在事务的最后。配额调低后已有用量不受影响，只拒绝新增。
 - 产品的 `product_key` 使用全局唯一索引而不是部分唯一索引：键永不复用（D1）。
-- `thing_model_version`、`revision` 与 `state` 是 `ProductConfig` 的组成部分，读取 `ProductConfig` 只需产品行与 Topic 类（一次主键查询 + 一次范围查询，在同一个 REPEATABLE READ 只读事务中，第 6.3 节）。
+- `thing_model_version`、`script_version`、`revision` 与 `state` 是 `ProductConfig` 的组成部分，读取 `ProductConfig` 只需产品行与 Topic 类（一次主键查询 + 一次范围查询，在同一个 REPEATABLE READ 只读事务中，第 6.3 节）。
 - `access_config` / `runtime_config` 的回读用 protojson `DiscardUnknown` 并补齐默认值（第 5.2 节）。
 - 迁移版本段见第 19 节；角色名参数化的 GRANT 与 `tenant_data_key` 平台策略以 goose Go 迁移实现（同 iam 第 8.2 节）。
 
@@ -932,6 +1146,13 @@ erDiagram
 - 混合版本期间以原列为准。新实例在同一条语句中双写品类排序、物模型版本及台账的行长和列数、租户未删除产品数。产品增减基于更新前的 `product_count` 同时计算两列，配额判断、品类排序与分页、版本读取仍走原列，台账仍从 `ledger` 解析。旧实例单写时新列可能为空或落后，回滚应用保留扩展列。外部类型与业务上限不变。
 - 全新库也先执行原品类种子与模板迁移，十个种子品类的 `sort_order_v2` 初始为空。新版更新品类时同步排序值，未修改的种子随历史数据处理。物模型历史版本只读，应用不更新已发布版本。
 - 所有旧写入者退出后，再按 PG-56 安排可审计、幂等、支持断点续跑的独立平台任务，每批最多 5000 行，补齐空值并修正与原列不一致的值。任务须先落实受限的列级授权和租户访问策略，尤其不能放开应用对历史版本的更新权限。核对六列无差异、验证约束并备妥品类排序索引后，N+1 版本才能切读并继续双写，N+2 版本停写旧列，之后再迁移清理。
+
+**解析脚本的迁移**（任务 PS-2）
+
+- 只有扩展：一个 SQL 迁移建 `product_script_draft`、`product_script_version`（必备列、`ENABLE` + `FORCE ROW LEVEL SECURITY`、策略 `rls_product_script_draft_tenant` 与 `rls_product_script_version_tenant`、中文 COMMENT），为 `product` 增加 `script_version`、为 `product_topic_class` 增加 `is_script_enabled`，两列都是非空常量默认值，PostgreSQL 不重写表；已有表上的两个 `CHECK` 以 `NOT VALID` 添加，由下一个迁移文件 `VALIDATE CONSTRAINT`（PG-54）。同时更新 `product_tenant_usage.tsl_bytes` 的 COMMENT。
+- 对新表的授权沿用默认授权；一个 Go 迁移对 `product_script_version` 执行 `REVOKE UPDATE, DELETE, TRUNCATE`（角色名参数化，与 `product_tsl_version` 的做法相同），使已发布版本在数据库层面不可变。
+- 迁移不写租户数据：没有草稿行与 `script_version = 0` 就是正确的初始状态，不需要回填（第 5.7 节）。
+- 迁移文件名使用 UTC 时间戳并登记到 `TestVersionSegment`。
 
 **P1 内置品类**（编码含已删除行永不复用，因此在此确定）：品类树由 T1 迁移种子写入，不带模板；标准模板由 T3 以新迁移写入对应品类的 `thing_model`（每个模板只含该品类的通用属性，不超过 20 个；T3 的单测对每个种子模板执行 `tsl.Parse` + `Validate`，再以空台账、默认阈值执行 `Ledger.Plan` 且要求没有错误级问题（第 5.3 节「检查位置」），并断言 `Marshal` 结果与种子字节相同）。模板之后可由平台运维经 `UpdateCategory` 修改，`CreateCategory` / `UpdateCategory` 写入模板时做同样的校验。
 
@@ -975,18 +1196,19 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `category_service.proto` | `CategoryService` | Get / List / Create / Update / DeleteCategory | `categories/{category}` |
 | `product_service.proto` | `ProductService` | Get / List / Create / Update / DeleteProduct、PublishProduct、UnpublishProduct、CopyProduct、ResetProductSecret、RevealProductSecret | `products/{product}` |
 | `thing_model_service.proto` | `ThingModelService` | GetThingModelDraft、UpdateThingModelDraft、CheckThingModelDraft、PublishThingModelDraft、RevertThingModelDraft、ImportThingModelDraft、Get / ListThingModelVersion(s)、ExportThingModelVersion | `products/{product}/thingModelDraft`（单例）、`products/{product}/thingModelVersions/{thing_model_version}` |
+| `script_service.proto` | `ScriptService` | GetScriptDraft、UpdateScriptDraft、RunScriptDraft、PublishScriptDraft、RevertScriptDraft、Get / ListScriptVersion(s) | `products/{product}/scriptDraft`（单例）、`products/{product}/scriptVersions/{script_version}` |
 | `topic_class_service.proto` | `TopicClassService` | Get / List / Create / Update / DeleteTopicClass | `products/{product}/topicClasses/{topic_class}` |
-| `internal_service.proto` | `InternalService`（仅内部） | ResolveProductConfig、ResolveThingModel、ResolveStorageSchema、VerifyProductSignature | — |
-| `thing_model.proto` / `storage.proto` / `types.proto` | — | 物模型结构；存储 schema；`NodeType`、`DataFormat`、`AuthType` | — |
+| `internal_service.proto` | `InternalService`（仅内部） | ResolveProductConfig、ResolveThingModel、ResolveStorageSchema、VerifyProductSignature、ResolveProductScript | — |
+| `thing_model.proto` / `storage.proto` / `types.proto` | — | 物模型结构；存储 schema；`NodeType`、`DataFormat`、`AuthType`、`ScriptFunction` | — |
 | `events.proto` / `errors.proto` | — | 领域事件载荷；`ProductErrorReason` | — |
 
-列表约定同 iam：`page_size` / `page_token` / `skip` + `total_size`（`pkg/pagination`，FilterHash 含租户与全部过滤条件）；`ListThingModelVersions` 按版本降序，不支持自定义排序与 `skip`；`ListTopicClasses` 不分页（≤ 50）。
+列表约定同 iam：`page_size` / `page_token` / `skip` + `total_size`（`pkg/pagination`，FilterHash 含租户与全部过滤条件）；`ListThingModelVersions`、`ListScriptVersions` 按版本降序，不返回正文（物模型文档、脚本源码），不支持自定义排序与 `skip`；`ListTopicClasses` 不分页（≤ 50）。
 
-**校验与部分更新**：资源消息同时用于 Create 与 PATCH，「Create 必填」的字段（`Product.display_name` / `node_type`、`Category.code` / `display_name`、`TopicClass.path` / `access`）带 `IGNORE_IF_ZERO_VALUE` 或允许零值，必填语义由 biz 判定（API-113）。`UpdateProduct` 与 iam `UpdateSecurityPolicy` 采用同一套嵌套配置的合并规则（proto 注释为准）：显式掩码的路径指向消息字段（`access`、`runtime`、`access.dynamic_registration`）时整体替换该消息，未设置的子字段恢复默认值；指向标量、枚举、Duration 或 repeated 字段（如 `runtime.offline_debounce`、`access.auth_types`、`access.dynamic_registration.mode`）时只替换该字段；**省略掩码时**只取 `access`、`runtime` 中非零的叶子（bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、`auth_types` 非空），零值视为未提供，其余字段保持不变；把 bool 设为 false、把配置恢复默认值必须用显式叶子掩码。因此 `PATCH {runtime:{debug_enabled:true}}` 不会重置 `runtime` 的其他字段，已发布产品只改运行配置也不会误触 `PRODUCT_PUBLISHED_IMMUTABLE`。实现不能照搬 iam 的通用 `ResolveMask`（它在省略掩码时取顶层字段），按 iam `policySetLeaves` 的做法逐叶子展开。`UpdateThingModelDraft` 只接受 `thing_model` 或 `*`。service 单测覆盖「只带单个字段的 PATCH 通过 protovalidate」「省略掩码只带 `runtime` 的单个叶子时兄弟字段不变」与「掩码 `access.dynamic_registration` 整体替换该消息（未设置的 `mode` 恢复为预注册）」。
+**校验与部分更新**：资源消息同时用于 Create 与 PATCH，「Create 必填」的字段（`Product.display_name` / `node_type`、`Category.code` / `display_name`、`TopicClass.path` / `access`）带 `IGNORE_IF_ZERO_VALUE` 或允许零值，必填语义由 biz 判定（API-113）。`UpdateProduct` 与 iam `UpdateSecurityPolicy` 采用同一套嵌套配置的合并规则（proto 注释为准）：显式掩码的路径指向消息字段（`access`、`runtime`、`access.dynamic_registration`）时整体替换该消息，未设置的子字段恢复默认值；指向标量、枚举、Duration 或 repeated 字段（如 `runtime.offline_debounce`、`access.auth_types`、`access.dynamic_registration.mode`）时只替换该字段；**省略掩码时**只取 `access`、`runtime` 中非零的叶子（bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、`auth_types` 非空），零值视为未提供，其余字段保持不变；把 bool 设为 false、把配置恢复默认值必须用显式叶子掩码。因此 `PATCH {runtime:{debug_enabled:true}}` 不会重置 `runtime` 的其他字段，已发布产品只改运行配置也不会误触 `PRODUCT_PUBLISHED_IMMUTABLE`。实现不能照搬 iam 的通用 `ResolveMask`（它在省略掩码时取顶层字段），按 iam `policySetLeaves` 的做法逐叶子展开。`UpdateThingModelDraft` 只接受 `thing_model` 或 `*`；`UpdateScriptDraft` 只接受 `source` 或 `*`，省略掩码时空源码视为未提供，清空草稿须显式指定；`UpdateTopicClass` 省略掩码时 `script_enabled = false` 视为未提供。REST 以查询参数 `updateMask` 传递掩码（取字段原名，如 `?updateMask=script_enabled`），省略时的规则与 gRPC 相同：`api/buf.gen.yaml` 设 `allow_patch_feature=false`，grpc-gateway 不从请求体推断掩码。推断会取请求体中出现的全部字段，使零值被当作显式清空，并使带 `etag` 的请求体因掩码含不可更新的字段而得到 `INVALID_ARGUMENT`（API-31、API-41）。因此请求体可以携带 `etag`，也可以原样回传读取到的资源。service 单测覆盖「只带单个字段的 PATCH 通过 protovalidate」「省略掩码只带 `runtime` 的单个叶子时兄弟字段不变」与「掩码 `access.dynamic_registration` 整体替换该消息（未设置的 `mode` 恢复为预注册）」。
 
-**幂等**：与 iam（iam Q6）相同，`request_id` 只接受、不去重；北向去重由 apigw 的 `Idempotency-Key` 负责（apigw D10）。`Product` 资源不含密钥，返回它的写方法都可回放首次结果；`ResetProductSecret`、`RevealProductSecret` 的响应含密钥，apigw 只记录「已完成」、同键重复请求返回 409（`completed_not_replayable`）。T6 在 apigw 的 `TestRouteTableConsistency` 中把不可回放集合更新为 iam 的 2 个方法加这 2 个方法。`UpdateThingModelDraft`、`ImportThingModelDraft`、`RevertThingModelDraft` 返回带完整物模型的 `ThingModelDraft`（文档上限 512 KiB，网关输出 protojson 时 `EmitUnpopulated`），几百个属性的模型就会超过 apigw 幂等记录的 `max_response_bytes`（默认 64 KiB，上限 256 KiB）；超过时 apigw 只记「已完成、不可回放」，同键重试得到 409（`completed_not_replayable`），客户端与控制台此时先 `GetThingModelDraft`，按 etag 与内容判断写入是否已生效再决定下一步（`ThingModelService` 的 proto 注释写明；T7 的 e2e 覆盖大模型用例）。绕过 apigw 的重复提交按新请求处理（例如再创建一个产品、再重置一次密钥、再查看一次密钥并再写一条审计）。
+**幂等**：与 iam（iam Q6）相同，`request_id` 只接受、不去重；北向去重由 apigw 的 `Idempotency-Key` 负责（apigw D10）。`Product` 资源不含密钥，返回它的写方法都可回放首次结果；`ResetProductSecret`、`RevealProductSecret` 的响应含密钥，apigw 只记录「已完成」、同键重复请求返回 409（`completed_not_replayable`）。T6 在 apigw 的 `TestRouteTableConsistency` 中把不可回放集合更新为 iam 的 2 个方法加这 2 个方法。`UpdateThingModelDraft`、`ImportThingModelDraft`、`RevertThingModelDraft` 返回带完整物模型的 `ThingModelDraft`（文档上限 512 KiB，网关输出 protojson 时 `EmitUnpopulated`），几百个属性的模型就会超过 apigw 幂等记录的 `max_response_bytes`（默认 64 KiB，上限 256 KiB）；超过时 apigw 只记「已完成、不可回放」，同键重试得到 409（`completed_not_replayable`），客户端与控制台此时先 `GetThingModelDraft`，按 etag 与内容判断写入是否已生效再决定下一步（`ThingModelService` 的 proto 注释写明；T7 的 e2e 覆盖大模型用例）。`UpdateScriptDraft`、`RevertScriptDraft` 返回完整源码（≤ 128 KiB），超过回放上限时同样得到 409，客户端先 `GetScriptDraft`，按 `source_sha256` 判断；`PublishScriptDraft` 的响应不含源码，总能回放。绕过 apigw 重复发布脚本时，第二次因 etag 变化返回 `CONFLICT`，未带 etag 则返回 `PRODUCT_SCRIPT_UNCHANGED`，不会多出一个版本。`RunScriptDraft` 没有业务副作用，不带 `request_id`。绕过 apigw 的其他重复提交按新请求处理（例如再创建一个产品、再重置一次密钥、再查看一次密钥并再写一条审计）。
 
-**限流**：草稿的更新、导入、回溯，试算与发布按租户限流（D14），超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`），在事务之前判定、没有副作用，apigw 按「确定未执行」释放幂等占位。
+**限流**：物模型草稿的更新、导入、回溯，试算与发布，以及脚本草稿的更新、回溯、调试运行与发布按租户限流（D14），超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`），在事务之前判定、没有副作用，apigw 按「确定未执行」释放幂等占位。
 
 ### 9.2 内部 API
 
@@ -996,9 +1218,19 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `ResolveThingModel(租户 + 产品 ID, version)` | processor、command、data | 2s | 按（产品, 版本）缓存，版本不可变，只按容量淘汰 | `version=0` 取最新；未发布 `PRODUCT_TSL_NOT_PUBLISHED`（6100）；版本不存在 `PRODUCT_TSL_VERSION_NOT_FOUND`；原样返回存储的规范字节（核对摘要），调用方用 `ParseCanonical` 读取（第 5.5 节） |
 | `ResolveStorageSchema(租户 + 产品 ID)` | data | 1s | data-writer 各副本按（租户, 产品）在进程内缓存，以 `StorageSchema.version` 标识（同一版本不可变，不设 TTL，只按容量淘汰）；最新已发布版本大于缓存版本、出现缓存 schema 中没有的属性（每副本每产品每 10 秒最多 1 次）时回源；补偿路径（`ErrSchemaMismatch`）不读缓存、强制回源；同一产品或超级表的并发回源用 singleflight 合并（ADR-0033 约定 7） | 与最近一次 `tsl.published` 的载荷相同 |
 | `VerifyProductSignature(product_key, device_name, et, nonce, signature)` | device | 1s | 不缓存 | 密钥不出 product；待签名串由 product 拼接；注册限速、`et` 窗口与 nonce 去重由调用方先完成（第 6.4 节） |
-| `ResolveProductScript(租户 + 产品 ID, version)`（P2） | script | 1s | script-runner 按（租户, 产品, 版本）缓存编译结果，版本不可变，不需要失效通知 | 返回已发布的脚本源码与 `source_sha256`；产品不存在 `PRODUCT_NOT_FOUND`，版本不存在或未发布 `PRODUCT_SCRIPT_NOT_FOUND`（[P2 数据面共享契约](data-plane.md) §8.4，P-N-10） |
+| `ResolveProductScript(租户 + 产品 ID, version)`（P2） | script | 1s | script-runner 按（租户, 产品, 版本）缓存源码与编译结果，版本不可变，不需要失效通知 | 任何已发布版本可读；原样返回存储的源码与 `source_sha256`，由 script-runner 核对；不读取产品配置，单个产品的数据问题不返回 `INTERNAL`；产品不存在 `PRODUCT_NOT_FOUND`，版本不存在或未发布 `PRODUCT_SCRIPT_NOT_FOUND`（第 6.9 节，[P2 数据面共享契约](data-plane.md) §8.4） |
 
-调用身份：调用方以自身服务身份调用（ADR-0027）；服务主体令牌不带租户，因此 product 的对外方法一律不接受 SERVICE 主体，内部方法的租户由请求参数或路由表给出，product 只在该租户的事务内读取。内部方法只读主库（`db` 连接，不经只读副本 `product_ro`）：调用方按 `revision` 判断新旧，副本延迟会返回比已广播的值更旧的结果。
+调用身份：调用方以自身服务身份调用（ADR-0027）；服务主体令牌不带租户，因此 product 的对外方法一律不接受 SERVICE 主体，内部方法的租户由请求参数或路由表给出，product 只在该租户的事务内读取。内部方法只读主库（`db` 连接，不经只读副本 `product_ro`）：调用方按 `revision` 判断新旧，副本延迟会返回比已广播的值更旧的结果。各方法的白名单由配置校验约束：`product:productSecret:verify` 只能授予 device，`product:productScript:resolve` 只能授予 script（第 11 节）。
+
+**出站调用**：
+
+| 目标 | 方法 | 用途 | 超时 / 重试 |
+|---|---|---|---|
+| device | `CountProductDevices` | 删除产品前计数（D13） | 1s / 不重试 |
+| script（租户所在池） | `RunDraftScript`，经 `pkg/scriptclient.RunDraft` | 调试运行与发布检查（D24）；以 product 的服务身份调用，script-runner 白名单授予 product `script:draftScript:run` | 5s，受上游截止时间限制 / 不重试 |
+| iam | `ResolveRolePermissions`，经 `pkg/iamclient` | 角色权限（D18） | 见 iam 设计 |
+
+`pkg/scriptclient` 的错误映射：`SCRIPT_TENANT_BUSY` → 公共 `RATE_LIMITED`（metadata `retry_after_ms`，同一租户已有草稿在运行）；池不可用、超时 → `UNAVAILABLE`；`INVALID_ARGUMENT` 说明 product 自身的检查有遗漏，返回 `INTERNAL` 并记日志。
 
 ### 9.3 主体类型与权限码
 
@@ -1013,6 +1245,8 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `product` | `resetSecret`、`revealSecret` | USER | 否 |
 | `thingModel` | `read`（含试算 `CheckThingModelDraft` 与导出 `ExportThingModelVersion`：两者只读，内容与 Get 等价，API-120） | USER、APP | 否 |
 | `thingModel` | `update`、`publish`、`revert`、`import` | USER、APP | 否 |
+| `script` | `read`（草稿与版本，含源码） | USER、APP | 否 |
+| `script` | `update`、`run`、`publish`、`revert` | USER、APP | 否 |
 | `topicClass` | `read`、`create`、`update`、`delete` | USER、APP | 否 |
 | `productConfig` | `resolve`（内部） | SERVICE | 内部 |
 | `thingModel` | `resolve`（内部） | SERVICE | 内部 |
@@ -1020,7 +1254,9 @@ proto 位于 `api/proto/iot/product/v1/`（包 `iot.product.v1`，Go 包 `produc
 | `productSecret` | `verify`（内部） | SERVICE | 内部 |
 | `productScript` | `resolve`（内部，P2） | SERVICE | 内部 |
 
-应用主体可以管理产品与物模型（CI 中批量建模），但不能重置或查看 `productSecret`：应用凭据泄露不应扩大为一型一密产线的接管。
+应用主体可以管理产品、物模型与解析脚本（CI 中批量建模；`apps/simulator` 的 `provision` 以 AK/SK 发布脚本），但不能重置或查看 `productSecret`：应用凭据泄露不应扩大为一型一密产线的接管。脚本在 script-runner 的沙箱中执行，没有网络与文件访问，也读不到平台凭据，应用主体发布脚本不扩大它对其他租户或设备密钥的访问范围。
+
+发布脚本会立即改变全部设备报文的解码结果，因此 `script` 的 `publish` 与 `update` 分为两个动作，租户可以只把编辑与调试权限授予开发人员。启用 Topic 类脚本使用已有的 `product:topicClass:create` / `update`，不另设权限码。
 
 ### 9.4 iam 菜单与角色模板登记
 
@@ -1034,6 +1270,12 @@ iam 没有数据库形式的权限目录，菜单与角色模板是 iam 内嵌�
 
 目录同步由 iam leader（`catalog.iam`）按 `catalog_version` 自动重写各租户内置角色并发出 `permission.changed`，无需迁移。
 
+解析脚本的登记（P2，随契约 0117 合入）：
+
+1. `menus.yaml` 的目录 `product` 追加产品详情页签「解析脚本」（`product:script:read`，操作 编辑 `update` / 调试运行 `run` / 发布 `publish` / 回溯 `revert`）。
+2. `role_templates.yaml` 的 `tenant_admin` 追加 `product:script:*`，`tenant_viewer` 追加 `product:script:read`，`catalog_version` 递增；`catalog_test.go` 追加该版本的摘要。
+3. 对账测试 `TestMenusReconcileWithProto` 在 proto 合入后即要求这五个权限码有菜单，因此第 1、2 项须与 `script_service.proto` 的生成代码同一次提交合入（第 19.2 节）。
+
 ### 9.5 错误原因
 
 `api/proto/iot/product/v1/errors.proto` 的 `ProductErrorReason`（默认类别 `FAILED_PRECONDITION`），完整说明见生成的 `docs/api/error-codes.md`：
@@ -1044,12 +1286,12 @@ iam 没有数据库形式的权限目录，菜单与角色模板是 iam 内嵌�
 | `CATEGORY_CODE_DUPLICATED` | ALREADY_EXISTS | 品类编码已占用 |
 | `CATEGORY_HAS_CHILDREN` | FAILED_PRECONDITION | 删除有子品类的品类 |
 | `PRODUCT_NOT_FOUND` | NOT_FOUND | 产品不存在、已删除或属于其他租户（BOLA） |
-| `PRODUCT_PUBLISHED_IMMUTABLE` | FAILED_PRECONDITION | 已发布产品的删除、接入配置修改、Topic 类修改或删除 |
-| `PRODUCT_NOT_PUBLISHABLE` | FAILED_PRECONDITION | 发布产品时尚无已发布物模型 |
+| `PRODUCT_PUBLISHED_IMMUTABLE` | FAILED_PRECONDITION | 已发布产品的删除、接入配置修改、Topic 类修改（`script_enabled` 除外）或删除 |
+| `PRODUCT_NOT_PUBLISHABLE` | FAILED_PRECONDITION | 发布产品时尚无已发布物模型，或 `DATA_FORMAT_RAW` 产品尚无已发布解析脚本（metadata `rule`，第 5.2 节）。两种情形使用同一条消息模板，因此模板不写明具体原因：中文「产品不满足发布条件：须先发布物模型，透传产品还须先发布解析脚本」，英文 `The product cannot be published ({rule})` |
 | `PRODUCT_HAS_DEVICES` | FAILED_PRECONDITION | 删除仍有设备的产品 |
 | `PRODUCT_CONFIG_INVALID` | INVALID_ARGUMENT | 配置的跨字段规则（第 5.2 节） |
 | `PRODUCT_DYNAMIC_REGISTRATION_DISABLED` | FAILED_PRECONDITION | 签名正确但未开启动态注册（device 映射 6600，协议 §4.5 专用映射） |
-| `PRODUCT_TSL_INVALID` | INVALID_ARGUMENT | 物模型结构不合法（含保留字段名、列名冲突、取值最坏编码长度超限） |
+| `PRODUCT_TSL_INVALID` | INVALID_ARGUMENT | 物模型结构不合法（含保留字段名、新增服务的保留后缀 `_reply`、列名冲突、取值最坏编码长度超限） |
 | `PRODUCT_TSL_INCOMPATIBLE` | FAILED_PRECONDITION | 与发布台账不兼容 |
 | `PRODUCT_TSL_BUDGET_EXCEEDED` | FAILED_PRECONDITION | 累积行长或列数超出预算、累积 `prop_ext` 属性或台账大小超出上限（metadata `rule`，并按 `rule` 给出当前值与上限，第 5.4 节） |
 | `PRODUCT_TSL_WARNINGS_NOT_ACKNOWLEDGED` | FAILED_PRECONDITION | 有收紧项（含删除已发布的要素）未确认 |
@@ -1058,15 +1300,31 @@ iam 没有数据库形式的权限目录，菜单与角色模板是 iam 内嵌�
 | `PRODUCT_TSL_VERSION_NOT_FOUND` | NOT_FOUND | 物模型版本不存在或不属于该产品 |
 | `TOPIC_CLASS_NOT_FOUND` | NOT_FOUND | Topic 类不存在 |
 | `TOPIC_CLASS_PATH_DUPLICATED` | ALREADY_EXISTS | 产品内 path 重复 |
-| `TOPIC_CLASS_INVALID` | INVALID_ARGUMENT | Topic 类规则（协议 §3.3） |
+| `TOPIC_CLASS_INVALID` | INVALID_ARGUMENT | Topic 类规则（协议 §3.3），以及只有订阅权限的类启用脚本（`rule=script_requires_publish`） |
+| `PRODUCT_SCRIPT_NOT_FOUND` | NOT_FOUND | 脚本版本不存在、未发布或不属于该产品（script-runner 映射为 `SCRIPT_NOT_FOUND`，设备码 6800） |
+| `PRODUCT_SCRIPT_INVALID` | FAILED_PRECONDITION | 脚本草稿不能运行或发布（metadata `rule`，第 5.7 节） |
+| `PRODUCT_SCRIPT_UNCHANGED` | FAILED_PRECONDITION | 脚本草稿与最新版本相同 |
+| `PRODUCT_SCRIPT_REQUIRED` | FAILED_PRECONDITION | 启用 Topic 类脚本时没有可用的 `transformPayload`（第 5.7 节） |
 
-公共原因复用：etag 冲突 `CONFLICT`、配额 `QUOTA_EXCEEDED`（metadata `quota`：`products_per_tenant`、`tsl_bytes_per_tenant`、`topic_classes_per_product`、`thing_model_versions_per_product`）、物模型计算类操作的限流 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，D14）、字段格式 `INVALID_ARGUMENT`（`field.*`）、平台级接口被非平台租户调用 `PERMISSION_DENIED`。物模型类 reason 沿用错误码规范示例的 `PRODUCT_TSL_*` 命名（ERR-01 示例），对外资源名使用 `thingModel`（API-12 示例）。biz 在 `internal/biz/errors.go` 声明同名哨兵，`internal/service/errors_test.go` 遍历 `ProductErrorReason_name` 校验一致，并向 `errorx.Catalog` 注册中英文模板。
+公共原因复用：etag 冲突 `CONFLICT`、配额 `QUOTA_EXCEEDED`（metadata `quota`：`products_per_tenant`、`tsl_bytes_per_tenant`、`topic_classes_per_product`、`thing_model_versions_per_product`、`script_versions_per_product`）、物模型与解析脚本操作的限流以及同一租户草稿运行并发已满 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，D14）、script-runner 不可用 `UNAVAILABLE`、字段格式 `INVALID_ARGUMENT`（`field.*`）、平台级接口被非平台租户调用 `PERMISSION_DENIED`。物模型类 reason 沿用错误码规范示例的 `PRODUCT_TSL_*` 命名（ERR-01 示例），对外资源名使用 `thingModel`（API-12 示例）。biz 在 `internal/biz/errors.go` 声明同名哨兵，`internal/service/errors_test.go` 遍历 `ProductErrorReason_name` 校验一致，并向 `errorx.Catalog` 注册中英文模板。
+
+内部接口因单个产品的数据返回 `INTERNAL` 时（`productKey` 与路由不一致、存储的配置无法解码、物模型内容与摘要不符、发布台账缺失或与版本不一致），metadata 必须带 `cause=data_corrupted`，同时带 `product_id`。调用方据此只隔离该产品；不带 `cause` 的 `INTERNAL` 按 product 整体故障处理，会使 processor 暂停拉取。
+
+| 情形 | `ResolveProductConfig` | `ResolveThingModel` | `ResolveStorageSchema` | 是否带 `cause` |
+|---|---|---|---|---|
+| 产品行的 `productKey` 与路由不一致 | 是 | — | — | 是 |
+| `access_config`、`runtime_config` 或枚举列无法解码 | 是 | 是 | 是 | 是 |
+| 物模型文档与 `content_sha256` 不符 | — | 是 | — | 是 |
+| 台账缺失、无法解码，或版本与产品的 `thing_model_version` 不一致 | — | — | 是 | 是 |
+| panic、数据库未预期错误、事务失败 | 是 | 是 | 是 | **否** |
+
+`cause` 在 biz 与 data 层产生错误的位置附加，不在传输层统一补充，避免把整体故障误标为单个产品的问题。北向接口遇到同样的数据时返回相同的错误，`cause` 对控制台没有额外含义。`ResolveProductScript` 不读取上表涉及的列，也不核对源码摘要，因此不产生这类错误（第 6.9 节）；北向的脚本接口核对源码摘要，不符时返回带 `cause=data_corrupted` 的 `INTERNAL`。
 
 内部接口因单个产品的数据返回 `INTERNAL` 时（`productKey` 与路由不一致、存储的配置无法解码、物模型内容与摘要不符、发布台账缺失或与版本不一致），metadata 必须带 `cause=data_corrupted`，同时带 `product_id`。调用方据此只隔离该产品；不带 `cause` 的 `INTERNAL` 按 product 整体故障处理，会使 processor 暂停拉取。
 
 ### 9.6 兼容性
 
-product 为首次发布，全部为新增文件，`buf breaking` 无基线冲突。之后新增解析脚本（P2）、LwM2M 映射与网络组件（P6）、协议主版本字段等只做兼容新增：配置类字段按第 5.2 节回读并分两步开放（第 18 节）；映射到 TSL 文档的物模型字段按第 5.5 节的格式演进规则分类与上线。
+解析脚本（P2）全部为兼容新增：新文件 `script_service.proto`、新的错误原因与枚举值、`Product.script_version`，以及 script-runner 的 `RunDraftScriptResponse.implemented_functions`；`TopicClass.script_enabled` 由 `OUTPUT_ONLY` 改为 `OPTIONAL`，字段号与类型不变。旧客户端不受影响：不认识 `script_enabled` 的客户端省略 `update_mask` 更新 Topic 类时，该字段保持不变。旧副本与旧下游的处理见第 18 节。LwM2M 映射与网络组件（P6）、协议主版本字段等之后同样只做兼容新增：配置类字段按第 5.2 节回读并分两步开放（第 18 节）；映射到 TSL 文档的物模型字段按第 5.5 节的格式演进规则分类与上线。
 
 ## 10. 事件
 
@@ -1077,7 +1335,7 @@ product 为首次发布，全部为新增文件，`buf breaking` 无基线冲突
 | `DOMAIN` | `dom.product.product.changed` | `iot.product.product.changed.v1` | `DomainEvent` + `ProductChangedPayload` | 产品所属租户 | **使用产品缓存的服务副本 core 订阅**（MQ-19 第三项受控例外，ADR-0033）：device（P1）、connector、processor、command、data（P2） |
 | `DOMAIN` | `dom.product.product.deleted` | `iot.product.product.deleted.v1` | `DomainEvent` + `ProductDeletedPayload` | 同上 | device（P1，durable `device-dom-product`：写产品墓碑、清理竞态窗口内的设备）；data（P4 删除 saga） |
 | `DOMAIN` | `dom.product.tsl.published` | `iot.product.tsl.published.v1` | `DomainEvent` + `TslPublishedPayload` | 同上 | data（P2，durable `data-dom-tsl`） |
-| `AUDIT` | `audit.product.{entity}.{action}`（entity：`category`、`product`、`thing_model_draft`、`thing_model_version`、`topic_class`；action 为过去式，如 `created`、`updated`、`deleted`、`published`、`unpublished`、`copied`、`secret_reset`、`secret_revealed`、`reverted`、`imported`） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 产品所属租户；品类为平台租户 | iam（`iam-audit`） |
+| `AUDIT` | `audit.product.{entity}.{action}`（entity：`category`、`product`、`thing_model_draft`、`thing_model_version`、`script_draft`、`script_version`、`topic_class`；action 为过去式，如 `created`、`updated`、`deleted`、`published`、`unpublished`、`copied`、`secret_reset`、`secret_revealed`、`reverted`、`imported`、`executed`） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 产品所属租户；品类为平台租户 | iam（`iam-audit`） |
 
 **每次写操作发布的领域事件**
 
@@ -1087,10 +1345,11 @@ product 为首次发布，全部为新增文件，`buf breaking` 无基线冲突
 | UpdateProduct（有实际变化） | `UPDATED` | — |
 | Publish / UnpublishProduct（状态变化） | `STATE_CHANGED` | — |
 | PublishThingModelDraft | `THING_MODEL_PUBLISHED` | `tsl.published` |
-| Create / Update / DeleteTopicClass | `TOPIC_CLASSES_CHANGED` | — |
+| PublishScriptDraft | `SCRIPT_PUBLISHED` | — |
+| Create / Update / DeleteTopicClass（含开关解析脚本） | `TOPIC_CLASSES_CHANGED` | — |
 | ResetProductSecret | `SECRET_RESET` | — |
 | DeleteProduct | `DELETED` | `product.deleted` |
-| 草稿更新 / 导入 / 回溯、品类变化、RevealProductSecret | 不发布（下游不可见） | — |
+| 物模型与脚本草稿的更新 / 导入 / 回溯、调试运行脚本、品类变化、RevealProductSecret | 不发布（下游不可见） | — |
 
 **订阅端组件**：`dom.product.product.changed` 的订阅由 `pkg/productclient` 自带的广播组件完成（基于 P-C2 抽取的 `pkg/mq/broadcast`，组件名 `product-broadcast`、指标 `iot_productclient_broadcast_*`），各下游服务单独装配，不依赖本服务是否装配了 iam 广播；`revision` 未变大的消息计为 `ignored`，不打 WARN。
 
@@ -1112,7 +1371,7 @@ product 为首次发布，全部为新增文件，`buf breaking` 无基线冲突
 |---|---|---|---|---|---|
 | core 订阅 | `dom.iam.permission.changed` | 每副本一个无队列组订阅（`pkg/iamclient.Broadcast` + `NewPermissionHandler(az, nil, maxJump)`，不装配部门展开器） | 只清进程内缓存 | `ObserveVersionBounded` 只增 | 不适用（重连与 slow consumer 时 Purge） |
 
-product 在 P1 没有 durable consumer。
+product 没有 durable consumer。
 
 ## 11. 配置
 
@@ -1125,18 +1384,22 @@ product 在 P1 没有 durable consumer。
 | `db` / `migrate` | `db.Config` / `conf.MigrateConfig`（本服务 conf 包定义：内嵌 `db.Config`，默认值取 `db.DefaultMigrateConfig`，另有 `app_role` / `platform_role`，与 iam 相同） | `product_app` / `product_migrator`、`product_app`、`product_platform` | 运行时经 PgBouncer 连主库（内部接口不读只读副本，第 9.2 节）；迁移直连主库 |
 | `nats` / `outbox` / `leader` | `mq.Config` / `outbox.RelayConfig` / `leader.Config` | pkg 默认，`nats.user=product` | — |
 | `kms` / `envelope` | `crypto.KMSConfig` / `crypto.EnvelopeConfig` | `local` / pkg 默认 | `productSecret` 信封加密 |
-| `principal_token` | `authn.PrincipalTokenConfig` + `keys`（kid（小写）→ `{public_key, principal_types, service}`，只含公钥） | 60s；受众 `iot-internal` | 校验 apigw（USER / APP / SERVICE(apigw)）与各下游服务（只允许 `sub` 等于登记服务名的 SERVICE）签发的内部令牌；P2 增加 `connectordev1`、`processordev1`、`commanddev1`、`scriptdev1`（开发环境 kid，服务名依次为 connector、processor、command、script） |
-| `service_token.active` / `service_token.keys` | string / `map[string]{private_key}` | `productdev1`（本地，`make env` 随机生成） | product 的服务身份签名密钥，`private_key` 为 secret。同一组密钥建两个令牌源：调用 iam 用 `iamclient.NewTokenSource`（受众 `iot-internal-iam`）；调用 device 用 `authn.NewServiceTokenSource`（受众 `iot-internal`，device T8（0075）加入，D13） |
+| `principal_token` | `authn.PrincipalTokenConfig` + `keys`（kid（小写）→ `{public_key, principal_types, service}`，只含公钥） | 60s；受众 `iot-internal` | 校验 apigw（USER / APP / SERVICE(apigw)）与各下游服务（只允许 `sub` 等于登记服务名的 SERVICE）签发的内部令牌；P2 由 connector、processor、command、script 各自在接入时登记 `connectordev1`、`processordev1`、`commanddev1`、`scriptdev1`（开发环境 kid），并同时注入公钥（第 19.2 节）：已登记的 kid 缺少公钥时，配置校验失败，product 不能启动 |
+| `service_token.active` / `service_token.keys` | string / `map[string]{private_key}` | `productdev1`（本地，`make env` 随机生成） | product 的服务身份签名密钥，`private_key` 为 secret。同一组密钥建两个令牌源：调用 iam 用 `iamclient.NewTokenSource`（受众 `iot-internal-iam`）；调用 device 与 script-runner 用 `authn.NewServiceTokenSource`（受众 `iot-internal`，device T8（0075）加入，D13） |
 | `iam` | `grpcx.ClientConfig` | `dns:///iam:9000` | iam 内部接口 |
 | `device` | `grpcx.ClientConfig` | `dns:///device:9000`（超时 1s，最多一次尝试，0075） | 删除产品前的设备计数（D13）；以 SERVICE(product) 调用，出站前清除上游主体令牌 |
-| `internal.callers` | `map[string][]string` | `connector: [product:productConfig:resolve]`；`processor: [product:productConfig:resolve, product:thingModel:resolve]`；`device: [product:productConfig:resolve, product:productSecret:verify]`；`command: [product:productConfig:resolve, product:thingModel:resolve]`；`data: [product:productConfig:resolve, product:thingModel:resolve, product:storageSchema:resolve]`；P2 增加 `script: [product:productScript:resolve]` | 服务主体的调用方白名单；只能出现内部方法的权限码，`product:productSecret:verify` 只能出现在 `device` 下（配置校验强制） |
+| `script.pools` / `script.dedicated` | `scriptclient.Config`（池名 → `grpcx.ClientConfig`；租户 ID → 池名） | 本地 `p0`、`p1`，专属表为空 | 草稿运行的目标池（D24）。`pools` 不能为空；两项必须与 processor、command 使用同一份部署配置，否则草稿与该租户的数据面调用落在不同的池。启动时不要求池可达 |
+| `internal.callers` | `map[string][]string` | `connector: [product:productConfig:resolve]`；`processor: [product:productConfig:resolve, product:thingModel:resolve]`；`device: [product:productConfig:resolve, product:productSecret:verify]`；`command: [product:productConfig:resolve, product:thingModel:resolve]`；`data: [product:productConfig:resolve, product:thingModel:resolve, product:storageSchema:resolve]`；P2 增加 `script: [product:productScript:resolve]` | 服务主体的调用方白名单；只能出现内部方法的权限码，`product:productSecret:verify` 只能出现在 `device` 下，`product:productScript:resolve` 只能出现在 `script` 下（配置校验强制） |
 | `pagination.key` / `pagination.previous_key` | string | — | `secret:"min=32"` |
 | `tsl.text_ext_threshold` | int | 1024 | 64～4096；text 写入 `prop_ext` 的阈值（D10），只影响之后首次发布的属性（已发布属性的列宽上限记在台账中） |
 | `quota.products_per_tenant` | int | 1000 | 1～100000；只计未删除的产品 |
-| `quota.tsl_bytes_per_tenant` | int64（字节） | 1 GiB | 64 MiB～64 GiB；租户物模型存储计费字节：草稿与版本文档、发布事件的存储 schema、每产品固定 4 KiB（含软删除且未清理的产品，D14） |
+| `quota.tsl_bytes_per_tenant` | int64（字节） | 1 GiB | 64 MiB～64 GiB；租户物模型与解析脚本存储计费字节：物模型草稿与版本文档、发布事件的存储 schema、脚本草稿与版本源码、每产品固定 4 KiB（含软删除且未清理的产品，D14） |
 | `quota.thing_model_versions_per_product` | int | 500 | 10～10000 |
+| `quota.script_versions_per_product` | int | 500 | 10～10000 |
 | `ratelimit.tsl_compute` | `ratelimit.Limit` | 每秒 2 次、突发 10 | 每副本每租户；草稿的更新、导入、回溯，试算与发布（D14） |
 | `ratelimit.tsl_publish` | `ratelimit.Limit` | 每分钟 10 次 | 每副本每租户；发布物模型（在 `tsl_compute` 之外另计） |
+| `ratelimit.script_draft` | `ratelimit.Limit` | 每秒 2 次、突发 10 | 每副本每租户；脚本草稿的更新、回溯、调试运行与发布 |
+| `ratelimit.script_publish` | `ratelimit.Limit` | 每分钟 10 次 | 每副本每租户；发布脚本（在 `script_draft` 之外另计） |
 | `broadcast.max_version_jump` | int | 1000 | iam 权限广播单次版本跳变上限 |
 
 生产检查：`conf.CheckSecrets` 覆盖全部 secret 字段；`deploy/compose/.env.example` 中 product 用到的固定开发值（PG 口令、NATS 口令、本地 KEK `IOT_PRODUCT_KEK`、分页密钥）的 SHA-256 指纹登记到 `DevSecretFingerprints`，经 `SecretPolicy.DenySHA256` 在生产环境拒绝，`conf_test` 与 `.env.example` 双向比对（与 iam 相同）；`make env` 随机生成的内部令牌私钥（`productdev1`）没有固定值，不在指纹之列。本地示例 `configs/product.yaml`（不含口令）与 `.env.example` 的 product 段随 conf 一起由 T1 交付。
@@ -1150,15 +1413,19 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | 产品 | 2 万（1000 租户 × 平均 20；上限每租户 1000） | 设计基线 | — |
 | 物模型版本 | 20 万行，平均文档 20 KB（text 列 TOAST 压缩后约 7 KB），约 1.4 GB | 平均每产品 10 个版本 | — |
 | 物模型存储上界 | 每租户 ≤ 1 GiB（`quota.tsl_bytes_per_tenant`，压缩前，含发布事件的存储 schema 与每产品 4 KiB）；平台 ≤ 租户数 × 配额；含软删除的产品行与路由行每租户 ≤ 262144 | 恶意租户在配额内写满也只占自己的额度；`iot_product_tenant_tsl_usage_ratio` 与 `IotProductTslStorageQuotaHit` 见第 15 节 | — |
+| 解析脚本版本 | 约 4 万行，约 320 MB（压缩前） | 透传或启用 Topic 类脚本的产品占 10%（2000 个），平均 20 个版本，每个 8 KiB；上界由 `tsl_bytes` 配额限定，单产品最多 500 × 128 KiB = 64 MiB | — |
+| 脚本调试与发布 | `RunDraftScript` < 1/s；每次发布 1 次调用 | 只在编辑脚本时发生；单租户每副本最多 2 次/秒，且在 script-runner 的每个副本上同时只运行一个 | — |
 | 单租户滥用（发布与试算） | 事件：最坏模型（累积约 4092 列，事件约 400 KB）反复小改发布，每副本每租户 10 次/分钟，2 副本约 8 MB/分钟；事件字节计入 1 GiB 配额，总量 ≤ 1 GiB（约 2600 次最坏发布）。CPU：1000 个属性的解析与规划约 50ms，每副本每租户 2 次/秒，2 副本合计约 0.2 核 | D14 的限流与计费；未限流时一个只读用户以 apigw 用户层限额 50 次/秒调用试算即需约 2.5 核，超过 product 的 2 × 1 核 | T3 基准测试；P5 压测 |
 | 北向 QPS | < 50/s，写 < 5/s | 控制台与开放接口的管理操作 | — |
 | `ResolveProductConfig` | 稳态 < 1000/s | 2 万产品 × 15 个缓存副本 ÷ 5 分钟 TTL（± 10% 抖动，避免同时写入的条目同时到期）；广播失效后的回源只针对变化的产品 | 待 P5 |
 | NATS 重连 | 全部下游副本同时重连时，回源量 = 副本数 × 每副本限速（15 × 50/s = 750/s），持续到各副本的待复核条目刷新完（活跃产品 ÷ 50/s） | 重连不清空缓存，条目标记待复核、TTL 内继续使用、后台限速刷新（第 6.3 节）；若整体清空则瞬时为「活跃产品 × 副本数」（最坏约 30 万次） | P5 压测项 |
 | `ResolveThingModel` | < 10/s | 按版本缓存，只在新版本发布与副本冷启动时回源 | — |
 | `ResolveStorageSchema` | 稳态 < 10/s | data-writer 按版本缓存，只在新版本发布（每个 writer 副本每次发布回源一次）、副本冷启动、出现未知属性（每副本每产品每 10 秒最多 1 次）与写入补偿时回源（ADR-0033 约定 7） | 待 P5 |
+| `ResolveProductScript` | 稳态接近 0；script-runner 副本冷启动时约 1000 次，单次响应 ≤ 128 KiB | 每池承担一半的脚本产品，每个产品回源一次；源码缓存 4096 条 / 64 MiB、singleflight 合并、确定的失败缓存 10 秒（script 设计 §6.4）。主键级查询，不需要限流 | 待 P5 |
 | 冷启动尖峰 | 单个 processor 副本启动后 1 分钟内回源其活跃产品（≤ 2 万次） | singleflight 合并；每次是一次主键查询 + 一次范围查询 | 待 P5 |
 | 内部接口延迟 | 目标 P99 < 20ms（G6） | 主键 + 范围查询，单次 < 5ms | T5 基准测试记录；P5 压测 |
 | 发布物模型 | 1000 个属性的文档解析 + 规划约 50ms；事务 < 200ms | 纯计算 + 4 行写入 | T3 基准测试 |
+| 发布脚本 | 一次草稿运行通常 < 50ms；事务 < 50ms | 编译与空报文执行为毫秒级，script-runner 单次预算 1.5s | PS-4 e2e 记录 |
 | PG 连接 | 2 副本 × (app 20 + DEK 4 + migrator 2) ≈ 52，经 PgBouncer；DEK 池为 `db` 配置派生的独立小连接池（`max_conns` 4、`min_conns` 0，不加入业务事务） | PG-68 | — |
 | 实例 | 2 副本 × 1 核 / 512 MiB | 读多写少；单次发布的峰值内存约 20 MB（1000 属性的模型与台账） | — |
 
@@ -1175,8 +1442,10 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | iam 不可用 | 鉴权加载角色失败 | `iot_authz_*` | authz 缓存（5 分钟）吸收短时故障；超时后 fail closed（`UNAVAILABLE`），内部接口不依赖 iam（服务主体按本地白名单判定） |
 | KMS 不可用 | 新建 / 复制 / 重置 / 查看密钥与签名校验失败（DEK 未缓存时） | Envelope 错误率 | 已解密的 DEK 缓存 5 分钟；超时返回 `UNAVAILABLE`；其他接口不受影响 |
 | device 不可达 | 删除产品失败 | gRPC 客户端指标 | `UNAVAILABLE`，不放行（D13） |
+| script-runner 的某个池不可用 | 该池租户不能调试与发布脚本；已发布脚本的读取、草稿编辑与其他接口不受影响 | `iot_product_script_publishes_total{result="unavailable"}` 与 `IotProductScriptCheckUnavailable`；`iot_scriptclient_*` | `UNAVAILABLE`，不跳过检查直接发布：未经检查的版本会使该产品的全部上行得到 6801；就绪检查不包含 script-runner |
+| 存储的脚本源码与摘要不符 | 该版本的上行消息进 DLQ，透传下行失败；其他版本与产品不受影响 | script-runner 的 `IotScriptSourceMismatch` | product 原样返回，由 script-runner 只隔离该版本；以相同内容重新发布得到新版本（第 5.7 节），再重放 DLQ |
 | 广播丢失 / 乱序 / 重复 | 下游缓存延迟失效 | `iot_mq_connection_events_total`、`iot_productclient_broadcast_*`（订阅方） | 按已观测 `revision` 比较；订阅确认与重连后标记待复核并限速刷新；静默丢失中放宽方向的变化由按失败触发的复核及时生效（P2）；TTL 兜底 |
-| 权威库 revision 回退：异步复制下主库切换丢失了 relay 已发出事件的事务；对 `iot_product` 做 PITR 恢复；伪造或误发的超大 revision | 下游已观测 revision 大于权威值，回源结果都「旧于」已观测值 | `iot_productclient_revision_regressions_total`（订阅方）及其告警 | 只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准、重置该键的已观测值并写入缓存（第 6.3 节），不出现持续的 `UNAVAILABLE`；回源期间到达更大广播的正常竞态不计为回退；内部接口只读主库，副本延迟不会触发；PITR 或切换后按 runbook 核对最近的写操作（丢失的事务需要用户重做，其事件可能已被下游处理） |
+| 权威库 revision 回退：异步复制下主库切换丢失了 relay 已发出事件的事务；对 `iot_product` 做 PITR 恢复；伪造或误发的超大 revision | 下游已观测 revision 大于权威值，回源结果都「旧于」已观测值 | `iot_productclient_revision_regressions_total`（订阅方）及其告警 | 只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准、重置该键的已观测值并写入缓存（第 6.3 节），不出现持续的 `UNAVAILABLE`；回源期间到达更大广播的正常竞态不计为回退；内部接口只读主库，副本延迟不会触发；PITR 或切换后按 runbook 核对最近的写操作（丢失的事务需要用户重做，其事件可能已被下游处理）。丢失的物模型与脚本版本号之后会被重新使用，而下游按版本号缓存且不过期：在重新发布之前滚动重启 script-runner、processor、command 与 data，清空旧内容（runbook 由 PS-4 补充） |
 | NATS 滚动重启（下游全部副本同时重连） | 回源量短时上升 | `IotProductInternalLatencyBudgetBurn` | 每副本限速回源，总量有界（第 12 节）；条目在 TTL 内继续可用，不出现大面积 503 |
 | `tsl.published` 进入 data 的 DLQ（P2） | 超级表未建 / 未加列 | data 的告警 | data-writer 补偿路径回源 `ResolveStorageSchema`；DLQ 重放 |
 | 实例被杀 / 滚动升级 | 在途请求 | — | `pkg/app` 摘流 → 等在途 → drain；outbox leader 由其他副本接管 |
@@ -1189,11 +1458,12 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | 内部接口 | 1s（`ResolveThingModel` 2s） | 调用方仅对 `UNAVAILABLE` 重试 | 只读 |
 | product → iam | 1s（authz `LoadTimeout` 3s 内） | grpcx 默认 | 只读 |
 | product → device（计数） | 1s | 不重试 | 只读 |
+| product → script-runner（草稿运行） | 5s，受北向截止时间限制 | 不重试 | 脚本没有副作用 |
 | KMS | 5s | Transit 客户端重试 | 只读 |
 
-**提交点**：变更类操作在业务 + outbox + 审计同一事务提交后返回；产品创建、复制、发布物模型、删除都是单事务。`RevealProductSecret` 先在事务外解密，审计事务提交后才返回明文（第 6.6 节）。
+**提交点**：变更类操作在业务 + outbox + 审计同一事务提交后返回；产品创建、复制、发布物模型、发布脚本、删除都是单事务。`RevealProductSecret` 先在事务外解密，审计事务提交后才返回明文（第 6.6 节）；`RunScriptDraft` 在审计事务提交后才返回结果（第 6.8 节）。
 
-**一致性**：下游缓存与 data 的 schema 经 outbox 最终一致（目标 P99 < 5 秒）；物模型发布在 product 内是强一致的（版本号、台账、产品 `thing_model_version` 同事务）。
+**一致性**：下游缓存与 data 的 schema 经 outbox 最终一致（目标 P99 < 5 秒）；物模型发布在 product 内是强一致的（版本号、台账、产品 `thing_model_version` 同事务），脚本发布同样如此（版本行与产品 `script_version` 同事务）。
 
 ## 14. 安全
 
@@ -1202,10 +1472,11 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | 认证 | 只接受内部主体令牌（受众 `iot-internal`）：apigw 的 kid 可签 USER / APP / SERVICE(apigw)，各下游服务的 kid 只能签 `sub` 等于登记服务名的 SERVICE（ADR-0027） |
 | 授权 | 每个 RPC 显式声明主体类型；USER / APP 经 `pkg/authz`（角色权限来自 iam，`WithStrictServiceScopes`）；SERVICE 只能调用内部方法并按调用方白名单逐方法放行（N-13）；品类写方法另校验平台租户 |
 | 多租户 | 租户只来自主体；全部租户表 RLS + 显式 `tenant_id` 条件；路由表只在内部接口中读取，写入由 RLS 写入策略（`owner_tenant_id` 等于事务租户）与列级 GRANT（不能删除、不能改键与所属租户）约束（第 8.3 节） |
-| BOLA | 产品、版本、Topic 类按 ID 访问时校验租户（RLS），不存在或不属于本租户统一 `*_NOT_FOUND`；子资源校验父资源归属（`products/{A}/topicClasses/{B}` 中 B 必须属于 A） |
+| BOLA | 产品、物模型与脚本版本、Topic 类按 ID 访问时校验租户（RLS），不存在或不属于本租户统一 `*_NOT_FOUND`；子资源校验父资源归属（`products/{A}/topicClasses/{B}` 中 B 必须属于 A；`RevertScriptDraft` 的版本必须属于同一产品） |
 | 敏感字段 | `productSecret` 信封加密（D2）；proto 标注 `SENSITIVITY_SECRET`，审计与日志脱敏；不进入事件与下游缓存（签名校验在 product 内） |
-| 输入 | 物模型与 TSL JSON 有大小、深度、数量上限并经 fuzz（SEC-60）；过滤字段白名单与长度上限（SEC-66）；`update_mask` 白名单防批量赋值（SEC-54） |
-| 出站请求 | 只有平台内部的 iam、device、KMS，地址来自配置；没有租户可控的出站地址（不需要 `pkg/egress`） |
+| 输入 | 物模型与 TSL JSON 有大小、深度、数量上限并经 fuzz（SEC-60）；过滤字段白名单与长度上限（SEC-66）；`update_mask` 白名单防批量赋值（SEC-54）；脚本源码 ≤ 128 KiB、UTF-8、不含 NUL（SEC-62） |
+| 租户脚本 | product 不解析、不执行脚本（SEC-80），只把源码作为数据保存和传输；编译与执行都在 script-runner。`error_message` 与 `detail` 由 script-runner 给出，只含固定文字、错误类型名与行列号，不含源码与输入。源码不属于须加密的敏感字段（SEC-04），读取受 `product:script:read` 控制；控制台应提示不要在脚本中写入密钥，脚本没有网络访问，不需要凭据 |
+| 出站请求 | 只有平台内部的 iam、device、script-runner、KMS，地址来自配置；没有租户可控的出站地址（不需要 `pkg/egress`） |
 | 审计 | 全部变更同事务审计（D16）；查看密钥逐次审计；平台人员代租户操作由 iam 另存平台副本（ADR-0028）；代租户读操作由 apigw 审计（ADR-0032） |
 
 **STRIDE 威胁分析**
@@ -1213,10 +1484,10 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | 类别 | 威胁场景 | 对策 |
 |---|---|---|
 | S 伪装 | 被攻破的下游服务冒充 device 调用 `VerifyProductSignature` 做签名预言机；伪造用户主体 | 调用方白名单（`productSecret:verify` 只给 device，配置校验强制）；kid 与服务名绑定；待签名串由 product 按协议拼接（只能验证 `register` 注册串，不能计算任意串的 HMAC）；签名校验按调用方计数与告警 |
-| T 篡改 | 篡改物模型使 data 建出错误的列；伪造 `dom.product.*` 广播让下游缓存反复失效；被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`，使在用产品被 device 永久封住并删除近期设备；跨租户写路由表 | 发布只经 product（DDL 输入来自台账）；`dom.product.>` 只授予 product 发布，data-api 重放授权拒绝 `product.changed`；伪造的超大 revision 由下游以权威结果纠正（第 6.3 节）；device 处理 `product.deleted` 前绕过缓存向 product 核实产品已不存在（第 6.5 节）；路由表的 RLS 写入策略与列级 GRANT |
-| R 抵赖 | 否认发布了破坏性的物模型、否认查看过密钥 | 发布、回溯、导入、查看密钥全部审计（含摘要、版本、操作者），保留 ≥ 180 天 |
-| I 信息泄露 | `productSecret` 泄露（日志、事件、缓存、API）；经 `productKey` 枚举他租户产品 | 明文只在重置与查看两个专用响应中出现（apigw 不保存其响应体）、审计脱敏、不进入事件与缓存；对外 API 不支持按他租户的 `productKey` 查询；`productKey` 是否存在不作为机密（随机键空间约 5.2 × 10^19），`VerifyProductSignature` 统一返回 `valid=false`，不做耗时对齐 |
-| D 拒绝服务 | 超大物模型耗尽 CPU / 内存；单租户高频试算或发布占满共享的 product 实例（拖慢全平台依赖的内部接口）；累积列很多的模型反复小改发布，放大 `tsl.published` 的事件量，拖慢其他租户的事件并占满 DOMAIN；反复「建产品、发布、删除」耗尽共享库存储；注册请求洪泛打到 product | 文档、要素、深度上限；物模型计算类操作与发布按租户限流（D14）；事件存储 schema 字节、每产品固定开销计入租户物模型存储配额（D14），单租户的事件总量与软删除行数有界（第 10、12 节）；每产品版本数配额；累积台账上限使单个事件大小有界；北向通用限流由 apigw 执行；注册限速由 device / connector 在调用前执行（第 6.4 节） |
+| T 篡改 | 篡改物模型使 data 建出错误的列；伪造 `dom.product.*` 广播让下游缓存反复失效；被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`，使在用产品被 device 永久封住并删除近期设备；跨租户写路由表 | 发布只经 product（DDL 输入来自台账）；`dom.product.>` 只授予 product 发布，data-api 重放授权拒绝 `product.changed`；伪造的超大 revision 由下游以权威结果纠正（第 6.3 节）；device 处理 `product.deleted` 前绕过缓存向 product 核实产品已不存在（第 6.5 节）；路由表的 RLS 写入策略与列级 GRANT；已发布的脚本版本对 `product_app` 只可插入，源码随 `source_sha256` 下发并由 script-runner 核对 |
+| R 抵赖 | 否认发布了破坏性的物模型或脚本、否认查看过密钥 | 物模型与脚本的发布、回溯、导入，脚本调试运行，查看密钥全部审计（含摘要、版本、操作者），保留 ≥ 180 天 |
+| I 信息泄露 | `productSecret` 泄露（日志、事件、缓存、API）；经 `productKey` 枚举他租户产品 | 明文只在重置与查看两个专用响应中出现（apigw 不保存其响应体）、审计脱敏、不进入事件与缓存；对外 API 不支持按他租户的 `productKey` 查询；`productKey` 是否存在不作为机密（随机键空间约 5.2 × 10^19），`VerifyProductSignature` 统一返回 `valid=false`，不做耗时对齐；脚本源码只授予 script 读取，日志、指标、事件与审计都不含源码、调试输入与输出 |
+| D 拒绝服务 | 超大物模型耗尽 CPU / 内存；单租户高频试算或发布占满共享的 product 实例（拖慢全平台依赖的内部接口）；累积列很多的模型反复小改发布，放大 `tsl.published` 的事件量，拖慢其他租户的事件并占满 DOMAIN；反复「建产品、发布、删除」耗尽共享库存储；反复调试运行失控脚本占用 script-runner；反复发布脚本写满存储或反复失效下游缓存；注册请求洪泛打到 product | 文档、要素、深度上限；物模型计算类操作与发布按租户限流（D14）；事件存储 schema 字节、每产品固定开销计入租户物模型存储配额（D14），单租户的事件总量与软删除行数有界（第 10、12 节）；每产品物模型与脚本版本数配额；脚本草稿操作与发布按租户限流，源码字节计入同一存储配额，script-runner 另限制每租户每副本一个草稿并发、单次执行 50 ms；累积台账上限使单个事件大小有界；北向通用限流由 apigw 执行；注册限速由 device / connector 在调用前执行（第 6.4 节） |
 | E 权限提升 | 普通租户修改平台品类；应用凭据泄露后重置 `productSecret` 接管产线；他租户主体经内部接口读取产品 | 品类写方法平台专用 + biz 校验平台租户；密钥操作只允许用户主体；内部接口只接受服务主体 |
 
 **已知缺口**
@@ -1232,22 +1503,23 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
 | `iot_product_tsl_publishes_total` | Counter | `result`（`published`、`invalid`、`incompatible`、`budget_exceeded`、`warnings_not_acknowledged`、`unchanged`、`conflict`、`quota_exceeded`） | 物模型发布结果 |
-| `iot_product_quota_rejections_total` | Counter | `quota`（`products_per_tenant`、`tsl_bytes_per_tenant`、`topic_classes_per_product`、`thing_model_versions_per_product`） | 配额拒绝次数 |
-| `iot_product_tenant_tsl_usage_ratio` | Histogram | — | 每次写入草稿或版本后，该租户 `tsl_bytes` ÷ 配额（桶 0.1～1.0），观察租户存储逼近上限的情况 |
+| `iot_product_script_publishes_total` | Counter | `result`（`published`、`invalid`、`unchanged`、`conflict`、`quota_exceeded`、`unavailable`） | 脚本发布结果；`unavailable` 为 script-runner 不可用。被限流与租户草稿并发已满不计入 |
+| `iot_product_quota_rejections_total` | Counter | `quota`（`products_per_tenant`、`tsl_bytes_per_tenant`、`topic_classes_per_product`、`thing_model_versions_per_product`、`script_versions_per_product`） | 配额拒绝次数 |
+| `iot_product_tenant_tsl_usage_ratio` | Histogram | — | 每次写入物模型或脚本的草稿、版本后，该租户 `tsl_bytes` ÷ 配额（桶 0.1～1.0），观察租户存储逼近上限的情况 |
 | `iot_product_tsl_publish_duration_seconds` | Histogram | — | 发布事务耗时（含规划），带 exemplar |
 | `iot_product_tsl_row_budget_ratio` | Histogram | — | 发布后累积行长 ÷ 40960（桶 0.1～1.0），观察预算余量 |
 | `iot_product_internal_calls_total` | Counter | `caller`（登记的服务名或 `unknown`）、`method`、`result`（`allowed`、`denied`） | 内部接口按调用方计数（与 iam 同构） |
 | `iot_product_signature_verifications_total` | Counter | `result`（`valid`、`invalid`、`disabled`） | 动态注册签名校验 |
 | `iot_product_secret_operations_total` | Counter | `op`（`reveal`、`reset`） | 密钥查看与重置 |
 | `iot_product_key_collisions_total` | Counter | — | `productKey` 生成冲突（正常恒为 0） |
-| pkg 提供 | — | — | `grpc_server_handled_total`、`grpc_server_handling_seconds`（`grpc_service` 为 `iot.product.v1.<Service>`）、`iot_db_*`、`iot_mq_*`（含 outbox）、`iot_authz_*`、`iot_leader_*`、`iot_ratelimit_requests_total{limiter="product_tsl_compute" \| "product_tsl_publish", result}`（`ratelimit.Instrument`） |
+| pkg 提供 | — | — | `grpc_server_handled_total`、`grpc_server_handling_seconds`（`grpc_service` 为 `iot.product.v1.<Service>`）、`iot_db_*`、`iot_mq_*`（含 outbox）、`iot_authz_*`、`iot_leader_*`、`iot_ratelimit_requests_total{limiter="product_tsl_compute" \| "product_tsl_publish" \| "product_script_draft" \| "product_script_publish", result}`（`ratelimit.Instrument`）、`iot_scriptclient_*`（`pkg/scriptclient`，按池） |
 | 订阅方（`pkg/productclient`，各下游服务注册） | — | — | `iot_productclient_broadcast_*`（广播组件）、`iot_productclient_revision_regressions_total`（权威 revision 回退后以权威结果为准的次数，第 6.3 节） |
 
-以上业务指标在 `docs/standards/observability.md` 第 2.3 节登记（T7）。
+以上业务指标在 `docs/standards/observability.md` 第 2.3 节登记（T7；脚本相关的指标与取值由 PS-4 登记）。调试运行的次数与结果看 script-runner 的 `iot_script_draft_runs_total`，product 不重复计数。
 
-**日志与追踪**：gRPC unary 拦截器为 `/iot.product.` 前缀的调用建 span，名为 `product.<RPC>`，属性 `iot.tenant_id`、`iot.product_id`；预期内的失败（`InvalidArgument`、`NotFound`、`AlreadyExists`、`FailedPrecondition`、`PermissionDenied`、`Aborted`、`ResourceExhausted`）不标 Error；发布物模型另建子 span `product.PlanThingModel`（属性：要素数、新增列数、行长）；日志不记录物模型全文与 TSL JSON（LOG-50～53），`productSecret` 一律 `log.Secret`。
+**日志与追踪**：gRPC unary 拦截器为 `/iot.product.` 前缀的调用建 span，名为 `product.<RPC>`，属性 `iot.tenant_id`、`iot.product_id`；预期内的失败（`InvalidArgument`、`NotFound`、`AlreadyExists`、`FailedPrecondition`、`PermissionDenied`、`Aborted`、`ResourceExhausted`）不标 Error；发布物模型另建子 span `product.PlanThingModel`（属性：要素数、新增列数、行长）；发布脚本另建子 span `product.CheckScript`（属性：源码字节数、已实现的入口，不含源码）；日志不记录物模型全文、TSL JSON、脚本源码与调试输入输出（LOG-50～53），`productSecret` 一律 `log.Secret`。脚本版本行缺失（第 6.9 节）与源码摘要不符各记一条 ERROR，带产品 ID 与版本号。
 
-**看板**：`deploy/observability/grafana/dashboards/iot-product.json`（uid `iot-product`）：RED 与 SLO 燃烧率、内部接口按调用方的调用量与拒绝、物模型发布结果与耗时、预算余量分布、签名校验结果、密钥操作、outbox 延迟与隔离、依赖（PG / NATS / iam / KMS）、运行时与选主。
+**看板**：`deploy/observability/grafana/dashboards/iot-product.json`（uid `iot-product`）：RED 与 SLO 燃烧率、内部接口按调用方的调用量与拒绝、物模型发布结果与耗时、预算余量分布、脚本发布结果与各脚本池的熔断状态、签名校验结果、密钥操作、outbox 延迟与隔离、依赖（PG / NATS / iam / KMS / script-runner）、运行时与选主。
 
 **告警规则**（`deploy/observability/prometheus/rules/product.rules.yaml`，runbook 在 `docs/ops/runbooks/product/`）
 
@@ -1260,8 +1532,9 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 | `IotProductSignatureFailureSpike` | 10 分钟内 `invalid` 占比 > 50% 且次数 > 100 | warning | 疑似 `productSecret` 爆破或泄露后的抢注，联系租户重置密钥 |
 | `IotProductSecretRevealBurst` | 1 小时内 `reveal` > 20 | info（送安全值班） | 复核审计中的操作者 |
 | `IotProductKeyCollision` | `increase(iot_product_key_collisions_total[1h]) > 0` | warning | 检查随机源与生成代码 |
-| `IotProductTslStorageQuotaHit` | `increase(iot_product_quota_rejections_total{quota="tsl_bytes_per_tenant"}[1h]) > 0` | info | 复核该租户的发布频率与文档大小（审计），判断是正常增长还是滥用 |
-| `IotProductTslRateLimited` | `increase(iot_ratelimit_requests_total{limiter=~"product_tsl_.*", result="limited"}[10m]) > 50` | info | 按审计找出高频试算或发布的租户，判断是批量自动化还是滥用 |
+| `IotProductTslStorageQuotaHit` | `increase(iot_product_quota_rejections_total{quota="tsl_bytes_per_tenant"}[1h]) > 0` | info | 复核该租户物模型与脚本的发布频率和文档大小（审计），判断是正常增长还是滥用 |
+| `IotProductTslRateLimited` | `increase(iot_ratelimit_requests_total{limiter=~"product_(tsl\|script)_.*", result="limited"}[10m]) > 50` | info | 按审计找出高频试算、发布或调试脚本的租户，判断是批量自动化还是滥用 |
+| `IotProductScriptCheckUnavailable` | `increase(iot_product_script_publishes_total{result="unavailable"}[10m]) > 0` 持续 10 分钟 | warning | 查 script-runner 各池的就绪状态与 `iot_scriptclient_pool_circuit_open`，以及 product 的 `script.pools` 配置 |
 | `IotProductClientRevisionRegression` | `increase(iot_productclient_revision_regressions_total[10m]) > 0`（全部下游） | warning | 核对 product 库是否刚发生主库切换或 PITR；若无，排查伪造的 `product.changed`（NATS 授权） |
 | `IotProductOutboxLagHigh` | `iot_mq_outbox_lag_seconds{svc="product"} > 60` 持续 5 分钟 | warning | 查 NATS 与 leader |
 | `IotProductOutboxQuarantined` | `iot_mq_outbox_dead_records{svc="product"} > 0` | warning | 排查后 `outbox.Requeue` |
@@ -1284,10 +1557,11 @@ services/product/
 ├── cmd/product/main.go            cli.Execute：serve / migrate / version / probe（T1 写定后不再改动）
 ├── server/                        公开：装配（供 allinone 复用）
 │   ├── server.go                  Serve、Migrate、New、Register、Handle
-│   ├── infra.go                   db、nats、kms/envelope、iam 客户端、密钥集（OnStop 与健康检查）
+│   ├── infra.go                   db、nats、kms/envelope、iam 客户端、scriptclient、密钥集（OnStop 与健康检查）
 │   ├── wire.go                    wireCtx（tx、events、auditor、auditCodec、pager、grpc）与 registers 钩子表
 │   ├── authorizer.go              调用方白名单 Authorizer 装配（pkg/authz，P-C2）
-│   ├── register_<domain>.go       category、product、thing_model、topic_class、internal 五个钩子（T1 为桩，T2～T5 各自替换）
+│   ├── register_<domain>.go       category、product、thing_model、topic_class、internal 五个钩子（T1 为桩，T2～T5 各自替换）；
+│   │                              script（PS-2）
 │   ├── components.go              outbox relay、iam 权限广播订阅
 │   ├── migrate.go、tracing.go
 │   └── *_integration_test.go      模块内装配集成测试
@@ -1295,7 +1569,8 @@ services/product/
 └── internal/
     ├── biz/                       errors.go、ports.go（Transactor、EventPublisher、Auditor、RateLimiter、Clock、IDGenerator）、
     │                              events.go；category*.go、product*.go（配置默认值与规则、状态机、配额）、thing_model*.go（发布、
-    │                              回溯、导入；调用 protocol/tsl）、topic_class*.go（调用 protocol/topic）、internal*.go；
+    │                              回溯、导入；调用 protocol/tsl）、script*.go（草稿、发布规则、调试运行；端口 ScriptRunner）、
+    │                              topic_class*.go（调用 protocol/topic）、internal*.go；
     │                              <domain>_ports.go（各自写 mockgen 指令，TEST-18）；mock/mock_<domain>.go
     ├── service/                   每个 gRPC 服务一个文件 + convert_<domain>.go（含 proto ↔ tsl.Model、存储 schema）、errors.go、
     │                              principal.go；列表、过滤、掩码、etag、资源名解析用 pkg/listing、pkg/pagination、pkg/aip
@@ -1304,13 +1579,14 @@ services/product/
     │   │                          route.go（路由表）、usage.go（租户用量与配额）、
     │   │                          product_init.go（创建 / 复制时初始化草稿、台账与 Topic 类）、outbox.go、auditor.go、
     │   │                          secret.go（生成与信封加密）、dek.go（pkg/dekstore 装配）、device_counter.go、
+    │   │                          script.go（脚本草稿与版本）、script_runner.go（pkg/scriptclient 适配与错误映射）、
     │   │                          metrics.go、budget_golden_test.go
     │   ├── migrations/            goose SQL + migrations.go（outbox、DEK 表与 GRANT 的 Go 迁移）
     │   └── models_<domain>.go     GORM 模型
     └── testutil/                  集成测试辅助（建库、迁移、签内部令牌）
 ```
 
-- biz 不引用 `pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/iamclient`、`pkg/productclient`、`pkg/aip`、`api/gen`（depguard，`.golangci.yml`，完整清单见 LAY-22）；可以引用 `protocol/tsl`、`protocol/topic`、`pkg/listing`、`pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/principal`。
+- biz 不引用 `pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/iamclient`、`pkg/productclient`、`pkg/scriptclient`、`pkg/aip`、`api/gen`（depguard，`.golangci.yml`，完整清单见 LAY-22）；可以引用 `protocol/tsl`、`protocol/topic`、`pkg/listing`、`pkg/errorx`、`pkg/clock`、`pkg/idgen`、`pkg/principal`。
 - 物模型的 proto ↔ `tsl.Model` 转换与 `ThingModelAuditSummary` 的生成在 service 层（`convert_thing_model.go`，T2 交付，品类模板与物模型共用），往返一致性有单测与 fuzz；`tsl.Ledger` → `StorageSchema` 的转换在 `convert_storage_schema.go`（T3）。
 - `pkg/productclient`（T5）：`Client`（`InternalService` 客户端，以本服务身份调用）、`Cache`（按 `productKey` / 产品 ID 缓存配置，按（产品, 版本）缓存物模型文档；singleflight、负缓存（与 `CHANGE_CREATED` 的竞态判定）、TTL 抖动、已观测 revision 与 `change` 的有界 LRU、回源期间到达更大广播时重新回源（一次读取最多 3 次）、权威 revision 回退时以权威结果为准、复核代数与限速后台刷新、按失败触发的按键限速复核（P2 随 connector、processor 的前置任务交付），第 6.3 节）、`Broadcast`（基于 `pkg/mq/broadcast` 的订阅组件，组件名 `product-broadcast`，处理 `dom.product.product.changed`：提升已观测 revision 并失效，`revision` 未变大返回 `broadcast.ErrIgnored`；`Handler.Reset` 只递增复核代数并标记待复核，不清除已观测 revision）。`pkg` 不能依赖 `protocol`，因此缓存的是规范文档字符串，由调用方用 `tsl.ParseCanonical` 与 P2 的校验器编译，并以版本为键缓存校验器。
 
@@ -1332,6 +1608,20 @@ services/product/
 | 服务级集成场景 | `test/integration/product`（T7）：进程内启动 product + PG / NATS，内部令牌经 gRPC 走通建产品 → 编辑物模型 → 发布 → 内部接口读取 → 广播收到 | 场景验收 |
 | e2e | `test/e2e/product_test.go`（T7，经 apigw REST）：建产品、Topic 类、物模型发布（成功、改类型被拒、超预算被拒、收紧项需确认、回溯）、导入导出、复制、重置密钥、BOLA、大物模型草稿更新超过幂等响应上限时同键重试得到 409 后经 `GetThingModelDraft` 确认；清理方式沿用 iam 的「停用租户 + 测试编码前缀」 | `make e2e` |
 
+**P2 解析脚本与错误分类**
+
+| 层 | 内容 | 门禁 |
+|---|---|---|
+| `protocol/tsl` 单测 | `reserved_service_identifier`：默认模块与自定义模块中的新增服务被拒；台账已有的 `x_reply` 服务可以继续发布与修改；`X_REPLY`、`reply`、`x_reply_v2` 不受约束；现存台账重新 `Plan` 不产生新的错误；`ParseCanonical` 读取含该服务的文档不报错 | `protocol/` ≥ 80% |
+| biz 单测 | 第 5.7 节两张规则表逐行用例；检查结果的判断：`implemented_functions` 为空时，状态分别为编译错误、异常、超时都得到 `load_failed` 并带 `detail`；不为空时，任何逐条状态都不影响判断；只实现 `transformPayload` 的脚本可以发布到 `ALINK_JSON` 产品；检查期间草稿被修改返回 `CONFLICT`；检查期间启用 Topic 类脚本后复核被拒；版本数与存储配额；内容相同返回 `UNCHANGED`，最新版本摘要不符时允许重新发布；限流超出时不调用 script-runner、不进入事务；`SCRIPT_TENANT_BUSY`、池不可用、`INVALID_ARGUMENT` 三种错误的映射，且都没有写入；调试运行的审计写入失败不返回结果；`RAW` 产品没有脚本时不能发布产品；Topic 类启用脚本的两个条件与「改为只有订阅权限」被拒；复制产品带草稿、不带版本、脚本开关复位 | biz ≥ 70% |
+| service 单测 | `RunDraftScriptRequest.Function`、`ScriptOutput.Status` 与北向 `ScriptFunction`、`Outcome` 的映射逐值断言；七个 RPC 的鉴权矩阵（USER、APP 通过，SERVICE 被拒）与 `ResolveProductScript` 的调用方矩阵（只有 script 通过）；省略掩码时空源码与 `script_enabled = false` 视为未提供；列表不含源码；审计摘要、日志与 span 不含源码 | 变更行 ≥ 80% |
+| conf 单测 | `product:productScript:resolve` 授予 script 以外的服务被拒；`script.pools` 为空、`max_attempts` 大于 1 被拒；默认调用方为六个 | `make test` |
+| data 集成测试 | 迁移在空库与带 P1 数据的库上都成功，已有产品 `script_version = 0`、Topic 类 `is_script_enabled = false`；两张新表的 RLS 隔离与 COMMENT；`product_app` 不能更新、删除、TRUNCATE 版本行；源码字节原样往返（含 CRLF、多字节字符与 131072 字节的边界）；草稿首次保存的并发（一方成功、一方 `CONFLICT`）；`ResolveProductScript`：旧版本可读、他租户与已删除产品为 `PRODUCT_NOT_FOUND`、版本不存在为 `PRODUCT_SCRIPT_NOT_FOUND`、摘要被改坏时原样返回，该产品的 `access_config` 或 `runtime_config` 被改坏时仍返回源码；路由回滚：`AllocateKey` 成功后同一事务中的后续写入失败，路由表没有该产品的行 | `make test-integration` |
+| 错误分类集成测试 | 第 9.5 节「情形」表逐行：直接改坏一行数据，断言内部接口返回 `INTERNAL`、`cause=data_corrupted` 与正确的 `product_id`；panic 与断开数据库时不带 `cause` | 同上 |
+| 并发用例 | 同一产品并发发布脚本只产生连续版本号；发布脚本与启用 Topic 类交错后不变式成立（有 Topic 类启用脚本，则最新版本实现了 `transformPayload`）；脚本发布、物模型发布、Topic 类变更与删除产品交错不出现 40P01 死锁 | 同上 |
+| 装配集成测试 | 以进程内的模拟 script-runner 服务端走通保存、调试运行、发布、读取内部接口；模拟端返回 `STATUS_EXCEPTION`、`STATUS_TIMEOUT` 且 `implemented_functions` 为空（顶层代码抛出异常、死循环）时发布被拒，没有写入版本；模拟端返回 `UNAVAILABLE` 时 product 仍然就绪，其他接口可用 | 同上 |
+| e2e | `test/e2e/product_test.go`：以 AK/SK 建 `DATA_FORMAT_RAW` 产品，未发布脚本时发布产品被拒；保存、调试运行（成功、异常带行列号、编译错误）、发布、回溯后再发布；顶层代码抛出异常的草稿与顶层死循环的草稿发布被拒（`load_failed`）；启用 Topic 类脚本；REST 的掩码规则：不带 `updateMask` 的 `{"description": "x", "scriptEnabled": false}` 只更新描述、脚本保持启用，请求体带 `etag` 的 PATCH 成功，`etag` 过期返回 409，`updateMask=script_enabled` 关闭脚本；脚本与 Topic 类的数据面效果由 processor 与 script 的 e2e 覆盖 | `make e2e` |
+
 ## 18. 发布与回滚
 
 - **迁移**：首次发布一次性建全部表与品类树种子（T1，不带模板）；标准模板由 T3 以新迁移追加（第 19 节）；之后只做 expand / contract，兼容 N-1；新增标准品类以新的迁移文件追加种子（平台级表，PG-56）。
@@ -1339,9 +1629,18 @@ services/product/
 - **灰度**：product 无状态，按副本滚动；`tsl.text_ext_threshold` 的修改只影响之后首次发布的属性（已发布属性的列宽上限记在台账中），可随时调整；滚动期间各副本阈值不同时，同一草稿的试算与发布可能对新属性给出不同的存储位置，以发布时的结果为准。
 - **格式与字段的两步上线**：TSL 文档的新内容（第 5.5 节）、台账的新字段与新增的配置字段都分两步：先发布能读取它们的版本（全部读取方，含 product 各副本与下游服务），确认没有需要回滚到更早版本的可能后，再打开写入或设置它们的功能开关。回滚只回到「能读取」的版本；需要回滚到更早版本时先关闭开关，且已写入的新内容在旧版本中按宽容解析被忽略（新配置字段在旧副本写回时恢复默认值，runbook 写明）。
 - **回滚**：回滚应用版本，不执行 down 迁移。物模型文档按写入时的规范字节存储，读取不依赖当前版本的 `Marshal`；配置回读忽略未知字段；台账高于副本支持的 `format` 时该副本拒绝规划而不是写丢字段。在遵守上述两步上线的前提下，已发布的物模型版本与台账不受应用版本回滚影响。`protocol/tsl` 的规则只能放宽或新增收紧项的识别，不能让已发布的台账变为非法（规则变化须有对照用例：以全部现存台账重新 `Plan` 不产生新的错误）。
+- **解析脚本的上线顺序**（P2）：
+  1. 执行迁移，滚动升级全部 product 副本。此时没有北向入口，数据库中不会出现已发布的脚本，新旧副本的行为一致。
+  2. 部署 script-runner 各池（script 设计第 18 节），product 的 `script.pools` 与 processor、command 使用同一份部署配置。
+  3. apigw 登记 `iot.product.v1.ScriptService`，开放北向入口。`TopicClass.script_enabled` 的写入与产品同一版本生效，但要求已有发布的脚本，因此在此之前不可能启用。
+
+  第 1 步必须先于第 3 步全部完成：旧副本的 `ResolveProductConfig` 不返回 `script_version` 与 `script_enabled`，而 `revision` 与新副本相同，下游会把不完整的配置当作最新值缓存到 TTL 结束。旧副本更新 Topic 类也不会改动 `is_script_enabled` 列。第 1 步与第 3 步之间不能把 `DATA_FORMAT_RAW` 产品置为已发布，这段时间本来也没有解码能力。
+- **解析脚本的回滚**：第 3 步之前可以直接回滚应用版本。已有脚本发布后，只能回滚到能读取 `script_version` 的版本；需要停用功能时先撤下 apigw 的登记，已发布的脚本继续生效。`_reply` 规则、错误分类没有存储变化，可以直接回滚。
 - **Helm**（P-N-8）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。全量依赖与生产演练随 P5 交付。
 
 ## 19. 实现任务拆分
+
+### 19.1 P1
 
 本设计（改动记录 0046）之后，实现拆为 2 个前置任务 + 7 个 product 任务。改动记录编号：P-C1 = 0047、P-C2 = 0048、T1 = 0049、T2 = 0050、T3 = 0051、T4 = 0052、T5 = 0053、T6 = 0054、T7 = 0055；如有其他改动先占用编号则整体顺延，任务、依赖与文件归属不变。ADR 下一个可用编号为 0035。
 
@@ -1392,6 +1691,44 @@ flowchart LR
 
 勘误（确认登记见改动记录 0055 §2.2 第 1 条）：T7（0055）另同步修改了四处上表未列的文件，使其描述 product 接入后的实际状态，不改变服务代码行为，已经设计负责人确认：`configs/iotctl/dev.yaml`（健康检查加 product）、`test/e2e/doc.go`（包注释列出 product 用例）、`docs/ops/iotctl.md`（本地开发命令与 health 示例）、`docs/standards/messaging-nats.md`（已登记授权加 `PRODUCT_PERMISSIONS`）。
 
+### 19.2 P2 解析脚本与错误分类
+
+契约（proto、错误原因、本设计）由改动记录 [0117](../0117-product-p2-revision-design.md) 交付。它合入时须同时包含生成代码、三个新错误原因的 biz 哨兵与英文模板、`PRODUCT_NOT_PUBLISHABLE` 的新消息与 `rule`（第 9.5 节），以及第 9.4 节的 iam 登记，否则 `TestErrorsMatchProto` 与 `TestMenusReconcileWithProto` 失败；完整清单见该记录第 2.4 节。实现拆为四个任务，改动记录编号在开工时取 `make next-change-id`。
+
+```mermaid
+flowchart LR
+  C["0117 契约与设计"] --> PS1["PS-1 错误分类与 _reply 规则"]
+  PS1 --> PS2["PS-2 存储、草稿与内部读取"]
+  T28["T2-8 pkg/scriptclient"] --> PS3["PS-3 调试运行、发布与 Topic 类绑定"]
+  PS2 --> PS3
+  PS1 --> PR4["processor PR-4"]
+  PS2 --> S5["script S5 部署与可观测"]
+  PS3 --> PS4["PS-4 开放北向、部署与 e2e"]
+  S5 --> PS4
+  PS4 --> S6["script S6、simulator provision"]
+```
+
+| 任务 | 依赖 | 内容 | 文件归属 | 验收 |
+|---|---|---|---|---|
+| PS-1 错误分类与 `_reply` 规则 | 0117 | 第 9.5 节「情形」表：`getProduct`、`ResolveStorageSchema`、`checkDoc`、`GetLedger`、`productFromModel` 产生的 `INTERNAL` 附加 `cause=data_corrupted` 与 `product_id`；`protocol/tsl` 的 `reserved_service_identifier` 与 biz `PlanError` 的归类；路由回滚集成测试（0099 遗留） | `services/product/internal/biz/{internal_usecase,thing_model,product_tsl}*.go`、`services/product/internal/data/{thing_model,product}*.go`、`services/product/internal/data/route_integration_test.go`、`services/product/server/register_internal_integration_test.go`、`protocol/tsl/{issue,plan}*.go` | 第 17 节 `protocol/tsl` 单测、错误分类集成测试与路由回滚用例通过；现有台账 golden 不变 |
+| PS-2 存储、草稿与内部读取 | PS-1 | 第 8.2 节的迁移（两个 SQL 文件：建表与加列、`VALIDATE`；一个 Go 迁移：授权）；脚本草稿的读取、更新、回溯与版本的读取、列表，`ratelimit.script_draft`；`ResolveProductScript`，以专用查询读取产品行（第 6.9 节）；`ProductConfig.script_version`、`ProductConfig.topic_classes` 的 `script_enabled` 与 `Product.script_version` 取自数据库；复制产品时复制脚本草稿并复位 Topic 类的脚本开关；用量；conf 的 `PermResolveProductScript`、默认调用方 `script` 与配置校验；`ScriptService` 在 product 内注册，调试运行与发布返回 `UNIMPLEMENTED` | `services/product/internal/biz/`：新增 `script*.go`（含 `script_ports.go`、`mock/mock_script.go`），修改 `{product,product_usecase,product_ports,topic_class,internal_usecase,internal_ports}.go` 与对应 mock；`services/product/internal/data/`：新增 `script*.go`、`models_script.go`，修改 `{product,models_product,product_init,topic_class,models_topic_class}.go`，`migrations/` 新增两个 SQL 文件并修改 `migrations.go` 与 `migrations_test.go`（`TestVersionSegment` 登记文件名）；`services/product/internal/service/`：新增 `script*.go`、`convert_script*.go`，修改 `{convert_product,convert_topic_class,internal}.go`；`services/product/server/`：新增 `register_script*.go`，修改 `{wire,register_internal}.go` 与 `server_integration_test.go`；`services/product/conf/**` | 第 17 节 data 集成测试一行（路由回滚除外）、conf 单测的调用方部分、service 单测中草稿与版本的部分；`server_integration_test.go` 的鉴权矩阵覆盖 `ScriptService` 的七个方法与 `ResolveProductScript`（只有 script 通过） |
+| PS-3 调试运行、发布与 Topic 类绑定 | PS-2、T2-8 | `ScriptRunner` 端口与 `pkg/scriptclient` 适配、错误映射；`RunScriptDraft`、`PublishScriptDraft`；`TopicClass.script_enabled` 的写入与校验；`PublishProduct` 的脚本要求；`ratelimit.script_publish`、`quota.script_versions_per_product`、`script.*` 配置；`iot_product_script_publishes_total` 与 `iot_scriptclient_*` 注册 | `services/product/internal/biz/{script,topic_class,product_usecase,errors}*.go` 与 `mock/mock_script.go`；`services/product/internal/service/{script,convert_script,topic_class,convert_topic_class}*.go`；`services/product/internal/data/{script,topic_class,metrics}*.go`（含新增的 `script_runner.go`）；`services/product/server/{infra,wire,register_script,register_product,register_topic_class}*.go` 与 `server_integration_test.go`；`services/product/conf/**`、`configs/product.yaml`；`services/product/go.{mod,sum}`、`docs/security/go-licenses.tsv`（引入 `pkg/scriptclient` 后 product 的入口） | 第 17 节 biz、service、conf、并发与装配集成测试各行全部通过；G9、G10 中不依赖 script-runner 部署的部分 |
+| PS-4 开放北向、部署与 e2e | PS-3、script S5 | apigw 的 `product` 后端登记 `iot.product.v1.ScriptService` 与 OpenAPI 标签断言；compose 与 Helm 向 product 注入 `script.pools`（product 不 `depends_on` script-runner，避免循环）、NetworkPolicy 允许 product 访问各池；第 15 节的看板面板、告警与规则测试、runbook；`docs/standards/observability.md` 登记；本机环境文档；e2e | `services/apigw/server/{backends.go,register_docs_test.go}`、`deploy/compose/` 与 `deploy/helm/starling/` 的 product 部分、`deploy/observability/**/product*`、`deploy/observability/grafana/dashboards/iot-product.json`、`docs/ops/runbooks/product/**`、`docs/ops/local-environment.md`、`docs/standards/observability.md`、`test/e2e/product_test.go` | 第 17 节 e2e 一行；`make lint-helm`、`promtool test rules` 通过；G9、G10 全部满足 |
+
+- 四个任务依次进行：相邻任务都修改 `internal_usecase.go`、`data/product.go`、`wire.go` 或 `conf`，不并行。PS-1 在 processor PR-4 之前合入，PS-2 在 script S5 之前合入。表中的文件含各自的 `_test.go`。
+- **调用方公钥不由 product 的任务登记**。`authn.NewVerifierKeys` 要求每个已登记的 kid 都有公钥，只登记而不注入时 product 拒绝启动，因此由调用方在自己的任务中一次完成以下各项：connector 的 C4、processor 的 PR-1、command 的 C1、script 的 S5。
+
+  | 位置 | 修改 |
+  |---|---|
+  | `Makefile` | `COMPOSE_KEY_IDS` 含该 kid |
+  | `configs/product.yaml` | `principal_token.keys.<kid>`：服务名，`principal_types: [service]` |
+  | `deploy/compose/docker-compose.yaml` 的 product | 环境变量 `IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE` 与 secret `principal_<kid>_pub` |
+  | `services/product/conf/conf_test.go` | `composeEnviron` 的公钥清单与 `TestComposeConfigAndDevSecretsRejectedInProd` 的数量断言 |
+  | `docs/ops/local-environment.md` | product 凭据表的「内部令牌公钥」一行 |
+  | `deploy/helm/starling/templates/_helpers.tpl` | `$issuers` 中 `product` 的列表；需要 `keyIDs.<服务>`，随该服务的 Helm 任务提交 |
+
+- 其他服务的配套不在本节任务内：`pkg/productclient` 的脚本读取与错误分类（T2-6）、`pkg/scriptclient.DraftResult` 携带已定义的入口（T2-8）、script-runner 填写 `implemented_functions`（S2、S4）与核对摘要（S4）、processor 与 command 使用 `script_version`、simulator 的 `provision`（device-sdk 设计第 9.3 节）。
+
 ## 20. 开放问题
 
 | 编号 | 问题 | 结论 / 建议 | 状态 | 负责人 |
@@ -1406,6 +1743,10 @@ flowchart LR
 | Q8 | `PropertyReport` 是否新增 `thing_model_version` | 新增（兼容，字段 3）：processor 填写校验所用的物模型版本，data-writer 据此判断 schema 缓存是否旧于上报所用的版本 | 已决定（[P2 数据面共享契约](data-plane.md) D11） | processor 设计者 |
 | Q9 | `prop_ext` 的列宽、编码与主键 | 建议 `prop_id VARCHAR(64)`（完整标识符 ≤ 64 字节，D7）、`value VARCHAR(16384)`。编码由 D10 与 TD-17 确定：text 取值存原始 UTF-8（≤ 10240 字节），struct / array 存规范化后的紧凑 JSON（最坏长度 ≤ 16 KiB 由定义期保证）；读写方按 `StorageSchema.ext_properties` 中每个属性的 `encoding` 编解码，不依赖物模型类型（已废弃的属性同样在其中）。主键：`prop_ext` 按 TD-24 为 `(ts, mid)`，同一报文中写入 `prop_ext` 的多个属性 ts 与 mid 都相同，后写的会覆盖先写的；主键第二列必须能区分属性，例如取「报文 mid + prop_id」派生的 32 位十六进制紧凑 ID（重投时派生结果相同，幂等不变），作为 data 设计的验收项（P-N-5）。`event.params` ≤ 16000 字节同样由定义期保证 | 待 P2 data 设计 | data 设计者 |
 | Q10 | TDengine 3.x 的实际容量上限（行长、VARCHAR、列数是否含标签） | 平台常量取保守值（48KB 行、40KB 预算、4096 列含标签）；P2 data 的 spike 实测，若官方上限更宽也不放宽平台预算 | 待 P2 | data 设计者 |
+| Q11 | 调试运行是否返回脚本抛出的消息与 `console` 输出（script 设计 Q1） | 不返回。错误类型名、行列号与完整返回值足以定位问题：语法错误与异常有位置，中间值可以让入口函数返回（输出上限 256 KiB）。返回任意文字需要在 script-runner 增加收集、截断与转义，并让设备数据多一条进入响应与浏览器的路径。`RunDraftScriptResponse` 不设消息与输出字段；以后有实际需要时再兼容新增 | 已决定（D24） | product 设计者 |
+| Q12 | 解析脚本的存储是否单设租户配额 | 计入 `tsl_bytes_per_tenant`，配置键与错误中的 `quota` 取值不变，含义扩为「物模型与解析脚本存储」。代价是脚本写满配额会使物模型不能发布，反之亦然；默认 1 GiB 约为 8000 个最大尺寸的脚本版本，正常使用不会互相影响 | 已决定（D23） | product 设计者 |
+| Q13 | 已发布产品是否允许开关 Topic 类的解析脚本 | 允许。它不改变设备的 Topic 权限，设备改用二进制报文、或停用有缺陷的转换时，不应要求先撤销发布产品。风险是误操作立即影响该 Topic 的消费方，以审计与独立的权限码控制 | 已决定（D26） | product 设计者 |
+| Q14 | 台账中已有的以 `_reply` 结尾的服务如何处理 | 保留。新规则只约束新增的服务，已发布的物模型可以继续发布；这类服务的下行调用会被设备端当作应答而得不到执行，需要用户改用新标识符。上线 PS-1 前以只读查询确认各环境台账中是否存在这类服务，存在时通知租户 | 待 PS-1 核对 | PS-1 实现者 |
 
 ## 21. 评审记录
 
@@ -1414,6 +1755,8 @@ flowchart LR
 | 2026-12-06 | — | 待评审 | 初稿（改动记录 0046） |
 | 2026-12-06 | 第 1 轮：需求、API 契约、数据、事件、安全、可实施性六个视角评审 | 需修改后再评审 | 共 51 条发现（无 blocker，18 个 major，33 个 minor），合并重复项后逐条处理，处理结果见改动记录 0046 第 2.2 节。主要修改：模块标识符与默认模块要素共享顶层作用域，列名查重并 fuzz 断言不同路径不重名；struct 字段保留 `value` / `time`；定义期按最坏编码长度检查 `prop_ext`、事件与服务参数上限；累积 `prop_ext` 属性与台账大小进入发布预算，事件大小有界，累积列为空时不建表；运行时校验器只约定职责与要求；`Product` 去掉密钥字段，明文只在重置与查看的专用响应中（审计提交后才返回）；省略掩码按叶子合并；租户用量表按条件 UPDATE 计数并新增租户物模型存储配额；路由表 `ON CONFLICT` 换键、写入策略 RLS 与列级 GRANT；`productclient` 记录已观测 revision、重连标记待复核并限速刷新、TTL 抖动；删除竞态改由 device 的产品墓碑串行化，清理只删窗口内设备；签名校验改为结构化字段并由 product 拼接；任务归属、种子清单、角色模板与 apigw 文件清单补齐 |
 | 2026-12-06 | 第 2 轮：需求、API 契约、数据、事件、安全、可实施性六个视角评审 | 需修改后再评审 | 共 37 条发现（无 blocker，8 个 major，29 个 minor），全部修正，处理结果见改动记录 0046 第 2.2 节。主要修改：TSL 解析分为严格的 `Parse` 与宽容的 `ParseCanonical`，定义 `starling.tsl/v1` 的格式演进规则与两步上线；文档以规范字节原样存入 text 列，配置回读忽略未知字段并补默认值，台账带 `format`；删除已发布要素改为收紧项 `element_removed`；`productclient` 在权威 revision 回退时以权威结果为准、重连不清除已观测 revision、负缓存不与创建广播竞态；物模型计算类操作与发布按租户限流，事件存储 schema 与每产品固定开销计入租户物模型存储配额；`ExtProperty` 携带编码；查看密钥先解密后审计；统一加锁顺序（用量行最后）；`ResolveProductConfig` 用 REPEATABLE READ 并只读主库；device 写产品墓碑前向 product 核实；服务参数上限降为 16000 字节；转换器移到 T2、`.env.example` 与 `configs/product.yaml` 移到 T1、`internal.go` 移到 T5；`pkg/httpx` 改为 `route` 取固定值；apigw 文档测试纳入 T6 |
+| 2026-12-24 | — | 待评审 | P2 部分（改动记录 [0117](../0117-product-p2-revision-design.md)）：解析脚本的存储、发布、调试运行与内部读取，Topic 类绑定脚本，服务标识符保留后缀，单个产品数据损坏的错误分类；决策 D23～D28，问题 Q11～Q14，任务 PS-1～PS-4 |
+| 2026-12-24 | P2 部分第 1 轮评审 | 需修改后再评审 | 共 7 条发现，全部修正，处理结果见改动记录 [0117](../0117-product-p2-revision-design.md) 第 2.2 节 |
 
 ## 附录 A 遗留事项（本设计新增，P-N-xx）
 
@@ -1421,19 +1764,19 @@ flowchart LR
 |---|---|---|
 | P-N-1 | device 交付「产品设备数」内部接口（建议 `iot.device.v1.InternalService.CountProductDevices`，调用方白名单 product），并在部署 device 的同一提交中把 product 的 `DeviceCounter` 从 `noDeviceService` 替换为该客户端、在 product `conf` 增加 `device` 客户端配置与受众 `iot-internal` 的服务令牌源（同一组 `service_token.keys`，出站前清除上游主体令牌，D13）；device 的 `principal_token.keys` 登记 product 的公钥、`internal.callers` 登记 product；验收：删除仍有设备的产品返回 `PRODUCT_HAS_DEVICES`，device 不可达返回 `UNAVAILABLE`，用户主体发起的 `DeleteProduct` 到达 device 时主体是 SERVICE(product) | 接口：device T2（0064）；product 的 `DeviceCounter` 切换：device T8（0075，已完成，含身份、非零计数与不可达验收）；契约 `iot.device.v1.InternalService.CountProductDevices` 已在 0057 冻结（[device 设计](device.md) 第 6.5 节、第 18、19 节） |
 | P-N-2 | device 消费 `dom.product.product.deleted`（durable `device-dom-product`）：先绕过缓存调用 `ResolveProductConfig`（租户 + 产品 ID）确认返回 `PRODUCT_NOT_FOUND`，产品仍存在时不处理、转入 DLQ 并告警；确认后在本库按产品维护状态行，清理事务以 `FOR UPDATE` 写墓碑后删除该产品下创建时间晚于「`ce-time` 减 5 分钟」的设备（更早的只告警，runbook 写明核对后经删除接口删除，device 必须允许删除墓碑产品下的设备）；建设备事务以 `FOR SHARE` 读取该行并拒绝已有墓碑的产品，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节）；device 自身的产品配置缓存接入 `pkg/productclient`。验收：并发「建设备 / 处理删除事件」后没有挂在已删除产品下的设备；早于窗口的设备不被删除；对仍存在的产品伪造的删除事件不产生墓碑 | device T3（0065），[device 设计](device.md) 第 6.5 节 |
-| P-N-3 | `protocol/tsl` 运行时校验器：按第 5.6 节的职责与要求确定 API 并实现（逐数据点、6101～6108、struct 与参数对象按第 5.3 节判定、规范化取值满足最坏长度）与 fuzz；processor 侧的包装识别、6100、6109、`dropped` 格式；`prop_ext` 单值 ≤ 16 KiB、事件参数 ≤ 16000 字节的运行时防御校验（L-51） | processor 前置任务（P2） |
-| P-N-4 | `protocol/topic.MatchFilter` 与 ACL fuzz（TEST-33） | connector 前置任务（P2）。使用方设计见 [connector 设计](connector.md) 第 6.7.2 节（0101） |
+| P-N-3 | `protocol/tsl` 运行时校验器：按第 5.6 节的职责与要求确定 API 并实现（逐数据点、6101～6108、struct 与参数对象按第 5.3 节判定、规范化取值满足最坏长度）与 fuzz；processor 侧的包装识别、6100、6109、`dropped` 格式；`prop_ext` 单值 ≤ 16 KiB、事件参数 ≤ 16000 字节的运行时防御校验（L-51） | 校验器与 fuzz 已由 [0115](../0115-protocol-tsl-validator.md) 交付（T2-14）；processor 侧的部分随 processor 实现（P2） |
+| P-N-4 | `protocol/topic.MatchFilter` 与 ACL fuzz（TEST-33） | 已由 [0113](../0113-protocol-topic-acl.md) 交付（T2-12）。使用方设计见 [connector 设计](connector.md) 第 6.7.2 节（0101）；该记录提出的服务标识符限制见 D28 |
 | P-N-5 | data：durable `data-dom-tsl` 按 `StorageSchema` 幂等建表加列，`columns` 为空时不建表、首次非空时再建（验收项）；schema 管理器只把 `StorageColumn` 转为 `tdx.Column`，不自行映射（TD-17）；writer 各副本按 ADR-0033 约定 7 在进程内缓存存储 schema（最新已发布版本变大、出现未知属性时限速回源；补偿路径不读缓存，强制回源 `ResolveStorageSchema`，按超级表 singleflight）；DDL 审计记录 `first_version`（TD-31）；`prop_ext.value` 按 `ExtProperty.encoding` 编解码，`prop_ext` 主键能区分同一报文中的多个属性（Q9，验收项）；Q10 | data（P2） |
 | P-N-6 | 抽取 service / data 的列表、过滤、字段掩码、etag、分页辅助为公共包（product 与 iam 各有一份）：device 设计开工前评估；结论为抽取时，作为独立的 pkg 任务在 device T1 之前实施，iam、product 改用后删除各自的实现 | 结论：抽取（[device 设计](device.md) D20）；已由前置任务 P-D2（0059）完成：`pkg/listing`、`pkg/db` 列表辅助、`pkg/pagination.Pager`、`pkg/aip`，iam、product 已改用并删除各自的实现 |
 | P-N-7 | iam 改用 `pkg/authz` 的调用方白名单 Authorizer 与 `pkg/dekstore`（删除 iam 内的两份实现），避免 iam 与 pkg 长期并存两份实现 | [0058](../0058-iam-use-pkg-authz-dekstore.md) 已完成，见 [device 设计](device.md) D21 |
 | P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | P-N-9 | 评估 Alink 原格式物模型的导入（字段映射与不支持项清单） | P6（云云对接适配前） |
-| P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批）。内部契约已在 [P2 数据面共享契约](data-plane.md) §8.4 冻结：`InternalService.ResolveProductScript`（调用方 script，权限码 `product:productScript:resolve`）、`ProductConfig.script_version`（最新已发布版本，0 表示没有；发布使产品 `revision` 增加并广播 `product.changed`）、`TopicClass.script_enabled`、错误 `PRODUCT_SCRIPT_NOT_FOUND`（NOT_FOUND）；脚本的存储、版本与北向管理（编辑、发布、调试运行经 script-runner `RunDraftScript`）由 product 的 P2 修订设计承接。脚本编辑页须说明运行环境与限制（[script 设计](script.md) §5.2～§5.4），并在单条平均耗时（`pkg/scriptclient.RunDraft` 返回的 `Duration`）超过 10 ms 时提示：突发流量或积压恢复时该产品的报文可能延后处理，持续过载时部分得到 6801；调试运行只返回错误类型与行列号，不返回脚本抛出的消息（script 设计 Q1）。发布前检查：对三个入口依次（不并发，每租户只能同时运行 1 个草稿）各调用一次 `RunDraftScript`，三次都返回 `STATUS_COMPILE_ERROR` 时拒绝发布，否则仍返回该状态的入口为未实现；`DATA_FORMAT_RAW` 产品必须实现 `rawDataToProtocol`，存在 `script_enabled` 的 Topic 类时必须实现 `transformPayload`，未实现 `protocolToRawData` 只提示；`EXCEPTION`、`TIMEOUT` 等其他逐条状态不影响判断，`SCRIPT_TENANT_BUSY` 与 `UNAVAILABLE` 作为可重试错误返回 |
-| P-N-11 | 删除产品 saga：设备全部删除后 data 执行 `DROP STABLE prop_{pid}`（TD-60），product 清理软删除产品的草稿、版本、台账与 Topic 类并退还 `tsl_bytes`（版本的 `charged_bytes` 与每产品 4 KiB）；等待「设备全部删除」设超时，超时仍有 device 保留的设备（第 6.5 节）时挂起并告警，运维删除后恢复，不无限等待 | P4 |
+| P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批）。设计与契约已完成（[0117](../0117-product-p2-revision-design.md)）：数据模型与规则见第 5.7、8.2 节，流程见第 6.7～6.9 节，北向接口为 `ScriptService`（第 9.1 节），决策见 D23～D27；实现任务 PS-2～PS-4 见第 19.2 节，内部契约与 [P2 数据面共享契约](data-plane.md) §8.4 一致。控制台的要求：脚本编辑页说明运行环境与限制（[script 设计](script.md) §5.2～§5.4）；调试运行的 `duration` 平均超过 10 ms 时提示，突发流量或积压恢复时该产品的报文可能延后处理，持续过载时部分得到 6801；`DATA_FORMAT_RAW` 产品的版本没有实现 `protocolToRawData` 时，发布后提示下行无法编码 |
+| P-N-11 | 删除产品 saga：设备全部删除后 data 执行 `DROP STABLE prop_{pid}`（TD-60），product 清理软删除产品的物模型与脚本的草稿和版本、台账与 Topic 类并退还 `tsl_bytes`（物模型版本的 `charged_bytes`、物模型草稿与脚本源码的字节、每产品 4 KiB）；清理脚本版本须另授予删除权限（`product_app` 没有）；等待「设备全部删除」设超时，超时仍有 device 保留的设备（第 6.5 节）时挂起并告警，运维删除后恢复，不无限等待 | P4 |
 | P-N-12 | 动态注册与 JITP 运行链路；协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，6602）在调用 `VerifyProductSignature` 之前执行（验收项）；注册量突增与重复注册告警；产品设备数配额 | P4；device 侧：动态注册见 [device 设计](device.md) 附录 A D-N-10，JITP 建设备见 D-N-20，产品设备数配额见 D-N-11 |
 | P-N-13 | LwM2M 映射、网络组件（TCP 拆包 / 插件）、云云对接适配 | P6 |
 | P-N-14 | KEK 轮换后的 `product dek rewrap` 运维子命令（L-25） | 与 KEK 轮换工具同批 |
 | P-N-15 | 边缘节点类型的点位映射（edge）、视频节点类型的联动（video）所需的产品配置 | P8 / P9 |
-| P-N-16 | 按套餐区分的产品数与物模型存储配额（替换部署级的 `quota.*` 默认值） | P4（配额体系） |
+| P-N-16 | 按套餐区分的产品数、物模型与解析脚本存储配额（替换部署级的 `quota.*` 默认值） | P4（配额体系） |
 | P-N-17 | command / data：`cmd_log` 的服务输入参数与输出参数各存一列 `VARCHAR(16000)`（定义期保证各自的最坏编码长度 ≤ 16000 字节，第 5.3 节），整行在 48KB 以内，状态推进重写整行（TD-25） | command、data（P2） |
 | P-N-18 | P2 前置项：connector、processor、command、data 接入 `pkg/productclient`（产品配置缓存、`dom.product.product.changed` 广播订阅与按失败触发的复核），按 ADR-0033「确认方式」的 P2 接入项验收：发布物模型、新增 Topic 类、修改运行配置后各副本在秒级按新配置处理；某个副本漏收广播时，新属性与新 Topic 类在一次按失败触发的复核后生效 | 各服务（P2）；客户端增强见 [P2 数据面共享契约](data-plane.md) §16.6（T2-6） |

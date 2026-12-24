@@ -94,7 +94,8 @@ const (
 	DataFormat_DATA_FORMAT_UNSPECIFIED DataFormat = 0
 	// 类 Alink JSON（设备协议第 4、5 章）。
 	DataFormat_DATA_FORMAT_ALINK_JSON DataFormat = 1
-	// 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）。
+	// 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）；
+	// 发布产品前须先发布解析脚本（ScriptService）。
 	DataFormat_DATA_FORMAT_RAW DataFormat = 2
 )
 
@@ -137,6 +138,63 @@ func (x DataFormat) Number() protoreflect.EnumNumber {
 // Deprecated: Use DataFormat.Descriptor instead.
 func (DataFormat) EnumDescriptor() ([]byte, []int) {
 	return file_iot_product_v1_types_proto_rawDescGZIP(), []int{1}
+}
+
+// ScriptFunction 是解析脚本的入口函数（设备协议 §10.2、§10.3；运行环境见 docs/design/script.md 第 5.2 节）。
+type ScriptFunction int32
+
+const (
+	// 未指定，不作为有效输入。
+	ScriptFunction_SCRIPT_FUNCTION_UNSPECIFIED ScriptFunction = 0
+	// rawDataToProtocol(bytes)：透传报文解码为标准 JSON 报文。DATA_FORMAT_RAW 产品的脚本必须实现。
+	ScriptFunction_SCRIPT_FUNCTION_RAW_TO_PROTOCOL ScriptFunction = 1
+	// protocolToRawData(json)：标准 JSON 报文编码为透传报文。
+	ScriptFunction_SCRIPT_FUNCTION_PROTOCOL_TO_RAW ScriptFunction = 2
+	// transformPayload(topic, bytes)：自定义 Topic 报文转换为 JSON。有 Topic 类启用解析脚本时必须实现。
+	ScriptFunction_SCRIPT_FUNCTION_TRANSFORM_PAYLOAD ScriptFunction = 3
+)
+
+// Enum value maps for ScriptFunction.
+var (
+	ScriptFunction_name = map[int32]string{
+		0: "SCRIPT_FUNCTION_UNSPECIFIED",
+		1: "SCRIPT_FUNCTION_RAW_TO_PROTOCOL",
+		2: "SCRIPT_FUNCTION_PROTOCOL_TO_RAW",
+		3: "SCRIPT_FUNCTION_TRANSFORM_PAYLOAD",
+	}
+	ScriptFunction_value = map[string]int32{
+		"SCRIPT_FUNCTION_UNSPECIFIED":       0,
+		"SCRIPT_FUNCTION_RAW_TO_PROTOCOL":   1,
+		"SCRIPT_FUNCTION_PROTOCOL_TO_RAW":   2,
+		"SCRIPT_FUNCTION_TRANSFORM_PAYLOAD": 3,
+	}
+)
+
+func (x ScriptFunction) Enum() *ScriptFunction {
+	p := new(ScriptFunction)
+	*p = x
+	return p
+}
+
+func (x ScriptFunction) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ScriptFunction) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_product_v1_types_proto_enumTypes[2].Descriptor()
+}
+
+func (ScriptFunction) Type() protoreflect.EnumType {
+	return &file_iot_product_v1_types_proto_enumTypes[2]
+}
+
+func (x ScriptFunction) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ScriptFunction.Descriptor instead.
+func (ScriptFunction) EnumDescriptor() ([]byte, []int) {
+	return file_iot_product_v1_types_proto_rawDescGZIP(), []int{2}
 }
 
 // AuthType 是产品允许设备使用的认证方式（设备协议 §2.2）。
@@ -182,11 +240,11 @@ func (x AuthType) String() string {
 }
 
 func (AuthType) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_product_v1_types_proto_enumTypes[2].Descriptor()
+	return file_iot_product_v1_types_proto_enumTypes[3].Descriptor()
 }
 
 func (AuthType) Type() protoreflect.EnumType {
-	return &file_iot_product_v1_types_proto_enumTypes[2]
+	return &file_iot_product_v1_types_proto_enumTypes[3]
 }
 
 func (x AuthType) Number() protoreflect.EnumNumber {
@@ -195,7 +253,7 @@ func (x AuthType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AuthType.Descriptor instead.
 func (AuthType) EnumDescriptor() ([]byte, []int) {
-	return file_iot_product_v1_types_proto_rawDescGZIP(), []int{2}
+	return file_iot_product_v1_types_proto_rawDescGZIP(), []int{3}
 }
 
 var File_iot_product_v1_types_proto protoreflect.FileDescriptor
@@ -214,7 +272,12 @@ const file_iot_product_v1_types_proto_rawDesc = "" +
 	"DataFormat\x12\x1b\n" +
 	"\x17DATA_FORMAT_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16DATA_FORMAT_ALINK_JSON\x10\x01\x12\x13\n" +
-	"\x0fDATA_FORMAT_RAW\x10\x02*i\n" +
+	"\x0fDATA_FORMAT_RAW\x10\x02*\xa2\x01\n" +
+	"\x0eScriptFunction\x12\x1f\n" +
+	"\x1bSCRIPT_FUNCTION_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fSCRIPT_FUNCTION_RAW_TO_PROTOCOL\x10\x01\x12#\n" +
+	"\x1fSCRIPT_FUNCTION_PROTOCOL_TO_RAW\x10\x02\x12%\n" +
+	"!SCRIPT_FUNCTION_TRANSFORM_PAYLOAD\x10\x03*i\n" +
 	"\bAuthType\x12\x19\n" +
 	"\x15AUTH_TYPE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17AUTH_TYPE_DEVICE_SECRET\x10\x01\x12\x12\n" +
@@ -235,11 +298,12 @@ func file_iot_product_v1_types_proto_rawDescGZIP() []byte {
 	return file_iot_product_v1_types_proto_rawDescData
 }
 
-var file_iot_product_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_iot_product_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
 var file_iot_product_v1_types_proto_goTypes = []any{
-	(NodeType)(0),   // 0: iot.product.v1.NodeType
-	(DataFormat)(0), // 1: iot.product.v1.DataFormat
-	(AuthType)(0),   // 2: iot.product.v1.AuthType
+	(NodeType)(0),       // 0: iot.product.v1.NodeType
+	(DataFormat)(0),     // 1: iot.product.v1.DataFormat
+	(ScriptFunction)(0), // 2: iot.product.v1.ScriptFunction
+	(AuthType)(0),       // 3: iot.product.v1.AuthType
 }
 var file_iot_product_v1_types_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -259,7 +323,7 @@ func file_iot_product_v1_types_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_product_v1_types_proto_rawDesc), len(file_iot_product_v1_types_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      4,
 			NumMessages:   0,
 			NumExtensions: 0,
 			NumServices:   0,

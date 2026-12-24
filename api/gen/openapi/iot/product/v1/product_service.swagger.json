@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "ProductService",
-      "description": "ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。\n产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。\n产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、\n不能删除，Topic 类只能新增；物模型在任何状态下都只能做兼容发布。\n任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。\nproductSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：\n返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、\n不保存响应体，同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）。request_id 只接受、不去重（设计文档第 9.1 节）。"
+      "description": "ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。\n产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。\n产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、\n不能删除，Topic 类只能新增或开关解析脚本；物模型在任何状态下都只能做兼容发布，解析脚本在任何状态下都可以发布新版本。\n任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。\nproductSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：\n返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、\n不保存响应体，同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）。request_id 只接受、不去重（设计文档第 9.1 节）。"
     }
   ],
   "consumes": [
@@ -251,7 +251,13 @@
                 },
                 "etag": {
                   "type": "string",
-                  "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。"
+                  "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布、解析脚本发布与 Topic 类变更同样递增 revision。"
+                },
+                "scriptVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "最新已发布的解析脚本版本号；0 表示没有。",
+                  "readOnly": true
                 }
               },
               "title": "要更新的产品，name 标识目标资源，etag 用于乐观锁。",
@@ -269,7 +275,7 @@
     },
     "/api/v1/products/{product}:copy": {
       "post": {
-        "summary": "CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、\n接入配置、运行配置、Topic 类与源产品的物模型草稿（不复制已发布版本与设备）。响应不含 productSecret 明文。\n源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；\n租户物模型存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。",
+        "summary": "CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、\n接入配置、运行配置、Topic 类，以及源产品的物模型草稿与解析脚本草稿（不复制已发布版本与设备）。新产品还没有已发布脚本，\n复制出的 Topic 类 script_enabled 一律为 false，发布脚本后再启用。响应不含 productSecret 明文。\n源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；\n租户的物模型与脚本存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。",
         "operationId": "ProductService_CopyProduct",
         "responses": {
           "200": {
@@ -302,7 +308,7 @@
     },
     "/api/v1/products/{product}:publish": {
       "post": {
-        "summary": "PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，否则返回 PRODUCT_NOT_PUBLISHABLE。\n已发布时幂等返回。",
+        "summary": "PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，数据格式为 DATA_FORMAT_RAW 时还要求已有发布的解析脚本\n（ScriptService），否则返回 PRODUCT_NOT_PUBLISHABLE（metadata rule）。已发布时幂等返回。",
         "operationId": "ProductService_PublishProduct",
         "responses": {
           "200": {
@@ -483,7 +489,7 @@
         "DATA_FORMAT_RAW"
       ],
       "default": "DATA_FORMAT_UNSPECIFIED",
-      "description": "- DATA_FORMAT_UNSPECIFIED: 未指定，不作为有效输入。\n - DATA_FORMAT_ALINK_JSON: 类 Alink JSON（设备协议第 4、5 章）。\n - DATA_FORMAT_RAW: 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）。",
+      "description": "- DATA_FORMAT_UNSPECIFIED: 未指定，不作为有效输入。\n - DATA_FORMAT_ALINK_JSON: 类 Alink JSON（设备协议第 4、5 章）。\n - DATA_FORMAT_RAW: 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）；\n发布产品前须先发布解析脚本（ScriptService）。",
       "title": "DataFormat 是产品的数据格式，创建后不可修改。"
     },
     "iot.product.v1.DynamicRegistration": {
@@ -619,7 +625,13 @@
         },
         "etag": {
           "type": "string",
-          "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。"
+          "title": "乐观锁标记（AIP-154），由产品 revision 生成；物模型发布、解析脚本发布与 Topic 类变更同样递增 revision。"
+        },
+        "scriptVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "最新已发布的解析脚本版本号；0 表示没有。",
+          "readOnly": true
         }
       },
       "title": "Product 是租户内的产品。",
@@ -636,7 +648,7 @@
         "STATE_PUBLISHED"
       ],
       "default": "STATE_UNSPECIFIED",
-      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DEVELOPING: 开发中：配置可改，可以删除。\n - STATE_PUBLISHED: 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增。",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DEVELOPING: 开发中：配置可改，可以删除。\n - STATE_PUBLISHED: 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增或开关解析脚本。",
       "title": "State 产品状态。"
     },
     "iot.product.v1.ProductService.CopyProductBody": {

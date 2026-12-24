@@ -12,7 +12,7 @@ import "google/protobuf/timestamp.proto";
 import "iot/product/v1/storage.proto";
 
 // ProductChangedPayload 对应 dom.product.product.changed（iot.product.product.changed.v1）：产品的下游可见配置已变化
-//（含产品创建、删除、物模型发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
+//（含产品创建、删除、物模型发布、解析脚本发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
 // command、data 等服务的每个副本以 core 订阅广播接收（MQ-19 受控例外，ADR-0033），记录该产品已观测到的最大 revision，
 // 丢弃本地缓存中 revision 小于它的条目，下次使用时经 InternalService 回源；回源结果的 revision 小于已观测值时不写入缓存
 // 并重新回源（防止在途回源回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值
@@ -38,6 +38,8 @@ message ProductChangedPayload {
     CHANGE_SECRET_RESET = 6;
     // 产品已删除。
     CHANGE_DELETED = 7;
+    // 发布了新的解析脚本版本（ProductConfig.script_version 变大）。
+    CHANGE_SCRIPT_PUBLISHED = 8;
   }
 
   // 产品标识（productKey），connector、processor 按它索引缓存。

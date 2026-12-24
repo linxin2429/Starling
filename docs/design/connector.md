@@ -1343,7 +1343,7 @@ func SlotTag(slot int) string
 ```
 
 - product 的 `internal.callers` 默认值已包含 `connector: [product:productConfig:resolve]`；device、pki 的配置已登记 `connectordev1`；`Makefile` 的 `COMPOSE_KEY_IDS` 已包含它。三处都不需要修改。
-- compose 的 product 同时注入公钥：环境变量 `IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE`，secret `principal_connectordev1_pub`（已定义）。
+- compose 的 product 同时注入公钥：环境变量 `IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE`，secret `principal_connectordev1_pub`（已定义）。同一次提交修改 `services/product/conf/conf_test.go` 的公钥清单与数量断言、`docs/ops/local-environment.md` 的 product 凭据表（[product 设计](product.md)第 19.2 节）。
 
 ### C.4 C6 会话编排与吊销：iam 登记调用方
 

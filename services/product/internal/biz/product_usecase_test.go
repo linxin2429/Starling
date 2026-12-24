@@ -429,6 +429,9 @@ func TestProductPublishState(t *testing.T) {
 			got, err := fn(e.ctx, testTenant, productID, 0)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
+				assert.Equal(t, map[string]string{
+					"product_id": productID.String(), "rule": "thing_model_not_published",
+				}, errorx.From(err).Metadata())
 				return
 			}
 			require.NoError(t, err)

@@ -27,6 +27,7 @@ var templateDigests = map[int]string{
 	2: "a009a9910c2f170670fed1abba68bddc7e38a469aa8cca141b0bf4033dbbad93",
 	3: "a8d4b2bed3ef9d8ca3b97fb16bc7554cbaff1f8cb545a7b8a9236fa32ed581e8",
 	4: "0d20dc5068365b28d531be2595ac461e60365abccc1f02579addb3b730887c70",
+	5: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -90,18 +91,20 @@ func protoPermissions(t *testing.T) (external, internal []string) {
 	return slices.Compact(external), slices.Compact(internal)
 }
 
-// TestProtoPermissionsScanProduct 确认对账覆盖 product：外部权限码含品类、产品、物模型与 Topic 类，内部权限码含四个内部方法。
+// TestProtoPermissionsScanProduct 确认对账覆盖 product：外部权限码含品类、产品、物模型、Topic 类与解析脚本，内部权限码含
+// 五个内部方法。
 func TestProtoPermissionsScanProduct(t *testing.T) {
 	t.Parallel()
 	external, internal := protoPermissions(t)
 	for _, p := range []string{
 		"product:category:create", "product:product:revealSecret", "product:thingModel:import", "product:topicClass:read",
+		"product:script:publish",
 	} {
 		assert.Contains(t, external, p)
 	}
 	for _, p := range []string{
 		"product:productConfig:resolve", "product:thingModel:resolve", "product:storageSchema:resolve",
-		"product:productSecret:verify",
+		"product:productSecret:verify", "product:productScript:resolve",
 	} {
 		assert.Contains(t, internal, p)
 	}
@@ -261,8 +264,8 @@ func TestMenuInheritance(t *testing.T) {
 	assert.Equal(t, "Tenants", mustMenu(t, c, "platform-tenant").Name.In("en-US"))
 }
 
-// TestProductCatalog 校验 product 的菜单与模板登记（product 设计第 9.4 节）：品类写操作平台专用、物模型与 Topic 类是产品页的
-// 页签；租户模板可管理产品但不能写品类，平台运营可写品类。
+// TestProductCatalog 校验 product 的菜单与模板登记（product 设计第 9.4 节）：品类写操作平台专用，物模型、Topic 类与解析脚本是
+// 产品页的页签；租户模板可管理产品但不能写品类、不匹配内部权限码，只读用户只能查看脚本，平台运营可写品类。
 func TestProductCatalog(t *testing.T) {
 	t.Parallel()
 	c := load(t)
@@ -275,6 +278,7 @@ func TestProductCatalog(t *testing.T) {
 	for code, parent := range map[string]string{
 		"product-thing-model": "product-product", "product-topic-class": "product-product",
 		"product-thing-model-import": "product-thing-model", "product-topic-class-delete": "product-topic-class",
+		"product-script": "product-product", "product-script-publish": "product-script",
 	} {
 		assert.Equal(t, parent, mustMenu(t, c, code).Parent, code)
 	}
@@ -291,12 +295,15 @@ func TestProductCatalog(t *testing.T) {
 	admin, viewer, operator := set("tenant_admin"), set("tenant_viewer"), set("platform_operator")
 	for _, p := range []string{
 		"product:product:create", "product:product:resetSecret", "product:thingModel:publish",
-		"product:topicClass:delete", "product:category:read",
+		"product:topicClass:delete", "product:script:run", "product:script:publish", "product:category:read",
 	} {
 		assert.True(t, admin.AllowsCode(p), p)
 	}
 	assert.False(t, admin.AllowsCode("product:category:create"))
+	assert.False(t, admin.AllowsCode("product:productScript:resolve"), "模板不匹配内部权限码")
 	assert.True(t, viewer.AllowsCode("product:thingModel:read"))
+	assert.True(t, viewer.AllowsCode("product:script:read"))
+	assert.False(t, viewer.AllowsCode("product:script:run"))
 	assert.False(t, viewer.AllowsCode("product:product:update"))
 	assert.True(t, operator.AllowsCode("product:category:delete"))
 	assert.False(t, operator.AllowsCode("product:product:read"))

@@ -39,7 +39,7 @@ const (
 // ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。
 // 产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。
 // 产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、
-// 不能删除，Topic 类只能新增；物模型在任何状态下都只能做兼容发布。
+// 不能删除，Topic 类只能新增或开关解析脚本；物模型在任何状态下都只能做兼容发布，解析脚本在任何状态下都可以发布新版本。
 // 任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。
 // productSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：
 // 返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、
@@ -68,15 +68,16 @@ type ProductServiceClient interface {
 	// DeleteProduct 删除产品（软删除，productKey 永不复用）。只允许开发中的产品（已发布返回 PRODUCT_PUBLISHED_IMMUTABLE），
 	// 且产品下没有设备（经 device 的内部接口确认，有设备返回 PRODUCT_HAS_DEVICES；device 不可达返回 UNAVAILABLE）。
 	DeleteProduct(ctx context.Context, in *DeleteProductRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
-	// PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，否则返回 PRODUCT_NOT_PUBLISHABLE。
-	// 已发布时幂等返回。
+	// PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，数据格式为 DATA_FORMAT_RAW 时还要求已有发布的解析脚本
+	//（ScriptService），否则返回 PRODUCT_NOT_PUBLISHABLE（metadata rule）。已发布时幂等返回。
 	PublishProduct(ctx context.Context, in *PublishProductRequest, opts ...grpc.CallOption) (*Product, error)
 	// UnpublishProduct 撤销发布，回到开发中。开发中时幂等返回。
 	UnpublishProduct(ctx context.Context, in *UnpublishProductRequest, opts ...grpc.CallOption) (*Product, error)
 	// CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、
-	// 接入配置、运行配置、Topic 类与源产品的物模型草稿（不复制已发布版本与设备）。响应不含 productSecret 明文。
+	// 接入配置、运行配置、Topic 类，以及源产品的物模型草稿与解析脚本草稿（不复制已发布版本与设备）。新产品还没有已发布脚本，
+	// 复制出的 Topic 类 script_enabled 一律为 false，发布脚本后再启用。响应不含 productSecret 明文。
 	// 源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；
-	// 租户物模型存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。
+	// 租户的物模型与脚本存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。
 	CopyProduct(ctx context.Context, in *CopyProductRequest, opts ...grpc.CallOption) (*Product, error)
 	// ResetProductSecret 重置 productSecret：旧值立即失效（之后用旧值签名的动态注册返回 6603），响应中返回新值明文。
 	// 只允许用户主体（防止应用凭据泄露后接管一型一密的产线）。响应含密钥，apigw 不回放（重复请求返回 409）。
@@ -203,7 +204,7 @@ func (c *productServiceClient) RevealProductSecret(ctx context.Context, in *Reve
 // ProductService 管理租户内的产品：身份（productKey / productSecret）、节点类型、数据格式、接入配置与运行配置。
 // 产品不受部门数据范围约束：产品是租户内共享的模型定义，按租户隔离，权限码决定能否访问（设计文档第 4 节 D15）。
 // 产品状态机（设计文档第 7.1 节）：开发中 → 发布 → 已发布 → 撤销发布 → 开发中；已发布的产品锁定接入配置、
-// 不能删除，Topic 类只能新增；物模型在任何状态下都只能做兼容发布。
+// 不能删除，Topic 类只能新增或开关解析脚本；物模型在任何状态下都只能做兼容发布，解析脚本在任何状态下都可以发布新版本。
 // 任何改变下游可见配置的写操作都递增产品 revision，并在同一事务内经 outbox 发布 dom.product.product.changed。
 // productSecret 明文只出现在 ResetProductSecret 与 RevealProductSecret 的专用响应中，Product 资源不含密钥：
 // 返回 Product 的写方法可由 apigw 按 Idempotency-Key 回放首次结果；上述两个方法的响应含密钥，apigw 只记录「已完成」、
@@ -232,15 +233,16 @@ type ProductServiceServer interface {
 	// DeleteProduct 删除产品（软删除，productKey 永不复用）。只允许开发中的产品（已发布返回 PRODUCT_PUBLISHED_IMMUTABLE），
 	// 且产品下没有设备（经 device 的内部接口确认，有设备返回 PRODUCT_HAS_DEVICES；device 不可达返回 UNAVAILABLE）。
 	DeleteProduct(context.Context, *DeleteProductRequest) (*emptypb.Empty, error)
-	// PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，否则返回 PRODUCT_NOT_PUBLISHABLE。
-	// 已发布时幂等返回。
+	// PublishProduct 发布产品（进入量产状态）：要求已有发布的物模型版本，数据格式为 DATA_FORMAT_RAW 时还要求已有发布的解析脚本
+	//（ScriptService），否则返回 PRODUCT_NOT_PUBLISHABLE（metadata rule）。已发布时幂等返回。
 	PublishProduct(context.Context, *PublishProductRequest) (*Product, error)
 	// UnpublishProduct 撤销发布，回到开发中。开发中时幂等返回。
 	UnpublishProduct(context.Context, *UnpublishProductRequest) (*Product, error)
 	// CopyProduct 复制产品：新产品为开发中，生成新的 productKey 与 productSecret，复制节点类型、数据格式、品类、
-	// 接入配置、运行配置、Topic 类与源产品的物模型草稿（不复制已发布版本与设备）。响应不含 productSecret 明文。
+	// 接入配置、运行配置、Topic 类，以及源产品的物模型草稿与解析脚本草稿（不复制已发布版本与设备）。新产品还没有已发布脚本，
+	// 复制出的 Topic 类 script_enabled 一律为 false，发布脚本后再启用。响应不含 productSecret 明文。
 	// 源产品不存在返回 PRODUCT_NOT_FOUND；租户产品数超过配额返回 QUOTA_EXCEEDED（metadata quota=products_per_tenant）；
-	// 租户物模型存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。
+	// 租户的物模型与脚本存储超过配额返回 QUOTA_EXCEEDED（metadata quota=tsl_bytes_per_tenant）。
 	CopyProduct(context.Context, *CopyProductRequest) (*Product, error)
 	// ResetProductSecret 重置 productSecret：旧值立即失效（之后用旧值签名的动态注册返回 6603），响应中返回新值明文。
 	// 只允许用户主体（防止应用凭据泄露后接管一型一密的产线）。响应含密钥，apigw 不回放（重复请求返回 409）。

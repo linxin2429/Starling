@@ -48,6 +48,8 @@ const (
 	ProductChangedPayload_CHANGE_SECRET_RESET ProductChangedPayload_Change = 6
 	// 产品已删除。
 	ProductChangedPayload_CHANGE_DELETED ProductChangedPayload_Change = 7
+	// 发布了新的解析脚本版本（ProductConfig.script_version 变大）。
+	ProductChangedPayload_CHANGE_SCRIPT_PUBLISHED ProductChangedPayload_Change = 8
 )
 
 // Enum value maps for ProductChangedPayload_Change.
@@ -61,6 +63,7 @@ var (
 		5: "CHANGE_TOPIC_CLASSES_CHANGED",
 		6: "CHANGE_SECRET_RESET",
 		7: "CHANGE_DELETED",
+		8: "CHANGE_SCRIPT_PUBLISHED",
 	}
 	ProductChangedPayload_Change_value = map[string]int32{
 		"CHANGE_UNSPECIFIED":           0,
@@ -71,6 +74,7 @@ var (
 		"CHANGE_TOPIC_CLASSES_CHANGED": 5,
 		"CHANGE_SECRET_RESET":          6,
 		"CHANGE_DELETED":               7,
+		"CHANGE_SCRIPT_PUBLISHED":      8,
 	}
 )
 
@@ -102,7 +106,7 @@ func (ProductChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
 }
 
 // ProductChangedPayload 对应 dom.product.product.changed（iot.product.product.changed.v1）：产品的下游可见配置已变化
-// （含产品创建、删除、物模型发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
+// （含产品创建、删除、物模型发布、解析脚本发布、Topic 类变化、productSecret 重置）。它是缓存失效信号：connector、processor、device、
 // command、data 等服务的每个副本以 core 订阅广播接收（MQ-19 受控例外，ADR-0033），记录该产品已观测到的最大 revision，
 // 丢弃本地缓存中 revision 小于它的条目，下次使用时经 InternalService 回源；回源结果的 revision 小于已观测值时不写入缓存
 // 并重新回源（防止在途回源回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值
@@ -333,13 +337,13 @@ var File_iot_product_v1_events_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/product/v1/events.proto\x12\x0eiot.product.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ciot/product/v1/storage.proto\"\xa0\x03\n" +
+	"\x1biot/product/v1/events.proto\x12\x0eiot.product.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ciot/product/v1/storage.proto\"\xbd\x03\n" +
 	"\x15ProductChangedPayload\x12\x1f\n" +
 	"\vproduct_key\x18\x01 \x01(\tR\n" +
 	"productKey\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12D\n" +
 	"\x06change\x18\x03 \x01(\x0e2,.iot.product.v1.ProductChangedPayload.ChangeR\x06change\x12.\n" +
-	"\x13thing_model_version\x18\x04 \x01(\x03R\x11thingModelVersion\"\xd3\x01\n" +
+	"\x13thing_model_version\x18\x04 \x01(\x03R\x11thingModelVersion\"\xf0\x01\n" +
 	"\x06Change\x12\x16\n" +
 	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eCHANGE_CREATED\x10\x01\x12\x12\n" +
@@ -348,7 +352,8 @@ const file_iot_product_v1_events_proto_rawDesc = "" +
 	"\x1cCHANGE_THING_MODEL_PUBLISHED\x10\x04\x12 \n" +
 	"\x1cCHANGE_TOPIC_CLASSES_CHANGED\x10\x05\x12\x17\n" +
 	"\x13CHANGE_SECRET_RESET\x10\x06\x12\x12\n" +
-	"\x0eCHANGE_DELETED\x10\a\"u\n" +
+	"\x0eCHANGE_DELETED\x10\a\x12\x1b\n" +
+	"\x17CHANGE_SCRIPT_PUBLISHED\x10\b\"u\n" +
 	"\x15ProductDeletedPayload\x12\x1f\n" +
 	"\vproduct_key\x18\x01 \x01(\tR\n" +
 	"productKey\x12;\n" +

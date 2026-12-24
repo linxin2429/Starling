@@ -200,7 +200,8 @@ message ServiceDefinition {
     CALL_TYPE_ASYNC = 2;
   }
 
-  // 服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。
+  // 服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。不得以 _reply 结尾：该服务的请求 Topic 会与
+  // 另一服务的应答 Topic 相同（设备协议 §3.2）。试算与发布时检查，返回 PRODUCT_TSL_INVALID（rule=reserved_service_identifier）。
   // (-- api-linter: core::0140::abbreviations=disabled
   //     aip.dev/not-precedent: identifier 是物模型术语（设备协议 §2.1），不是资源 ID。 --)
   string identifier = 1 [

@@ -25,7 +25,8 @@ const (
 // ProductErrorReason 是 product 域（ErrorInfo.domain = product.iot）的错误原因。
 // 生成的 Reason() 去掉 PRODUCT_ERROR_REASON_ 前缀，例如 PRODUCT_NOT_FOUND。
 // 能用公共原因表达的场景（etag 冲突 CONFLICT、字段格式 INVALID_ARGUMENT、配额 QUOTA_EXCEEDED、平台级接口被非平台租户调用
-// PERMISSION_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节。
+// PERMISSION_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节，解析脚本的规则编码见第 5.7 节。
+// 内部接口因单个产品的数据损坏返回公共原因 INTERNAL 时，metadata 带 cause=data_corrupted 与 product_id（设计文档第 9.5 节）。
 type ProductErrorReason int32
 
 const (
@@ -41,7 +42,8 @@ const (
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_NOT_FOUND ProductErrorReason = 10
 	// 产品已发布，不允许该操作（删除、修改接入配置、修改或删除 Topic 类）；先撤销发布。metadata：product_id、field。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_PUBLISHED_IMMUTABLE ProductErrorReason = 11
-	// 产品不能发布：尚未发布任何物模型版本。metadata：product_id。
+	// 产品不能发布：尚未发布任何物模型版本（rule=thing_model_not_published），或数据格式为 DATA_FORMAT_RAW 而没有已发布的
+	// 解析脚本（rule=script_not_published）。metadata：product_id、rule。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_NOT_PUBLISHABLE ProductErrorReason = 12
 	// 产品下仍有设备，不能删除。metadata：product_id。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_HAS_DEVICES ProductErrorReason = 13
@@ -50,7 +52,7 @@ const (
 	// 产品未开启动态注册（只在签名校验通过后返回）。metadata：product_id。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_DYNAMIC_REGISTRATION_DISABLED ProductErrorReason = 15
 	// 物模型结构不合法（标识符与作用域、struct 字段的保留名、类型与约束、数量上限、取值的最坏编码长度超出存储或报文上限、
-	// 文档无法解析或超过大小上限、展开后的列名超长或冲突）。metadata：rule、path。
+	// 文档无法解析或超过大小上限、展开后的列名超长或冲突、新增的服务标识符以 _reply 结尾）。metadata：rule、path。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_TSL_INVALID ProductErrorReason = 20
 	// 物模型与已发布版本不兼容（改变已发布标识符的类型、改变存储位置等，规则见设计文档第 5.4 节）。
 	// metadata：rule、path、base_version。
@@ -74,11 +76,23 @@ const (
 	ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND ProductErrorReason = 30
 	// 产品内已有相同 path 的 Topic 类。metadata：path。
 	ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED ProductErrorReason = 31
-	// Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。
+	// Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节、只有订阅权限却启用解析脚本
+	//（rule=script_requires_publish）等。metadata：rule。
 	ProductErrorReason_PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID ProductErrorReason = 32
-	// 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：version。
+	// 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：product_id、version（按资源名查找时为版本资源 ID）。
 	// ResolveProductScript 与 product 北向脚本接口使用；产品不存在或已删除时返回 PRODUCT_NOT_FOUND。
 	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND ProductErrorReason = 40
+	// 脚本草稿不能运行或发布。metadata：product_id、rule，并按 rule 附带：
+	// - empty_source：草稿为空；
+	// - load_failed：源码不能编译，顶层代码抛出异常或超时，或没有定义任何入口函数，另带 detail（script-runner 给出的说明与位置，
+	//   不含源码）；
+	// - function_required：缺少产品当前配置必需的入口函数，另带 function（缺少的函数名）与 required_by（data_format 或 topic_class）。
+	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_INVALID ProductErrorReason = 41
+	// 脚本草稿与最新已发布版本内容相同，不生成新版本。metadata：version。
+	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_UNCHANGED ProductErrorReason = 42
+	// Topic 类启用解析脚本的前提不满足：产品没有已发布的解析脚本，或最新版本没有实现 transformPayload。
+	// metadata：product_id、function。
+	ProductErrorReason_PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_REQUIRED ProductErrorReason = 43
 )
 
 // Enum value maps for ProductErrorReason.
@@ -105,6 +119,9 @@ var (
 		31: "PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED",
 		32: "PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID",
 		40: "PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND",
+		41: "PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_INVALID",
+		42: "PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_UNCHANGED",
+		43: "PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_REQUIRED",
 	}
 	ProductErrorReason_value = map[string]int32{
 		"PRODUCT_ERROR_REASON_UNSPECIFIED":                           0,
@@ -128,6 +145,9 @@ var (
 		"PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED":           31,
 		"PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID":                   32,
 		"PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND":              40,
+		"PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_INVALID":                41,
+		"PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_UNCHANGED":              42,
+		"PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_REQUIRED":               43,
 	}
 )
 
@@ -162,7 +182,8 @@ var File_iot_product_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/product/v1/errors.proto\x12\x0eiot.product.v1\x1a\x1fiot/common/v1/annotations.proto*\xf9\b\n" +
+	"\x1biot/product/v1/errors.proto\x12\x0eiot.product.v1\x1a\x1fiot/common/v1/annotations.proto*\x8f\n" +
+	"\n" +
 	"\x12ProductErrorReason\x12$\n" +
 	" PRODUCT_ERROR_REASON_UNSPECIFIED\x10\x00\x121\n" +
 	"'PRODUCT_ERROR_REASON_CATEGORY_NOT_FOUND\x10\x01\x1a\x04\xd0\xf3\x18\x05\x127\n" +
@@ -185,7 +206,10 @@ const file_iot_product_v1_errors_proto_rawDesc = "" +
 	"*PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND\x10\x1e\x1a\x04\xd0\xf3\x18\x05\x12:\n" +
 	"0PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED\x10\x1f\x1a\x04\xd0\xf3\x18\x06\x122\n" +
 	"(PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID\x10 \x1a\x04\xd0\xf3\x18\x03\x127\n" +
-	"-PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND\x10(\x1a\x04\xd0\xf3\x18\x05\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
+	"-PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND\x10(\x1a\x04\xd0\xf3\x18\x05\x12/\n" +
+	"+PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_INVALID\x10)\x121\n" +
+	"-PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_UNCHANGED\x10*\x120\n" +
+	",PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_REQUIRED\x10+\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
 	"\x12com.iot.product.v1B\vErrorsProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/product/v1;productv1\xa2\x02\x03IPX\xaa\x02\x0eIot.Product.V1\xca\x02\x0eIot\\Product\\V1\xe2\x02\x1aIot\\Product\\V1\\GPBMetadata\xea\x02\x10Iot::Product::V1b\x06proto3"
 
 var (

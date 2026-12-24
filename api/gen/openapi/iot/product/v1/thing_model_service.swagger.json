@@ -827,7 +827,7 @@
       "properties": {
         "identifier": {
           "type": "string",
-          "title": "服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。"
+          "title": "服务标识符，唯一性作用域同属性标识符；带模块前缀的完整标识符不超过 64 字节。不得以 _reply 结尾：该服务的请求 Topic 会与\n另一服务的应答 Topic 相同（设备协议 §3.2）。试算与发布时检查，返回 PRODUCT_TSL_INVALID（rule=reserved_service_identifier）。"
         },
         "displayName": {
           "type": "string",

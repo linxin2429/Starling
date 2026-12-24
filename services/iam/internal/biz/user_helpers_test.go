@@ -33,10 +33,10 @@ var (
 	errUserBoom  = errors.New("boom")
 )
 
-// userAdminPerms 是测试调用方（系统管理员）的有效权限：覆盖目录版本 4 的 tenant_admin，包括证书管理权限。
+// userAdminPerms 是测试调用方（系统管理员）的有效权限：覆盖目录版本 5 的 tenant_admin，包括证书与解析脚本的管理权限。
 var userAdminPerms = []string{
 	"iam:*:*", "device:*:*", "pki:deviceCertificate:*",
-	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:script:*", "product:category:read",
 }
 
 // userFakeSealer 以「enc:<值>」作为密文，可注入错误。

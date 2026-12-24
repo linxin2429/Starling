@@ -37,7 +37,7 @@ const (
 	Product_STATE_UNSPECIFIED Product_State = 0
 	// 开发中：配置可改，可以删除。
 	Product_STATE_DEVELOPING Product_State = 1
-	// 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增。
+	// 已发布（量产）：接入配置锁定，不能删除，Topic 类只能新增或开关解析脚本。
 	Product_STATE_PUBLISHED Product_State = 2
 )
 
@@ -272,8 +272,10 @@ type Product struct {
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
-	// 乐观锁标记（AIP-154），由产品 revision 生成；物模型发布与 Topic 类变更同样递增 revision。
-	Etag          string `protobuf:"bytes,15,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 乐观锁标记（AIP-154），由产品 revision 生成；物模型发布、解析脚本发布与 Topic 类变更同样递增 revision。
+	Etag string `protobuf:"bytes,15,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 最新已发布的解析脚本版本号；0 表示没有。
+	ScriptVersion int64 `protobuf:"varint,16,opt,name=script_version,json=scriptVersion,proto3" json:"script_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -411,6 +413,13 @@ func (x *Product) GetEtag() string {
 		return x.Etag
 	}
 	return ""
+}
+
+func (x *Product) GetScriptVersion() int64 {
+	if x != nil {
+		return x.ScriptVersion
+	}
+	return 0
 }
 
 // AccessConfig 是产品的接入配置。跨字段规则（服务端判定，违反返回 PRODUCT_CONFIG_INVALID，metadata rule）：
@@ -1438,7 +1447,7 @@ var File_iot_product_v1_product_service_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_product_service_proto_rawDesc = "" +
 	"\n" +
-	"$iot/product/v1/product_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1aiot/product/v1/types.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xf9\a\n" +
+	"$iot/product/v1/product_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1aiot/product/v1/types.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa6\b\n" +
 	"\aProduct\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12%\n" +
 	"\vproduct_key\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\n" +
@@ -1460,7 +1469,8 @@ const file_iot_product_v1_product_service_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\x0f \x01(\tB\x04\xe2A\x01\x01R\x04etag\"I\n" +
+	"\x04etag\x18\x0f \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12+\n" +
+	"\x0escript_version\x18\x10 \x01(\x03B\x04\xe2A\x01\x03R\rscriptVersion\"I\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10STATE_DEVELOPING\x10\x01\x12\x13\n" +

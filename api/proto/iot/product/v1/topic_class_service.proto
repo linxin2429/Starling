@@ -51,7 +51,8 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 // TopicClassService 管理产品的自定义 Topic 类（设备协议 §3.3）：形式为 /{pk}/${deviceName}/user/{path}，
 // connector 按产品的 Topic 类判定设备的发布与订阅权限（§3.4）。平台不对自定义 Topic 做物模型校验，也不应答。
 // 每个产品最多 50 个 Topic 类（超出返回 QUOTA_EXCEEDED，quota=topic_classes_per_product）。
-// 已发布的产品只允许新增 Topic 类：修改 access 与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的订阅或发布失效）。
+// 已发布的产品只允许新增 Topic 类与修改 script_enabled：修改其他字段与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的
+// 订阅或发布失效）；script_enabled 只影响平台对上行的处理，不影响设备权限。
 // 任何变更都递增产品 revision 并发布 dom.product.product.changed。
 service TopicClassService {
   // GetTopicClass 获取单个 Topic 类。
@@ -81,7 +82,7 @@ service TopicClassService {
   }
 
   // CreateTopicClass 创建 Topic 类。path 在产品内重复返回 TOPIC_CLASS_PATH_DUPLICATED；通配符用于非订阅类、
-  // 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）。
+  // 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）；script_enabled 为 true 时的校验见该字段。
   rpc CreateTopicClass(CreateTopicClassRequest) returns (TopicClass) {
     option (google.api.http) = {
       post: "/api/v1/{parent=products/*}/topicClasses"
@@ -98,7 +99,8 @@ service TopicClassService {
     };
   }
 
-  // UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description；path 创建后不可修改。
+  // UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description、script_enabled；path 创建后不可修改。
+  // 省略 update_mask 时 script_enabled 为 false 视为未提供，关闭脚本必须显式指定（REST 为查询参数 updateMask=script_enabled）。
   rpc UpdateTopicClass(UpdateTopicClassRequest) returns (TopicClass) {
     option (google.api.http) = {
       patch: "/api/v1/{topic_class.name=products/*/topicClasses/*}"
@@ -185,10 +187,10 @@ message TopicClass {
   string etag = 8 [(google.api.field_behavior) = OPTIONAL];
   // 是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，
   // 结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，
-  // 数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。
-  // 当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品
-  // 没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。
-  bool script_enabled = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 数据面设计 §5.10）。经 ProductConfig.topic_classes 送达 processor。
+  // 为 true 时要求 access 为 ACCESS_PUB 或 ACCESS_ALL，否则返回 TOPIC_CLASS_INVALID（rule=script_requires_publish）；要求产品
+  // 已有已发布的解析脚本，并且最新版本实现了 transformPayload，否则返回 PRODUCT_SCRIPT_REQUIRED。与产品的数据格式无关。
+  bool script_enabled = 9 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // GetTopicClassRequest 获取 Topic 类的请求。

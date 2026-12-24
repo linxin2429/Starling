@@ -104,33 +104,44 @@ func (e *grantEnv) padm() *biz.Caller {
 var deptAdminPerms = []string{
 	"pki:deviceCertificate:read",
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read", "device:*:*",
-	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:category:read",
+	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:script:read",
+	"product:category:read",
 }
 
 // iamOnlyAdminPerms 是只含 iam 权限的自定义管理角色：内置模板追加业务模块权限后不再覆盖 tenant_viewer。
 var iamOnlyAdminPerms = []string{"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read"}
 
-// noDeviceAdminPerms 是目录版本 2 时补齐了 product 权限、但没有 device 权限的自定义管理角色：版本 3 的 tenant_viewer
-// 追加 device 读权限后不再被它覆盖。
+// noDeviceAdminPerms 是补齐了 product 权限、但没有 device 权限的自定义管理角色：版本 3 的 tenant_viewer 追加 device
+// 读权限后不再被它覆盖。
 var noDeviceAdminPerms = []string{
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read",
-	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:category:read",
+	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:script:read",
+	"product:category:read",
 }
 
-// noDeviceTenantAdminPerms 是目录版本 2 的 tenant_admin 全部权限（不含 device）：版本 3 的 tenant_admin 只因追加的
-// device 权限不再被它覆盖。
+// noDeviceTenantAdminPerms 是 tenant_admin 除 device 与证书之外的全部权限：版本 3 的 tenant_admin 追加 device 权限后
+// 不再被它覆盖。
 var noDeviceTenantAdminPerms = []string{
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
 	"iam:menu:read", "iam:securityPolicy:read",
-	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:script:*", "product:category:read",
 }
 
-// noPKIAdminPerms 模拟目录版本 3 的自定义管理员，读写全部设备，尚未授权设备证书。
+// noPKIAdminPerms 模拟读写全部产品与设备、尚未授权设备证书的自定义管理员。
 var noPKIAdminPerms = []string{
+	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
+	"iam:menu:read", "iam:securityPolicy:read",
+	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:script:*", "product:category:read",
+	"device:device:*", "device:deviceGroup:*", "device:deviceImportTask:*", "device:deviceExportTask:*",
+}
+
+// noScriptAdminPerms 是目录版本 4 的 tenant_admin 全部权限：版本 5 的内置模板追加解析脚本权限后不再被它覆盖。
+var noScriptAdminPerms = []string{
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:app:*", "iam:accessKey:*", "iam:session:*",
 	"iam:menu:read", "iam:securityPolicy:read",
 	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:category:read",
 	"device:device:*", "device:deviceGroup:*", "device:deviceImportTask:*", "device:deviceExportTask:*",
+	"pki:deviceCertificate:*",
 }
 
 // notGrantableKeys 是 errors.proto 中 PERMISSION_NOT_GRANTABLE 注释列出的 metadata 键（ERR-12）。
@@ -427,10 +438,12 @@ func TestCheckAssignRoles(t *testing.T) {
 	below, _ := e.caller(principal.ScopeOrgAndBelow, []uuid.UUID{tr.A.ID}, deptAdminPerms...)
 	// iamOnly 模拟目录版本 2 之前创建、没有补 product 权限的自定义管理角色。
 	iamOnly, _ := e.caller(principal.ScopeAll, nil, iamOnlyAdminPerms...)
-	// noDevice 模拟目录版本 3 之前创建、补了 product 但没有补 device 权限的自定义管理角色。
+	// noDevice 模拟补了 product 但没有补 device 权限的自定义管理角色。
 	noDevice, _ := e.caller(principal.ScopeAll, nil, noDeviceAdminPerms...)
 	noPKI, _ := e.caller(principal.ScopeAll, nil, noPKIAdminPerms...)
-	// noDeviceAdmin 持有目录版本 2 的 tenant_admin 全部权限，按模板注册顺序先因缺少 device 权限被拒。
+	// noScript 模拟目录版本 5 之前创建、没有补解析脚本权限的自定义管理角色。
+	noScript, _ := e.caller(principal.ScopeAll, nil, noScriptAdminPerms...)
+	// noDeviceAdmin 持有 tenant_admin 除 device 与证书之外的全部权限，按模板注册顺序先因缺少 device 权限被拒。
 	noDeviceAdmin, _ := e.caller(principal.ScopeAll, nil, noDeviceTenantAdminPerms...)
 	viewer := e.template("tenant_viewer")
 	custom := &biz.Role{
@@ -497,7 +510,7 @@ func TestCheckAssignRoles(t *testing.T) {
 			[]string{"check", biz.GrantCheckPermission, "permission", "device:device:read"},
 		},
 		{
-			"持有版本 2 系统管理员权限、未补 device 权限的自定义角色不能分配系统管理员", noDeviceAdmin,
+			"未补 device 权限的自定义管理角色不能分配系统管理员", noDeviceAdmin,
 			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
 			tr.B.ID,
 			[]string{"check", biz.GrantCheckPermission, "permission", "device:device:*"},
@@ -513,6 +526,18 @@ func TestCheckAssignRoles(t *testing.T) {
 			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
 			tr.B.ID,
 			[]string{"check", biz.GrantCheckPermission, "permission", "pki:deviceCertificate:*"},
+		},
+		{
+			"自定义管理员缺少解析脚本读权限不能分配只读用户", noScript,
+			[]*biz.Role{viewer},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "product:script:read"},
+		},
+		{
+			"自定义管理员缺少解析脚本管理权限不能分配系统管理员", noScript,
+			[]*biz.Role{e.template(biz.TemplateTenantAdmin)},
+			tr.B.ID,
+			[]string{"check", biz.GrantCheckPermission, "permission", "product:script:*"},
 		},
 		{
 			"内置角色的权限更宽", below,

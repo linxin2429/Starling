@@ -1157,7 +1157,7 @@ command 的契约测试覆盖：二进制 `CUSTOM` 下行、超过 16000 字节�
 | `api/proto/iot/event/v1/task.proto` | 新增 `TaskUpdate`；`TaskStep` 注释写明 durable 名的连字符规则 |
 | `api/proto/iot/scheduler/v1/internal_service.proto`、`errors.proto` | 新增 scheduler 内部接口（含逐条结果 `QUOTA_EXCEEDED`；两个方法不带 `request_id`，注释写明属 API-80 的内部天然幂等批量方法例外）与错误枚举（P2 没有专属 reason） |
 | `api/proto/iot/script/v1/internal_service.proto`、`errors.proto` | 新增 script-runner 内部接口与错误；只在一处使用的枚举嵌套在使用它的消息中（API-100）：`ScriptOutput.Status`、`RunDraftScriptRequest.Function` |
-| `api/proto/iot/product/v1/internal_service.proto`、`topic_class_service.proto`、`errors.proto` | 新增 `ResolveProductScript`；`ProductConfig.script_version = 12`；`TopicClass.script_enabled = 9`（P-N-10 之前为 OUTPUT_ONLY）；`PRODUCT_SCRIPT_NOT_FOUND` |
+| `api/proto/iot/product/v1/internal_service.proto`、`topic_class_service.proto`、`errors.proto` | 新增 `ResolveProductScript`；`ProductConfig.script_version = 12`；`TopicClass.script_enabled = 9`（OPTIONAL，由 0117 改为可写）；`PRODUCT_SCRIPT_NOT_FOUND` |
 | `api/proto/iot/device/v1/internal_service.proto` | `DeviceTarget` 增加 `device_name = 3`；`ResolveDeviceTargets` 调用方白名单注释加 push |
 | `api/proto/iot/device/v1/types.proto` | `DeviceConnectivity` 增加 `epoch = 5`（OUTPUT_ONLY），供客户端与实时推送合并 |
 | `api/proto/iot/iam/v1/internal_service.proto` | `ListTenantStates` 调用方白名单注释加 connector；`ResolveRolePermissions` 的 P2 调用方见第 8.1 节，`ExpandDepartments` 没有 P2 调用方 |
@@ -1268,7 +1268,7 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
 | `DecodeRaw` | `script:rawData:decode` | processor | `DecodeRawRequest` → `DecodeRawResponse` | `rawDataToProtocol(bytes)`，输出 JSON 对象或数组 |
 | `EncodeRaw` | `script:rawData:encode` | processor、command | `EncodeRawRequest` → `EncodeRawResponse` | `protocolToRawData(json)`，输出字节 |
 | `TransformPayload` | `script:payload:transform` | processor | `TransformPayloadRequest` → `TransformPayloadResponse` | `transformPayload(topic, bytes)`，输出 JSON |
-| `RunDraftScript` | `script:draftScript:run` | product | `RunDraftScriptRequest` → `RunDraftScriptResponse` | 草稿源码编译并对一条输入执行上述任一函数 |
+| `RunDraftScript` | `script:draftScript:run` | product | `RunDraftScriptRequest` → `RunDraftScriptResponse` | 草稿源码编译并对一条输入执行上述任一函数；`implemented_functions` 给出草稿已定义的入口，product 发布前据此检查 |
 
 - 三个批量方法的请求都含 `script: ScriptRef`（`tenant_id`、`product_id`、`version ≥ 1`）与 `inputs: ScriptInput[1..256]`（每条 `id`、`topic`、`data` ≤ 256 KiB；`TransformPayloadRequest` 每条输入必须带 `topic`）；响应为 `outputs: ScriptOutput[]`，与输入同序。一批只能属于同一租户、同一产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）；请求总大小受 gRPC 4 MiB 限制；`pkg/scriptclient` 每次调用最多发送 16 条、输入合计 3.5 MiB（第 16.8 节）。
 - 逐条结果 `ScriptOutput{id, status, data, error_message}`；`status` 为 OK、EXCEPTION（脚本抛出异常，或执行子进程因内存超限、异常退出而终止）、TIMEOUT（单次 50 ms，由 goja `Interrupt` 中断，原生函数不返回时在 100 ms 终止执行子进程；或脚本自身耗时用完整批预算，条目未执行）、OUTPUT_INVALID（不是合法 JSON 对象或数组，或编码输出不是字节数组）、OUTPUT_TOO_LARGE（> 256 KiB）；`error_message` ≤ 256 字节，不含源码与输入内容。调用方映射：OK 外的状态映射为设备码 6801，TIMEOUT 为 6802。
@@ -1297,8 +1297,9 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
 | `ResolveProductScript` | `product:productScript:resolve` | script | `{product: ProductRef, version ≥ 1}` → `ProductScript{version, source, source_sha256, publish_time}` | 产品不存在或已删除 `PRODUCT_NOT_FOUND`；版本不存在或未发布 `PRODUCT_SCRIPT_NOT_FOUND`（新增，NOT_FOUND） |
 
 - 每个产品一份解析脚本，含 `rawDataToProtocol`、`protocolToRawData`、`transformPayload` 三个入口；草稿可编辑，发布后版本不可变。`ProductConfig.script_version`（新增，12）为最新已发布版本，0 表示没有；脚本发布使产品 `revision` 增加并广播 `dom.product.product.changed`。
-- `TopicClass.script_enabled`（新增，9）为 true 时，该 Topic 类的上行先经 `transformPayload`。字段经 `ProductConfig.topic_classes` 送达 processor；在 product 的 P2 修订设计（P-N-10）之前为只读（OUTPUT_ONLY，恒为 false），P-N-10 与存储、校验、错误 reason 同批把它改为可写。
-- 脚本的北向管理（编辑、发布、调试运行）属 product 的 P2 修订设计（P-N-10）；`DATA_FORMAT_RAW` 产品发布前要求已有已发布脚本。
+- `TopicClass.script_enabled`（新增，9）为 true 时，该 Topic 类的上行先经 `transformPayload`，字段经 `ProductConfig.topic_classes` 送达 processor。启用要求 Topic 类的权限为 `pub` 或 `all`，且产品最新脚本版本实现了 `transformPayload`，否则返回 `TOPIC_CLASS_INVALID` 或 `PRODUCT_SCRIPT_REQUIRED`；与产品的数据格式无关，已发布产品也可以开关（product 设计第 5.7 节）。
+- 脚本的北向管理为 `iot.product.v1.ScriptService`（product 设计第 5.7、6.7～6.9 节，0117）；`DATA_FORMAT_RAW` 产品发布前要求已有已发布脚本。
+- 任何已发布版本都可以读取，不限于最新版本。product 原样返回存储的源码与 `source_sha256`，不核对两者是否一致，由 script-runner 核对并以 `cause=source_mismatch` 隔离该版本。
 
 ### 8.5 下行、节点控制与会话查询不用 gRPC
 
@@ -1669,7 +1670,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | X-2 | command 的 HTTP 长轮询拉取接口 | P6（随 connector-http） | 第 8.6 节 |
 | X-3 | `ResolveDeviceTargets` 的 P2 调用方 | command（单设备授权）、data-api（TD-23）、push（新登记）、connector（管理 API，新登记） | D16、第 11.4 节 |
 | X-4 | 在线调试注入 D-N-2 | device 实现，processor 处理 | 第 5.13 节 |
-| X-5 | 解析脚本 P-N-10 的契约 | product P2 修订设计（存储与北向）、script-runner | 第 8.3、8.4 节冻结内部契约 |
+| X-5 | 解析脚本 P-N-10 的契约 | product P2 修订（存储与北向，设计与契约由 0117 交付）、script-runner | 第 8.3、8.4 节冻结内部契约 |
 | X-6 | EVENTS 容量 | T2-17（流参数与告警规则 `mq.rules.yaml` 的修改）、data 设计（告警的处置与 runbook 内容） | 第 13 节、第 16.17 节 |
 
 ### 15.2 connector-mqtt
@@ -1747,7 +1748,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | D-N-5、D-N-25 | P4、P3 / P4 | — |
 | 离线防抖托管 | scheduler、processor | ADR-0040；10 万重连尖峰不丢定时 |
 | `iot:sch:*` | scheduler | — |
-| P-N-10 | product（修订设计）、script-runner | 第 8.3、8.4 节 |
+| P-N-10 | product（0117，任务 PS-1～PS-4）、script-runner | 第 8.3、8.4 节 |
 | D-N-3 | T2-9 `pkg/lro`、push | `rt.{tenant}.task`，5 秒内收到 |
 | 不经 apigw、L-12 | push | WebSocket / SSE 路由接入 OBS 规范 |
 | push 的 `ResolveDeviceTargets` | push、device（白名单） | 第 11.4 节 |
@@ -2180,8 +2181,9 @@ func (c *Client) Transform(ctx context.Context, ref ScriptRef, in []Input) ([]Ou
 
 // DraftResult 是一次草稿运行的结果；Duration 取自 RunDraftScriptResponse.duration，为单条执行时间，不含排队与编译。
 type DraftResult struct {
-    Output   Output
-    Duration time.Duration
+    Output               Output
+    Duration             time.Duration
+    ImplementedFunctions []scriptv1.RunDraftScriptRequest_Function // 草稿已定义的入口，原样取自响应
 }
 
 func (c *Client) RunDraft(ctx context.Context, tenantID, productID uuid.UUID, source string, fn scriptv1.RunDraftScriptRequest_Function, in Input) (DraftResult, error)
@@ -2220,7 +2222,7 @@ var (
 
 验收：
 
-- 路由：同一租户总是路由到同一池，`RunDraft` 与 `Decode` / `Encode` / `Transform` 路由到同一池；专属租户进入专属池，专属池不接收其他租户；同一配置在不同进程中得到相同的路由，`RoutePool` 与 `Pool` 结果相同。
+- 路由：同一租户总是路由到同一池，`RunDraft` 与 `Decode` / `Encode` / `Transform` 路由到同一池，并原样返回 `implemented_functions`；专属租户进入专属池，专属池不接收其他租户；同一配置在不同进程中得到相同的路由，`RoutePool` 与 `Pool` 结果相同。
 - 切批边界：16 条、3.5 MiB、剩余时间不足时不发出请求；16 条各 256 KiB 的输入切成两次调用且都成功；64 条、单条 40 ms 的一组输入在 2 s 的 context 内完成一部分，其余标为没有发出，没有条目因整批预算得到 TIMEOUT；16 条、每条输出 256 KiB 的响应可以完整接收。
 - 在途上限：同一租户的并发调用不超过上限，不同租户互不占用；等待到期时不发出请求；租户名额与池名额的等待合计不超过 `TenantWait`，等不到时错误能区分两者；等待到期与服务端连续返回 `SCRIPT_TENANT_BUSY` 任意次，都得到租户过载错误，按池熔断与租户熔断的计数不变。
 - 只调用一次：
@@ -2344,7 +2346,7 @@ var (
 | scheduler | PG 定时器表、分片与租约（P2 压测至少 2 个副本）、到期扫描、Valkey 近端索引、逐条配额判定（近似计数，ADR-0044）与 `high_version` 保留；已过到期时刻的定时器被取消或取代时的补投递（第 8.2 节）；长期挂起定时器的存量、PG 容量与 `iot_scheduler_timers_pending` 告警阈值（第 13.3 节）；SEC-120 内部变更例外的条件落实（调用计数与拒绝、突增告警）；指标与 SLO |
 | script-runner | 执行子进程的结构、时限、内存上限与更换（ADR-0042），内建函数白名单、池划分、并发与熔断参数、整批时间预算、草稿运行限制；`SCRIPT_*` reason 的英文模板在服务装配时注册（ERR-41） |
 | push | WebSocket / SSE 协议；鉴权按第 5.15 节：`RemoteJWKS` 与 `UserTokenVerifier` 校验令牌，建立连接与令牌续期时检查 `sid`、`tid` 不变与 `pv`，连接存活不超过令牌 `exp`，不接受 `X-Tenant-Id`；会话吊销、租户停用与用户授权变化的撤销（ADR-0045）；按 rt 类型的功能级授权（引用 data、command、device 登记的权限码）；订阅模型、可见性刷新（合并、抖动、fail closed）、慢连接保护、多副本扇出 |
-| product（P2 修订） | 解析脚本的存储、版本与北向 API，`ResolveProductScript`，`script_version`，把 `script_enabled` 由只读改为可写（P-N-10）；经 `pkg/scriptclient` 调用 script-runner，池配置与专属表从该客户端的配置加载 |
+| product（P2 修订） | 解析脚本的存储、版本与北向 API，`ResolveProductScript`，`script_version`，`script_enabled` 的写入与校验，单个产品数据损坏的错误分类（product 设计第 19.2 节 PS-1～PS-4，0117）；经 `pkg/scriptclient` 调用 script-runner，池配置与专属表从该客户端的配置加载 |
 | device（P2 修订） | 在线调试注入 API（D-N-2）；`DeviceTarget.device_name`；push 白名单；`DeviceConnectivity.epoch` |
 | SDK、simulator | 签名、订阅（CONNACK 后 5 秒内完成）、QoS1 与应用层重发、退避；下行 `id` 去重缓存的容量与 10 分钟过期（含重启后的行为）；空 `id` 应答的处理；压测负载模型（`seq` 属性、互不相同的时间戳、多源地址、第 13.1 节的批量组成）；按第 12.7 节 G1 的落库行计数规则，按「设备 × 1 分钟窗口」分别记录属性行与事件行的发送计数。契约测试：10 分钟内用同一 `id` 重复下发服务调用，设备只执行一次，两次应答的 `code` 与 `data` 相同；收到 `id` 为空的应答时不结束任何待确认请求 |
 

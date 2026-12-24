@@ -140,7 +140,7 @@ menus:
         path: /audit/login-logs
         icon: login-log
         sort_order: 20
-  # product 设计第 9.4 节：品类的写操作平台专用；物模型与 Topic 类是产品详情页的页签；内部权限码不上菜单
+  # product 设计第 9.4 节：品类的写操作平台专用；物模型、Topic 类与解析脚本是产品详情页的页签；内部权限码不上菜单
   - code: product
     kind: directory
     name: {zh: 产品管理, en: "Products"}
@@ -195,6 +195,17 @@ menus:
               - {code: product-topic-class-create, kind: action, name: {zh: 新建, en: "Create"}, permission: product:topicClass:create, sort_order: 10}
               - {code: product-topic-class-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:topicClass:update, sort_order: 20}
               - {code: product-topic-class-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: product:topicClass:delete, sort_order: 30}
+          - code: product-script
+            kind: page
+            name: {zh: 解析脚本, en: "Script"}
+            permission: product:script:read
+            path: /product/products/:product/script
+            sort_order: 110
+            children:
+              - {code: product-script-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: product:script:update, sort_order: 10}
+              - {code: product-script-run, kind: action, name: {zh: 调试运行, en: "Test run"}, permission: product:script:run, sort_order: 20}
+              - {code: product-script-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: product:script:publish, sort_order: 30}
+              - {code: product-script-revert, kind: action, name: {zh: 回溯, en: "Revert"}, permission: product:script:revert, sort_order: 40}
   # device 设计第 9.5 节：新建与批量创建同为 create，查看与批量查看密钥同为 revealSecret；任务结果文件的下载随页面的 read 权限，
   # 不设操作节点；内部权限码不上菜单
   - code: device

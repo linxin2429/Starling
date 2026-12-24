@@ -444,14 +444,15 @@ sequenceDiagram
     S-->>P: STATUS_COMPILE_ERROR
   else 编译成功
     S->>W: RUN
-    W-->>S: RESULT
-    S-->>P: 逐条状态、输出或错误位置、耗时
+    W-->>S: RESULT（含已定义的入口）
+    S-->>P: 逐条状态、输出或错误位置、耗时、已定义的入口
   end
 ```
 
 - 每租户每副本同时只运行 1 个草稿，不排队；同时计入该租户的执行数，草稿不能增加租户可占用的槽位。
 - 不回源、不读写缓存与熔断状态。草稿失败是编辑过程中的正常情况，只计 `iot_script_draft_runs_total`。
-- **发布前检查**：product 不解析脚本，对三个入口依次（不并发）各调用一次 `RunDraftScript`，输入取空字节或 `{}`。三次都返回 `STATUS_COMPILE_ERROR`，说明源码不能编译或没有任何入口；否则源码可以编译，仍返回该状态的入口即为未实现。其他逐条状态不影响判断。哪些入口必须实现由 product 决定。
+- **已定义的入口**：子进程执行完顶层代码后，检查三个入口名是否为函数，结果随 RESULT 帧返回，填入 `implemented_functions`（按枚举值升序）。它与请求的入口是否存在、执行结果如何无关；源码不能编译、顶层代码抛出异常或超时、执行子进程被终止时为空。
+- **发布前检查**：product 不解析脚本，以空报文调用一次 `RunDraftScript`，只按 `implemented_functions` 判断脚本能否加载、实现了哪些入口（product 设计第 6.7 节）。逐条状态不参与判断：入口对空报文抛出异常与顶层代码抛出异常的状态相同。哪些入口必须实现由 product 决定。
 - `duration` 为执行子进程测得的单条执行时间，不含排队与编译；product 经 `pkg/scriptclient.RunDraft` 取得它，用于提示耗时过长的脚本。
 
 ### 6.6 启动与退出
@@ -803,10 +804,10 @@ type Session interface {
 | 层次 | 内容 |
 |---|---|
 | 单元 `biz` | 第 6.1 节流程图每个分支一个用例。预算：慢回源、槽位被其他租户占用、短 deadline 三种条件下，总耗时小于 `E` 的批不出现 `batch_budget`，等待不足时整批返回 `UNAVAILABLE`。归因：16 条、每条 CPU 40 ms、准备时间已用满时，墙钟被拉长到 80 ms 的批与最后一条被提前终止的批都整批返回 `UNAVAILABLE`；含两次强制终止、墙钟与 CPU 时间相同的批，未执行的条目返回 `STATUS_TIMEOUT`，已有结果保留。准入：一个租户用满自己的批数或字节额度时，其他租户仍通过准入；槽位的分配次序与最后一个槽位的保留；等待到期的两种归类。熔断：第 7.1 节判定表逐格一个用例，未判定之后的正常批能关闭熔断；计数规则；同租户两个产品同版本号互不影响；提前结束与保留成功结果。编译失败的返回与计数。覆盖率 ≥ 70% |
-| 单元 `sandbox` | 全局名称集合与第 5.3 节逐一相等；三种原型构造器不可用；源码末行的 `sourceMappingURL` 指向 FIFO、存在的文件、相对路径或 `data:` 内联映射时，编译立即完成、不打开文件，错误位置不变；三个入口的参数类型与合法、非法返回值（含 `Date`、包装对象、返回标量的 `toJSON`、函数）；`let` / `const` 入口；`async` 返回值；每条输入的运行时互相独立；加载草稿不改变编译缓存；错误说明不含源码、报文与抛出的消息。主循环 `Serve` 以 `io.Pipe` 在测试进程内运行，计入覆盖率 |
+| 单元 `sandbox` | 全局名称集合与第 5.3 节逐一相等；三种原型构造器不可用；源码末行的 `sourceMappingURL` 指向 FIFO、存在的文件、相对路径或 `data:` 内联映射时，编译立即完成、不打开文件，错误位置不变；三个入口的参数类型与合法、非法返回值（含 `Date`、包装对象、返回标量的 `toJSON`、函数）；`let` / `const` 入口；`async` 返回值；每条输入的运行时互相独立；加载草稿不改变编译缓存；错误说明不含源码、报文与抛出的消息。已定义的入口：顶层代码抛出异常、顶层代码死循环、只实现部分入口、入口对空报文抛出异常四种草稿，前两种为空，后两种与源码一致。主循环 `Serve` 以 `io.Pipe` 在测试进程内运行，计入覆盖率 |
 | 单元 `executor` | 以测试二进制自身作为子进程（可执行文件路径由构造参数传入），在 `TestMain` 中进入主循环或模拟的异常子进程：正常往返、版本不符、超长帧、启动失败、父进程关闭管道后子进程退出、标准错误首行到退出原因的映射；连续 3 次启动失败后不就绪，故障消除后在没有任何请求的情况下恢复就绪；空闲子进程异常退出后自动补充；批末 `VmData`（读取函数由构造参数传入）超过阈值时更换，不超过时保留；新子进程就绪或首次启动失败之前不归还租户的执行数。`go test -race` 的影子内存超过 256 MiB，因此这些用例不设置 `RLIMIT_DATA` |
 | 沙箱集成（`integration` tag） | 外层用例以 `CGO_ENABLED=0 go test -c`（不带 `-race`）把 `executor` 的向量用例编译为静态测试程序，用 testcontainers 放进与发布镜像相同的运行镜像执行；测试程序自身兼作子进程，因此父子进程都在容器内。容器为非 root、只读根文件系统、丢弃全部 capabilities、默认 seccomp、限额 2 核。不需要预先构建服务镜像，`make test-integration` 可以直接运行。第 4.3 节每个向量重复 20 次：在时限内结束、退出原因为 `timeout` 或 `memory`、没有 `crash`、同批其余条目正确、子进程被更换；编译类向量按编译时限判定，返回 `*CompileError`；设置限额失败时子进程退出。批末更换：在同一槽位先执行租户 A 的一批，再执行租户 B 分配并保留 100 个 1 MiB 缓冲区的脚本，A 依次取 50 ms 内大量分配而被中断的脚本、含 `1n<<1000000000n` 的已发布版本、含 `1n<<300000000n`（编译结果约 36 MiB，留在编译缓存中）的已发布版本，各重复 20 次，B 都没有因内存退出，前两种情形的 `recycle` 计数增加。CPU 争用：测试程序另启动 6 个死循环进程时，典型脚本没有超时误判，单条 40 ms 的脚本连续执行 16 条，`Used()` 不超过 100 ms 加已执行条数 × 50 ms |
-| 服务集成 | bufconn 上的真实 gRPC 服务端 + 模拟 product；子进程为 `TestMain` 中以 `CGO_ENABLED=0 go build` 编译的 `cmd/script`（不带 `-race`），父测试进程仍以 `-race` 运行：缓存、singleflight、摘要不符、product 不可用、整批输出 16 MiB 可以被客户端完整接收；已发布版本含编译类向量时返回 `SCRIPT_COMPILE_FAILED`，5 次后返回 `SCRIPT_CIRCUIT_OPEN`，期间没有 `UNAVAILABLE`，另一租户的成功率 100% |
+| 服务集成 | bufconn 上的真实 gRPC 服务端 + 模拟 product；子进程为 `TestMain` 中以 `CGO_ENABLED=0 go build` 编译的 `cmd/script`（不带 `-race`），父测试进程仍以 `-race` 运行：缓存、singleflight、摘要不符、product 不可用、整批输出 16 MiB 可以被客户端完整接收；已发布版本含编译类向量时返回 `SCRIPT_COMPILE_FAILED`，5 次后返回 `SCRIPT_CIRCUIT_OPEN`，期间没有 `UNAVAILABLE`，另一租户的成功率 100%；草稿运行的 `implemented_functions` 与上一行四种草稿的预期一致 |
 | 越权矩阵 | 四个方法 ×（processor、command、product、未登记服务、USER、APP），不在白名单内一律 `PERMISSION_DENIED`（TEST-48） |
 | fuzz | `FuzzReadFrame`：任意字节不 panic、不超过长度上限、编码后往返一致；`FuzzEncodeBytes`：脚本返回值转换为字节，非法值返回错误；`FuzzErrorMessage`：说明不超过 256 字节、是合法 UTF-8、不含输入标记 |
 | e2e | `test/e2e/script_test.go`，设备由测试进程内的 `sdk/device-go` 实现：透传产品的设备上报、收到编码后的应答、执行透传下行；只实现 `rawDataToProtocol` 的脚本，上行入库且设备收到 `code` 200 的 JSON 应答；自定义 Topic 转换；草稿调试运行 |
@@ -856,9 +857,9 @@ flowchart LR
 | 任务 | 依赖 | 内容 | 验收 |
 |---|---|---|---|
 | S1 模块骨架与端口 | 0100 | `services/script` 的 `go.mod`、`go.work` 登记；`conf`、`server`、`cmd`；令牌校验、调用方白名单、错误哨兵与英文模板、指标与追踪；`configs/script.yaml`；`biz` 的类型与端口；depguard 规则 `script-sandbox` | `make ci` 通过；四个方法返回 `UNIMPLEMENTED`；越权矩阵通过；配置校验逐项有用例；`ScriptErrorReason` 与哨兵、模板一一对应 |
-| S2 沙箱与执行子进程 | S1 | `sandbox`、`frame`、`executor`；依赖 goja | 第 17 节 `sandbox`、`executor`、沙箱集成与三个 fuzz 目标通过；第 4.3 节向量全部满足 G2、G3 |
+| S2 沙箱与执行子进程 | S1 | `sandbox`（含已定义入口的检查）、`frame`、`executor`；依赖 goja | 第 17 节 `sandbox`、`executor`、沙箱集成与三个 fuzz 目标通过；第 4.3 节向量全部满足 G2、G3 |
 | S3 批执行、配额与熔断 | S1 | `execute`、`admission`、`breaker`；依赖 gobreaker；以端口替身测试 | 第 17 节 `biz` 用例通过；`-race` 下并发用例稳定；biz 覆盖率 ≥ 70% |
-| S4 接口与脚本获取 | S2、S3、T2-6 | `service`、`source`，完整装配；`RunDraftScript` | G1、G5、G7、G8 的用例通过；服务集成一行通过 |
+| S4 接口与脚本获取 | S2、S3、T2-6 | `service`、`source`，完整装配；`RunDraftScript`（填写 `implemented_functions`） | G1、G5、G7、G8 的用例通过；服务集成一行通过 |
 | S5 部署与可观测 | S4 | compose 两个池、`scriptdev1`、product 侧的公钥登记与调用方白名单（含 `services/product/conf` 的权限码）、Prometheus 抓取、看板、告警与规则测试、SLO、runbook、Helm 模板 | `make up` 后 product 正常启动、两个池就绪，本服务调用 `ResolveProductScript` 不返回 `PERMISSION_DENIED`；`promtool test rules`、`make lint-helm` 通过 |
 | S6 端到端 | S5、T2-8、product P-N-10，已部署的 connector、processor、command，[device-sdk 设计](device-sdk.md)的 SDK-4 与 SIM-1 | 第 17 节 e2e 一行。透传收发使用 SIM-1 `assets` 中的 `raw4` 物模型、解析脚本与测试向量；设备侧的帧编解码、只实现 `rawDataToProtocol` 的脚本与 Topic 转换脚本由用例自带 | G9 |
 | S7 资源耗尽验收与压测 | S6、SIM-6 | `test/load/scriptproxy` 注入代理：由 `test/load/pipeline` 启停，按时间记录每次终止容器与 A 的熔断打开；接入 SIM-6 交付的 `p2-script-alloc` 场景的 `crash` 阶段（SIM-6 的验收不含该阶段）；数据面契约 §12.7 的脚本场景；容量回填；校准参数 | 代理扣住指定租户的请求、容器终止后，调用方得到的是在途中断；G4、G10；第 17 节「压测」一行；第 12 节实测列填写完整 |
@@ -871,7 +872,7 @@ S2 与 S3 可以并行。S4 用模拟的 product 服务端完成，不等待 P-N
 
 | 编号 | 问题 | 建议 | 决定方 |
 |---|---|---|---|
-| Q1 | 草稿运行只返回错误类型与行列号，不返回脚本抛出的消息与 `console` 输出，是否足够调试 | P2 先按冻结契约提供；product 的 P2 修订设计确认需要时，在 `RunDraftScriptResponse` 兼容新增仅供草稿使用的字段 | product 设计 |
+| Q1 | 草稿运行只返回错误类型与行列号，不返回脚本抛出的消息与 `console` 输出，是否足够调试 | 已决定：不返回。错误类型、行列号与完整返回值足以定位问题，需要查看中间值时让入口函数返回它（product 设计第 20 节 Q11） | product 设计 |
 
 ## 21. 评审记录
 
@@ -886,7 +887,7 @@ S2 与 S3 可以并行。S4 用模拟的 product 服务端完成，不等待 P-N
 | S-N-1 | rule 的转换脚本 | P3（rule 设计） | 规则脚本按（租户, 规则, 版本）标识，不能使用 `ScriptRef`；由 rule 设计给出脚本来源与新方法，复用执行子进程、配额与熔断 |
 | S-N-2 | 泛化 TCP / UDP 的拆包与协议插件 | P6（connector-tcp 设计） | 拆包需要连接内状态，与 D2 的无状态执行不同，须单独设计 |
 | S-N-3 | 生产容量与专属池开通 | P5 | 按集群压测校准槽位、配额、HPA 阈值；给出专属池的开通与迁移步骤 |
-| S-N-4 | 草稿的异常消息与 `console` 输出 | 随 Q1 的结论 | 字段只在 `RunDraftScript` 返回，不写日志，有长度上限 |
+| S-N-4 | 草稿的异常消息与 `console` 输出 | 不做（Q1） | 以后有实际需要时，字段只在 `RunDraftScript` 返回，不写日志，有长度上限 |
 | S-N-5 | goja 例行升级 | 每月依赖检查 | 上游没有发布标签；升级前运行全部沙箱向量、白名单与 source map 用例，核对新增的内建函数与解析选项，单独发布 |
 
 ## 附录 B 随实现任务登记的共享配置与代码
@@ -948,7 +949,7 @@ processor 另有 `script.draining_pools`（默认空），只在移除池时使�
 
 ### B.5 S5：product 侧的登记
 
-- `configs/product.yaml` 的 `principal_token.keys` 登记 `scriptdev1`（`service: script`，`principal_types: [service]`）。调用方白名单取自代码默认值，该文件不需要写 `internal.callers`。
+- `configs/product.yaml` 的 `principal_token.keys` 登记 `scriptdev1`（`service: script`，`principal_types: [service]`）。调用方白名单取自代码默认值，该文件不需要写 `internal.callers`。公钥须同时注入，否则 product 拒绝启动；compose 环境变量与 secret、`conf_test.go`、本机环境文档与 Helm `$issuers` 的修改位置见 [product 设计](product.md)第 19.2 节。
 - `services/product/conf/conf.go`（P-N-10 先合入时由其完成）：增加 `PermResolveProductScript = "product:productScript:resolve"`，加入 `internalPermissions` 与默认的 `Internal.Callers["script"]`，`validateInternal` 限制它只能授予 `script`。缺少这一步时，在配置中登记该权限码会使 product 校验失败、拒绝启动。`conf_test.go` 同步：默认调用方数量 5 改为 6，增加「授予其他服务」的反例。
 
 ### B.6 S5：本机环境与 `.env.example`

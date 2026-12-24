@@ -747,9 +747,12 @@ type RunDraftScriptResponse struct {
 	// 执行结果；编译失败时 status 为 ScriptOutput.Status.STATUS_COMPILE_ERROR。
 	Output *ScriptOutput `protobuf:"bytes,1,opt,name=output,proto3" json:"output,omitempty"`
 	// 执行耗时。
-	Duration      *durationpb.Duration `protobuf:"bytes,2,opt,name=duration,proto3" json:"duration,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Duration *durationpb.Duration `protobuf:"bytes,2,opt,name=duration,proto3" json:"duration,omitempty"`
+	// 草稿已定义的入口函数，按枚举值升序。顶层代码正常执行完时填写，与请求的入口是否存在、执行结果如何无关；源码不能编译、顶层
+	// 代码抛出异常或超时、执行子进程被终止时为空。product 发布脚本前据此判断必需的入口是否齐全。
+	ImplementedFunctions []RunDraftScriptRequest_Function `protobuf:"varint,3,rep,packed,name=implemented_functions,json=implementedFunctions,proto3,enum=iot.script.v1.RunDraftScriptRequest_Function" json:"implemented_functions,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *RunDraftScriptResponse) Reset() {
@@ -792,6 +795,13 @@ func (x *RunDraftScriptResponse) GetOutput() *ScriptOutput {
 func (x *RunDraftScriptResponse) GetDuration() *durationpb.Duration {
 	if x != nil {
 		return x.Duration
+	}
+	return nil
+}
+
+func (x *RunDraftScriptResponse) GetImplementedFunctions() []RunDraftScriptRequest_Function {
+	if x != nil {
+		return x.ImplementedFunctions
 	}
 	return nil
 }
@@ -855,10 +865,11 @@ const file_iot_script_v1_internal_service_proto_rawDesc = "" +
 	"\x18FUNCTION_RAW_TO_PROTOCOL\x10\x01\x12\x1c\n" +
 	"\x18FUNCTION_PROTOCOL_TO_RAW\x10\x02\x12\x1e\n" +
 	"\x1aFUNCTION_TRANSFORM_PAYLOAD\x10\x03:\x93\x01\xbaH\x8f\x01\x1a\x8c\x01\n" +
-	"\x18transform_topic_required\x12;以 FUNCTION_TRANSFORM_PAYLOAD 运行时 input.topic 必填\x1a3this.script_function != 3 || this.input.topic != ''\"\x84\x01\n" +
+	"\x18transform_topic_required\x12;以 FUNCTION_TRANSFORM_PAYLOAD 运行时 input.topic 必填\x1a3this.script_function != 3 || this.input.topic != ''\"\xe8\x01\n" +
 	"\x16RunDraftScriptResponse\x123\n" +
 	"\x06output\x18\x01 \x01(\v2\x1b.iot.script.v1.ScriptOutputR\x06output\x125\n" +
-	"\bduration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\bduration2\x83\x04\n" +
+	"\bduration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\bduration\x12b\n" +
+	"\x15implemented_functions\x18\x03 \x03(\x0e2-.iot.script.v1.RunDraftScriptRequest.FunctionR\x14implementedFunctions2\x83\x04\n" +
 	"\x0fInternalService\x12p\n" +
 	"\tDecodeRaw\x12\x1f.iot.script.v1.DecodeRawRequest\x1a .iot.script.v1.DecodeRawResponse\" \xc2\xf3\x18\x1c\n" +
 	"\x15script:rawData:decode\"\x01\x03(\x01\x12p\n" +
@@ -915,19 +926,20 @@ var file_iot_script_v1_internal_service_proto_depIdxs = []int32{
 	3,  // 11: iot.script.v1.RunDraftScriptRequest.input:type_name -> iot.script.v1.ScriptInput
 	4,  // 12: iot.script.v1.RunDraftScriptResponse.output:type_name -> iot.script.v1.ScriptOutput
 	13, // 13: iot.script.v1.RunDraftScriptResponse.duration:type_name -> google.protobuf.Duration
-	5,  // 14: iot.script.v1.InternalService.DecodeRaw:input_type -> iot.script.v1.DecodeRawRequest
-	7,  // 15: iot.script.v1.InternalService.EncodeRaw:input_type -> iot.script.v1.EncodeRawRequest
-	9,  // 16: iot.script.v1.InternalService.TransformPayload:input_type -> iot.script.v1.TransformPayloadRequest
-	11, // 17: iot.script.v1.InternalService.RunDraftScript:input_type -> iot.script.v1.RunDraftScriptRequest
-	6,  // 18: iot.script.v1.InternalService.DecodeRaw:output_type -> iot.script.v1.DecodeRawResponse
-	8,  // 19: iot.script.v1.InternalService.EncodeRaw:output_type -> iot.script.v1.EncodeRawResponse
-	10, // 20: iot.script.v1.InternalService.TransformPayload:output_type -> iot.script.v1.TransformPayloadResponse
-	12, // 21: iot.script.v1.InternalService.RunDraftScript:output_type -> iot.script.v1.RunDraftScriptResponse
-	18, // [18:22] is the sub-list for method output_type
-	14, // [14:18] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	1,  // 14: iot.script.v1.RunDraftScriptResponse.implemented_functions:type_name -> iot.script.v1.RunDraftScriptRequest.Function
+	5,  // 15: iot.script.v1.InternalService.DecodeRaw:input_type -> iot.script.v1.DecodeRawRequest
+	7,  // 16: iot.script.v1.InternalService.EncodeRaw:input_type -> iot.script.v1.EncodeRawRequest
+	9,  // 17: iot.script.v1.InternalService.TransformPayload:input_type -> iot.script.v1.TransformPayloadRequest
+	11, // 18: iot.script.v1.InternalService.RunDraftScript:input_type -> iot.script.v1.RunDraftScriptRequest
+	6,  // 19: iot.script.v1.InternalService.DecodeRaw:output_type -> iot.script.v1.DecodeRawResponse
+	8,  // 20: iot.script.v1.InternalService.EncodeRaw:output_type -> iot.script.v1.EncodeRawResponse
+	10, // 21: iot.script.v1.InternalService.TransformPayload:output_type -> iot.script.v1.TransformPayloadResponse
+	12, // 22: iot.script.v1.InternalService.RunDraftScript:output_type -> iot.script.v1.RunDraftScriptResponse
+	19, // [19:23] is the sub-list for method output_type
+	15, // [15:19] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_iot_script_v1_internal_service_proto_init() }

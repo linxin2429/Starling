@@ -5,7 +5,7 @@
 # 业务模块的权限随各自服务落地追加（已有 product、device、pki），并递增 catalog_version。
 # 普通租户模板逐资源列举业务模块权限，不写 product:*:*（会匹配平台专用的品类写权限码）、device:*:* 或 pki:*:*（会匹配内部权限码）
 # 与 <模块>:*:read（Pattern.Covers 要求通配段对通配段，tenant_admin 的逐资源通配覆盖不了资源段为通配的模式）。
-catalog_version: 4
+catalog_version: 5
 templates:
   - code: platform_super_admin
     scope: platform
@@ -46,6 +46,7 @@ templates:
       - product:product:*
       - product:thingModel:*
       - product:topicClass:*
+      - product:script:*
       - product:category:read
       - device:device:*
       - device:deviceGroup:*
@@ -87,6 +88,7 @@ templates:
       - product:product:read
       - product:thingModel:read
       - product:topicClass:read
+      - product:script:read
       - product:category:read
       - device:device:read
       - device:deviceGroup:read

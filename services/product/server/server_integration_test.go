@@ -428,6 +428,9 @@ func validRequests() map[string]proto.Message {
 			ProductKey: "a1B2c3D4e5F", DeviceName: "dev-0001", Et: "1765000000000", Nonce: "nonce-0001",
 			Signature: strings.Repeat("ab", 32),
 		},
+		productv1.InternalService_ResolveProductScript_FullMethodName: &productv1.ResolveProductScriptRequest{
+			Product: ref, Version: 1,
+		},
 	}
 }
 
@@ -455,9 +458,11 @@ var userOnly = map[string]bool{
 	productv1.CategoryService_DeleteCategory_FullMethodName:     true,
 }
 
-// internalCaller 是内部方法在默认白名单中的一个合法调用方。
+// internalCaller 是内部方法在默认白名单中的一个合法调用方；默认白名单还没有调用方时返回 nil。
 func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	switch method {
+	case productv1.InternalService_ResolveProductScript_FullMethodName:
+		return nil // PS-2 把 script 加入默认白名单（product 设计第 19.2 节）
 	case productv1.InternalService_ResolveProductConfig_FullMethodName,
 		productv1.InternalService_VerifyProductSignature_FullMethodName:
 		return e.device
@@ -498,9 +503,13 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 			internal := strings.HasPrefix(method, "/iot.product.v1.InternalService/")
 			assert.Equal(t, errorx.CodeUnauthenticated, e.call(t, "", method, req), "无令牌")
 			if internal {
-				caller := e.internalCaller(method)
-				svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
-				assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
+				if caller := e.internalCaller(method); caller != nil {
+					svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
+					assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
+				} else {
+					svc := e.data.Token(t, &principal.Principal{Type: principal.TypeService, ID: "data"})
+					assert.Equal(t, errorx.CodePermissionDenied, e.call(t, svc, method, req), "已登记的服务也没有该权限")
+				}
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
 				return

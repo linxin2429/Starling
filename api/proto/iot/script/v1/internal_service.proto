@@ -296,4 +296,7 @@ message RunDraftScriptResponse {
   ScriptOutput output = 1;
   // 执行耗时。
   google.protobuf.Duration duration = 2;
+  // 草稿已定义的入口函数，按枚举值升序。顶层代码正常执行完时填写，与请求的入口是否存在、执行结果如何无关；源码不能编译、顶层
+  // 代码抛出异常或超时、执行子进程被终止时为空。product 发布脚本前据此判断必需的入口是否齐全。
+  repeated RunDraftScriptRequest.Function implemented_functions = 3;
 }

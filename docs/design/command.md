@@ -1265,7 +1265,7 @@ C3、C4、C5、C7 可以并行；C6 依赖 C3 的下发流程与 C5 的意图仓
         principal_types: [service]
   ```
 
-  去掉 device、product 配置中「command 的 kid 随其接入登记」与「command 有本地密钥对后在此登记」的注释。compose 中这五个服务同时注入对应公钥：环境变量 `IOT_<服务>_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE`，secret `principal_commanddev1_pub`。
+  去掉 device、product 配置中「command 的 kid 随其接入登记」与「command 有本地密钥对后在此登记」的注释。compose 中这五个服务同时注入对应公钥：环境变量 `IOT_<服务>_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE`，secret `principal_commanddev1_pub`。product 一侧同时修改 `services/product/conf/conf_test.go` 的公钥清单与数量断言、`docs/ops/local-environment.md` 的凭据表（[product 设计](product.md)第 19.2 节）。
 - `internal.callers`：
 
   | 被调方 | command 的取值 | 说明 |

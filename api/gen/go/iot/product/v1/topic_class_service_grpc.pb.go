@@ -34,7 +34,8 @@ const (
 // TopicClassService 管理产品的自定义 Topic 类（设备协议 §3.3）：形式为 /{pk}/${deviceName}/user/{path}，
 // connector 按产品的 Topic 类判定设备的发布与订阅权限（§3.4）。平台不对自定义 Topic 做物模型校验，也不应答。
 // 每个产品最多 50 个 Topic 类（超出返回 QUOTA_EXCEEDED，quota=topic_classes_per_product）。
-// 已发布的产品只允许新增 Topic 类：修改 access 与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的订阅或发布失效）。
+// 已发布的产品只允许新增 Topic 类与修改 script_enabled：修改其他字段与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的
+// 订阅或发布失效）；script_enabled 只影响平台对上行的处理，不影响设备权限。
 // 任何变更都递增产品 revision 并发布 dom.product.product.changed。
 type TopicClassServiceClient interface {
 	// GetTopicClass 获取单个 Topic 类。
@@ -42,9 +43,10 @@ type TopicClassServiceClient interface {
 	// ListTopicClasses 列出产品的 Topic 类（按 path 升序，最多 50 个，不分页）。
 	ListTopicClasses(ctx context.Context, in *ListTopicClassesRequest, opts ...grpc.CallOption) (*ListTopicClassesResponse, error)
 	// CreateTopicClass 创建 Topic 类。path 在产品内重复返回 TOPIC_CLASS_PATH_DUPLICATED；通配符用于非订阅类、
-	// 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）。
+	// 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）；script_enabled 为 true 时的校验见该字段。
 	CreateTopicClass(ctx context.Context, in *CreateTopicClassRequest, opts ...grpc.CallOption) (*TopicClass, error)
-	// UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description；path 创建后不可修改。
+	// UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description、script_enabled；path 创建后不可修改。
+	// 省略 update_mask 时 script_enabled 为 false 视为未提供，关闭脚本必须显式指定（REST 为查询参数 updateMask=script_enabled）。
 	UpdateTopicClass(ctx context.Context, in *UpdateTopicClassRequest, opts ...grpc.CallOption) (*TopicClass, error)
 	// DeleteTopicClass 删除 Topic 类（物理删除）。
 	DeleteTopicClass(ctx context.Context, in *DeleteTopicClassRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
@@ -115,7 +117,8 @@ func (c *topicClassServiceClient) DeleteTopicClass(ctx context.Context, in *Dele
 // TopicClassService 管理产品的自定义 Topic 类（设备协议 §3.3）：形式为 /{pk}/${deviceName}/user/{path}，
 // connector 按产品的 Topic 类判定设备的发布与订阅权限（§3.4）。平台不对自定义 Topic 做物模型校验，也不应答。
 // 每个产品最多 50 个 Topic 类（超出返回 QUOTA_EXCEEDED，quota=topic_classes_per_product）。
-// 已发布的产品只允许新增 Topic 类：修改 access 与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的订阅或发布失效）。
+// 已发布的产品只允许新增 Topic 类与修改 script_enabled：修改其他字段与删除返回 PRODUCT_PUBLISHED_IMMUTABLE（会使已上线设备的
+// 订阅或发布失效）；script_enabled 只影响平台对上行的处理，不影响设备权限。
 // 任何变更都递增产品 revision 并发布 dom.product.product.changed。
 type TopicClassServiceServer interface {
 	// GetTopicClass 获取单个 Topic 类。
@@ -123,9 +126,10 @@ type TopicClassServiceServer interface {
 	// ListTopicClasses 列出产品的 Topic 类（按 path 升序，最多 50 个，不分页）。
 	ListTopicClasses(context.Context, *ListTopicClassesRequest) (*ListTopicClassesResponse, error)
 	// CreateTopicClass 创建 Topic 类。path 在产品内重复返回 TOPIC_CLASS_PATH_DUPLICATED；通配符用于非订阅类、
-	// 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）。
+	// 或实例化后的 Topic 超过 256 字节返回 TOPIC_CLASS_INVALID（metadata rule）；script_enabled 为 true 时的校验见该字段。
 	CreateTopicClass(context.Context, *CreateTopicClassRequest) (*TopicClass, error)
-	// UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description；path 创建后不可修改。
+	// UpdateTopicClass 按 update_mask 更新 Topic 类。可更新字段：access、description、script_enabled；path 创建后不可修改。
+	// 省略 update_mask 时 script_enabled 为 false 视为未提供，关闭脚本必须显式指定（REST 为查询参数 updateMask=script_enabled）。
 	UpdateTopicClass(context.Context, *UpdateTopicClassRequest) (*TopicClass, error)
 	// DeleteTopicClass 删除 Topic 类（物理删除）。
 	DeleteTopicClass(context.Context, *DeleteTopicClassRequest) (*emptypb.Empty, error)

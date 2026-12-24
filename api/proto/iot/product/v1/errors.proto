@@ -7,7 +7,8 @@ import "iot/common/v1/annotations.proto";
 // ProductErrorReason 是 product 域（ErrorInfo.domain = product.iot）的错误原因。
 // 生成的 Reason() 去掉 PRODUCT_ERROR_REASON_ 前缀，例如 PRODUCT_NOT_FOUND。
 // 能用公共原因表达的场景（etag 冲突 CONFLICT、字段格式 INVALID_ARGUMENT、配额 QUOTA_EXCEEDED、平台级接口被非平台租户调用
-// PERMISSION_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节。
+// PERMISSION_DENIED）不在此重复定义。物模型发布的规则编码见设计文档第 5.4 节，解析脚本的规则编码见第 5.7 节。
+// 内部接口因单个产品的数据损坏返回公共原因 INTERNAL 时，metadata 带 cause=data_corrupted 与 product_id（设计文档第 9.5 节）。
 enum ProductErrorReason {
   option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
 
@@ -25,7 +26,8 @@ enum ProductErrorReason {
   PRODUCT_ERROR_REASON_PRODUCT_NOT_FOUND = 10 [(iot.common.v1.error_code) = NOT_FOUND];
   // 产品已发布，不允许该操作（删除、修改接入配置、修改或删除 Topic 类）；先撤销发布。metadata：product_id、field。
   PRODUCT_ERROR_REASON_PRODUCT_PUBLISHED_IMMUTABLE = 11;
-  // 产品不能发布：尚未发布任何物模型版本。metadata：product_id。
+  // 产品不能发布：尚未发布任何物模型版本（rule=thing_model_not_published），或数据格式为 DATA_FORMAT_RAW 而没有已发布的
+  // 解析脚本（rule=script_not_published）。metadata：product_id、rule。
   PRODUCT_ERROR_REASON_PRODUCT_NOT_PUBLISHABLE = 12;
   // 产品下仍有设备，不能删除。metadata：product_id。
   PRODUCT_ERROR_REASON_PRODUCT_HAS_DEVICES = 13;
@@ -35,7 +37,7 @@ enum ProductErrorReason {
   PRODUCT_ERROR_REASON_PRODUCT_DYNAMIC_REGISTRATION_DISABLED = 15;
 
   // 物模型结构不合法（标识符与作用域、struct 字段的保留名、类型与约束、数量上限、取值的最坏编码长度超出存储或报文上限、
-  // 文档无法解析或超过大小上限、展开后的列名超长或冲突）。metadata：rule、path。
+  // 文档无法解析或超过大小上限、展开后的列名超长或冲突、新增的服务标识符以 _reply 结尾）。metadata：rule、path。
   PRODUCT_ERROR_REASON_PRODUCT_TSL_INVALID = 20 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
   // 物模型与已发布版本不兼容（改变已发布标识符的类型、改变存储位置等，规则见设计文档第 5.4 节）。
   // metadata：rule、path、base_version。
@@ -60,10 +62,22 @@ enum ProductErrorReason {
   PRODUCT_ERROR_REASON_TOPIC_CLASS_NOT_FOUND = 30 [(iot.common.v1.error_code) = NOT_FOUND];
   // 产品内已有相同 path 的 Topic 类。metadata：path。
   PRODUCT_ERROR_REASON_TOPIC_CLASS_PATH_DUPLICATED = 31 [(iot.common.v1.error_code) = ALREADY_EXISTS];
-  // Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节等。metadata：rule。
+  // Topic 类不合法：通配符用于非订阅类、# 不在末级、实例化后超过 256 字节、只有订阅权限却启用解析脚本
+  //（rule=script_requires_publish）等。metadata：rule。
   PRODUCT_ERROR_REASON_TOPIC_CLASS_INVALID = 32 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
 
-  // 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：version。
+  // 解析脚本版本不存在、未发布，或产品没有已发布脚本。metadata：product_id、version（按资源名查找时为版本资源 ID）。
   // ResolveProductScript 与 product 北向脚本接口使用；产品不存在或已删除时返回 PRODUCT_NOT_FOUND。
   PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_NOT_FOUND = 40 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 脚本草稿不能运行或发布。metadata：product_id、rule，并按 rule 附带：
+  // - empty_source：草稿为空；
+  // - load_failed：源码不能编译，顶层代码抛出异常或超时，或没有定义任何入口函数，另带 detail（script-runner 给出的说明与位置，
+  //   不含源码）；
+  // - function_required：缺少产品当前配置必需的入口函数，另带 function（缺少的函数名）与 required_by（data_format 或 topic_class）。
+  PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_INVALID = 41;
+  // 脚本草稿与最新已发布版本内容相同，不生成新版本。metadata：version。
+  PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_UNCHANGED = 42;
+  // Topic 类启用解析脚本的前提不满足：产品没有已发布的解析脚本，或最新版本没有实现 transformPayload。
+  // metadata：product_id、function。
+  PRODUCT_ERROR_REASON_PRODUCT_SCRIPT_REQUIRED = 43;
 }

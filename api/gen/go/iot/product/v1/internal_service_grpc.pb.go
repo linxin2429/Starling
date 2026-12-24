@@ -65,7 +65,8 @@ type InternalServiceClient interface {
 	// 供 data-writer 在写入路径上决定属性写入的列与编码、在 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
 	// data-writer 按（租户, 产品）在进程内缓存结果并以 version 标识；最新已发布版本变大、出现缓存中没有的属性（限速）时回源，
 	// schema 不一致的补偿路径不读缓存、强制回源（同一超级表的并发回源用 singleflight 合并；ADR-0033 约定 7）。
-	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND。调用方白名单：data。
+	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND；发布台账缺失、无法解码或与产品的
+	// 物模型版本不一致返回 INTERNAL（metadata cause=data_corrupted）。调用方白名单：data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；与事件载荷共用同一消息。 --)
@@ -81,9 +82,12 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	VerifyProductSignature(ctx context.Context, in *VerifyProductSignatureRequest, opts ...grpc.CallOption) (*VerifyProductSignatureResponse, error)
-	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存编译结果；
-	// 已发布版本不可变，缓存不需要失效通知（P-N-10）。产品行与脚本版本在同一个 REPEATABLE READ 只读事务中读取主库。
+	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存；
+	// 任何已发布版本都可以读取，不限于最新版本。已发布版本不可变，缓存不需要失效通知（设计文档第 6.9 节）。产品行与脚本版本在
+	// 同一个 REPEATABLE READ 只读事务中读取主库。
 	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND；版本不存在或未发布返回 PRODUCT_SCRIPT_NOT_FOUND（NOT_FOUND）。
+	// 源码与摘要按存储的内容原样返回，product 不核对两者是否一致，由 script-runner 核对并隔离该版本。本方法不读取产品的接入与
+	// 运行配置，单个产品的数据问题不返回 INTERNAL。
 	// 调用超时 1 s，UNAVAILABLE 可重试（幂等只读）。
 	// 调用方白名单：script（product 配置校验强制）。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -189,7 +193,8 @@ type InternalServiceServer interface {
 	// 供 data-writer 在写入路径上决定属性写入的列与编码、在 schema 不一致时补执行 DDL（TD-28），以及事件过期、换档位库后按需建表。
 	// data-writer 按（租户, 产品）在进程内缓存结果并以 version 标识；最新已发布版本变大、出现缓存中没有的属性（限速）时回源，
 	// schema 不一致的补偿路径不读缓存、强制回源（同一超级表的并发回源用 singleflight 合并；ADR-0033 约定 7）。
-	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND。调用方白名单：data。
+	// 尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED；产品不存在或已删除返回 PRODUCT_NOT_FOUND；发布台账缺失、无法解码或与产品的
+	// 物模型版本不一致返回 INTERNAL（metadata cause=data_corrupted）。调用方白名单：data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；与事件载荷共用同一消息。 --)
@@ -205,9 +210,12 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	VerifyProductSignature(context.Context, *VerifyProductSignatureRequest) (*VerifyProductSignatureResponse, error)
-	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存编译结果；
-	// 已发布版本不可变，缓存不需要失效通知（P-N-10）。产品行与脚本版本在同一个 REPEATABLE READ 只读事务中读取主库。
+	// ResolveProductScript 返回产品已发布的解析脚本源码，供 script-runner 编译并按（租户, 产品, 版本）在进程内缓存；
+	// 任何已发布版本都可以读取，不限于最新版本。已发布版本不可变，缓存不需要失效通知（设计文档第 6.9 节）。产品行与脚本版本在
+	// 同一个 REPEATABLE READ 只读事务中读取主库。
 	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND；版本不存在或未发布返回 PRODUCT_SCRIPT_NOT_FOUND（NOT_FOUND）。
+	// 源码与摘要按存储的内容原样返回，product 不核对两者是否一致，由 script-runner 核对并隔离该版本。本方法不读取产品的接入与
+	// 运行配置，单个产品的数据问题不返回 INTERNAL。
 	// 调用超时 1 s，UNAVAILABLE 可重试（幂等只读）。
 	// 调用方白名单：script（product 配置校验强制）。
 	// (-- api-linter: core::0127::http-annotation=disabled

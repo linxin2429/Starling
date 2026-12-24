@@ -44,4 +44,9 @@ func TestErrorsMatchProto(t *testing.T) {
 	assert.Equal(t, "Product configuration field access.jitp_enabled violates rule jitp_requires_x509",
 		catalog.Localize(e, errorx.LangEnUS))
 	assert.Equal(t, "产品配置不满足跨字段规则", catalog.Localize(e, errorx.LangZhCN))
+	for _, rule := range []string{"thing_model_not_published", "script_not_published"} {
+		e = errorx.From(byReason["PRODUCT_NOT_PUBLISHABLE"].WithMetadata("rule", rule))
+		assert.Equal(t, "The product cannot be published ("+rule+")", catalog.Localize(e, errorx.LangEnUS))
+		assert.Equal(t, "产品不满足发布条件：须先发布物模型，透传产品还须先发布解析脚本", catalog.Localize(e, errorx.LangZhCN))
+	}
 }

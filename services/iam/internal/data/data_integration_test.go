@@ -364,18 +364,18 @@ func TestVersionsRevokerAndEvents(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrTenantNotFound)
 }
 
-// TestPKICatalogUpgrade 在已有内置角色的租户上验证目录升级及新旧副本并存时的权限版本。
-func TestPKICatalogUpgrade(t *testing.T) {
+// TestScriptCatalogUpgrade 在已有内置角色的租户上验证目录升级（版本 5 追加解析脚本权限）及新旧副本并存时的权限版本。
+func TestScriptCatalogUpgrade(t *testing.T) {
 	e := newEnv(t)
 	current, err := catalog.Load()
 	require.NoError(t, err)
 	templates := current.Templates()
 	for i, tpl := range templates {
 		templates[i].Permissions = slices.DeleteFunc(slices.Clone(tpl.Permissions), func(code string) bool {
-			return strings.HasPrefix(code, "pki:")
+			return strings.HasPrefix(code, "product:script:")
 		})
 	}
-	previous, err := biz.NewCatalog(3, nil, templates, nil, nil)
+	previous, err := biz.NewCatalog(4, nil, templates, nil, nil)
 	require.NoError(t, err)
 	ctx := t.Context()
 	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
@@ -391,19 +391,19 @@ func TestPKICatalogUpgrade(t *testing.T) {
 	syncCatalog(previous, true)
 	perms, version, err := resolver.Resolve(ctx, tenant, "tenant_viewer")
 	require.NoError(t, err)
-	assert.Contains(t, perms, "device:device:read")
-	assert.NotContains(t, perms, "pki:deviceCertificate:read")
+	assert.Contains(t, perms, "product:topicClass:read")
+	assert.NotContains(t, perms, "product:script:read")
 	syncCatalog(current, true)
 	syncCatalog(previous, false)
 	syncCatalog(current, false)
 	for role, want := range map[string]string{
-		"tenant_admin": "pki:deviceCertificate:*", "tenant_viewer": "pki:deviceCertificate:read",
+		"tenant_admin": "product:script:*", "tenant_viewer": "product:script:read",
 	} {
 		got, updated, err := resolver.Resolve(ctx, tenant, role)
 		require.NoError(t, err)
 		assert.Equal(t, version+1, updated, "新旧副本重跑都不能重复递增权限版本")
 		assert.Contains(t, got, want)
-		assert.NotContains(t, got, "pki:*:*")
+		assert.NotContains(t, got, "product:*:*")
 	}
 }
 

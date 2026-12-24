@@ -1,0 +1,536 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Product API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ScriptService",
+      "description": "ScriptService 管理产品的解析脚本（设备协议 §10.2、§10.3）：每个产品一份草稿（单例资源）与不可变的已发布版本序列。\n一份脚本含三个入口函数，可以只实现需要的：rawDataToProtocol、protocolToRawData 用于数据格式为 DATA_FORMAT_RAW 的产品，\ntransformPayload 用于启用了解析脚本的自定义 Topic 类（TopicClass.script_enabled）。运行环境与限制见\ndocs/design/script.md 第 5.2～5.4 节。\nproduct 只保存源码，不解析也不执行：调试运行与发布检查经 pkg/scriptclient 调用 script-runner 的 RunDraftScript（SEC-80）。\n发布后的版本号从 1 递增，最新已发布版本是 ProductConfig.script_version；回到旧版本先用 RevertScriptDraft 把它写回草稿，\n再发布为新版本。发布递增产品 revision 并广播 dom.product.product.changed。\n草稿的更新、回溯、调试运行与发布按租户限流，发布另有更低的频率上限；超出返回 RATE_LIMITED（RESOURCE_EXHAUSTED，\nmetadata retry_after_ms），不产生任何副作用。\n草稿的更新与回溯返回完整源码，响应体超过 apigw 幂等记录的字节上限时不可回放：同一 Idempotency-Key 的重试得到 409\n（completed_not_replayable），客户端应先 GetScriptDraft，按 source_sha256 判断写入是否已生效（设计文档第 9.1 节）。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/products/{product}/scriptDraft": {
+      "get": {
+        "summary": "GetScriptDraft 获取产品的脚本草稿。从未保存过草稿的产品返回空源码。",
+        "operationId": "ScriptService_GetScriptDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateScriptDraft 整体替换草稿源码（update_mask 只接受 source 或 *）。保存时不做语法检查，发布时检查。\n草稿变大使租户存储超过配额时返回 QUOTA_EXCEEDED（quota=tsl_bytes_per_tenant，RevertScriptDraft 相同）。",
+        "operationId": "ScriptService_UpdateScriptDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "scriptDraft",
+            "description": "要更新的草稿，name 标识目标资源，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "title": "JavaScript 源码，UTF-8，不超过 131072 字节（SEC-62），不得含 NUL 字符。按提交的字节原样保存。空字符串表示清空草稿。"
+                },
+                "sourceSha256": {
+                  "type": "string",
+                  "title": "source 的 SHA-256（64 位小写十六进制）。",
+                  "readOnly": true
+                },
+                "baseVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "草稿最近一次基于的版本号：发布后为新版本号，回溯后为回溯的版本号，从未发布时为 0。",
+                  "readOnly": true
+                },
+                "changed": {
+                  "type": "boolean",
+                  "title": "草稿源码是否与最新已发布版本不同；从未发布时，草稿不为空即为 true。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间；从未保存过草稿时为空。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记（AIP-154）。"
+                }
+              },
+              "title": "要更新的草稿，name 标识目标资源，etag 用于乐观锁。"
+            }
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/scriptDraft:publish": {
+      "post": {
+        "summary": "PublishScriptDraft 检查并发布草稿，生成新版本（响应不含源码）。发布前经 script-runner 以空报文运行一次草稿，得到脚本定义了\n哪些入口函数。失败原因：\n- 草稿为空，源码不能编译，顶层代码抛出异常或超时，没有任何入口函数，或缺少产品当前配置必需的入口：\n  PRODUCT_SCRIPT_INVALID（metadata rule）；\n- 与最新版本内容相同：PRODUCT_SCRIPT_UNCHANGED；检查期间草稿已被修改：CONFLICT；\n- 版本数达到上限：QUOTA_EXCEEDED（quota=script_versions_per_product）；租户存储达到上限：QUOTA_EXCEEDED\n （quota=tsl_bytes_per_tenant）；\n- script-runner 不可用：UNAVAILABLE；同一租户已有草稿在运行，或发布过于频繁：RATE_LIMITED。\n检查只执行空输入，不验证解码结果是否正确，发布前应以真实报文调用 RunScriptDraft。",
+        "operationId": "ScriptService_PublishScriptDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptVersion"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptService.PublishScriptDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/scriptDraft:revert": {
+      "post": {
+        "summary": "RevertScriptDraft 回溯：用指定已发布版本的源码覆盖草稿，不改变已发布版本；要使旧版本重新生效，随后调用 PublishScriptDraft。\n版本不存在或不属于该产品返回 PRODUCT_SCRIPT_NOT_FOUND。",
+        "operationId": "ScriptService_RevertScriptDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptDraft"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptService.RevertScriptDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/scriptDraft:run": {
+      "post": {
+        "summary": "RunScriptDraft 用一条输入调试运行已保存的草稿，不改变草稿与已发布版本。脚本自身的失败（编译错误、异常、超时、输出不合法）\n在响应的 outcome 中返回，不作为错误。草稿为空返回 PRODUCT_SCRIPT_INVALID（rule=empty_source）；script-runner 不可用返回\nUNAVAILABLE；同一租户已有草稿在运行时返回 RATE_LIMITED（每个 script-runner 副本同时只运行一个，不排队）。\n没有业务副作用，因此不带 request_id：重复请求只会再运行一次并再写一条审计。",
+        "operationId": "ScriptService_RunScriptDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.RunScriptDraftResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptService.RunScriptDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/scriptVersions": {
+      "get": {
+        "summary": "ListScriptVersions 按版本号降序分页列出已发布版本，结果不含源码（source 恒为空）。\n可过滤字段：version（=、\u003e=、\u003c=）。不支持自定义排序。",
+        "operationId": "ScriptService_ListScriptVersions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ListScriptVersionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 500 时按 500 处理，负数报错。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/scriptVersions/{scriptVersion}": {
+      "get": {
+        "summary": "GetScriptVersion 获取已发布版本（含源码）。版本不存在或不属于该产品返回 PRODUCT_SCRIPT_NOT_FOUND。",
+        "operationId": "ScriptService_GetScriptVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.product.v1.ScriptVersion"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "scriptVersion",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ScriptService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.product.v1.ListScriptVersionsResponse": {
+      "type": "object",
+      "properties": {
+        "scriptVersions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.product.v1.ScriptVersion"
+          },
+          "title": "当前页的版本（source 恒为空）。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListScriptVersionsResponse 列出已发布脚本版本的响应。"
+    },
+    "iot.product.v1.RunScriptDraftResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/definitions/iot.product.v1.RunScriptDraftResponse.Outcome",
+          "title": "执行结果。"
+        },
+        "data": {
+          "type": "string",
+          "format": "byte",
+          "title": "outcome 为 OUTCOME_OK 时的输出：protocolToRawData 为原始报文，其他入口函数为 UTF-8 JSON 对象或数组；其他情况为空。"
+        },
+        "errorMessage": {
+          "type": "string",
+          "title": "执行失败的说明，不超过 256 字节：固定文字、标准错误类型名与行列号，如「脚本异常 TypeError（12:5）」。\n不含脚本抛出的消息与 console 输出；需要查看中间值时，让入口函数返回它。"
+        },
+        "duration": {
+          "type": "string",
+          "title": "单条执行耗时，不含排队与编译。平均超过 10 ms 的脚本在流量较大时可能延后处理（docs/design/script.md 第 12 节）。"
+        },
+        "sourceSha256": {
+          "type": "string",
+          "title": "本次运行的草稿源码的 SHA-256（64 位小写十六进制）。"
+        }
+      },
+      "title": "RunScriptDraftResponse 调试运行脚本草稿的结果。"
+    },
+    "iot.product.v1.RunScriptDraftResponse.Outcome": {
+      "type": "string",
+      "enum": [
+        "OUTCOME_UNSPECIFIED",
+        "OUTCOME_OK",
+        "OUTCOME_EXCEPTION",
+        "OUTCOME_TIMEOUT",
+        "OUTCOME_OUTPUT_INVALID",
+        "OUTCOME_OUTPUT_TOO_LARGE",
+        "OUTCOME_COMPILE_ERROR"
+      ],
+      "default": "OUTCOME_UNSPECIFIED",
+      "description": "- OUTCOME_UNSPECIFIED: 未指定。\n - OUTCOME_OK: 执行成功，data 为输出。\n - OUTCOME_EXCEPTION: 脚本抛出异常，或超出内存上限。\n - OUTCOME_TIMEOUT: 单次执行超过 50 ms。\n - OUTCOME_OUTPUT_INVALID: 输出不合法：rawDataToProtocol、transformPayload 的输出不是 JSON 对象或数组，或 protocolToRawData 的输出不是字节。\n - OUTCOME_OUTPUT_TOO_LARGE: 输出超过 256 KiB。\n - OUTCOME_COMPILE_ERROR: 源码不能编译，或没有实现所选入口函数。",
+      "title": "Outcome 是一次执行的结果。"
+    },
+    "iot.product.v1.ScriptDraft": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/scriptDraft。"
+        },
+        "source": {
+          "type": "string",
+          "title": "JavaScript 源码，UTF-8，不超过 131072 字节（SEC-62），不得含 NUL 字符。按提交的字节原样保存。空字符串表示清空草稿。"
+        },
+        "sourceSha256": {
+          "type": "string",
+          "title": "source 的 SHA-256（64 位小写十六进制）。",
+          "readOnly": true
+        },
+        "baseVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "草稿最近一次基于的版本号：发布后为新版本号，回溯后为回溯的版本号，从未发布时为 0。",
+          "readOnly": true
+        },
+        "changed": {
+          "type": "boolean",
+          "title": "草稿源码是否与最新已发布版本不同；从未发布时，草稿不为空即为 true。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间；从未保存过草稿时为空。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记（AIP-154）。"
+        }
+      },
+      "title": "ScriptDraft 是产品的解析脚本草稿（每个产品一份）。"
+    },
+    "iot.product.v1.ScriptFunction": {
+      "type": "string",
+      "enum": [
+        "SCRIPT_FUNCTION_UNSPECIFIED",
+        "SCRIPT_FUNCTION_RAW_TO_PROTOCOL",
+        "SCRIPT_FUNCTION_PROTOCOL_TO_RAW",
+        "SCRIPT_FUNCTION_TRANSFORM_PAYLOAD"
+      ],
+      "default": "SCRIPT_FUNCTION_UNSPECIFIED",
+      "description": "- SCRIPT_FUNCTION_UNSPECIFIED: 未指定，不作为有效输入。\n - SCRIPT_FUNCTION_RAW_TO_PROTOCOL: rawDataToProtocol(bytes)：透传报文解码为标准 JSON 报文。DATA_FORMAT_RAW 产品的脚本必须实现。\n - SCRIPT_FUNCTION_PROTOCOL_TO_RAW: protocolToRawData(json)：标准 JSON 报文编码为透传报文。\n - SCRIPT_FUNCTION_TRANSFORM_PAYLOAD: transformPayload(topic, bytes)：自定义 Topic 报文转换为 JSON。有 Topic 类启用解析脚本时必须实现。",
+      "title": "ScriptFunction 是解析脚本的入口函数（设备协议 §10.2、§10.3；运行环境见 docs/design/script.md 第 5.2 节）。"
+    },
+    "iot.product.v1.ScriptService.PublishScriptDraftBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT（防止发布别人刚改过的内容）。"
+        },
+        "description": {
+          "type": "string",
+          "title": "发布说明。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；\n重复提交时草稿已与最新版本相同，返回 PRODUCT_SCRIPT_UNCHANGED（etag 已变化时返回 CONFLICT）。"
+        }
+      },
+      "title": "PublishScriptDraftRequest 发布脚本草稿的请求。"
+    },
+    "iot.product.v1.ScriptService.RevertScriptDraftBody": {
+      "type": "object",
+      "properties": {
+        "scriptVersion": {
+          "type": "string",
+          "title": "要回溯到的已发布版本资源名，必须属于同一产品。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。product 只接受、不去重（设计文档第 9.1 节）；重复提交得到相同的草稿内容。"
+        }
+      },
+      "title": "RevertScriptDraftRequest 回溯脚本草稿的请求。",
+      "required": [
+        "scriptVersion"
+      ]
+    },
+    "iot.product.v1.ScriptService.RunScriptDraftBody": {
+      "type": "object",
+      "properties": {
+        "scriptFunction": {
+          "$ref": "#/definitions/iot.product.v1.ScriptFunction",
+          "title": "要执行的入口函数。"
+        },
+        "topic": {
+          "type": "string",
+          "title": "传给 transformPayload 的完整 Topic，不超过 256 字节；其他入口函数忽略。"
+        },
+        "data": {
+          "type": "string",
+          "format": "byte",
+          "title": "输入，不超过 262144 字节，可以为空：SCRIPT_FUNCTION_PROTOCOL_TO_RAW 为 UTF-8 JSON 对象（不是时返回 INVALID_ARGUMENT），\n其他入口函数为原始报文。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "草稿的期望 etag，不匹配时返回 ABORTED / CONFLICT。"
+        }
+      },
+      "title": "RunScriptDraftRequest 调试运行脚本草稿的请求。",
+      "required": [
+        "scriptFunction"
+      ]
+    },
+    "iot.product.v1.ScriptVersion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/scriptVersions/{script_version}，{script_version} 为 UUIDv7。"
+        },
+        "version": {
+          "type": "string",
+          "format": "int64",
+          "title": "版本号，按产品从 1 起单调递增，与 ProductConfig.script_version 一致。",
+          "readOnly": true
+        },
+        "description": {
+          "type": "string",
+          "title": "发布说明。",
+          "readOnly": true
+        },
+        "source": {
+          "type": "string",
+          "title": "JavaScript 源码（只在 GetScriptVersion 中返回）。",
+          "readOnly": true
+        },
+        "sourceSha256": {
+          "type": "string",
+          "title": "源码的 SHA-256（64 位小写十六进制）。",
+          "readOnly": true
+        },
+        "implementedFunctions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.product.v1.ScriptFunction"
+          },
+          "title": "发布检查时脚本已定义的入口函数，按枚举值升序。DATA_FORMAT_RAW 产品的版本不含 SCRIPT_FUNCTION_PROTOCOL_TO_RAW 时，\n平台应答改用 JSON，属性设置、服务调用等下行无法编码（设备协议 §10.3）。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "发布者（格式 user:\u003cid\u003e / app:\u003cid\u003e）。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "发布时间。",
+          "readOnly": true
+        }
+      },
+      "title": "ScriptVersion 是不可变的已发布脚本版本。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

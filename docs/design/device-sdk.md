@@ -1119,11 +1119,13 @@ func WithRawErrorEncoder(f func(payload []byte, code int) (reply []byte, ok bool
 |---|---|---|
 | 产品与物模型 | product 的创建、发布产品，导入、发布物模型 | `product:product:create`、`product:product:publish`、`product:thingModel:import`、`product:thingModel:publish` |
 | 自定义 Topic 类 | 创建 Topic 类 | `product:topicClass:create` |
-| 解析脚本 | product P2 修订设计给出的脚本上传与发布接口，须接受应用主体 | 以 product P2 修订设计为准 |
+| 解析脚本 | `ScriptService.UpdateScriptDraft`、`PublishScriptDraft`（product 设计第 9.1 节），两个方法都接受应用主体 | `product:script:update`、`product:script:publish` |
 | 设备 | 批量创建、单台查询、按状态列表 | `device:device:create`、`device:device:read` |
 | 证书 | `deviceCertificates:issue` | `pki:deviceCertificate:issue` |
 | 指令 | `:setProperties`、`:invokeService`、`GetCommand`、`ListCommands` | `command:property:set`、`command:service:invoke`、`command:command:read` |
 | 最新值 | `latestProperties:batchGet` | `data:property:read` |
+
+`DATA_FORMAT_RAW` 产品必须先发布脚本，才能发布产品。在脚本隔离场景中发布新版本时，源码必须与上一版本不同，否则返回 `PRODUCT_SCRIPT_UNCHANGED`。
 
 全部请求以租户内的开放平台应用签名（`pkg/authn` 的 `AKSKSigner`），应用的角色与 scopes 只含上表权限码，数据范围为 ALL。
 
@@ -1617,7 +1619,7 @@ flowchart LR
 
 | 承接方 | 事项 | 用途 |
 |---|---|---|
-| product 的 P2 修订（P-N-10） | 给出解析脚本的上传、发布接口与权限码，并接受应用主体（APP） | SIM-4 的 `provision` 以 AK/SK 建立透传产品，`test/load` 在脚本隔离场景中发布新版本；接口确定后补全第 9.3 节 |
+| product 的 P2 修订（P-N-10） | 给出解析脚本的上传、发布接口与权限码，并接受应用主体（APP） | SIM-4 的 `provision` 以 AK/SK 建立透传产品，`test/load` 在脚本隔离场景中发布新版本。已由 0117 给出，见第 9.3 节 |
 | device | `ListDevices` 对 `state=STATE_ONLINE` 与 `product_key` 的组合条件返回精确的 `total_size`，不超过 10 万台时不截断（device 设计 D15 的现行行为，修改计数方式时须保持） | `verify presence` 以它判定检查时刻的幽灵在线（第 6.12 节） |
 
 本设计新增的后续事项：

@@ -24,8 +24,21 @@ enum DataFormat {
   DATA_FORMAT_UNSPECIFIED = 0;
   // 类 Alink JSON（设备协议第 4、5 章）。
   DATA_FORMAT_ALINK_JSON = 1;
-  // 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）。
+  // 透传 / 自定义：物模型类报文为二进制，由租户的解析脚本在 script-runner 中编解码（设备协议 §10.3，P2 起生效）；
+  // 发布产品前须先发布解析脚本（ScriptService）。
   DATA_FORMAT_RAW = 2;
+}
+
+// ScriptFunction 是解析脚本的入口函数（设备协议 §10.2、§10.3；运行环境见 docs/design/script.md 第 5.2 节）。
+enum ScriptFunction {
+  // 未指定，不作为有效输入。
+  SCRIPT_FUNCTION_UNSPECIFIED = 0;
+  // rawDataToProtocol(bytes)：透传报文解码为标准 JSON 报文。DATA_FORMAT_RAW 产品的脚本必须实现。
+  SCRIPT_FUNCTION_RAW_TO_PROTOCOL = 1;
+  // protocolToRawData(json)：标准 JSON 报文编码为透传报文。
+  SCRIPT_FUNCTION_PROTOCOL_TO_RAW = 2;
+  // transformPayload(topic, bytes)：自定义 Topic 报文转换为 JSON。有 Topic 类启用解析脚本时必须实现。
+  SCRIPT_FUNCTION_TRANSFORM_PAYLOAD = 3;
 }
 
 // AuthType 是产品允许设备使用的认证方式（设备协议 §2.2）。

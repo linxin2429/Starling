@@ -13,9 +13,10 @@ var (
 	ErrCategoryCodeDuplicated = errorx.AlreadyExists("CATEGORY_CODE_DUPLICATED", "品类编码已被占用")
 	ErrCategoryHasChildren    = errorx.FailedPrecondition("CATEGORY_HAS_CHILDREN", "品类有子品类，不能删除")
 
-	ErrProductNotFound            = errorx.NotFound("PRODUCT_NOT_FOUND", "产品不存在")
-	ErrProductPublishedImmutable  = errorx.FailedPrecondition("PRODUCT_PUBLISHED_IMMUTABLE", "产品已发布，不允许该操作")
-	ErrProductNotPublishable      = errorx.FailedPrecondition("PRODUCT_NOT_PUBLISHABLE", "产品尚未发布物模型，不能发布")
+	ErrProductNotFound           = errorx.NotFound("PRODUCT_NOT_FOUND", "产品不存在")
+	ErrProductPublishedImmutable = errorx.FailedPrecondition("PRODUCT_PUBLISHED_IMMUTABLE", "产品已发布，不允许该操作")
+	ErrProductNotPublishable     = errorx.FailedPrecondition("PRODUCT_NOT_PUBLISHABLE",
+		"产品不满足发布条件：须先发布物模型，透传产品还须先发布解析脚本")
 	ErrProductHasDevices          = errorx.FailedPrecondition("PRODUCT_HAS_DEVICES", "产品下仍有设备，不能删除")
 	ErrProductConfigInvalid       = errorx.InvalidArgument("PRODUCT_CONFIG_INVALID", "产品配置不满足跨字段规则")
 	ErrDynamicRegistrationOff     = errorx.FailedPrecondition("PRODUCT_DYNAMIC_REGISTRATION_DISABLED", "产品未开启动态注册")
@@ -27,8 +28,13 @@ var (
 	ErrThingModelUnchanged       = errorx.FailedPrecondition("PRODUCT_TSL_UNCHANGED", "物模型草稿与最新已发布版本相同")
 	ErrThingModelNotPublished    = errorx.FailedPrecondition("PRODUCT_TSL_NOT_PUBLISHED", "产品尚未发布物模型")
 	ErrThingModelVersionNotFound = errorx.NotFound("PRODUCT_TSL_VERSION_NOT_FOUND", "物模型版本不存在")
-	// ErrProductScriptNotFound 是 ResolveProductScript 的版本不存在或未发布（P2 数据面契约冻结的 reason，实现随 P-N-10）。
-	ErrProductScriptNotFound = errorx.NotFound("PRODUCT_SCRIPT_NOT_FOUND", "解析脚本版本不存在或未发布")
+
+	// 解析脚本的错误（设计第 5.7、9.5 节），由 PS-2、PS-3 的用例返回。
+	ErrProductScriptNotFound  = errorx.NotFound("PRODUCT_SCRIPT_NOT_FOUND", "解析脚本版本不存在或未发布")
+	ErrProductScriptInvalid   = errorx.FailedPrecondition("PRODUCT_SCRIPT_INVALID", "解析脚本草稿不能运行或发布")
+	ErrProductScriptUnchanged = errorx.FailedPrecondition("PRODUCT_SCRIPT_UNCHANGED", "解析脚本草稿与最新已发布版本相同")
+	ErrProductScriptRequired  = errorx.FailedPrecondition("PRODUCT_SCRIPT_REQUIRED",
+		"产品没有已发布的解析脚本，或最新版本缺少需要的入口函数")
 
 	ErrTopicClassNotFound       = errorx.NotFound("TOPIC_CLASS_NOT_FOUND", "Topic 类不存在")
 	ErrTopicClassPathDuplicated = errorx.AlreadyExists("TOPIC_CLASS_PATH_DUPLICATED", "产品内已有相同路径的 Topic 类")

@@ -108,9 +108,9 @@ type TopicClass struct {
 	Etag string `protobuf:"bytes,8,opt,name=etag,proto3" json:"etag,omitempty"`
 	// 是否启用解析脚本（默认关闭）：为 true 时该 Topic 类的设备上行先经产品解析脚本的 transformPayload(topic, bytes)，
 	// 结果随 RawMessage.content_json 发布；脚本失败时 script_code 为 6801 / 6802 并保留原文（设备协议 §10.2，
-	// 数据面设计 §5.10）。只对 access 为 ACCESS_PUB 或 ACCESS_ALL 的类有意义。经 ProductConfig.topic_classes 送达 processor。
-	// 当前只读（恒为 false），由 product 的 P2 修订设计（P-N-10）与存储、校验、错误 reason 同批改为可写（OPTIONAL）；届时产品
-	// 没有已发布脚本（ProductConfig.script_version = 0）时不得置为 true。
+	// 数据面设计 §5.10）。经 ProductConfig.topic_classes 送达 processor。
+	// 为 true 时要求 access 为 ACCESS_PUB 或 ACCESS_ALL，否则返回 TOPIC_CLASS_INVALID（rule=script_requires_publish）；要求产品
+	// 已有已发布的解析脚本，并且最新版本实现了 transformPayload，否则返回 PRODUCT_SCRIPT_REQUIRED。与产品的数据格式无关。
 	ScriptEnabled bool `protobuf:"varint,9,opt,name=script_enabled,json=scriptEnabled,proto3" json:"script_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -546,7 +546,7 @@ const file_iot_product_v1_topic_class_service_proto_rawDesc = "" +
 	"\vupdate_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
 	"\x04etag\x18\b \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12+\n" +
-	"\x0escript_enabled\x18\t \x01(\bB\x04\xe2A\x01\x03R\rscriptEnabled\"P\n" +
+	"\x0escript_enabled\x18\t \x01(\bB\x04\xe2A\x01\x01R\rscriptEnabled\"P\n" +
 	"\x06Access\x12\x16\n" +
 	"\x12ACCESS_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +

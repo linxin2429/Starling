@@ -1125,7 +1125,7 @@ PR-2、PR-3、PR-6 可以并行。各任务需要修改的共享配置与代码�
         principal_types: [service]
   ```
 
-  compose 中这三个服务同时注入对应公钥：环境变量 `IOT_<服务>_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__PUBLIC_KEY_FILE`，secret `principal_processordev1_pub`。
+  compose 中这三个服务同时注入对应公钥：环境变量 `IOT_<服务>_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__PUBLIC_KEY_FILE`，secret `principal_processordev1_pub`。product 一侧同时修改 `services/product/conf/conf_test.go` 的公钥清单与数量断言、`docs/ops/local-environment.md` 的凭据表（[product 设计](product.md)第 19.2 节）。
 - `internal.callers` 按数据面契约 §11.4：
 
   | 被调方 | processor 的取值 | 说明 |
