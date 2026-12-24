@@ -1,5 +1,5 @@
-// Package tsl 是物模型（TSL）库：模型结构、规范 TSL JSON、结构规则、列名与存储映射、发布台账与发布规划，
-// 供 product、processor、command、data、设备 SDK 与模拟器共用，只依赖标准库（product 设计第 5.3～5.6 节）。
+// Package tsl 是物模型（TSL）库：模型结构、规范 TSL JSON、结构规则、列名与存储映射、发布台账与发布规划、取值校验，
+// 供 product、processor、command、data、设备 SDK 与模拟器共用（product 设计第 5.3～5.6 节）。
 //
 // # 解析与规范输出
 //
@@ -39,4 +39,10 @@
 // 属性数与台账大小（口径与 pkg/tdx.CheckBudget 一致）。属性的存储位置在首次发布时确定：max_length 不超过扩展阈值
 // 的 text 与标量为列，array、超阈值的 text、含超阈值 text 字段的 struct 写入 prop_ext；按列存储的 text 记录
 // 首次发布时的阈值作为列宽上限。
+//
+// # 取值校验
+//
+// Compile 由物模型建立 Validator，逐个数据点校验属性、事件参数与服务参数，失败返回带设备错误码 6101～6108 的
+// *ValueError。通过校验的取值已规范化，编码长度不超过定义期检查过的最坏长度，写入方不必再判断大小。包装形式
+// {"value","time"}、时间戳（6109）、物模型未发布（6100）与宽松模式由调用方处理。
 package tsl

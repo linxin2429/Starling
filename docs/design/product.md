@@ -336,7 +336,7 @@ product 不使用 Valkey（物模型计算类操作的限流按副本在进程�
 
 ### 5.6 `protocol/tsl` 与 `protocol/topic` 的包 API
 
-`protocol` 模块不依赖 `pkg` 与 protobuf（AGENTS.md §3.1），只用标准库；product、processor、command、data、SDK、模拟器共用。P-C1 交付下列全部 API；运行时校验器在 P2 由 processor 前置任务交付，本节只约定它的职责与必须满足的要求（代码块之后）。
+`protocol` 模块不依赖 `pkg` 与 protobuf（AGENTS.md §3.1），只用标准库；product、processor、command、data、SDK、模拟器共用。P-C1 交付下列第一段代码的 API；运行时校验器的职责、要求与 API 见其后，由 P2 的 processor 前置任务交付（改动记录 0115）。
 
 ```go
 package tsl // protocol/tsl：物模型结构、规范 JSON、发布台账、存储规划（P2 增加运行时校验）
@@ -483,8 +483,41 @@ func (p *Plan) Warnings() []Issue
 
 - 职责边界：校验器只判定「某个标识符的一个取值是否符合已发布物模型」，产出 6101～6108；协议层面的处理由 processor 完成：识别 `{"value", "time"}` 包装（JSON 对象含 `value` 键即为包装，只允许 `value`、`time` 两个键，第 5.3 节保留名保证无歧义）、时间戳校验与 6109（协议 §4.6，需要接收时间）、物模型未发布的 6100（依据 `ProductConfig.thing_model_version`）、严格 / 宽松模式与 `dropped` 列表（`property/post` 列标识符，`batch/post` 与 `history/post` 按 `{identifier}@{time}` 列数据点）。
 - 粒度：按单个数据点校验（标识符 + 已剥离包装的原始取值 → 规范化取值或带设备错误码的错误），`property/post`、`batch/post`、`history/post`、属性设置、事件、服务输入与输出都由调用方按数据点调用，每个数据点的采样时间由调用方携带。
-- 由 `Model`（经 `ParseCanonical` 得到）与版本号预编译，可并发使用；struct 与参数对象按第 5.3 节「struct 与参数对象的取值」判定，规范化取值不含未定义的字段，编码长度满足第 5.3 节的最坏长度（`prop_ext` 写入方据此不再另做大小判断）。
+- 由 `Model`（经 `ParseCanonical` 得到）建立，可并发使用，版本由缓存的键区分；struct 与参数对象按第 5.3 节「struct 与参数对象的取值」判定，规范化取值不含未定义的字段，编码长度满足第 5.3 节的最坏长度（`prop_ext` 写入方据此不再另做大小判断）。
 - 协议 §4.5「6100～6109 由校验器直接产出」随本设计改为「6101～6108 由 `protocol/tsl` 产出，6100、6109 由 processor 产出」。
+
+```go
+// Compile 先执行 Validate，再建立校验器；引用 m 的内容，此后不得修改 m。
+func Compile(m *Model) (*Validator, error)
+func (v *Validator) BoolAsInt() *Validator // 规范化 JSON 中的布尔值写作 0 / 1，用于「布尔按整数下发」的产品
+func (v *Validator) Size() int64           // 占用内存的估计值，供缓存淘汰
+
+func (v *Validator) HasProperty(id string) bool                                                          // 属性获取
+func (v *Validator) Property(id string, raw jsontext.Value) (Value, error)                               // 上报：6101～6103
+func (v *Validator) WritableProperty(id string, raw jsontext.Value) (Value, error)                       // 设置：另有 6104
+func (v *Validator) Event(id string, params jsontext.Value) (Level, jsontext.Value, error)               // 6105、6106
+func (v *Validator) ServiceInputs(id string, params jsontext.Value) (CallType, jsontext.Value, error)    // 6107、6108
+func (v *Validator) ServiceOutputs(id string, params jsontext.Value) (jsontext.Value, error)             // 6107、6108
+
+type ValueError struct {
+    Code       alink.Code // 设备错误码（protocol/alink）
+    Identifier string     // 属性、事件或服务的标识符，超长时截断
+    Path       string     // 取值内部的出错位置，如 pos.x、list[3].a
+    Message    string     // 中文说明，不含取值
+}
+type Value struct { // 规范化取值，按 Type 读取
+    Type  Type
+    Int   int64          // int、long、enum、date
+    Float float64        // float、double
+    Bool  bool
+    Text  string
+    JSON  jsontext.Value // struct、array：紧凑 JSON，字段次序与输入相同
+}
+func (v Value) AppendJSON(dst []byte) []byte
+```
+
+- 未定义的字段、类型不符为 6102；超出范围、枚举、长度、元素数量或步长为 6103。步长按 `(value − min) % step == 0` 判定，未设置 `min` 时按 0 计。
+- 整数只接受整数写法（`2.0`、`1e3` 为类型错误）；long、date 另外接受十进制字符串。规范化取值中 long、date 超出 ±(2^53−1) 时为十进制字符串，绝对值小于 1e-5 的浮点数为指数形式。
 
 ```go
 package topic // protocol/topic：Topic 名称规则（P1：Topic 类；P2：过滤匹配）

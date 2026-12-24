@@ -91,24 +91,30 @@ func (w *jsonWriter) int(v int64) {
 	w.comma = true
 }
 
-// float 与 encoding/json 的浮点格式相同：常规范围用十进制，极大或极小值用指数形式。
+// float 与 encoding/json 的浮点格式相同。
 func (w *jsonWriter) float(f float64) {
 	w.sep()
+	w.buf = appendFloat(w.buf, f, 1e-6)
+	w.comma = true
+}
+
+// appendFloat 输出能还原 f 的最少位数：0 与绝对值在 [minFixed, 1e21) 内的数用十进制，其余用指数形式。
+func appendFloat(b []byte, f, minFixed float64) []byte {
 	abs := math.Abs(f)
 	format := byte('f')
-	if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+	if abs != 0 && (abs < minFixed || abs >= 1e21) {
 		format = 'e'
 	}
-	w.buf = strconv.AppendFloat(w.buf, f, format, -1, 64)
+	b = strconv.AppendFloat(b, f, format, -1, 64)
 	if format == 'e' {
 		// 把 e-09 规范为 e-9（指数形式至少有「数字 e - 两位指数」，不会越过本值的起点）
-		n := len(w.buf)
-		if w.buf[n-4] == 'e' && w.buf[n-3] == '-' && w.buf[n-2] == '0' {
-			w.buf[n-2] = w.buf[n-1]
-			w.buf = w.buf[:n-1]
+		n := len(b)
+		if b[n-4] == 'e' && b[n-3] == '-' && b[n-2] == '0' {
+			b[n-2] = b[n-1]
+			b = b[:n-1]
 		}
 	}
-	w.comma = true
+	return b
 }
 
 // optString 输出非空字符串字段。

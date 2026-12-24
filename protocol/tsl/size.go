@@ -54,3 +54,46 @@ func worstObjectBytes(fields []Field) int64 {
 	}
 	return total
 }
+
+// 校验器内存占用的估计：按 64 位平台上的结构大小计算，含哈希表的空闲槽位。
+const (
+	elementBytes  = 160 // 哈希表中的一个属性、事件或服务
+	fieldBytes    = 96  // Field
+	enumItemBytes = 24  // EnumItem
+	rangeBytes    = 64  // IntSpecs、FloatSpecs 与它们指向的约束
+	smallBytes    = 32  // 其余 specs
+)
+
+func specsBytes(dt *DataType) int64 {
+	switch {
+	case dt.Int != nil:
+		return rangeBytes + int64(len(dt.Int.Unit))
+	case dt.Float != nil:
+		return rangeBytes + int64(len(dt.Float.Unit))
+	case dt.Bool != nil:
+		return smallBytes + int64(len(dt.Bool.FalseLabel)+len(dt.Bool.TrueLabel))
+	case dt.Enum != nil:
+		total := int64(smallBytes)
+		for i := range dt.Enum.Items {
+			total += int64(enumItemBytes + len(dt.Enum.Items[i].Label))
+		}
+		return total
+	case dt.Text != nil:
+		return smallBytes
+	case dt.Struct != nil:
+		return smallBytes + fieldsBytes(dt.Struct.Fields)
+	case dt.Array != nil:
+		return fieldBytes + specsBytes(&dt.Array.Item)
+	default:
+		return 0
+	}
+}
+
+func fieldsBytes(fields []Field) int64 {
+	var total int64
+	for i := range fields {
+		f := &fields[i]
+		total += int64(fieldBytes+len(f.Identifier)+len(f.Name)) + specsBytes(&f.DataType)
+	}
+	return total
+}
