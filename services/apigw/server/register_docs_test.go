@@ -72,9 +72,11 @@ func TestRegisterDocs(t *testing.T) {
 	assert.Equal(t, []string{
 		"AuthService", "AccountService", "TenantService", "SecurityPolicyService", "UserService", "SessionService",
 		"DepartmentService", "RoleService", "MenuService", "AppService", "AuditService",
-		"CategoryService", "ProductService", "ThingModelService", "TopicClassService",
+		"CategoryService", "ProductService", "ThingModelService", "TopicClassService", "ScriptService",
 		"DeviceService", "DeviceGroupService", "DeviceImportTaskService", "DeviceExportTaskService",
-		"DeviceCertificateService",
+		"DeviceCertificateService", "DeviceSessionService", "ProcessorScriptCircuitService",
+		"PropertyService", "DeviceLogService", "MessageTraceService", "DlqMessageService", "DlqReplayTaskService",
+		"CommandService", "BroadcastService", "CommandScriptCircuitService",
 	}, tags, "只含已登记服务，按登记顺序")
 
 	// 操作与路由表一一对应：operationId 为 <服务>_<方法>，与路由的 RPC 全名对应

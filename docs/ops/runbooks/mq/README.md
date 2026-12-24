@@ -60,7 +60,11 @@ sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 
 1. 优先恢复依赖和上一兼容服务版本，保留迁移、outbox、durable、消息序号与去重记录。禁止清空业务流、重建消费者以跳过积压或手动确认未处理消息。
 2. 需要扩容时先检查每个节点的卷空间、存储限制和副本放置，按 [iotctl 第 7 节](../../iotctl.md#7-nats-jetstream-初始化) 同步修改单流上限和预算，再校验配置。应用回退时保留新容量，不运行会移除上限的旧版初始化程序。
-3. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
+3. 如果管理员已经按 subject 清除 DOMAIN 消息或删除过单条消息，`FirstSeq` 可能保持不变，自动缺口判定无法保证发现遗漏。记录涉及的 subject、时间段和序号，在受影响链路恢复接流前执行下列操作。范围不明时按所有受影响类型处理。
+   - 涉及 `dom.iam.*` 下的 `dom.iam.token.revoked` 或 `dom.iam.tenant.*` 时，按 [apigw R-8](../../../design/apigw.md#13-安全) 与[状态表恢复手册](../apigw/state-table-recovery.md)运行 `apigw revocation reset-epoch`，并由授权运维执行 `HDEL iot:apigw:tenant:states _synced`。确认纪元已更新、租户状态全量重建成功。
+   - 涉及 `dom.iam.tenant.*` 时，另执行 `HDEL iot:node:tenants _synced`，核对 connector 已从 iam 完成全量对账。
+   - 涉及 `dom.device.device.access_revoked` 时，运行 `connector reset-generations`，确认各分片的认证缓存重新回源。以上操作使用目标环境的受控账号，禁止记录凭据。
+4. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
 
 ## 响应与升级
 

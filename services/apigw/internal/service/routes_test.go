@@ -136,6 +136,7 @@ func syntheticFiles(t *testing.T) *protoregistry.Files {
 			),
 			service("Duplicate", rpc("List", methodOptions(read, get("/api/v1/things")))),
 			service("Streaming", streaming),
+			service("Realtime", rpc("Get", methodOptions(read, get("/api/v1/realtime/x")))),
 			service("NoRule", rpc("Get", methodOptions(nil, get("/api/v1/norule")))),
 			service("Internal", rpc("Get", methodOptions(&commonv1.AuthRule{Internal: true}, get("/api/v1/internal")))),
 			service("NoHTTP", rpc("Get", methodOptions(read, nil))),
@@ -195,6 +196,8 @@ func TestBuildRoutes(t *testing.T) {
 		assert.Equal(t, c.want, got)
 	}
 
+	_, err = BuildRoutesFrom(files, specOf("apigwtest.Realtime"))
+	require.ErrorContains(t, err, "/api/v1/realtime/ 前缀归 push")
 	failures := map[string][]BackendSpec{
 		"跨服务路由重复":             specOf("apigwtest.Good", "apigwtest.Duplicate"),
 		"流式方法":                specOf("apigwtest.Streaming"),

@@ -362,6 +362,20 @@ func (s *StateStore) FinishRebuild(ctx context.Context, gen string) (bool, error
 	return n == 1, nil
 }
 
+// TenantSyncedAt 读取上次全量同步时间，供消费者启动时判定缺口。字段缺失时没有可依赖的同步水位。
+func (s *StateStore) TenantSyncedAt(ctx context.Context) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, stateValkeyCallTimeout)
+	defer cancel()
+	ms, err := s.rdb.HGet(ctx, KeyTenantStates, fieldSynced).Int64()
+	if errors.Is(err, redis.Nil) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, s.unavailable(OpRead, "读取租户状态同步时间", err)
+	}
+	return time.UnixMilli(ms), nil
+}
+
 // Invalidate 实现 biz.TenantStateStore：删除 _synced 与 _gen 后 WAITAOF。
 func (s *StateStore) Invalidate(ctx context.Context) error {
 	err := s.durableWrite(ctx, KeyTenantStates, func(ctx context.Context, pipe redis.Pipeliner) {

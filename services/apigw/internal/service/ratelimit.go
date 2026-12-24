@@ -18,7 +18,7 @@ type IPLimiter interface {
 func IPRateLimit(l IPLimiter, ew httpx.ErrorWriter) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := l.AllowIP(r.Context(), ClientAddrFrom(r.Context())); err != nil {
+			if err := l.AllowIP(r.Context(), httpx.ClientAddrFrom(r.Context())); err != nil {
 				ew.Write(w, r, err)
 				return
 			}

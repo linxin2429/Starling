@@ -181,7 +181,8 @@ func newIdemEnvWith(t *testing.T, timeout time.Duration, uc IdempotencyUseCase) 
 	users, err := biz.NewAuthenticator(fakeVerifier{}, passGuard{})
 	require.NoError(t, err)
 	mux, err := NewGatewayMux(GatewayConfig{
-		Routes: idemRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
+		BackendTimeouts: map[string]time.Duration{"t": timeout},
+		Routes:          idemRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
 		After: []runtime.Middleware{mw.Middleware}, ErrorWriter: ew, Metrics: &fakeMetrics{}, Clock: clock.Real(),
 	})
 	require.NoError(t, err)
@@ -193,7 +194,7 @@ func newIdemEnvWith(t *testing.T, timeout time.Duration, uc IdempotencyUseCase) 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	require.NoError(t, testingv1.RegisterEchoServiceHandler(context.Background(), mux, conn))
-	e.handler = httpx.Chain(mux, httpx.RequestID(), httpx.AccessLog(logger, slog.LevelInfo), ClientIP(nil),
+	e.handler = httpx.Chain(mux, httpx.RequestID(), httpx.AccessLog(logger, slog.LevelInfo), httpx.ClientIP(nil),
 		httpx.BodyLimit(1<<10), Deadline(timeout))
 	return e
 }

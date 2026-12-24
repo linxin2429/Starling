@@ -43,7 +43,7 @@ func TestIPRateLimit(t *testing.T) {
 		l := &ipLimiter{deny: deny}
 		var reached bool
 		h := httpx.Chain(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }),
-			ClientIP(nil), IPRateLimit(l, ew))
+			httpx.ClientIP(nil), IPRateLimit(l, ew))
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/.well-known/jwks.json", http.NoBody)
 		r.RemoteAddr = "203.0.113.7:4321"
 		r.Header.Set("X-Forwarded-For", "6.6.6.6") // 对端不是可信代理，忽略

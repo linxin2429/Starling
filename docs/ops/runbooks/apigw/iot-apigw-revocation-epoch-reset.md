@@ -37,7 +37,7 @@
 | reason | 触发 | 是否需要关注 |
 |---|---|---|
 | `missing` | 请求读到纪元缺失，以 `SET NX` 初始化 | 新环境首次请求时出现一次是正常的；运行中出现说明 Valkey 数据丢失（实例重建、清空、无持久化重启），同时检查封禁表 |
-| `consumer_gap` | `apigw-dom-token` 将新建，或已有 durable 的未消费消息因保留期过期出现序号缺口 | 全新部署、durable 重建时出现一次是正常的；运行中出现说明 apigw 长时间未消费（超过 DOMAIN 保留期）或 durable 被删除 |
+| `consumer_gap` | `apigw-dom-token` 将新建，或 DOMAIN 中被删除的消息可能晚于吊销状态覆盖时刻（当前时间减去 `revocation.entry_ttl` 再减 1 分钟） | 首次部署或 durable 重建时出现一次正常。运行中出现时核对 durable、保留边界、流容量和删除操作 |
 | `dlq` | 吊销消息转入 DLQ 后的自动处置 | 同时有 [IotApigwConsumerDLQ](iot-apigw-consumer-dlq.md)，按该 runbook 排查 |
 | `manual` | 运维执行 `apigw revocation reset-epoch` | **不会触发本告警**：子命令是独立进程，计数只在子命令进程内，不出现在 `apigw serve` 的指标中；以命令输出（新纪元）与运维工单为准 |
 

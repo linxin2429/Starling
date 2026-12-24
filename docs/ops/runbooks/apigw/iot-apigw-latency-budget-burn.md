@@ -45,13 +45,13 @@
     service: apigw
 ```
 
-记录规则 `service:apigw_api_slow:ratio_rate<窗口>` = 1 − `le="1"` 桶 ÷ 总数（`iot_http_request_duration_seconds{service="apigw", server="api"}`）。apigw 的耗时 histogram 不按路由区分（`route` 固定为 `*`，apigw 设计附录 A G-N-6），按 RPC 的耗时看各后端的 `grpc_server_handling_seconds`，按路由的慢请求看访问日志。
+记录规则 `service:apigw_api_slow:ratio_rate<窗口>` = 1 − `le="1"` 桶 ÷ 总数（`iot_http_request_duration_seconds{service="apigw", server="api"}`）。`:fetchProperties` 与 `:invokeService` 最长等待设备 30 秒，网关只记录请求数，不写入耗时直方图。apigw 的耗时 histogram 不按路由区分（`route` 固定为 `*`，apigw 设计附录 A G-N-6），按 RPC 的耗时看各后端的 `grpc_server_handling_seconds`，按路由的慢请求看访问日志。
 
 ## 2. 含义
 
 - 触发条件：北向请求耗时超过 1 秒的比例按多窗口燃烧率超过阈值。耗时含认证（Valkey 往返、AK 回源）与后端处理，登录含 argon2id。
-- 常见原因：后端（iam、product、device、pki）变慢，尤其是登录的 argon2id 排队（iam 的 `IotIamPasswordHashSaturation`）；Valkey 延迟接近 200ms 上限；AK 缓存命中率下降导致大量回源（每次最多 1 秒）；未知租户的有界等待；apigw 实例 CPU 饱和。
-- 超过 5 秒的请求以 504 结束，同时计入可用性 SLI。
+- 常见原因：后端（iam、product、device、pki 和数据面）变慢，尤其是登录的 argon2id 排队（iam 的 `IotIamPasswordHashSaturation`）；Valkey 延迟接近 200ms 上限；AK 缓存命中率下降导致大量回源（每次最多 1 秒）；未知租户的有界等待；apigw 实例 CPU 饱和。
+- 各后端使用独立截止时间，默认 5 秒，command 为 33 秒。同步等待设备的两条路由的 504 不计入可用性错误。
 
 ## 3. 影响
 
@@ -77,7 +77,7 @@ flowchart TD
   B -->|"认证 P99 高"| C{"auth 为 aksk 还是 jwt"}
   C -->|aksk| D["查 AK 缓存命中率与回源"]
   C -->|jwt| E["查 Valkey 延迟"]
-  B -->|后端| F["查后端（iam、product、device、pki）gRPC 延迟；iam 另查 argon2id 并发"]
+  B -->|后端| F["查后端（iam、product、device、pki 和数据面）gRPC 延迟；iam 另查 argon2id 并发"]
   B -->|都不高| G["查 apigw CPU 与 goroutine"]
 ```
 
@@ -86,7 +86,7 @@ flowchart TD
    ```promql
    histogram_quantile(0.99, sum by (le, method) (rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api"}[5m])))
    histogram_quantile(0.99, sum by (le, auth) (rate(iot_apigw_auth_duration_seconds_bucket[5m])))
-   histogram_quantile(0.99, sum by (le, grpc_service, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=~"iot[.](iam|product|device|pki)[.]v1[.].+"}[5m])))
+   histogram_quantile(0.99, sum by (le, grpc_service, grpc_method) (rate(grpc_server_handling_seconds_bucket{grpc_service=~"iot[.](iam|product|device|pki|processor|data|connector|command)[.]v1[.].+"}[5m])))
    sum(rate(iot_apigw_access_key_cache_requests_total{result="hit"}[5m])) / sum(rate(iot_apigw_access_key_cache_requests_total[5m]))
    ```
 

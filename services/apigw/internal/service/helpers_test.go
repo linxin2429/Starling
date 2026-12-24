@@ -229,7 +229,8 @@ func newGatewayEnv(t *testing.T, o gatewayOptions) *gatewayEnv {
 	ew := httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: "apigw.iot"}
 	RegisterMessages(ew.Catalog)
 	mux, err := NewGatewayMux(GatewayConfig{
-		Routes: echoRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: o.limiter, After: o.after,
+		BackendTimeouts: map[string]time.Duration{"t": 5 * time.Second},
+		Routes:          echoRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: o.limiter, After: o.after,
 		ErrorWriter: ew, Metrics: e.metrics, Clock: clock.Real(),
 	})
 	require.NoError(t, err)
@@ -248,6 +249,6 @@ func newGatewayEnv(t *testing.T, o gatewayOptions) *gatewayEnv {
 	}
 	e.conn = conn
 	e.handler = httpx.Chain(mux, httpx.RequestID(), httpx.AccessLog(slog.New(slog.DiscardHandler), slog.LevelInfo),
-		ClientIP(nil), httpx.BodyLimit(1<<10), Deadline(timeout))
+		httpx.ClientIP(nil), httpx.BodyLimit(1<<10), Deadline(timeout))
 	return e
 }

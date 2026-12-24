@@ -230,6 +230,8 @@ func (passGuard) Check(_ context.Context, tok biz.UserToken, req biz.UserRequest
 
 // env 是运行中的 apigw 实例与它的假依赖。
 type env struct {
+	cancel  context.CancelFunc
+	done    <-chan error
 	cfg     *conf.Config
 	handle  *Handle
 	iam     *fakeIAM
@@ -263,8 +265,9 @@ func (s *syncBuffer) String() string {
 }
 
 type envOptions struct {
-	keepGuard bool // 使用钩子装配的状态判定（T2 的 Guard），不以测试替身替换
-	jwksDown  bool // JWKS 起始不可用（不等待就绪）
+	listeners map[string]*bufconn.Listener // 为指定后端提供独立的监听，便于单独阻塞与停止
+	keepGuard bool                         // 使用钩子装配的状态判定（T2 的 Guard），不以测试替身替换
+	jwksDown  bool                         // JWKS 起始不可用（不等待就绪）
 	mutate    func(*conf.Config)
 }
 
@@ -294,10 +297,8 @@ func testConfig(jwksURL, signingKeyPEM string) conf.Config {
 	cfg.App.Log.Level = "info"
 	cfg.App.Shutdown.DrainDelay = 0
 	cfg.HTTP.Addr = "127.0.0.1:0"
-	cfg.Backends = map[string]grpcx.ClientConfig{
-		"iam": {Target: "passthrough:///bufnet"}, "product": {Target: "passthrough:///bufnet"},
-		"device": {Target: "passthrough:///bufnet"},
-		"pki":    {Target: "passthrough:///bufnet"},
+	for name := range cfg.Backends {
+		cfg.Backends[name] = conf.BackendConfig{ClientConfig: grpcx.ClientConfig{Target: "passthrough:///bufnet"}}
 	}
 	cfg.IAMInternal.Target = "passthrough:///bufnet"
 	cfg.JWKS.URL = jwksURL
@@ -340,6 +341,11 @@ func startEnv(t *testing.T, o envOptions) *env {
 	require.NoError(t, err)
 
 	cfg := testConfig(e.jwks.srv.URL+"/.well-known/jwks.json", string(pem))
+	for name := range o.listeners {
+		c := cfg.Backends[name]
+		c.Target = "passthrough:///" + name
+		cfg.Backends[name] = c
+	}
 	if o.mutate != nil {
 		o.mutate(&cfg)
 	}
@@ -347,7 +353,10 @@ func startEnv(t *testing.T, o envOptions) *env {
 	e.cfg = &cfg
 
 	ro := registerOptions{
-		dialOptions: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		dialOptions: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, target string) (net.Conn, error) {
+			if backend := o.listeners[target]; backend != nil {
+				return backend.DialContext(ctx)
+			}
 			return lis.DialContext(ctx)
 		})},
 		onBackendConn: func(name string, conn *grpc.ClientConn) { e.conns[name] = conn },
@@ -361,7 +370,11 @@ func startEnv(t *testing.T, o envOptions) *env {
 	e.handle = h
 	e.baseURL = "http://" + h.HTTPAddr()
 	done := make(chan error, 1)
-	go func() { done <- h.Run(ctx) }()
+	e.cancel, e.done = cancel, done
+	go func() {
+		defer close(done)
+		done <- h.Run(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -903,7 +916,7 @@ func TestStartupFailures(t *testing.T) {
 		want   string
 	}{
 		"后端配置与登记表不一致": {
-			func(c *conf.Config) { c.Backends["command"] = grpcx.ClientConfig{Target: "passthrough:///x"} }, "不一致",
+			func(c *conf.Config) { c.Backends["unregistered"] = c.Backends["iam"] }, "不一致",
 		},
 		"HTTP 端口冲突": {func(c *conf.Config) { c.HTTP.Addr = busy.Addr().String() }, "监听 HTTP"},
 		"可信代理非法":    {func(c *conf.Config) { c.Gateway.TrustedProxies = []string{"x"} }, "CIDR"},

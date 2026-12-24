@@ -43,14 +43,14 @@
       ]
     },
     {
-      "type": "timeseries", "title": "5xx 比例", "description": "北向请求中 5xx 的比例（可用性 SLI，含 Valkey 故障时 fail closed 的 503 与后端超时的 504）", "id": 4,
+      "type": "timeseries", "title": "5xx 比例", "description": "北向请求中 5xx 的比例，可用性仅排除 fetchProperties 与 invokeService 等待设备的 504。各状态码原始速率见返回码面板。", "id": 4,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 9, "x": 15, "y": 1},
       "fieldConfig": {"defaults": {"unit": "percentunit", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "service:apigw_api_errors:ratio_rate5m", "legendFormat": "全部路由"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\", code=~\"5..\"}[5m])) / sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\"}[5m])) > 0", "legendFormat": "{{route}}"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\", code=~\"5..\"}[5m]) unless rate(iot_http_requests_total{service=\"apigw\", server=\"api\", code=\"504\", route=~\".+:(fetchProperties|invokeService)\"}[5m])) / sum by (route) (rate(iot_http_requests_total{service=\"apigw\", server=\"api\"}[5m])) > 0", "legendFormat": "{{route}}"}
       ]
     },
     {
@@ -64,7 +64,7 @@
       ]
     },
     {
-      "type": "timeseries", "title": "P99 耗时（按 HTTP 方法）", "description": "北向专用桶（5ms～5s，保留 1s 桶供延迟 SLI 使用），含认证与后端处理。耗时不按路由区分（route 固定为 *，apigw 设计附录 A G-N-6），按 RPC 的延迟看各后端的 grpc_server_handling_seconds", "id": 6,
+      "type": "timeseries", "title": "P99 耗时（按 HTTP 方法）", "description": "北向专用桶（5ms～5s，保留 1s 桶供延迟 SLI 使用），含认证与后端处理。fetchProperties 与 invokeService 两条等待设备的路由不记耗时。耗时不按路由区分（route 固定为 *，apigw 设计附录 A G-N-6），按 RPC 的延迟看各后端的 grpc_server_handling_seconds", "id": 6,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 9},
       "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},

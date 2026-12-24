@@ -1,7 +1,6 @@
-package service
+package httpx
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -79,7 +78,7 @@ func TestClientIPMiddleware(t *testing.T) {
 	h := ClientIP(mustProxies(t, "10.0.0.0/8"))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		got = r
 	}))
-	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/users", http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/users", http.NoBody)
 	r.RemoteAddr = "10.9.9.9:1234"
 	for _, k := range forwardingHeaders {
 		r.Header.Set(k, "203.0.113.9")
@@ -95,7 +94,7 @@ func TestClientIPMiddleware(t *testing.T) {
 		grpcx.ClientInfoFrom(got.Context()))
 	assert.Equal(t, netip.MustParseAddr("203.0.113.9"), ClientAddrFrom(got.Context()))
 
-	r = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody)
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.RemoteAddr = "pipe"
 	h.ServeHTTP(httptest.NewRecorder(), r)
 	assert.Empty(t, grpcx.ClientInfoFrom(got.Context()).IP, "对端无法解析时不设置 IP")
@@ -124,7 +123,7 @@ func FuzzClientIP(f *testing.F) {
 		if got == peer {
 			return
 		}
-		for _, e := range strings.Split(xff, ",") {
+		for e := range strings.SplitSeq(xff, ",") {
 			if a, ok := parseAddr(e); ok && a == got {
 				return
 			}

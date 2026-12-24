@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/httpx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/apigw/conf"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 	"github.com/linxin2429/Starling/services/apigw/internal/data"
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
@@ -51,7 +53,7 @@ func splitRPC(t *testing.T, rpc string) (svc, method string) {
 	return svc, method
 }
 
-// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条、device 30 条、pki 5 条）、每条路由的 RPC 属于
+// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数、每条路由的 RPC 属于
 // 该后端登记的服务、匿名方法与限流类别、InternalService 不可达。
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
@@ -73,14 +75,14 @@ func TestBackendRoutes(t *testing.T) {
 			anonymous[r.RPC] = r.AnonymousClass
 		}
 	}
-	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 30, "pki": 5}, perBackend)
-	assert.Equal(t, 65+29+30+5, tbl.Len())
+	assert.Equal(t, expectedBackendRoutes(), perBackend)
+	assert.Equal(t, 172, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
 		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/ChangeExpiredPassword": biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/RefreshToken":          biz.AnonymousClassRefresh,
-	}, anonymous, "product、device 与 pki 没有匿名方法")
+	}, anonymous, "只有 iam 开放匿名方法")
 
 	specs := map[string]string{}
 	for _, b := range backends() {
@@ -88,24 +90,62 @@ func TestBackendRoutes(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		"iam": authn.AudienceInternalIAM, "product": audienceInternal, "device": audienceInternal, "pki": audienceInternal,
+		"connector": audienceInternal, "processor": audienceInternal, "data": audienceInternal, "command": audienceInternal,
 	}, specs, "发往 iam 以外后端的内部令牌受众为 iot-internal（D16）")
 	assert.Equal(t, authn.DefaultPrincipalTokenConfig().Audience, audienceInternal, "与业务服务校验的受众一致")
 	require.NoError(t, checkBackendConfig(backends(), validTestBackends()))
 	require.Error(t, checkBackendConfig(backends(), nil), "缺少全部后端")
-	for _, name := range []string{"product", "device", "pki"} {
+	for name := range expectedBackendRoutes() {
 		cfgs := validTestBackends()
 		delete(cfgs, name)
 		require.Error(t, checkBackendConfig(backends(), cfgs), "缺少 %s", name)
 	}
 }
 
-func validTestBackends() map[string]grpcx.ClientConfig {
-	return map[string]grpcx.ClientConfig{
-		"iam":     grpcx.DefaultClientConfig("passthrough:///iam"),
-		"product": grpcx.DefaultClientConfig("passthrough:///product"),
-		"device":  grpcx.DefaultClientConfig("passthrough:///device"),
-		"pki":     grpcx.DefaultClientConfig("passthrough:///pki"),
+func expectedBackendRoutes() map[string]int {
+	return map[string]int{
+		"iam": 65, "product": 36, "device": 30, "pki": 5,
+		"connector": 2, "processor": 3, "data": 18, "command": 13,
 	}
+}
+
+// TestSyncWaitSelectors 用 Prometheus 的整串匹配语义核对每个 504 选择器，防止新路由意外被排除。
+func TestSyncWaitSelectors(t *testing.T) {
+	t.Parallel()
+	routes := gatewayRoutes(t).Routes()
+	selector := regexp.MustCompile(`iot_http_requests_total\{[^}]*code="504"[^}]*\}`)
+	label := regexp.MustCompile(`route=~"([^"]+)"`)
+	for file, count := range map[string]int{
+		"prometheus/rules/apigw.rules.yaml": 7, "slo/apigw.yaml": 1,
+	} {
+		b, err := os.ReadFile("../../../deploy/observability/" + file)
+		require.NoError(t, err)
+		selectors := selector.FindAllString(string(b), -1)
+		require.Len(t, selectors, count, file)
+		for _, expr := range selectors {
+			parts := label.FindStringSubmatch(expr)
+			require.Len(t, parts, 2, expr)
+			re, err := regexp.Compile("^(?:" + parts[1] + ")$")
+			require.NoError(t, err)
+			var matched []string
+			for _, route := range routes {
+				if re.MatchString(route.Template) {
+					assert.Equal(t, "command", route.Backend)
+					assert.Equal(t, http.MethodPost, route.Method)
+					matched = append(matched, route.Template)
+				}
+			}
+			assert.ElementsMatch(t, syncWaitRoutes(), matched, expr)
+		}
+	}
+}
+
+func validTestBackends() map[string]conf.BackendConfig {
+	cfg := make(map[string]conf.BackendConfig)
+	for name := range expectedBackendRoutes() {
+		cfg[name] = conf.BackendConfig{ClientConfig: grpcx.DefaultClientConfig("passthrough:///" + name)}
+	}
+	return cfg
 }
 
 // TestRouteTableConsistency：已认证且非 GET 的路由中，不可回放的恰好是 iam 的 CreateAccessKey、RotateAccessKey（响应含 SK）、
@@ -232,7 +272,8 @@ func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	require.NoError(t, err)
 	ew := httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: "apigw.iot"}
 	mux, err := service.NewGatewayMux(service.GatewayConfig{
-		Routes: gatewayRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
+		BackendTimeouts: backendTimeouts(conf.DefaultConfig()),
+		Routes:          gatewayRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
 		After: []runtime.Middleware{spy}, ErrorWriter: ew, Metrics: (*data.Metrics)(nil), Clock: clock.Real(),
 	})
 	require.NoError(t, err)

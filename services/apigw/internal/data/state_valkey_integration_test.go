@@ -174,6 +174,17 @@ func TestStateStoreReadEmpty(t *testing.T) {
 	assert.False(t, snap.EpochPresent)
 	assert.False(t, snap.Synced)
 	assert.Empty(t, snap.Tenants)
+	ctx := t.Context()
+	synced, err := e.store.TenantSyncedAt(ctx)
+	require.NoError(t, err)
+	assert.True(t, synced.IsZero())
+	require.NoError(t, e.rdb.HSet(ctx, data.KeyTenantStates, "_synced", 123456).Err())
+	synced, err = e.store.TenantSyncedAt(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(123456), synced.UnixMilli())
+	require.NoError(t, e.rdb.HSet(ctx, data.KeyTenantStates, "_synced", "invalid").Err())
+	_, err = e.store.TenantSyncedAt(ctx)
+	assert.ErrorIs(t, err, biz.ErrStateUnavailable)
 }
 
 func TestStateStoreEpoch(t *testing.T) {

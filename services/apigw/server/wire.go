@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc"
@@ -109,7 +110,7 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config, in *infra, opts reg
 }
 
 // checkBackendConfig 校验配置 backends 的键集合与后端登记表一致（设计第 10 节）。
-func checkBackendConfig(specs []service.BackendSpec, cfgs map[string]grpcx.ClientConfig) error {
+func checkBackendConfig(specs []service.BackendSpec, cfgs map[string]conf.BackendConfig) error {
 	want := make([]string, 0, len(specs))
 	for _, s := range specs {
 		want = append(want, s.Name)
@@ -120,6 +121,15 @@ func checkBackendConfig(specs []service.BackendSpec, cfgs map[string]grpcx.Clien
 		return fmt.Errorf("apigw: 配置 backends 的键 %v 与后端登记表 %v 不一致", got, want)
 	}
 	return nil
+}
+
+func backendTimeouts(cfg conf.Config) map[string]time.Duration {
+	timeouts := make(map[string]time.Duration, len(cfg.Backends))
+	for name := range cfg.Backends {
+		backend, _ := cfg.Backend(name)
+		timeouts[name] = backend.RequestTimeout
+	}
+	return timeouts
 }
 
 // newGateway 创建 grpc-gateway：认证中间件之后依次挂幂等（T4）与代租户审计（T2）；每个后端一个连接（max_attempts = 1），
@@ -141,7 +151,9 @@ func (w *wireCtx) newGateway(specs []service.BackendSpec, opts registerOptions) 
 		}
 	}
 	if w.gateway, err = service.NewGatewayMux(service.GatewayConfig{
-		Routes: w.routes, Users: users, AccessKeys: w.stages.accessKeys, Limiter: w.stages.limiter, After: after,
+		BackendTimeouts: backendTimeouts(*w.cfg),
+		Routes:          w.routes, Users: users, AccessKeys: w.stages.accessKeys,
+		Limiter: w.stages.limiter, After: after,
 		ErrorWriter: w.errors, Metrics: in.metrics, Clock: a.Clock(),
 	}); err != nil {
 		return err
@@ -180,7 +192,7 @@ func (w *wireCtx) dialBackend(spec service.BackendSpec, dialOptions []grpc.DialO
 		grpc.WithStatsHandler(service.ProbeHandler{}),
 	}, dialOptions...)
 	cc, _ := w.cfg.Backend(spec.Name) // 键集合已由 checkBackendConfig 校验
-	conn, err := grpcx.Dial(cc, tokens, opts...)
+	conn, err := grpcx.Dial(cc.ClientConfig, tokens, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("apigw: 连接后端 %s: %w", spec.Name, err)
 	}

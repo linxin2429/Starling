@@ -250,6 +250,7 @@ type metricsOptions struct {
 	custom  bool // 调用方显式指定了桶（含 nil / 空），需校验
 	// durationRoute 非空时为耗时 histogram 的 route 固定取值（WithDurationRouteWildcard）
 	durationRoute string
+	skipDuration  []string
 }
 
 // RouteWildcard 是 WithDurationRouteWildcard 时耗时 histogram 的 route 取值。
@@ -261,6 +262,12 @@ const RouteWildcard = "*"
 // （allinone）时仍能同时注册；iot_http_requests_total 的 route 照常取路由模板。
 func WithDurationRouteWildcard() MetricsOption {
 	return func(o *metricsOptions) { o.durationRoute = RouteWildcard }
+}
+
+// WithDurationSkipRoutes 跳过指定路由模板的耗时直方图采样。用于耗时由外部设备决定的路由，
+// iot_http_requests_total 仍按真实路由计数。先按完整模板匹配，再应用 WithDurationRouteWildcard。
+func WithDurationSkipRoutes(routes ...string) MetricsOption {
+	return func(o *metricsOptions) { o.skipDuration = slices.Clone(routes) }
 }
 
 // durationHelp 是 iot_http_request_duration_seconds 的帮助文本。它不含具体桶值：client_golang 要求同一
@@ -334,11 +341,14 @@ func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (M
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
 			route, method := routeOf(r), methodLabel(r.Method)
+			metrics.AddCtx(ctx, requests.WithLabelValues(method, route, strconv.Itoa(rec.code())), 1)
+			if slices.Contains(o.skipDuration, route) {
+				return
+			}
 			durationRoute := route
 			if o.durationRoute != "" {
 				durationRoute = o.durationRoute
 			}
-			metrics.AddCtx(ctx, requests.WithLabelValues(method, route, strconv.Itoa(rec.code())), 1)
 			metrics.ObserveCtx(ctx, duration.WithLabelValues(method, durationRoute), time.Since(start).Seconds())
 		})
 	}, nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/genproto/googleapis/api/annotations"
@@ -133,6 +134,9 @@ func methodRoute(backend string, md protoreflect.MethodDescriptor) (biz.Route, e
 	method, template, err := httpBinding(httpRule)
 	if err != nil {
 		return biz.Route{}, fmt.Errorf("%s: %w", rpc, err)
+	}
+	if strings.HasPrefix(template, "/api/v1/realtime/") {
+		return biz.Route{}, fmt.Errorf("%s: /api/v1/realtime/ 前缀归 push 使用", rpc)
 	}
 	r := biz.Route{
 		Method: method, Template: NormalizeTemplate(template), RPC: rpc, Backend: backend,

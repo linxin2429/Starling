@@ -17,6 +17,8 @@
 | 用户 uv 下限 | `iot:apigw:{rev}:uv:<tenant32>:<user32>` | 20 分钟后过期 | 第 3 节删除单个用户的 uv 键 |
 | 租户封禁哈希 | `iot:apigw:tenant:states` | `_synced` 缺失时全量重建；DLQ、版本跳变、周期对账在已同步的表上重建 | 第 4 节删除整个哈希 |
 
+durable 将新建，或 DOMAIN 中被删除消息的时间可能晚于派生状态的覆盖时刻，都会触发缺口处置。吊销表覆盖到当前时间减去 `revocation.entry_ttl` 再减 1 分钟。租户表覆盖到 `_synced` 减 1 小时，字段缺失时没有可依赖的水位。无法读取水位时暂停拉取并重试。按 subject 清除或单条删除不一定改变流的保留边界，须按 [JetStream 变更步骤](../mq/README.md#变更与回滚)手动恢复。
+
 `<tenant32>`、`<user32>` 是 UUID 去掉连字符后的 32 位小写十六进制（例如 `019a2d08-f644-7b1a-a039-20df7bae86a1` 写作 `019a2d08f6447b1aa03920df7bae86a1`）；`{rev}` 是 hash tag 的字面量，不是占位符。
 
 本地命令前缀（下文以 `$C` 表示）：

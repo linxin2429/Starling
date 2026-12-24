@@ -38,13 +38,13 @@ const (
 type Config struct {
 	// App 为进程级配置（日志、追踪、管理端口、优雅退出），默认 name=apigw、管理端口 :9090。
 	App app.Config `koanf:"app"`
-	// HTTP 为北向 HTTP 服务端配置，默认 :8080、write_timeout 60s（须大于 gateway.request_timeout）。
+	// HTTP 为北向 HTTP 服务端配置，默认 :8080、write_timeout 60s（须大于全部后端的截止时间）。
 	HTTP httpx.ServerConfig `koanf:"http"`
 	// Gateway 为网关行为：截止时间、请求体上限、可信代理与 CORS。
 	Gateway GatewayConfig `koanf:"gateway"`
 	// Backends 为后端名 → gRPC 客户端配置；键集合须与后端登记表一致，max_attempts 只能为 1（北向不重试）。
 	// 经 Backend 读取（补齐默认值）。
-	Backends map[string]grpcx.ClientConfig `koanf:"backends"`
+	Backends map[string]BackendConfig `koanf:"backends"`
 	// IAMInternal 为调用 iam 内部接口（ResolveAccessKey、ListTenantStates）的独立连接；timeout 同时是 AK 回源的总预算。
 	IAMInternal grpcx.ClientConfig `koanf:"iam_internal"`
 	// JWKS 为 iam 用户令牌公钥集的拉取配置（url 必填）。
@@ -237,16 +237,24 @@ type FeaturesConfig struct {
 	APIDocs bool `koanf:"api_docs"`
 }
 
+// BackendConfig 是一个后端的 gRPC 客户端配置与北向请求截止时间。
+type BackendConfig struct {
+	grpcx.ClientConfig `koanf:",squash"`
+	// RequestTimeout 为北向截止时间，1s～35s。省略时 command 取 33s，其余后端取 gateway.request_timeout。
+	RequestTimeout time.Duration `koanf:"request_timeout"`
+}
+
+// command 最长等待设备应答 30 秒，另留 3 秒用于认证、转码与下发。
+const commandRequestTimeout = 33 * time.Second
+
+func defaultBackend(target string) BackendConfig {
+	b := grpcx.DefaultClientConfig(target)
+	b.MaxAttempts = 1
+	return BackendConfig{ClientConfig: b}
+}
+
 // DefaultConfig 返回默认配置。
 func DefaultConfig() Config {
-	iam := grpcx.DefaultClientConfig("dns:///iam:9000")
-	iam.MaxAttempts = 1
-	product := grpcx.DefaultClientConfig("dns:///product:9000")
-	product.MaxAttempts = 1
-	device := grpcx.DefaultClientConfig("dns:///device:9000")
-	device.MaxAttempts = 1
-	pki := grpcx.DefaultClientConfig("dns:///pki:9000")
-	pki.MaxAttempts = 1
 	iamInternal := grpcx.DefaultClientConfig("dns:///iam:9000")
 	iamInternal.Timeout = time.Second
 	c := Config{
@@ -263,7 +271,16 @@ func DefaultConfig() Config {
 				ExposedHeaders: []string{httpx.HeaderRequestID, "Retry-After", "Idempotent-Replayed"},
 			},
 		},
-		Backends:    map[string]grpcx.ClientConfig{"iam": iam, "product": product, "device": device, "pki": pki},
+		Backends: map[string]BackendConfig{
+			"iam":       defaultBackend("dns:///iam:9000"),
+			"product":   defaultBackend("dns:///product:9000"),
+			"device":    defaultBackend("dns:///device:9000"),
+			"pki":       defaultBackend("dns:///pki:9000"),
+			"connector": defaultBackend("dns:///connector:9000"),
+			"processor": defaultBackend("dns:///processor:9000"),
+			"data":      defaultBackend("dns:///data-api:9000"),
+			"command":   defaultBackend("dns:///command:9000"),
+		},
 		IAMInternal: iamInternal,
 		JWKS:        authn.DefaultRemoteJWKSConfig(""),
 		JWKSMaxAge:  5 * time.Minute,
@@ -306,6 +323,8 @@ func DefaultConfig() Config {
 			TTL: 24 * time.Hour, MaxResponseBytes: 64 * KiB, TenantBudget: 16 * MiB, GlobalBudget: 128 * MiB,
 		},
 	}
+	c.HTTP.ShutdownTimeout = 36 * time.Second
+	c.App.Shutdown.Timeout = 40 * time.Second
 	// 状态表的每次 Valkey 调用由 data 层 200ms 的 context 截断（D4）；读写超时取相同值，已建立的连接不响应时同样快速失败。
 	c.Cache.ReadTimeout = 200 * time.Millisecond
 	c.Cache.WriteTimeout = 200 * time.Millisecond
@@ -323,10 +342,16 @@ func burst(l ratelimit.Limit, b int) ratelimit.Limit {
 // Backend 返回后端 name 的客户端配置：max_attempts 固定为 1（北向请求不重试），未配置的 timeout 与 keepalive_time
 // 取 grpcx 默认值。配置文件或环境变量只给出 backends.<名>.target 时，整个条目会替换默认值（map 按条目解码），
 // 因此在使用时补齐，而不依赖 DefaultConfig 中的条目。
-func (c Config) Backend(name string) (grpcx.ClientConfig, bool) {
+func (c Config) Backend(name string) (BackendConfig, bool) {
 	b, ok := c.Backends[name]
 	if !ok {
-		return grpcx.ClientConfig{}, false
+		return BackendConfig{}, false
+	}
+	if b.RequestTimeout == 0 {
+		b.RequestTimeout = c.Gateway.RequestTimeout
+		if name == "command" {
+			b.RequestTimeout = commandRequestTimeout
+		}
 	}
 	d := grpcx.DefaultClientConfig(b.Target)
 	if b.Timeout == 0 {
@@ -337,6 +362,16 @@ func (c Config) Backend(name string) (grpcx.ClientConfig, bool) {
 	}
 	b.MaxAttempts = 1
 	return b, true
+}
+
+// MaxRequestTimeout 返回补齐默认值后全部后端的最长北向请求截止时间。
+func (c Config) MaxRequestTimeout() time.Duration {
+	var longest time.Duration
+	for name := range c.Backends {
+		b, _ := c.Backend(name)
+		longest = max(longest, b.RequestTimeout)
+	}
+	return longest
 }
 
 // IsProd 实现 conf.Environment：生产环境下 conf.Load 检查密钥强度（SEC-05）。
@@ -359,9 +394,13 @@ func (c Config) validateHTTP() error {
 	if c.HTTP.Addr == "" {
 		errs = append(errs, errors.New("http.addr 不能为空"))
 	}
-	if c.HTTP.WriteTimeout <= c.Gateway.RequestTimeout {
-		errs = append(errs, fmt.Errorf("http.write_timeout（%s）须大于 gateway.request_timeout（%s）",
-			c.HTTP.WriteTimeout, c.Gateway.RequestTimeout))
+	longest := c.MaxRequestTimeout()
+	if c.HTTP.WriteTimeout <= longest {
+		errs = append(errs, fmt.Errorf("http.write_timeout（%s）须大于最大后端截止时间（%s）", c.HTTP.WriteTimeout, longest))
+	}
+	if c.HTTP.ShutdownTimeout <= longest || c.HTTP.ShutdownTimeout >= c.App.Shutdown.Timeout {
+		errs = append(errs, fmt.Errorf("最大后端截止时间（%s）须小于 http.shutdown_timeout（%s），且后者须小于 app.shutdown.timeout（%s）",
+			longest, c.HTTP.ShutdownTimeout, c.App.Shutdown.Timeout))
 	}
 	return errors.Join(errs...)
 }
@@ -400,7 +439,11 @@ func (c Config) validateUpstreams() error {
 		errs = append(errs, errors.New("backends 不能为空"))
 	}
 	for name, b := range c.Backends {
-		if b.Target == "" || b.MaxAttempts > 1 || b.Timeout < 0 || b.KeepaliveTime < 0 {
+		effective, _ := c.Backend(name)
+		if !inRange(effective.RequestTimeout, time.Second, 35*time.Second) {
+			errs = append(errs, fmt.Errorf("backends.%s.request_timeout 须在 1s～35s 之间", name))
+		}
+		if b.Target == "" || b.MaxAttempts < 0 || b.MaxAttempts > 1 || b.Timeout < 0 || b.KeepaliveTime < 0 {
 			errs = append(errs, fmt.Errorf("backends.%s：target 不能为空，max_attempts 只能为 1（北向请求不重试，可省略），"+
 				"超时不能为负", name))
 		}
