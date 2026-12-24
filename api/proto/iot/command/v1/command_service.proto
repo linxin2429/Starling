@@ -1,0 +1,568 @@
+syntax = "proto3";
+
+package iot.command.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Command API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// CommandService 向单台设备下发指令并管理指令记录（设计文档第 5、6 节）。
+// 对象级授权：目标设备由 device 按调用方的数据范围核实，不可见统一返回 COMMAND_DEVICE_NOT_FOUND。
+// 调用方式：属性设置与自定义下行为异步；属性获取为同步；服务调用按物模型定义的调用方式。
+//   - 异步：指令持久化后立即尝试下发，返回当时的记录（多为 STATE_SENT 或 STATE_QUEUED；平台内部短暂故障时为 STATE_CREATED，
+//     由后台继续下发）；设备离线时排队，上线后按创建顺序补发，到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时
+//     推送接收。
+//   - 同步：等待设备应答后返回；设备离线直接失败，不排队。
+// 指令创建之后才失败的请求返回错误，metadata 带 command，记录保留。本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL
+// 时保证本次请求没有下发到设备，以后也不会下发；返回 TIMEOUT 时结果未知，先按 metadata 的 command 查询记录，再决定是否重试。
+// 连接中断与网关超时也表现为 UNAVAILABLE、TIMEOUT，但不是本服务返回的：ErrorInfo.domain 为 apigw.iot（gRPC 调用方得不到
+// ErrorInfo），没有 command，结果未知。因此重试时 REST 请求沿用同一 Idempotency-Key（结果未知时得到 CONFLICT，不会再次下发），gRPC
+// 请求沿用同一 request_id；首次请求没有带的，先用 ListCommands 按设备与创建时间查询。
+// 重复下发：没有得到明确结果的指令以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）。自定义下行没有报文 id，见
+// SendDeviceMessage。
+// 数据格式为透传的产品使用同一组方法：参数照常按物模型校验，报文经产品的解析脚本编码后下发（type 为 TYPE_RAW）；脚本须把
+// 报文 id 编入帧，设备才能去重。
+// request_id：同一租户、同一方法在 24 小时内重复提交相同内容时返回首次的结果，不重复下发：首次成功返回该指令的当前记录，首次
+// 返回错误则返回同一错误；内容不同返回 INVALID_ARGUMENT；首次请求仍在处理返回 CONFLICT；首次请求以「保证没有下发」的错误结束时
+// 不保留 request_id。重试应沿用同一 request_id：重复请求在限流与参数校验之前识别，不消耗额度，也不受物模型更新影响。
+// 只作用于 gRPC 与请求体中的 request_id 字段，REST 客户端使用 apigw 的 Idempotency-Key。
+service CommandService {
+  // GetCommand 获取一条指令的当前状态。指令不存在、已超过保留期或目标设备不可见返回 COMMAND_NOT_FOUND。
+  rpc GetCommand(GetCommandRequest) returns (Command) {
+    option (google.api.http) = {get: "/api/v1/{name=commands/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "command:command:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListCommands 按创建时间倒序列出指令，只支持游标翻页，不返回总数（指令是流水数据）。
+  // 数据范围不是全部数据的调用方必须在 filter 中给出 device，否则返回 PERMISSION_DENIED（metadata check=data_scope）；
+  // 给出的设备不可见返回 COMMAND_DEVICE_NOT_FOUND。
+  // filter 可用字段：device（"devices/<ID>"，=）、product（"products/<ID>"，=）、type、mode、state（枚举名，=）、
+  // create_time（RFC 3339，< <= > >=）。示例：device="devices/<ID>" AND state=STATE_QUEUED。
+  // 没有给出 device 时按时间窗查询：create_time 的上下界都缺省时为最近 24 小时，只给下界时上界为现在，只给上界时下界为上界减 24
+  // 小时；跨度超过 7 天返回 INVALID_ARGUMENT。翻页时沿用首页的时间窗。
+  // 每个租户同时执行的查询数有限，超出返回 RATE_LIMITED；查询超过 3 秒返回 TIMEOUT，应缩小条件。
+  // 只能查到保留期内的指令；更早的指令流水由数据服务按 mid 查询。
+  rpc ListCommands(ListCommandsRequest) returns (ListCommandsResponse) {
+    option (google.api.http) = {get: "/api/v1/commands"};
+    option (iot.common.v1.auth) = {
+      permission: "command:command:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CancelCommand 取消排队中的指令，之后不再补发。已取消的指令幂等返回当前记录。
+  // 其他状态返回 COMMAND_NOT_CANCELABLE；恰好正在下发时返回 CONFLICT，稍后重新读取状态。
+  // 投递结果未知的指令也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。
+  rpc CancelCommand(CancelCommandRequest) returns (Command) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=commands/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:command:cancel"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // SetDeviceProperties 异步设置设备属性（设备协议 §5.2）。
+  // 设备应答 200 只表示接受设置，属性的最新值以设备随后上报的为准。
+  // 同一设备后创建的设置优先：较早的设置在重发或补发前，如果已有更晚创建、含相同属性且已写出（或可能已写出）的设置，
+  // 则不再写出，记录为 COMMAND_SUPERSEDED。
+  // 错误：COMMAND_DEVICE_NOT_FOUND；物模型未发布 COMMAND_THING_MODEL_NOT_PUBLISHED；属性不存在、只读或取值不合法
+  // COMMAND_PARAMETER_INVALID；报文超过上限 COMMAND_PAYLOAD_TOO_LARGE；离线队列已满且策略为拒绝新指令 COMMAND_QUEUE_FULL；
+  // 脚本编码失败 COMMAND_SCRIPT_FAILED；等待下发期间被更晚的设置取代 COMMAND_SUPERSEDED；接入节点永久拒绝
+  // COMMAND_DELIVERY_REJECTED。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     api-linter: core::0136::http-uri-suffix=disabled
+  //     api-linter: core::0134::synonyms=disabled
+  //     aip.dev/not-precedent: 向设备下发设置指令并返回创建的 Command，不是更新平台资源；URI 动词省略路径中已有的 device。 --)
+  rpc SetDeviceProperties(SetDevicePropertiesRequest) returns (Command) {
+    option (google.api.http) = {
+      post: "/api/v1/{device=devices/*}:setProperties"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:property:set"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // FetchDeviceProperties 同步读取设备当前的属性值（设备协议 §5.3），结果在 Command.output 中。合法的取值同时作为一次属性上报
+  // 写入，更新最新值。只读取平台已有的最新值时使用数据服务的接口，不需要设备在线。
+  // 错误：DEVICE_OFFLINE、DEVICE_NOT_SUBSCRIBED、RATE_LIMITED；超时返回 TIMEOUT；设备应答码不是 200 返回
+  // COMMAND_REPLY_FAILED；其余同 SetDeviceProperties。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     api-linter: core::0136::http-uri-suffix=disabled
+  //     api-linter: core::0131::synonyms=disabled
+  //     aip.dev/not-precedent: 向设备发起读取并返回创建的 Command，不是读取平台资源；URI 动词省略路径中已有的 device。 --)
+  rpc FetchDeviceProperties(FetchDevicePropertiesRequest) returns (Command) {
+    option (google.api.http) = {
+      post: "/api/v1/{device=devices/*}:fetchProperties"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:property:fetch"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // InvokeDeviceService 调用设备服务（设备协议 §5.5）。同步或异步由物模型中该服务的调用方式决定：
+  // 同步服务等待设备应答，输出在 Command.output 中；异步服务立即返回，设备离线时排队。应答码为 200 即成功，输出原样返回，平台不按
+  // 物模型校验。
+  // timeout 只能用于同步服务，ttl 只能用于异步服务，用错返回 INVALID_ARGUMENT。
+  // 错误：服务不存在或参数不合法 COMMAND_PARAMETER_INVALID；其余同 SetDeviceProperties（异步）与
+  // FetchDeviceProperties（同步）。同步调用超时后设备可能仍会执行，之后到达的应答只写入记录。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 下发指令返回创建的 Command 资源；URI 动词省略路径中已有的 device。 --)
+  rpc InvokeDeviceService(InvokeDeviceServiceRequest) returns (Command) {
+    option (google.api.http) = {
+      post: "/api/v1/{device=devices/*}:invokeService"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:service:invoke"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // SendDeviceMessage 异步向设备的自定义 Topic 发送报文（设备协议 §10.2）。报文内容由业务约定，平台不校验，设备不应答：
+  // QoS 0 写出即成功，QoS 1 在设备确认收到后成功（设备以 QoS 0 订阅时写出即成功）。设备离线时排队。
+  // 投递语义为至少一次：报文没有平台统一的 id，写出结果未知时平台会重发，设备可能收到多次。需要去重的业务在报文中自带标识。
+  // 错误：COMMAND_DEVICE_NOT_FOUND；path 不在设备可订阅的 Topic 类内 COMMAND_TOPIC_NOT_ALLOWED；COMMAND_QUEUE_FULL；
+  // COMMAND_DELIVERY_REJECTED。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 下发指令返回创建的 Command 资源；URI 动词省略路径中已有的 device。 --)
+  rpc SendDeviceMessage(SendDeviceMessageRequest) returns (Command) {
+    option (google.api.http) = {
+      post: "/api/v1/{device=devices/*}:sendMessage"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:message:send"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// Command 是下发给一台设备的一条指令及其结果。
+message Command {
+  option (google.api.resource) = {
+    type: "command.iot/Command"
+    pattern: "commands/{command}"
+    singular: "command"
+    plural: "commands"
+  };
+
+  // Type 是指令类型，取值与 iot.event.v1.CommandType 一一对应。
+  enum Type {
+    // 未指定，不会出现在返回的资源中。
+    TYPE_UNSPECIFIED = 0;
+    // 属性设置。
+    TYPE_PROPERTY_SET = 1;
+    // 属性获取。
+    TYPE_PROPERTY_GET = 2;
+    // 服务调用。
+    TYPE_SERVICE_INVOKE = 3;
+    // 透传产品的属性设置、属性获取与服务调用，经解析脚本编码后下发；具体操作见 method。以设备应答为准，已送达不算成功：设备不应答时
+    // 异步为 STATE_EXPIRED，同步为 STATE_TIMEOUT。
+    TYPE_RAW = 4;
+    // 自定义 Topic 下行。
+    TYPE_CUSTOM = 5;
+  }
+
+  // Mode 是调用方式。
+  enum Mode {
+    // 未指定，不会出现在返回的资源中。
+    MODE_UNSPECIFIED = 0;
+    // 同步：调用方等待设备应答。
+    MODE_SYNC = 1;
+    // 异步：立即返回，设备离线时排队补发。
+    MODE_ASYNC = 2;
+  }
+
+  // State 是指令状态，取值与 iot.event.v1.CommandState 一一对应。
+  enum State {
+    // 未指定，不会出现在返回的资源中。
+    STATE_UNSPECIFIED = 0;
+    // 已创建，尚未得到投递结果。
+    STATE_CREATED = 1;
+    // 在离线队列中，等待设备上线或退避重试。
+    STATE_QUEUED = 2;
+    // 已写出到设备连接。
+    STATE_SENT = 3;
+    // 设备已确认收到。
+    STATE_DELIVERED = 4;
+    // 成功（终态）。
+    STATE_SUCCEEDED = 5;
+    // 失败（终态），原因见 error_reason；设备应答失败时 error_reason 为空，见 reply_code。
+    STATE_FAILED = 6;
+    // 同步调用在超时时限内没有收到应答（终态）。
+    STATE_TIMEOUT = 7;
+    // 异步指令到达有效期仍未完成（终态）。
+    STATE_EXPIRED = 8;
+    // 排队期间被取消（终态）。
+    STATE_CANCELED = 9;
+  }
+
+  // 资源名，格式 commands/{command}，{command} 为指令 mid（UUIDv7），也是全链路查询使用的 mid。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 目标设备的资源名。
+  string device = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 目标设备所属产品的资源名。
+  string product = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "product.iot/Product"
+  ];
+  // 目标设备的 deviceName（创建指令时的副本）。
+  string device_name = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 指令类型。
+  Type type = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 调用方式。
+  Mode mode = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前状态。
+  State state = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 方法名，如 thing.property.set、thing.service.reboot；自定义下行为空。
+  string method = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下行 Topic。
+  string topic = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下行 QoS。
+  int32 qos = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下发的参数。属性设置与服务调用为参数对象（取值按已发布物模型规范化），属性获取为标识符数组，透传为编码前的完整 JSON 请求；
+  // 自定义下行为报文内容。不能用本类型表示的内容（不是 JSON，或含重复键、超出 double 范围的数值、不合法的 Unicode、超过 64 层的
+  // 嵌套）为 {"encoding":"base64","data":"…"}；超过 16000 字节时为 {"truncated":true,"size":<字节数>,"sha256":"<hex>"}。
+  // 数值按 double 给出，超出 ±(2^53−1) 的整数可能损失精度。结构随物模型与业务变化，因此使用动态类型（API-104）。
+  google.protobuf.Value params = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备应答的 data，未应答时为空；任何应答码都会记录，内容不按物模型校验，表示规则同 params。
+  google.protobuf.Value output = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数
+  // 应答时记为 400，原值写在 reply_message 开头。
+  int32 reply_code = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备应答说明，不超过 256 字节，不含 U+0000。
+  string reply_message = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 平台侧失败的原因，取值为错误码文档中的 reason，如 DEVICE_OFFLINE、COMMAND_QUEUE_EVICTED。只在 STATE_FAILED 时填写，设备应答
+  // 失败时为空。
+  string error_reason = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 为 true 表示指令曾经下发但没有得到明确结果，设备可能已收到并执行。
+  bool delivery_unconfirmed = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下发尝试次数，含补发与重试；后台补登记一次重试也计 1 次。
+  int32 attempts = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者的主体标识：user:<ID> 或 app:<ID>。
+  string creator = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 写出到设备连接的时间，未写出时为空。
+  google.protobuf.Timestamp sent_time = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备确认收到的时间；没有确认或不跟踪确认时为空。
+  google.protobuf.Timestamp delivered_time = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进入终态的时间。
+  google.protobuf.Timestamp finish_time = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 异步指令的有效期；同步指令为空。
+  google.protobuf.Timestamp expire_time = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 记录版本，从 1 起，每次状态变化或补记（迟到的应答、送达、写出时间）加 1。与实时推送 iot.push.v1.CommandUpdate.revision
+  // 相同，客户端合并推送与查询结果时保留较大的一条；状态不变时版本也可能增加，不能只按 state 判断新旧。
+  int64 revision = 24 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetCommandRequest 获取指令的请求。
+message GetCommandRequest {
+  // 指令资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Command",
+    (buf.validate.field).string.pattern = "^commands/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListCommandsRequest 列出指令的请求。
+message ListCommandsRequest {
+  // 每页条数，默认 20；超过 100 时按 100 处理，负数报错。内容较大时一页可能少于本值，是否还有数据只看 next_page_token。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；filter 变化后旧令牌失效（返回 INVALID_ARGUMENT）。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤条件，可用字段见方法注释。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListCommandsResponse 列出指令的响应。
+message ListCommandsResponse {
+  // 当前页的指令，按创建时间倒序。
+  repeated Command commands = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// CancelCommandRequest 取消指令的请求。
+message CancelCommandRequest {
+  // 指令资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Command",
+    (buf.validate.field).string.pattern = "^commands/[0-9a-f-]{36}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。取消按指令状态幂等，本字段只接受、不去重。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// SetDevicePropertiesRequest 设置设备属性的请求。
+message SetDevicePropertiesRequest {
+  // 目标设备的资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 属性标识符到目标值的映射，1～200 个；模块属性的标识符为 {module}:{identifier}。取值按物模型的类型编码（设备协议 §4.10），
+  // 超出 ±(2^53−1) 的整数用十进制字符串。取值类型由产品的物模型决定，因此使用动态类型（API-104）。
+  google.protobuf.Struct properties = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "set_device_properties_request.properties_size"
+      message: "属性数量必须为 1～200 个"
+      expression: "this.size() >= 1 && this.size() <= 200"
+    }
+  ];
+  // 指令有效期，10 秒～7 天，默认 24 小时：从创建起算，到期仍未完成（含已下发但未收到应答）则过期。
+  google.protobuf.Duration ttl = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// FetchDevicePropertiesRequest 读取设备属性的请求。
+message FetchDevicePropertiesRequest {
+  // 目标设备的资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 要读取的属性标识符，最多 200 个，不重复；为空表示全部可读属性。
+  repeated string property_ids = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 200
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 129
+        }
+      }
+    }
+  ];
+  // 等待设备应答的时长，1～30 秒，默认 5 秒。
+  google.protobuf.Duration timeout = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 30}
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// InvokeDeviceServiceRequest 调用设备服务的请求。
+message InvokeDeviceServiceRequest {
+  // 目标设备的资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 服务标识符，模块服务为 {module}:{identifier}。
+  string service_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 129
+    }
+  ];
+  // 输入参数，参数标识符到取值的映射，最多 50 个（物模型单个服务的参数上限）；没有参数时可以省略。编码规则同
+  // SetDevicePropertiesRequest.properties。
+  google.protobuf.Struct params = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).cel = {
+      id: "invoke_device_service_request.params_size"
+      message: "参数数量不得超过 50 个"
+      expression: "this.size() <= 50"
+    }
+  ];
+  // 等待设备应答的时长，1～30 秒，默认 5 秒；只能用于同步服务。
+  google.protobuf.Duration timeout = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 30}
+    }
+  ];
+  // 指令有效期，10 秒～7 天，默认 24 小时；只能用于异步服务。
+  google.protobuf.Duration ttl = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// SendDeviceMessageRequest 发送自定义下行的请求。
+message SendDeviceMessageRequest {
+  // 目标设备的资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 设备 Topic 中 /user/ 之后的部分：1～5 级，每级 [A-Za-z0-9_-]{1,64}，总长不超过 150 字节，不含通配符。
+  // 完整 Topic 为 /{productKey}/{deviceName}/user/{path}。
+  string path = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 150
+      pattern: "^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_-]{1,64}){0,4}$"
+    }
+  ];
+  // 报文，1 字节～255 KiB，原样下发。
+  bytes payload = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 261120
+    }
+  ];
+  // QoS，0 或 1，默认 1。
+  optional int32 qos = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1
+    }
+  ];
+  // 指令有效期，10 秒～7 天，默认 24 小时。
+  google.protobuf.Duration ttl = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

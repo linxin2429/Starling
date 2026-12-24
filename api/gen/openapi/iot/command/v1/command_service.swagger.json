@@ -1,0 +1,587 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Command API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "CommandService",
+      "description": "CommandService 向单台设备下发指令并管理指令记录（设计文档第 5、6 节）。\n对象级授权：目标设备由 device 按调用方的数据范围核实，不可见统一返回 COMMAND_DEVICE_NOT_FOUND。\n调用方式：属性设置与自定义下行为异步；属性获取为同步；服务调用按物模型定义的调用方式。\n  - 异步：指令持久化后立即尝试下发，返回当时的记录（多为 STATE_SENT 或 STATE_QUEUED；平台内部短暂故障时为 STATE_CREATED，\n    由后台继续下发）；设备离线时排队，上线后按创建顺序补发，到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时\n    推送接收。\n  - 同步：等待设备应答后返回；设备离线直接失败，不排队。\n指令创建之后才失败的请求返回错误，metadata 带 command，记录保留。本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL\n时保证本次请求没有下发到设备，以后也不会下发；返回 TIMEOUT 时结果未知，先按 metadata 的 command 查询记录，再决定是否重试。\n连接中断与网关超时也表现为 UNAVAILABLE、TIMEOUT，但不是本服务返回的：ErrorInfo.domain 为 apigw.iot（gRPC 调用方得不到\nErrorInfo），没有 command，结果未知。因此重试时 REST 请求沿用同一 Idempotency-Key（结果未知时得到 CONFLICT，不会再次下发），gRPC\n请求沿用同一 request_id；首次请求没有带的，先用 ListCommands 按设备与创建时间查询。\n重复下发：没有得到明确结果的指令以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）。自定义下行没有报文 id，见\nSendDeviceMessage。\n数据格式为透传的产品使用同一组方法：参数照常按物模型校验，报文经产品的解析脚本编码后下发（type 为 TYPE_RAW）；脚本须把\n报文 id 编入帧，设备才能去重。\nrequest_id：同一租户、同一方法在 24 小时内重复提交相同内容时返回首次的结果，不重复下发：首次成功返回该指令的当前记录，首次\n返回错误则返回同一错误；内容不同返回 INVALID_ARGUMENT；首次请求仍在处理返回 CONFLICT；首次请求以「保证没有下发」的错误结束时\n不保留 request_id。重试应沿用同一 request_id：重复请求在限流与参数校验之前识别，不消耗额度，也不受物模型更新影响。\n只作用于 gRPC 与请求体中的 request_id 字段，REST 客户端使用 apigw 的 Idempotency-Key。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/commands": {
+      "get": {
+        "summary": "ListCommands 按创建时间倒序列出指令，只支持游标翻页，不返回总数（指令是流水数据）。\n数据范围不是全部数据的调用方必须在 filter 中给出 device，否则返回 PERMISSION_DENIED（metadata check=data_scope）；\n给出的设备不可见返回 COMMAND_DEVICE_NOT_FOUND。\nfilter 可用字段：device（\"devices/\u003cID\u003e\"，=）、product（\"products/\u003cID\u003e\"，=）、type、mode、state（枚举名，=）、\ncreate_time（RFC 3339，\u003c \u003c= \u003e \u003e=）。示例：device=\"devices/\u003cID\u003e\" AND state=STATE_QUEUED。\n没有给出 device 时按时间窗查询：create_time 的上下界都缺省时为最近 24 小时，只给下界时上界为现在，只给上界时下界为上界减 24\n小时；跨度超过 7 天返回 INVALID_ARGUMENT。翻页时沿用首页的时间窗。\n每个租户同时执行的查询数有限，超出返回 RATE_LIMITED；查询超过 3 秒返回 TIMEOUT，应缩小条件。\n只能查到保留期内的指令；更早的指令流水由数据服务按 mid 查询。",
+        "operationId": "CommandService_ListCommands",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.ListCommandsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 100 时按 100 处理，负数报错。内容较大时一页可能少于本值，是否还有数据只看 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；filter 变化后旧令牌失效（返回 INVALID_ARGUMENT）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/commands/{command}": {
+      "get": {
+        "summary": "GetCommand 获取一条指令的当前状态。指令不存在、已超过保留期或目标设备不可见返回 COMMAND_NOT_FOUND。",
+        "operationId": "CommandService_GetCommand",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "command",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/commands/{command}:cancel": {
+      "post": {
+        "summary": "CancelCommand 取消排队中的指令，之后不再补发。已取消的指令幂等返回当前记录。\n其他状态返回 COMMAND_NOT_CANCELABLE；恰好正在下发时返回 CONFLICT，稍后重新读取状态。\n投递结果未知的指令也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。",
+        "operationId": "CommandService_CancelCommand",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "command",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.CommandService.CancelCommandBody"
+            }
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:fetchProperties": {
+      "post": {
+        "summary": "FetchDeviceProperties 同步读取设备当前的属性值（设备协议 §5.3），结果在 Command.output 中。合法的取值同时作为一次属性上报\n写入，更新最新值。只读取平台已有的最新值时使用数据服务的接口，不需要设备在线。\n错误：DEVICE_OFFLINE、DEVICE_NOT_SUBSCRIBED、RATE_LIMITED；超时返回 TIMEOUT；设备应答码不是 200 返回\nCOMMAND_REPLY_FAILED；其余同 SetDeviceProperties。",
+        "operationId": "CommandService_FetchDeviceProperties",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.CommandService.FetchDevicePropertiesBody"
+            }
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:invokeService": {
+      "post": {
+        "summary": "InvokeDeviceService 调用设备服务（设备协议 §5.5）。同步或异步由物模型中该服务的调用方式决定：\n同步服务等待设备应答，输出在 Command.output 中；异步服务立即返回，设备离线时排队。应答码为 200 即成功，输出原样返回，平台不按\n物模型校验。\ntimeout 只能用于同步服务，ttl 只能用于异步服务，用错返回 INVALID_ARGUMENT。\n错误：服务不存在或参数不合法 COMMAND_PARAMETER_INVALID；其余同 SetDeviceProperties（异步）与\nFetchDeviceProperties（同步）。同步调用超时后设备可能仍会执行，之后到达的应答只写入记录。",
+        "operationId": "CommandService_InvokeDeviceService",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.CommandService.InvokeDeviceServiceBody"
+            }
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:sendMessage": {
+      "post": {
+        "summary": "SendDeviceMessage 异步向设备的自定义 Topic 发送报文（设备协议 §10.2）。报文内容由业务约定，平台不校验，设备不应答：\nQoS 0 写出即成功，QoS 1 在设备确认收到后成功（设备以 QoS 0 订阅时写出即成功）。设备离线时排队。\n投递语义为至少一次：报文没有平台统一的 id，写出结果未知时平台会重发，设备可能收到多次。需要去重的业务在报文中自带标识。\n错误：COMMAND_DEVICE_NOT_FOUND；path 不在设备可订阅的 Topic 类内 COMMAND_TOPIC_NOT_ALLOWED；COMMAND_QUEUE_FULL；\nCOMMAND_DELIVERY_REJECTED。",
+        "operationId": "CommandService_SendDeviceMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.CommandService.SendDeviceMessageBody"
+            }
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:setProperties": {
+      "post": {
+        "summary": "SetDeviceProperties 异步设置设备属性（设备协议 §5.2）。\n设备应答 200 只表示接受设置，属性的最新值以设备随后上报的为准。\n同一设备后创建的设置优先：较早的设置在重发或补发前，如果已有更晚创建、含相同属性且已写出（或可能已写出）的设置，\n则不再写出，记录为 COMMAND_SUPERSEDED。\n错误：COMMAND_DEVICE_NOT_FOUND；物模型未发布 COMMAND_THING_MODEL_NOT_PUBLISHED；属性不存在、只读或取值不合法\nCOMMAND_PARAMETER_INVALID；报文超过上限 COMMAND_PAYLOAD_TOO_LARGE；离线队列已满且策略为拒绝新指令 COMMAND_QUEUE_FULL；\n脚本编码失败 COMMAND_SCRIPT_FAILED；等待下发期间被更晚的设置取代 COMMAND_SUPERSEDED；接入节点永久拒绝\nCOMMAND_DELIVERY_REJECTED。",
+        "operationId": "CommandService_SetDeviceProperties",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Command"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.CommandService.SetDevicePropertiesBody"
+            }
+          }
+        ],
+        "tags": [
+          "CommandService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.command.v1.Command": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 commands/{command}，{command} 为指令 mid（UUIDv7），也是全链路查询使用的 mid。"
+        },
+        "device": {
+          "type": "string",
+          "title": "目标设备的资源名。",
+          "readOnly": true
+        },
+        "product": {
+          "type": "string",
+          "title": "目标设备所属产品的资源名。",
+          "readOnly": true
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "目标设备的 deviceName（创建指令时的副本）。",
+          "readOnly": true
+        },
+        "type": {
+          "$ref": "#/definitions/iot.command.v1.Command.Type",
+          "title": "指令类型。",
+          "readOnly": true
+        },
+        "mode": {
+          "$ref": "#/definitions/iot.command.v1.Command.Mode",
+          "title": "调用方式。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.command.v1.Command.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "method": {
+          "type": "string",
+          "title": "方法名，如 thing.property.set、thing.service.reboot；自定义下行为空。",
+          "readOnly": true
+        },
+        "topic": {
+          "type": "string",
+          "title": "下行 Topic。",
+          "readOnly": true
+        },
+        "qos": {
+          "type": "integer",
+          "format": "int32",
+          "title": "下行 QoS。",
+          "readOnly": true
+        },
+        "params": {
+          "title": "下发的参数。属性设置与服务调用为参数对象（取值按已发布物模型规范化），属性获取为标识符数组，透传为编码前的完整 JSON 请求；\n自定义下行为报文内容。不能用本类型表示的内容（不是 JSON，或含重复键、超出 double 范围的数值、不合法的 Unicode、超过 64 层的\n嵌套）为 {\"encoding\":\"base64\",\"data\":\"…\"}；超过 16000 字节时为 {\"truncated\":true,\"size\":\u003c字节数\u003e,\"sha256\":\"\u003chex\u003e\"}。\n数值按 double 给出，超出 ±(2^53−1) 的整数可能损失精度。结构随物模型与业务变化，因此使用动态类型（API-104）。",
+          "readOnly": true
+        },
+        "output": {
+          "title": "设备应答的 data，未应答时为空；任何应答码都会记录，内容不按物模型校验，表示规则同 params。",
+          "readOnly": true
+        },
+        "replyCode": {
+          "type": "integer",
+          "format": "int32",
+          "title": "设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数\n应答时记为 400，原值写在 reply_message 开头。",
+          "readOnly": true
+        },
+        "replyMessage": {
+          "type": "string",
+          "title": "设备应答说明，不超过 256 字节，不含 U+0000。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "平台侧失败的原因，取值为错误码文档中的 reason，如 DEVICE_OFFLINE、COMMAND_QUEUE_EVICTED。只在 STATE_FAILED 时填写，设备应答\n失败时为空。",
+          "readOnly": true
+        },
+        "deliveryUnconfirmed": {
+          "type": "boolean",
+          "title": "为 true 表示指令曾经下发但没有得到明确结果，设备可能已收到并执行。",
+          "readOnly": true
+        },
+        "attempts": {
+          "type": "integer",
+          "format": "int32",
+          "title": "下发尝试次数，含补发与重试；后台补登记一次重试也计 1 次。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者的主体标识：user:\u003cID\u003e 或 app:\u003cID\u003e。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "sentTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "写出到设备连接的时间，未写出时为空。",
+          "readOnly": true
+        },
+        "deliveredTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "设备确认收到的时间；没有确认或不跟踪确认时为空。",
+          "readOnly": true
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "进入终态的时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "异步指令的有效期；同步指令为空。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "记录版本，从 1 起，每次状态变化或补记（迟到的应答、送达、写出时间）加 1。与实时推送 iot.push.v1.CommandUpdate.revision\n相同，客户端合并推送与查询结果时保留较大的一条；状态不变时版本也可能增加，不能只按 state 判断新旧。",
+          "readOnly": true
+        }
+      },
+      "title": "Command 是下发给一台设备的一条指令及其结果。"
+    },
+    "iot.command.v1.Command.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_SYNC",
+        "MODE_ASYNC"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定，不会出现在返回的资源中。\n - MODE_SYNC: 同步：调用方等待设备应答。\n - MODE_ASYNC: 异步：立即返回，设备离线时排队补发。",
+      "title": "Mode 是调用方式。"
+    },
+    "iot.command.v1.Command.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_CREATED",
+        "STATE_QUEUED",
+        "STATE_SENT",
+        "STATE_DELIVERED",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_TIMEOUT",
+        "STATE_EXPIRED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定，不会出现在返回的资源中。\n - STATE_CREATED: 已创建，尚未得到投递结果。\n - STATE_QUEUED: 在离线队列中，等待设备上线或退避重试。\n - STATE_SENT: 已写出到设备连接。\n - STATE_DELIVERED: 设备已确认收到。\n - STATE_SUCCEEDED: 成功（终态）。\n - STATE_FAILED: 失败（终态），原因见 error_reason；设备应答失败时 error_reason 为空，见 reply_code。\n - STATE_TIMEOUT: 同步调用在超时时限内没有收到应答（终态）。\n - STATE_EXPIRED: 异步指令到达有效期仍未完成（终态）。\n - STATE_CANCELED: 排队期间被取消（终态）。",
+      "title": "State 是指令状态，取值与 iot.event.v1.CommandState 一一对应。"
+    },
+    "iot.command.v1.Command.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_PROPERTY_SET",
+        "TYPE_PROPERTY_GET",
+        "TYPE_SERVICE_INVOKE",
+        "TYPE_RAW",
+        "TYPE_CUSTOM"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定，不会出现在返回的资源中。\n - TYPE_PROPERTY_SET: 属性设置。\n - TYPE_PROPERTY_GET: 属性获取。\n - TYPE_SERVICE_INVOKE: 服务调用。\n - TYPE_RAW: 透传产品的属性设置、属性获取与服务调用，经解析脚本编码后下发；具体操作见 method。以设备应答为准，已送达不算成功：设备不应答时\n异步为 STATE_EXPIRED，同步为 STATE_TIMEOUT。\n - TYPE_CUSTOM: 自定义 Topic 下行。",
+      "title": "Type 是指令类型，取值与 iot.event.v1.CommandType 一一对应。"
+    },
+    "iot.command.v1.CommandService.CancelCommandBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。取消按指令状态幂等，本字段只接受、不去重。"
+        }
+      },
+      "title": "CancelCommandRequest 取消指令的请求。"
+    },
+    "iot.command.v1.CommandService.FetchDevicePropertiesBody": {
+      "type": "object",
+      "properties": {
+        "propertyIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "要读取的属性标识符，最多 200 个，不重复；为空表示全部可读属性。"
+        },
+        "timeout": {
+          "type": "string",
+          "title": "等待设备应答的时长，1～30 秒，默认 5 秒。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。"
+        }
+      },
+      "title": "FetchDevicePropertiesRequest 读取设备属性的请求。"
+    },
+    "iot.command.v1.CommandService.InvokeDeviceServiceBody": {
+      "type": "object",
+      "properties": {
+        "serviceId": {
+          "type": "string",
+          "title": "服务标识符，模块服务为 {module}:{identifier}。"
+        },
+        "params": {
+          "type": "object",
+          "title": "输入参数，参数标识符到取值的映射，最多 50 个（物模型单个服务的参数上限）；没有参数时可以省略。编码规则同\nSetDevicePropertiesRequest.properties。"
+        },
+        "timeout": {
+          "type": "string",
+          "title": "等待设备应答的时长，1～30 秒，默认 5 秒；只能用于同步服务。"
+        },
+        "ttl": {
+          "type": "string",
+          "title": "指令有效期，10 秒～7 天，默认 24 小时；只能用于异步服务。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。"
+        }
+      },
+      "title": "InvokeDeviceServiceRequest 调用设备服务的请求。",
+      "required": [
+        "serviceId"
+      ]
+    },
+    "iot.command.v1.CommandService.SendDeviceMessageBody": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "title": "设备 Topic 中 /user/ 之后的部分：1～5 级，每级 [A-Za-z0-9_-]{1,64}，总长不超过 150 字节，不含通配符。\n完整 Topic 为 /{productKey}/{deviceName}/user/{path}。"
+        },
+        "payload": {
+          "type": "string",
+          "format": "byte",
+          "title": "报文，1 字节～255 KiB，原样下发。"
+        },
+        "qos": {
+          "type": "integer",
+          "format": "int32",
+          "title": "QoS，0 或 1，默认 1。"
+        },
+        "ttl": {
+          "type": "string",
+          "title": "指令有效期，10 秒～7 天，默认 24 小时。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。"
+        }
+      },
+      "title": "SendDeviceMessageRequest 发送自定义下行的请求。",
+      "required": [
+        "path",
+        "payload"
+      ]
+    },
+    "iot.command.v1.CommandService.SetDevicePropertiesBody": {
+      "type": "object",
+      "properties": {
+        "properties": {
+          "type": "object",
+          "title": "属性标识符到目标值的映射，1～200 个；模块属性的标识符为 {module}:{identifier}。取值按物模型的类型编码（设备协议 §4.10），\n超出 ±(2^53−1) 的整数用十进制字符串。取值类型由产品的物模型决定，因此使用动态类型（API-104）。"
+        },
+        "ttl": {
+          "type": "string",
+          "title": "指令有效期，10 秒～7 天，默认 24 小时：从创建起算，到期仍未完成（含已下发但未收到应答）则过期。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4，语义见 CommandService 的注释。"
+        }
+      },
+      "title": "SetDevicePropertiesRequest 设置设备属性的请求。",
+      "required": [
+        "properties"
+      ]
+    },
+    "iot.command.v1.ListCommandsResponse": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.command.v1.Command"
+          },
+          "title": "当前页的指令，按创建时间倒序。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListCommandsResponse 列出指令的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

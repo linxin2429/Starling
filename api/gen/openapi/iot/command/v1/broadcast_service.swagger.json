@@ -1,0 +1,244 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Command API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "BroadcastService",
+      "description": "BroadcastService 向一个产品下全部在线且已订阅的设备广播报文（设备协议 §10.1）。\n广播作用于整个产品，无法按数据范围过滤，因此全部方法只允许数据范围为全部数据的调用方，其他调用方返回 PERMISSION_DENIED\n（metadata check=data_scope）。离线设备不补发，设备不应答；平台只统计各接入节点写出的连接数，不跟踪单台设备是否收到。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/broadcasts": {
+      "get": {
+        "summary": "ListBroadcasts 按创建时间倒序列出广播，只支持游标翻页，不返回总数。\nfilter 可用字段：product_key（=）、create_time（RFC 3339，\u003c \u003c= \u003e \u003e=）。",
+        "operationId": "BroadcastService_ListBroadcasts",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.ListBroadcastsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 100 时按 100 处理，负数报错。内容较大时一页可能少于本值，是否还有数据只看 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；filter 变化后旧令牌失效（返回 INVALID_ARGUMENT）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "BroadcastService"
+        ]
+      },
+      "post": {
+        "summary": "CreateBroadcast 发起一次广播，等待各接入节点回执后返回。每个产品每秒最多 1 次，超出返回 RATE_LIMITED。\n产品不存在、已删除或属于他租户统一返回 COMMAND_PRODUCT_NOT_FOUND。\n没有在线设备或没有匹配的订阅时照常成功，recipient_count 为 0；个别节点没有回执或拒绝执行时不重试，由\nresponded_node_count \u003c node_count 体现，这些节点上的设备可能收到，也可能没有收到。\n创建或汇总的结果未知时返回 TIMEOUT，metadata 带 broadcast，广播可能已经发出，不要直接重试。\nrequest_id：24 小时内重复提交相同内容时不重复广播，也不受频率限制。首次请求仍在处理返回 CONFLICT，其余返回该广播的记录；处理\n中断、结果未知的广播 finish_time 为空。内容不同返回 INVALID_ARGUMENT。",
+        "operationId": "BroadcastService_CreateBroadcast",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Broadcast"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "broadcast",
+            "description": "广播内容。必填：product_key、path、payload；可选：qos。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Broadcast"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "BroadcastService"
+        ]
+      }
+    },
+    "/api/v1/broadcasts/{broadcast}": {
+      "get": {
+        "summary": "GetBroadcast 获取一次广播的记录。不存在、已超过保留期或属于他租户返回 BROADCAST_NOT_FOUND。",
+        "operationId": "BroadcastService_GetBroadcast",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Broadcast"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "broadcast",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "BroadcastService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.command.v1.Broadcast": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 broadcasts/{broadcast}，{broadcast} 为广播 mid（UUIDv7）。"
+        },
+        "productKey": {
+          "type": "string",
+          "title": "目标产品的 productKey。"
+        },
+        "product": {
+          "type": "string",
+          "title": "目标产品的资源名。",
+          "readOnly": true
+        },
+        "path": {
+          "type": "string",
+          "title": "广播 Topic 中 productKey 之后的部分：1～5 级，每级 [A-Za-z0-9_-]{1,64}，总长不超过 150 字节。\n完整 Topic 为 /broadcast/{productKey}/{path}。"
+        },
+        "payload": {
+          "type": "string",
+          "format": "byte",
+          "title": "报文，1 字节～255 KiB，原样下发；只在请求中使用，读取时见 content。"
+        },
+        "qos": {
+          "type": "integer",
+          "format": "int32",
+          "title": "QoS，0（默认）或 1。QoS 1 只影响 MQTT 层的重传，不产生送达统计。"
+        },
+        "content": {
+          "title": "报文内容，表示规则与 Command.params 的自定义下行相同：JSON 内容、base64 对象，或超过 16000 字节时的摘要对象。",
+          "readOnly": true
+        },
+        "nodeCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "发起时存活的接入节点数。",
+          "readOnly": true
+        },
+        "respondedNodeCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已执行广播的接入节点数（回执为 WRITTEN，没有写出任何连接时同样计入）。",
+          "readOnly": true
+        },
+        "recipientCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "各节点写出的连接数之和。网关代理的订阅只计一个连接。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者的主体标识：user:\u003cID\u003e 或 app:\u003cID\u003e。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "汇总完成的时间；为空表示尚未完成，或处理中断、结果未知。",
+          "readOnly": true
+        }
+      },
+      "title": "Broadcast 是一次产品广播及其投递统计。",
+      "required": [
+        "productKey",
+        "path",
+        "payload"
+      ]
+    },
+    "iot.command.v1.ListBroadcastsResponse": {
+      "type": "object",
+      "properties": {
+        "broadcasts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.command.v1.Broadcast"
+          },
+          "title": "当前页的广播，按创建时间倒序。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListBroadcastsResponse 列出广播的响应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

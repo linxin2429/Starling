@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 12 个，reason 122 个。
+- 错误枚举 13 个，reason 142 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -38,6 +38,37 @@
 | `NONCE_REPLAYED` | `UNAUTHENTICATED` | 401 | AK/SK 签名的 nonce 在时间窗内已被使用（疑似重放）。不携带 metadata。 |
 | `SESSION_REVOKED` | `UNAUTHENTICATED` | 401 | 令牌签名有效，但所属登录会话已被吊销（注销、强制下线、改密、禁用、删除、refresh 重放或会话超额），refresh token 同样失效，客户端应重新登录。只在签名校验通过之后返回。不携带 metadata。 |
 | `TOKEN_REFRESH_REQUIRED` | `UNAUTHENTICATED` | 401 | 令牌签名有效，但其中的授权信息已经陈旧（用户授权版本低于下限、权限版本落后，或在网关吊销表恢复窗口内签发），客户端应使用 refresh token 换取新的访问令牌后重试；连续出现时应退避。后端 authz 判定权限版本落后时携带 perm\_version（令牌中的权限版本）；其余场景不携带 metadata。 |
+
+## iot.command.v1
+
+### CommandErrorReason
+
+- 定义：`iot/command/v1/errors.proto` 中的 `iot.command.v1.CommandErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：CommandErrorReason 是 command 域（ErrorInfo.domain = command.iot）的错误原因。生成的 Reason() 去掉 COMMAND\_ERROR\_REASON\_ 前缀，例如 COMMAND\_NOT\_FOUND。同一组 reason 用于两处：北向方法返回的错误，以及指令记录的 error\_reason（Command.error\_reason、iot.event.v1.CommandRecord.error\_reason）。指令创建之后才失败时，错误的 metadata 带 command（commands/{command}），调用方可以据此读取记录。能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID\_ARGUMENT（metadata field.\*）；数据范围不足PERMISSION\_DENIED（metadata check=data\_scope）；下行限流、广播频率、同步调用与列表查询的并发 RATE\_LIMITED（metadata retry\_after\_ms）；同步调用超时、列表查询超时 TIMEOUT；scheduler、script-runner、接入节点等依赖不可用，以及 device、product 在指令创建之前超时 UNAVAILABLE；指令正在下发、request\_id 对应的请求仍在处理 CONFLICT。本服务返回 UNAVAILABLE、RATE\_LIMITED、COMMAND\_QUEUE\_FULL 时保证本次请求没有下发到设备，以后也不会下发，可以沿用同一 request\_id重试；下发与广播返回 TIMEOUT 时设备可能已执行或仍会执行，先按 metadata 的 command 或 broadcast 查询记录。没有 ErrorInfo 或 domain 为 apigw.iot 的 UNAVAILABLE、TIMEOUT 来自连接中断或网关超时，不适用上述保证，结果未知。设计见 docs/design/command.md 第 9.5 节。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `COMMAND_NOT_FOUND` | `NOT_FOUND` | 404 | 指令不存在、已超过保留期、属于他租户，或目标设备不在调用方的数据范围内。metadata：command。 |
+| `COMMAND_DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 目标设备不存在、已删除、属于他租户或不在调用方的数据范围内（BOLA 统一返回本原因）。metadata：device。 |
+| `COMMAND_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 广播的 product\_key，或人工干预脚本熔断的产品不存在、已删除或属于他租户，三者不区分。metadata：product\_key 或 product。 |
+| `BROADCAST_NOT_FOUND` | `NOT_FOUND` | 404 | 广播记录不存在、已超过保留期或属于他租户。metadata：broadcast。 |
+| `COMMAND_NOT_CANCELABLE` | `FAILED_PRECONDITION` | 400 | 指令不在排队状态，不能取消（已取消的指令再次取消返回当前记录，不报错）。metadata：command、state。 |
+| `COMMAND_THING_MODEL_NOT_PUBLISHED` | `FAILED_PRECONDITION` | 400 | 产品的物模型尚未发布，不能设置属性、获取属性或调用服务。metadata：product。 |
+| `COMMAND_PARAMETER_INVALID` | `INVALID_ARGUMENT` | 400 | 参数不符合已发布的物模型：标识符不存在、类型或取值不合法、属性只读、服务不存在。metadata：identifier、code（设备协议 §4.4 的 6101～6108，如只读属性 6104）。 |
+| `COMMAND_TOPIC_NOT_ALLOWED` | `FAILED_PRECONDITION` | 400 | 自定义下行的 path 不匹配该产品任何允许设备订阅（ACCESS\_SUB 或 ACCESS\_ALL）的 Topic 类。metadata：path。 |
+| `COMMAND_PAYLOAD_TOO_LARGE` | `INVALID_ARGUMENT` | 400 | 下行报文超过上限。组装时超限不创建指令；透传产品经脚本编码后超限时指令已创建，metadata 另带 command，补发时超限只出现在指令记录中。metadata：limit\_bytes、size\_bytes。 |
+| `COMMAND_SCRIPT_FAILED` | `FAILED_PRECONDITION` | 400 | 透传产品的解析脚本无法编码下行报文：没有已发布脚本、执行失败、执行超时、该脚本版本处于熔断状态或内容损坏。重试不会成功，须先修复或重新发布脚本。metadata：code（设备协议 §4.4 的 6800、6801、6802）。 |
+| `COMMAND_SCRIPT_VERSION_MISMATCH` | `FAILED_PRECONDITION` | 400 | 人工干预脚本熔断时，请求的脚本版本不是该产品当前已发布的版本：产品已发布新版本，或没有已发布的脚本（current\_version 为 0）。metadata：product、script\_version、current\_version。 |
+| `DEVICE_OFFLINE` | `FAILED_PRECONDITION` | 400 | 设备没有会话，同步调用不排队，直接失败。metadata：command、device。 |
+| `DEVICE_NOT_SUBSCRIBED` | `FAILED_PRECONDITION` | 400 | 设备在线但没有订阅该下行 Topic，同步调用直接失败。metadata：command、topic。 |
+| `COMMAND_REPLY_FAILED` | `FAILED_PRECONDITION` | 400 | 设备的应答码不是 200。只作为同步调用的返回错误，指令记录的 error\_reason 为空，应答内容见 reply\_code、reply\_message 与output。metadata：command、reply\_code、reply\_message。 |
+| `COMMAND_DELIVERY_REJECTED` | `FAILED_PRECONDITION` | 400 | 接入节点以永久性原因拒绝投递：Topic 不在设备允许范围、下行无法解析，或已超过下行的过期时间。metadata：command、detail（DeliveryAck.detail 的取值或 expired）。 |
+| `COMMAND_QUEUE_FULL` | `RESOURCE_EXHAUSTED` | 429 | 设备的离线队列已满，且产品的覆盖策略为拒绝新指令。metadata：command、limit。 |
+| `COMMAND_QUEUE_EVICTED` | `FAILED_PRECONDITION` | 400 | 设备的离线队列已满，本指令作为最旧的一条被淘汰（覆盖策略为丢弃最旧）。只出现在指令记录中。metadata：无。 |
+| `COMMAND_DELIVERY_UNKNOWN` | `FAILED_PRECONDITION` | 400 | 投递结果未知，且距首次下发已超过设备的下行去重窗口（设备协议 §4.9，10 分钟），不再补发，设备可能已执行。只出现在指令记录中。metadata：无。 |
+| `COMMAND_SUPERSEDED` | `FAILED_PRECONDITION` | 400 | 属性设置在写出前已被同一设备更晚创建、且含相同属性的设置取代，不再写出。多出现在指令记录中；首次下发等待期间被取代时，SetDeviceProperties 也返回本原因。metadata：command。 |
+| `COMMAND_ATTEMPTS_EXHAUSTED` | `FAILED_PRECONDITION` | 400 | 请求路径未能完成首次下发，后台重新投递达到次数上限。只出现在指令记录中。metadata：无。 |
 
 ## iot.common.v1
 

@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+// 本文件定义 command 审计记录（audit.command.{entity}.{action}，iot.event.v1.AuditRecord）使用的摘要，不用于任何 RPC。
+// 属性取值、服务参数与报文内容不进审计，需要时按 command 或 broadcast 读取记录。审计实体与动作见 docs/design/command.md
+// 第 10.3 节。
+
+package iot.command.v1;
+
+import "google/api/field_behavior.proto";
+import "iot/command/v1/command_script_circuit_service.proto";
+import "iot/command/v1/command_service.proto";
+
+// CommandAuditSummary 是 command 实体 created、canceled 审计的内容。
+message CommandAuditSummary {
+  // 指令资源名。
+  string command = 1;
+  // 目标设备资源名。
+  string device = 2;
+  // 指令类型。
+  Command.Type type = 3;
+  // 调用方式。
+  Command.Mode mode = 4;
+  // 方法名；自定义下行为空。
+  string method = 5;
+  // 下行 Topic。
+  string topic = 6;
+  // 涉及的属性标识符（属性设置与获取），最多 200 个。
+  repeated string property_ids = 7;
+  // 报文字节数；透传为编码前的大小。
+  int32 payload_size = 8;
+  // 写审计时的指令状态。
+  Command.State state = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// BroadcastAuditSummary 是 broadcast 实体 created 审计的内容，在汇总完成后写入。
+message BroadcastAuditSummary {
+  // 广播资源名。
+  string broadcast = 1;
+  // 目标产品的 productKey。
+  string product_key = 2;
+  // 广播 Topic。
+  string topic = 3;
+  // QoS。
+  int32 qos = 4;
+  // 报文字节数。
+  int32 payload_size = 5;
+  // 发起时存活的接入节点数。
+  int32 node_count = 6;
+  // 已执行广播的接入节点数（回执为 WRITTEN，没有写出任何连接时同样计入）。
+  int32 responded_node_count = 7;
+  // 各节点写出的连接数之和。
+  int64 recipient_count = 8;
+  // 为 true 表示处理中断，投递统计未知（由平台任务补写）。
+  bool result_unknown = 9;
+}
+
+// CommandScriptCircuitAuditSummary 是 script_circuit 实体 opened、reset 审计的内容。
+message CommandScriptCircuitAuditSummary {
+  // 产品资源名。
+  string product = 1;
+  // 脚本版本。
+  int64 script_version = 2;
+  // 动作。
+  CommandScriptCircuit.Action action = 3;
+}
+
+// PlatformTaskAuditSummary 是平台任务按租约周期汇总的审计内容，写入平台租户。
+message PlatformTaskAuditSummary {
+  // 任务名：finalize（终结扫描、定时器登记与清理）、queue_rebuild（离线队列核对与运行统计）。
+  string task = 1;
+  // 执行实例。
+  string instance = 2;
+  // 本租约周期处理的条数。
+  int64 processed_count = 3;
+  // 本租约周期失败的条数。
+  int64 failed_count = 4;
+}
