@@ -29,6 +29,22 @@ func TestTakeoverAcrossNodes(t *testing.T) {
 	require.NoError(t, err)
 	oldV3 := dialV3(t, v3Options(a.Addr(), "pk.dn3"))
 
+	// 两个旧客户端都收到 SUBACK 后，服务端才确定已完成 CONNACK 后的上线复核。
+	// 否则旧会话可能先在复核时主动退出，这一轮就不会走到跨节点踢线路径。
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	ack, err := old.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	require.NotNil(t, ack)
+	require.Equal(t, []byte{1}, ack.Reasons)
+	filter := subFilter("pk.dn3")
+	tok := oldV3.Subscribe(filter, 1, nil)
+	require.True(t, tok.WaitTimeout(waitFor))
+	require.NoError(t, tok.Error())
+	sub, ok := tok.(*pahov3.SubscribeToken)
+	require.True(t, ok)
+	require.Equal(t, map[string]byte{filter: 1}, sub.Result())
+
 	fresh, err := dialV5(t, b.Addr(), "pk.dn", v5Config{})
 	require.NoError(t, err)
 	freshV3 := dialV3(t, v3Options(b.Addr(), "pk.dn3"))
