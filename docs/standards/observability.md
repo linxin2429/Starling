@@ -66,7 +66,7 @@ flowchart LR
 | `grpc_server_started_total`、`grpc_server_handled_total` | counter | `grpc_type`、`grpc_service`、`grpc_method`（handled 另有 `grpc_code`） |
 | `grpc_server_handling_seconds` | histogram（带 exemplar） | `grpc_type`、`grpc_service`、`grpc_method` |
 | `iot_http_requests_total` | counter | `method`、`route`、`code`（HTTP 状态码），常量标签 `server` |
-| `iot_http_request_duration_seconds` | histogram | `method`、`route`（入口使用 `httpx.WithDurationRouteWildcard` 时固定为 `*`，按 RPC 的延迟看后端的 `grpc_server_handling_seconds`），常量标签 `server` |
+| `iot_http_request_duration_seconds` | histogram | `method`、`route`（入口使用 `httpx.WithDurationRouteWildcard` 时固定为 `*`，按 RPC 的延迟看后端的 `grpc_server_handling_seconds`；入口可用 `httpx.WithDurationSkipRoutes` 排除耗时由外部设备决定的路由），常量标签 `server` |
 | `iot_mq_messages_handled_total` | counter | `consumer`、`result`（`ack` / `nak` / `term` / `dlq` / `skipped`） |
 | `iot_mq_handler_duration_seconds` | histogram（带 exemplar） | `consumer` |
 | `iot_mq_consumer_pending_messages` | gauge | `stream`、`consumer` |
@@ -101,8 +101,8 @@ flowchart LR
 |---|---|---|---|
 | `iot_authn_jwks_fetches_total` | counter | `result`（`success` / `error`） | `authn.RemoteJWKS` 拉取远程 JWKS 的次数（`WithRemoteJWKSMetrics`），两个结果在注册时预置 0 |
 | `iot_authn_jwks_last_success_timestamp_seconds` | gauge | — | 最近一次成功拉取的 Unix 时间（秒），从未成功为 0；用于 JWKS 陈旧告警 |
-| `iot_<子系统>_broadcast_messages_total` | counter | `subject`、`result`（`applied` / `ignored` / `invalid`） | 缓存失效广播组件 `pkg/mq/broadcast` 的处理次数；子系统由使用方给出：`iamclient`（`iamclient.Broadcast`，iam 缓存失效广播）、`productclient`（`productclient.Broadcast`，产品缓存失效广播，product T5） |
-| `iot_<子系统>_broadcast_resets_total` | counter | `subject`、`reason`（`reconnected` / `slow_consumer`） | 同上组件因 NATS 重连或 slow consumer 重置本地缓存的次数 |
+| `iot_<子系统>_broadcast_messages_total` | counter | `subject`、`result`（`applied` / `ignored` / `invalid`） | MQ-19 受控例外广播组件 `pkg/mq/broadcast` 的处理次数；子系统由使用方给出：`iamclient`（`iamclient.Broadcast`，iam 缓存失效广播，push 另含会话吊销与租户停用）、`productclient`（`productclient.Broadcast`，产品缓存失效广播，product T5） |
+| `iot_<子系统>_broadcast_resets_total` | counter | `subject`、`reason`（`reconnected` / `slow_consumer`） | 同上组件因 NATS 重连或 slow consumer 可能丢失消息、通知处理器重置的次数，各组合在创建时预置 0 |
 | `iot_cache_pool_total_conns`、`iot_cache_pool_idle_conns`、`iot_cache_pool_pending_requests` | gauge | `pool`（`cache.WithName`，如 `valkey`、`valkey-state-writer`） | Valkey 连接池现状（抓取时读取 go-redis 统计） |
 | `iot_cache_pool_hits_total`、`iot_cache_pool_misses_total`、`iot_cache_pool_timeouts_total`、`iot_cache_pool_waits_total`、`iot_cache_pool_wait_duration_seconds_total`、`iot_cache_pool_stale_conns_total`、`iot_cache_pool_unusable_total` | counter | `pool` | 连接池取连接的命中、未命中、超时、等待与淘汰 |
 | `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败的次数，失败后按 1s～30s 退避重试；注册 consumer 时预置 0 |
@@ -166,7 +166,7 @@ apigw 的业务指标在 `services/apigw/internal/data/metrics.go` 集中定义�
 | `iot_apigw_ratelimit_fallbacks_total` | counter | `limiter`（`apigw_<层>`） | 限流因 Valkey 故障降级到进程内 |
 
 - 告警按「增长」判断的固定标签组合在 apigw 启动时预先输出为 0：`auth_requests{auth="jwt"|"aksk", result="unavailable"|"tenant_unknown"}`、`outbound_token_errors{reason="no_auth_result"}`、`state_store_errors{op}`、`access_key_resolves{result="unavailable"|"throttled"}`、`revocation_epoch_resets{reason}`、`tenant_state_events{result="rejected_jump"}`、各 `trigger` 的 `tenant_state_rebuilds{result="error"|"lost"}`、`idempotency_requests{result="record_failed"|"over_quota"|"bytes_over_quota"}`、`delegation_audit{result="error"}`。
-- 北向 HTTP 指标：`iot_http_requests_total` 与 `iot_http_request_duration_seconds` 的常量标签为 `server="api"`；耗时使用北向专用桶 0.005～5 秒（10 个桶，经 `httpx.WithDurationBuckets`，保留 1 秒桶供延迟 SLI 使用）。其他服务同样输出这两个指标，告警与看板按抓取任务附加的 `service="apigw"` 过滤。
+- 北向 HTTP 指标：`iot_http_requests_total` 与 `iot_http_request_duration_seconds` 的常量标签为 `server="api"`；耗时使用北向专用桶 0.005～5 秒（10 个桶，经 `httpx.WithDurationBuckets`，保留 1 秒桶供延迟 SLI 使用；command 同步等待设备的两条路由不计入耗时）。其他服务同样输出这两个指标，告警与看板按抓取任务附加的 `service="apigw"` 过滤。
 - apigw 依赖的 pkg 指标：`iot_http_*`、`iot_ratelimit_requests_total{limiter="apigw_*"}`（含 AK 回源限额 `apigw_akres`、`apigw_akres_global`）、`iot_authn_jwks_*`、`iot_iamclient_broadcast_*`、`iot_mq_*`（`svc="apigw"`；消费者 `consumer="apigw-dom-token"`、`"apigw-dom-tenant"`）、`iot_cache_pool_*`（`pool="valkey"`、`"valkey-state-writer"`）。gRPC 客户端由 otelgrpc 只生成追踪，没有 Prometheus 指标；iam 后端延迟以 iam 的 `grpc_server_handling_seconds` 观测。
 
 #### product 业务指标
@@ -188,7 +188,7 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 - 告警与看板按「增长」判断的固定标签组合在 product 启动时预先输出为 0：`tsl_publishes{result}`、`quota_rejections{quota}`、`signature_verifications{result}`、`secret_operations{op}` 的全部取值，以及登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`key_collisions` 无标签，注册即为 0。
 - product 依赖的 pkg 指标：`grpc_server_*`（服务名为 `iot.product.v1.<Service>`；内部接口为 `iot.product.v1.InternalService`）、`iot_db_*`（`pool="postgres"` 为业务池，`"postgres-dek"` 为 DEKStore 的小连接池）、`iot_mq_*`（含 outbox，`svc="product"`；product 没有 durable consumer）、`iot_authz_*`、`iot_iamclient_broadcast_*`（iam 权限广播）、`iot_leader_*`（`election="outbox.product"`）、`iot_ratelimit_requests_total{limiter="product_tsl_compute" | "product_tsl_publish"}`（`ratelimit.Instrument`，按租户、每副本）。
 
-**`pkg/productclient` 指标**（由使用产品缓存的下游服务注册到各自的 `app.Metrics()`：device（P1）、connector、processor、command、data、script（P2）；product 自身不注册）：
+**`pkg/productclient` 指标**（由使用产品缓存的下游服务注册到各自的 `app.Metrics()`：device（P1）、connector、processor、command、data（P2）；product 自身不注册）：
 
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
@@ -229,37 +229,148 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
 | `iot_connector_connections` | gauge | — | 本节点当前 MQTT 连接数 |
-| `iot_connector_connects_total` | counter | `result` | 连接尝试结果（成功、认证失败、限流、接管、UPLINK 不可提交时拒绝准入 `uplink_unavailable` 等） |
+| `iot_connector_connects_total` | counter | `result` | 连接尝试结果，`result` 取值见 [connector 设计](../design/connector.md) 第 6.2.3 节（16 个） |
+| `iot_connector_messages_received_total` | counter | `protocol` | 收到的上行报文数 |
 | `iot_connector_conn_events_pending` | gauge | — | 本节点待发（尚未收到 PubAck）的 `CONNECT`、`DISCONNECT` 信封数；超过阈值时拒绝新连接准入（P2 数据面共享契约 §5.1） |
 | `iot_connector_uplink_commit_duration_seconds` | histogram | — | 上行从收到 PUBLISH 到 UPLINK PubAck（提交点）的耗时，提交时限 5 s（ADR-0020 约定 1） |
 | `iot_connector_downlink_results_total` | counter | `result` | 下行投递回执结果（`DeliveryAck` 的结果类别） |
 | `iot_connector_reaped_sessions_total` | counter | — | 节点宕机回收者补发 `DISCONNECT(node_down)` 并删除的会话数 |
 | `iot_connector_revocation_watermark_regressions_total` | counter | — | 回源的权威结果低于吊销水位、以权威结果纠偏的次数（ADR-0035 约定 4） |
 | `iot_connector_downlink_session_mismatch_total` | counter | — | 指令类下行的目标设备与本节点同名会话的设备不一致（设备删除后同名重建）、回执 `NO_SESSION` 的次数 |
-| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计范围同 `MessageTrace`，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`，转存时不记样本；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
-| `iot_processor_messages_total` | counter | `result` | 上行处理结果（成功、设备报文错误、重复、拒绝等） |
-| `iot_processor_dedup_total` | counter | `result` | 去重窗口查询结果（命中、未命中） |
+| `iot_connector_connect_duration_seconds` | histogram | — | 收到 CONNECT 到写出 CONNACK 的耗时 |
+| `iot_connector_disconnects_total` | counter | `reason`（设备协议 §11.7） | 断开次数 |
+| `iot_connector_uplink_results_total` | counter | `qos`、`result`（`committed` / `unavailable` / `rate_limited` / `denied` / `malformed` / `superseded` / `unsupported` / `invalid`） | 上行处理结果（connector 设计第 6.7.3 节） |
+| `iot_connector_subscribe_rejections_total` | counter | `reason`（`acl_denied` / `shared_subscription` / `subscription_limit`） | 被拒绝的订阅 filter 数 |
+| `iot_connector_uplink_inflight` | gauge | — | 上行在途名额的占用数（已异步发布、尚未收到 PubAck） |
+| `iot_connector_uplink_partition_stalled` | gauge | `partition` | UPLINK 分区停顿状态，1 为持续 5 s 没有提交成功 |
+| `iot_connector_broadcast_skipped_total` | counter | — | 广播因下行在途已满、报文过大等原因跳过的连接数 |
+| `iot_connector_kicks_total` | counter | `action`、`result`（`done` / `not_found` / `rejected` / `no_responder` / `timeout`） | 节点控制请求结果（发起方） |
+| `iot_connector_reconcile_sessions_total` | counter | `result`（`restored` / `superseded` / `revoked` / `error`） | 对账中与注册表不一致的会话 |
+| `iot_connector_reconcile_duration_seconds` | histogram | `result`（`ok` / `partial` / `skipped`） | 每轮对账的 Valkey 读取累计耗时 |
+| `iot_connector_reconcile_age_seconds` | gauge | — | 距上次完整成功一轮对账的时间 |
+| `iot_connector_rechecks_total` | counter | `kind`（`device` / `certificate`）、`result`（`unchanged` / `revoked` / `unavailable`） | 在线会话主动复核 |
+| `iot_connector_expired_nodes` | gauge | — | 租约已过期且未回收完的节点数，由回收者的领导者上报 |
+| `iot_connector_lease_age_seconds` | gauge | — | 距上次节点租约续约成功的时间 |
+| `iot_connector_tenant_sync_age_seconds` | gauge | — | 距上次租户状态全量对账成功的时间 |
+| `iot_connector_tenant_state_events_total` | counter | `result`（`applied` / `stale` / `rejected_jump`） | 租户状态事件的合并结果；`rejected_jump` 为超过版本跳变上限 |
+| `iot_connector_crl_age_seconds` | gauge | — | 使用中的签发者里，距上次成功拉取 CRL 最久的时间；没有使用中的签发者时不输出 |
+| `iot_connector_crl_regressed_issuers` | gauge | — | CRL 编号倒退、正在拒绝新连接的签发者数 |
+| `iot_connector_config_reloads_total` | counter | `kind`（`tls` / `blocklist`）、`result` | 热更新结果 |
+| `iot_connector_trace_publish_failures_total` | counter | — | 连接日志发布失败次数 |
+| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计范围同 `MessageTrace`，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`；样本在事件全部 PubAck 时记一次：在此之前转存的不记，应答编码阶段转存的在首次处理时已记；`receive_time` 晚于本机时钟时记 0；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
+| `iot_processor_messages_total` | counter | `result`（`ok` / `device_error` / `unsupported` / `duplicate` / `script_error` / `forbidden` / `deferred` / `retry` / `hold` / `invalid`） | 每条上行信封每处理一次计一次；`deferred` 为转存 SCRIPT_RETRY，`hold` 为熔断期间留在本地 |
+| `iot_processor_dedup_total` | counter | `result`（`hit` / `miss`） | 去重窗口查询结果 |
 | `iot_processor_dedup_errors_total` | counter | — | Valkey 不可用时跳过去重的次数 |
 | `iot_processor_debounce_degraded_total` | counter | `cause`（`scheduler` / `quota` / `product_config` / `session_read`） | 离线防抖降级为立即 OFFLINE 的次数：scheduler 不可用、超时或熔断打开（`scheduler`），登记结果 `QUOTA_EXCEEDED`（`quota`），取不到产品配置（`product_config`），防抖到期复核读会话时 Valkey 出错或 processor 侧 Valkey 熔断打开（`session_read`）；四个取值在注册时预置 0 |
 | `iot_processor_product_circuit_open` | gauge | — | processor 侧 product 调用方熔断状态（1 为打开，打开时 `processor-uplink` 与 `processor-script-{pool}` 暂停拉取） |
 | `iot_processor_timer_cancel_failures_total` | counter | — | `CONNECT` 尽力取消防抖定时器失败的次数（到期时复核会话，不影响正确性） |
-| `iot_processor_script_retry_total` | counter | `pool` | script-runner 平台侧故障时转存 SCRIPT_RETRY 的信封数 |
+| `iot_processor_script_retry_total` | counter | `pool`、`reason`（`platform` / `tenant_overload`） | 转存 SCRIPT_RETRY 的信封数：`platform` 为 script-runner 平台侧故障或池的执行能力不足，`tenant_overload` 为租户超出脚本名额 |
+| `iot_processor_script_overload_rejected_total` | counter | `pool` | 租户过载且超出转存上限，按 6801 处理的信封数 |
+| `iot_processor_points_total` | counter | `kind`（`property` / `event`）、`result`（`accepted` / `dropped`） | 数据点计量 |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer`） | 批处理各阶段耗时，`defer` 为转存 SCRIPT_RETRY |
+| `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 离线防抖登记与到期判定的正常结果，降级另计 |
+| `iot_processor_circuit_open` | gauge | `dependency`（`events` / `script_retry` / `scheduler` / `valkey`） | processor 侧熔断状态（1 为打开）；product 见 `iot_processor_product_circuit_open` |
+| `iot_processor_best_effort_failures_total` | counter | `target`（`trace` / `realtime` / `reply`） | 至多一次发布（TRACE、`rt`、系统应答）的失败 |
+| `iot_processor_script_overrides` | gauge | — | 控制表中的脚本熔断人工打开记录数，含脚本版本已更新、不再起作用的记录 |
+| `iot_processor_script_override_sync_failures_total` | counter | — | 读取脚本熔断控制表失败的次数 |
+| `iot_processor_audit_result_failures_total` | counter | — | 脚本熔断人工干预执行后的审计没有写入的次数（ADR-0043） |
+| `iot_data_writer_messages_total` | counter | `consumer`、`result`（`written` / `skipped` / `expired` / `invalid` / `retry` / `held`） | writer 逐条处理结果 |
+| `iot_data_writer_batch_duration_seconds` | histogram | `consumer` | 单批处理耗时 |
+| `iot_data_writer_end_to_end_seconds` | histogram | `consumer` | 事件发布到写入成功的耗时 |
+| `iot_data_tdengine_circuit_state` | gauge | — | writer 的 TDengine 熔断：0 关闭、1 恢复中、2 打开 |
+| `iot_data_valkey_circuit_open` | gauge | — | `data-writer-latest` 的 Valkey 熔断（1 为打开） |
+| `iot_data_product_circuit_open` | gauge | — | writer 的 product 熔断（1 为打开，`data-writer-tdengine` 暂停） |
+| `iot_data_schema_request_circuit_open` | gauge | — | 写入补偿通道熔断（1 为打开，`data-writer-tdengine` 暂停） |
+| `iot_data_query_circuit_open` | gauge | — | data-api 的 TDengine 查询熔断（1 为打开） |
+| `iot_data_cmdlog_stale_revisions_total` | counter | — | 跳过的旧 `revision`（TD-25） |
+| `iot_data_schema_requests_total` | counter | `source`（`tsl_published` / `write_compensation` / `startup`）、`result` | DDL 处理结果 |
+| `iot_data_schema_request_age_seconds` | gauge | — | 最久未处理的 schema 请求的等待时长 |
+| `iot_data_schema_drifts` | gauge | `kind`（`stable` / `column` / `tag` / `width`） | 结构核对发现、尚未处置的差异数（ADR-0046 约定 5），只由 schema leader 输出 |
+| `iot_data_schema_check_timestamp_seconds` | gauge | — | 最近一次核对完全部库的时间，只由 schema leader 输出 |
+| `iot_data_schema_cache_refreshes_total` | counter | `trigger` | 存储 schema 缓存回源 |
+| `iot_data_route_refreshes_total` | counter | `trigger`、`result` | 租户档位路由对账 |
+| `iot_data_route_unknown_tenant_total` | counter | — | 对账后仍没有档位库的消息数 |
+| `iot_data_latest_backfills_total` | counter | `result` | 最新值回填结果，含放弃的原因 |
+| `iot_data_latest_backfill_queue_length` | gauge | — | 回填队列长度 |
+| `iot_data_queries_total` | counter | `query`、`result`（含 `fallback` / `incomplete` / `rejected` / `timeout`） | data-api 查询结果 |
+| `iot_data_query_duration_seconds` | histogram | `query` | data-api 查询耗时 |
+| `iot_data_queries_abandoned` | gauge | — | 已返回超时、仍在驱动中执行的查询数 |
+| `iot_data_dlq_operations_total` | counter | `operation`、`result`（`succeeded` / `duplicate` / `failed`） | 死信查看、重放、丢弃，批量重放按条计入 |
+| `iot_data_dlq_replay_published_total` | counter | `consumer`（各脚本池的 `processor-script-{pool}` 合计为 `processor-script`） | 预期由该消费者收到的重放消息数，发布前累加，启动时按重放登记表预置 0；重放上行死信时另给 `processor-script` 加 1 |
 | `iot_mq_consumer_paused` | gauge | `consumer` | `pkg/mq` 消费者因熔断暂停拉取（1 为暂停）；清单见 [NATS 规范](messaging-nats.md) MQ-72 |
 | `iot_command_rtt_seconds` | histogram | — | 指令从下发到收到设备应答的耗时 |
-| `iot_command_results_total` | counter | `result` | 指令终态（成功、失败、超时、过期、取消等） |
-| `iot_command_queue_length` | gauge | — | 离线队列中待补发的指令数 |
+| `iot_command_results_total` | counter | `result`（`succeeded` / `reply_failed` / `failed` / `timeout` / `expired` / `canceled`） | 指令终态；`reply_failed` 为设备应答码不是 200，`failed` 为平台侧失败 |
+| `iot_command_queue_length` | gauge | — | 离线队列中待补发的指令数（按 PG 中排队状态的指令统计，由 `cq-rebuild.command` 的 leader 每分钟更新） |
 | `iot_command_reply_unmatched_total` | counter | — | 应答或「已送达」事件按（租户, 设备, `command_mid`）找不到指令记录、或目标设备不符而被忽略的次数 |
 | `iot_command_status_resend_degraded_total` | counter | — | `command-status` 直接登记补发定时器失败、改写 resend 登记意图的次数 |
 | `iot_command_timer_quota_exceeded_total` | counter | — | 定时器登记者收到 `QUOTA_EXCEEDED` 的条目数（该租户的意图被隔离退避） |
 | `iot_command_rrpc_timeout_write_failures_total` | counter | — | 同步调用的等待副本超时时写入 TIMEOUT 失败（PG 不可用）的次数，记录交给 rrpc 定时器或终结扫描 |
-| `iot_scheduler_timers_pending` | gauge | — | 尚未到期的定时器数 |
-| `iot_scheduler_internal_calls_total` | counter | `caller`、`method`、`result` | 内部方法调用结果（含被拒绝）；`ScheduleTimers`、`CancelTimers` 不逐次审计，以此计数与告警代替（SEC-120 例外） |
-| `iot_scheduler_fire_delay_seconds` | histogram | — | 到期投递时间与计划到期时间之差；目标 P99 < 1 s（ADR-0040） |
-| `iot_script_exec_duration_seconds` | histogram | `pool` | 单次脚本执行耗时 |
-| `iot_script_exec_failures_total` | counter | `pool`、`reason` | 执行失败（异常、超时、超出整批预算、输出非法、输出过大） |
-| `iot_script_circuit_open_total` | counter | `pool` | 「租户 × 产品 × 脚本版本」熔断打开次数 |
-| `iot_push_connections` | gauge | — | 当前 WebSocket / SSE 连接数 |
-| `iot_push_dropped_total` | counter | `reason` | 丢弃的推送消息（core 订阅超出待处理上限、慢连接） |
+| `iot_command_dispatch_total` | counter | `trigger`（`request` / `resend` / `retry` / `sweep`）、`result`（`written` / `not_subscribed` / `rate_limited` / `transient_error` / `no_session` / `node_draining` / `expired` / `rejected` / `unknown` / `superseded` / `script_error` / `script_rejected` / `payload_too_large` / `script_unavailable` / `session_error`） | 每次下发的结果，各取值对应 [command 设计](../design/command.md) 第 5.5 节结果处理表的一行 |
+| `iot_command_dispatch_duration_seconds` | histogram | — | 从收到请求到写出设备连接的耗时；只在请求路径写出时记录，不含离线补发、重试与重新投递 |
+| `iot_command_failures_total` | counter | `reason`（`DEVICE_OFFLINE` / `DEVICE_NOT_SUBSCRIBED` / `RATE_LIMITED` / `UNAVAILABLE` / `COMMAND_DELIVERY_REJECTED` / `COMMAND_DELIVERY_UNKNOWN` / `COMMAND_SUPERSEDED` / `COMMAND_SCRIPT_FAILED` / `COMMAND_PAYLOAD_TOO_LARGE` / `COMMAND_QUEUE_FULL` / `COMMAND_QUEUE_EVICTED` / `COMMAND_ATTEMPTS_EXHAUSTED`） | 平台侧失败，取值为指令记录的 `error_reason`；全部取值预置 0 |
+| `iot_command_overdue` | gauge | — | 超过截止时间 90 秒仍未终结的指令数；更新者同 `iot_command_queue_length`，没有持有租约或统计失败时不输出 |
+| `iot_command_sync_inflight` | gauge | — | 本副本等待中的同步调用数 |
+| `iot_command_timer_intents` | gauge | `state`（`pending` / `quarantined`） | 定时器登记意图数 |
+| `iot_command_timer_intent_lag_seconds` | gauge | `kind`（`rrpc` / `resend` / `retry` / `expire`） | 该种类最早一条待处理意图的等待时长，没有时为 0 |
+| `iot_command_queue_rebuilds_total` | counter | `cause`（`marker_missing` / `periodic`）、`result`（`success` / `error`） | 离线队列重建与核对的轮次；全部组合预置 0 |
+| `iot_command_queue_markers_not_ready` | gauge | — | 不是 `ready` 的离线队列代标记数，由 leader 每次检查后更新 |
+| `iot_command_queue_repaired_total` | counter | `kind`（`member` / `trigger`） | 核对时补齐的队列成员数，以及为缺少触发点的指令补登记的重试数 |
+| `iot_command_broadcasts_total` | counter | `result`（`complete` / `partial` / `unknown`） | 广播次数；`partial` 为有节点没有返回 WRITTEN（没有回执，或拒绝执行） |
+| `iot_command_publish_failures_total` | counter | `target`（`rt` / `rpc_reply`） | 尽力发布的 core 消息失败次数；两个取值预置 0 |
+| `iot_scheduler_timers_pending` | gauge | — | 本副本持有的分片中尚未到期的定时器数，按实例求和得到总数 |
+| `iot_scheduler_internal_calls_total` | counter | `caller`、`method`、`result`（`allowed` / `denied`） | 内部方法的调用判定，`denied` 预置 0；`ScheduleTimers`、`CancelTimers` 不逐次审计，以此计数与告警代替（SEC-120 例外） |
+| `iot_scheduler_timer_operations_total` | counter | `caller`、`outcome`（`created` / `replaced` / `unchanged` / `superseded` / `quota_exceeded` / `canceled` / `not_found` / `kept_newer`） | 登记与取消的逐条结果 |
+| `iot_scheduler_fire_delay_seconds` | histogram | — | 到期时延：收到 PubAck 的时间减去应投递时刻，即 max(计划到期时间, 登记时间)；目标 P99 < 1 s（ADR-0040） |
+| `iot_scheduler_dispatch_lag_seconds` | gauge | — | 投递滞后：现在减去投递水位，取本副本持有的分片中的最大值。水位之前应投递的定时器都已投递，取得租约时为当时的时刻；正常时约 1 秒，扫描或发布停顿时持续增长（[scheduler 设计](../design/scheduler.md) 第 15 节） |
+| `iot_scheduler_fires_total` | counter | `result`（`published` / `duplicate` / `failed` / `stale`） | 投递循环的发布结果；`duplicate` 为命中 TIMERS 去重窗口，`stale` 为发布后发现已被取消或覆盖。经 outbox 补投递的见 `iot_mq_outbox_*` |
+| `iot_scheduler_index_degraded` | gauge | — | 近端索引不可用、改为每 200 ms 扫描 PG 时为 1 |
+| `iot_scheduler_purge_lag_seconds` | gauge | — | 最早一个超过 24 小时保留期而未删除的行已超期的时间 |
+| `iot_script_exec_duration_seconds` | histogram | `pool` | 已发布脚本的单条执行耗时（执行子进程内测得，不含排队与编译）；自定义桶 0.1～250 ms |
+| `iot_script_exec_failures_total` | counter | `pool`、`reason`（`exception` / `timeout` / `memory` / `crash` / `output_invalid` / `output_too_large` / `batch_output` / `batch_budget`） | 逐条失败：脚本异常、超时、内存超限、执行子进程异常退出、输出非法、单条输出过大、超出整批输出上限、脚本耗时用完整批预算未执行 |
+| `iot_script_circuit_open_total` | counter | `pool` | 「租户 × 产品 × 脚本版本」服务端熔断打开次数，含探测失败后的重新打开 |
+| `iot_script_rejections_total` | counter | `pool`、`reason`（`circuit_open` / `compile_failed` / `tenant_busy` / `overloaded`） | 没有逐条结果的整批错误，不含回源失败；`overloaded` 为其余全部 `UNAVAILABLE`：副本准入、等待槽位到期、CPU 争用用完预算、执行子进程不能启动 |
+| `iot_script_queue_wait_seconds` | histogram | `pool` | 从取得源码到取得执行槽位的等待 |
+| `iot_script_worker_busy`、`iot_script_worker_slots` | gauge | `pool` | 执行中的子进程数与配置的槽位数 |
+| `iot_script_worker_exits_total` | counter | `pool`、`reason`（`timeout` / `memory` / `crash` / `recycle`） | 执行子进程退出，含编译阶段与草稿 |
+| `iot_script_worker_start_failures_total` | counter | `pool` | 执行子进程启动失败，含 READY 超时与版本不符 |
+| `iot_script_source_loads_total` | counter | `pool`、`result`（`hit` / `loaded` / `not_found` / `mismatch` / `error`） | 脚本源码缓存查询与回源结果；`mismatch` 为版本或摘要不符 |
+| `iot_script_draft_runs_total` | counter | `pool`、`result`（`ok` / `failed` / `compile_error` / `rejected`） | 草稿运行结果，不计入 `iot_script_exec_failures_total` |
+| `iot_script_internal_calls_total` | counter | `caller`、`method`、`result`（`allowed` / `denied`） | 内部方法按调用方计数 |
+| `iot_push_connections` | gauge | `transport`（`websocket` / `sse`） | 当前实时连接数 |
+| `iot_push_connection_limit`、`iot_push_device_subscription_limit` | gauge | — | 单副本连接数、设备订阅数上限 |
+| `iot_push_sessions` | gauge | `state`（`pending` / `active` / `suspended` / `reauthentication_required`） | 会话状态分布 |
+| `iot_push_handshakes_total` | counter | `transport`、`result`（`ok` / `unauthenticated` / `denied` / `quota` / `rate_limited` / `invalid` / `unavailable` / `internal`） | 从接受请求到首次认证结束的结果，每个连接一次；最后一次提交得到 `UNAVAILABLE`、之后没有成功的连接计为 `unavailable`；租户已停用计为 `denied` |
+| `iot_push_handshake_duration_seconds` | histogram | `transport` | 收到令牌到会话可用的耗时 |
+| `iot_push_closes_total` | counter | `reason`（`client` / `token_expired` / `reauthentication_timeout` / `session_mismatch` / `session_revoked` / `tenant_disabled` / `slow_consumer` / `heartbeat` / `protocol` / `quota` / `shutdown` / `internal`） | 首次认证成功之后的连接关闭原因 |
+| `iot_push_messages_total` | counter | `type`、`result`（`matched` / `unmatched` / `invalid` / `unregistered`） | 收到的 `rt` 消息 |
+| `iot_push_frames_total` | counter | `type` | 写出的更新帧 |
+| `iot_push_dropped_total` | counter | `reason`（`upstream` / `queue_overflow` / `tenant_memory` / `replica_memory`） | 丢弃的更新：core 订阅超出待处理上限、会话发送队列溢出、租户与副本的排队字节达到上限 |
+| `iot_push_data_loss_notices_total` | counter | `cause` | 发给客户端的「更新可能丢失」通知 |
+| `iot_push_delivery_duration_seconds` | histogram（带 exemplar） | `type` | 从收到 `rt` 消息到写入客户端连接完成，不含会话暂停期间；0.2 s 附近加密桶（OBS-14） |
+| `iot_push_event_age_seconds` | histogram | `type`（不含 `status`） | 分发时刻减去平台时间（属性取 `receive_time`，指令与任务取状态变化时间） |
+| `iot_push_queued_bytes` | gauge | — | 全部发送队列与控制队列（待发的更新与应答）的字节数 |
+| `iot_push_device_subscriptions`、`iot_push_tenant_subscriptions` | gauge | — | 设备订阅对数（含不可见的设备）、NATS 租户订阅数 |
+| `iot_push_visibility_resolves_total` | counter | `trigger`（`subscribe` / `periodic` / `permission` / `renewal`）、`result`（`ok` / `rate_limited` / `unavailable` / `error`） | `ResolveDeviceTargets` 调用 |
+| `iot_push_visibility_resolve_duration_seconds` | histogram | — | 单次可见性解析耗时 |
+| `iot_push_revocation_lag_seconds` | histogram | — | 会话吊销、租户停用与用户授权变化的生效延迟（本副本处理完全部匹配会话的时刻 − `occur_time`，ADR-0045）；桶同 `iot_apigw_revocation_lag_seconds`，目标 P99 ≤ 5 秒 |
+| `iot_push_revocation_records` | gauge | — | 内存中保留的吊销记录数 |
+| `iot_push_revocation_evictions_total` | counter | — | 达到 `revocation.max_records` 而提前淘汰的吊销记录，相应令牌最晚在到期时失效 |
+
+**simulator 指标**（测试工具，只在压测与 e2e 环境抓取；`group` 为场景分组名，每个场景不超过 16 个；取值清单见 [device-sdk 设计](../design/device-sdk.md) 第 15.1 节）：
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_simulator_connections` | gauge | `group` | 当前在线设备数 |
+| `iot_simulator_connects_total` | counter | `group`、`result` | 连接尝试 |
+| `iot_simulator_disconnects_total` | counter | `group`、`by` | 断开，按发起方 |
+| `iot_simulator_uplink_messages_total` | counter | `group`、`kind`、`result` | 上行最终结果 |
+| `iot_simulator_uplink_resends_total` | counter | `cause` | 应用层重发 |
+| `iot_simulator_uplink_commit_duration_seconds` | histogram | `group` | 写出到 PUBACK |
+| `iot_simulator_uplink_reply_duration_seconds` | histogram | `group` | 写出到平台应答，1 s 附近加密桶（OBS-14） |
+| `iot_simulator_schedule_lag_seconds` | histogram | — | 压测端调度延迟；计量阶段 P99 超过 100 ms 时本次运行无效 |
+| `iot_simulator_outbox_messages` | gauge | `group` | 全部设备待发报文合计 |
+| `iot_simulator_downlink_messages_total` | counter | `group`、`result` | 收到的下行 |
+| `iot_simulator_commands_total` | counter | `kind`、`result` | 经北向 API 下发的指令 |
 
 **`pkg/scriptclient` 指标**（调用方侧脚本熔断，子系统为基础组件 `scriptclient`，由使用它的服务在 Registerer 非 nil 时注册到各自的 `app.Metrics()`：processor、command、product（P2）；script-runner 自身不注册）：
 
@@ -271,31 +382,115 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 
 - `pkg/tdx` 在 P2 增加语句缓存命中与 prepare 次数指标（`iot_tdx_stmt_cache_total`、`iot_tdx_stmt_prepare_total`），清单见 [TDengine 规范](database-tdengine.md) TD-62。
 - 数据面延迟 SLO：上行端到端处理时延（从信封 `receive_time` 起算，含 UPLINK 排队）P99 < 1 s，按 `iot_processor_process_duration_seconds` 计算（OBS-80）；定时器到期时延 P99 < 1 s，按 `iot_scheduler_fire_delay_seconds` 计算。
+- data 的 SLO（`deploy/observability/slo/data.yaml`，30 天）：北向查询非 5xx 比例 99.9%；最新值查询 < 100 ms 占 99%；原始数据查询 < 500 ms 占 99%；聚合查询 < 2 s 占 99%；事件发布到落库 < 1 s 占 99%。
+- push 的 SLO（`deploy/observability/slo/push.yaml`，30 天）：握手可用性 99.9%（`iot_push_handshakes_total` 中 `result` 不为 `unavailable`、`internal`）；投递时延 99% ≤ 0.2 s（`iot_push_delivery_duration_seconds`）。SSE 请求的 `iot_http_request_duration_seconds{server="realtime"}` 是流的存续时间，不用于延迟告警与 SLO。
+- 其余数据面服务的 SLO 见各自设计文档的「监控告警」一节。
 
-P2 数据面告警（名称按 OBS-70，阈值与 `for` 由各服务设计按压测结果给出）：
+P2 数据面告警（名称按 OBS-70；`for` 与处置见各服务设计的「监控告警」一节，阈值由 P2 压测校准）。带 `team: security` 的告警不论级别都送安全值班：
 
 | 告警 | 触发条件 | severity | 所属服务 |
 |---|---|---|---|
 | `IotDataEventsBufferLow` | EVENTS 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream=~"EVENTS_[0-9]+"}`）低于 30 分钟（TD-36）；EVENTS 只由本告警负责，`IotMqStreamBufferLow` 排除 EVENTS（规则修改由 T2-17 完成） | `warning` | data |
-| `IotDataWriterCircuitOpen` | `data-writer-tdengine` 熔断打开超过 5 分钟 | `warning` | data |
+| `IotDataWriterCircuitOpen` | TDengine 熔断未关闭（打开或恢复中）超过 5 分钟：`min_over_time(iot_data_tdengine_circuit_state[5m]) > 0`；磁盘空间不足时熔断在两个状态之间往复，只看「打开」会漏报 | `warning` | data |
+| `IotDataWriterDependencyCircuitOpen` | `iot_data_product_circuit_open` 或 `iot_data_schema_request_circuit_open` 为 1 超过 5 分钟，`data-writer-tdengine` 已暂停 | `warning` | data |
+| `IotDataWriterLagHigh` | `data-writer-tdengine` 未暂停而积压超过 10 万条持续 5 分钟 | `warning` | data |
+| `IotDataWriterDlq` | data 的任一 durable 新增死信 | `warning` | data |
+| `IotDataTslDeadLetter` | `data-dom-tsl` 有消息进入 DLQ | `critical` | data |
+| `IotDataSchemaRequestStuck` | TDengine 熔断关闭而 schema 请求等待超过 60 s | `critical` | data |
+| `IotDataSchemaConflict` | schema 请求失败（产品不存在、库不存在、结构冲突、超过行长或列数预算） | `warning` | data |
+| `IotDataRouteUnknownTenant` | 对账后仍有租户没有档位库，持续 5 分钟 | `critical` | data |
+| `IotDataWriteErrors` | 写入错误（除过期数据）占比超过 1%，持续 5 分钟（TD-63） | `critical` | data |
+| `IotDataWriteLatencyHigh` | `iot_tdx_write_duration_seconds` P99 超过 1 s 持续 5 分钟（TD-63） | `warning` | data |
+| `IotDataLatestCircuitOpen` | `data-writer-latest` 的 Valkey 熔断打开超过 2 分钟 | `critical` | data |
+| `IotDataQueryAvailabilityBudgetBurn`、`IotDataQueryLatencyHigh`、`IotDataWriteLatencyBudgetBurn` | 查询可用性、三项查询时延、写入时延 SLO 的多窗口燃烧率（data 设计第 15.2、15.3 节） | `critical` / `warning` | data |
+| `IotDataDlqReplayed` | 发生死信重放 | `info`，`team: security` | data |
+| `IotDataReplayUnaccounted` | 某消费者 15 分钟内收到的重放消息多于 data-api 25 小时内的发布记录（各脚本池合并比较；表达式与聚合规则 `consumer:iot_mq_replayed_messages:increase15m` 见 [data 设计](../design/data.md) 第 15.2 节） | `critical`，`team: security` | data |
+| `IotDataReaderAdapterWrite` | data-api 专用 taosAdapter 出现 INSERT 或 STMT 记录（ADR-0046） | `critical`，`team: security` | data |
+| `IotDataSchemaDrift` | TDengine 中出现平台没有创建的超级表、列、标签，或被加宽的字符串列（`iot_data_schema_drifts` > 0，ADR-0046） | `critical`，`team: security` | data |
+| `IotDataSchemaCheckStale` | 超过 3 小时没有完成一次结构核对，或该指标缺失 10 分钟 | `warning` | data |
+| `IotInfraTdengineDnodeDown` | `taos_cluster_info_dnodes_alive` 小于 `taos_cluster_info_dnodes_total` 持续 2 分钟（TD-63） | `critical` | infra |
+| `IotInfraTdengineDiskHigh` | dnode 磁盘使用率超过 80% 持续 10 分钟（TD-63） | `warning` | infra |
+| `IotInfraTdengineSubtablesSurge` | 子表总数 24 小时增长超过 20% 且多于 1 万张（TD-63） | `warning` | infra |
 | `IotProcessorUplinkPaused` | `processor-uplink` 因 EVENTS 或 SCRIPT_RETRY 写满或不可用、或 processor 侧 product 熔断打开而暂停拉取；EVENTS 整体故障时同样覆盖 `processor-script-{pool}` 与 `processor-timer` 的暂停（`iot_mq_consumer_paused`） | `warning` | processor |
 | `IotProcessorDebounceDegraded` | `iot_processor_debounce_degraded_total{cause!="session_read"}` 增长（scheduler 不可用、超时、熔断打开或超配额，或取不到产品配置，离线防抖降级） | `warning` | processor |
 | `IotProcessorTimerSessionDegraded` | `iot_processor_debounce_degraded_total{cause="session_read"}` 增长：防抖到期复核读会话失败（Valkey 出错或 processor 侧 Valkey 熔断打开），直接产出 OFFLINE | `warning` | processor |
-| `IotProcessorSchedulerCircuitOpen` | processor 侧的 scheduler 熔断打开（离线防抖直接降级，`CONNECT` 跳过取消） | `warning` | processor |
+| `IotProcessorSchedulerCircuitOpen` | `iot_processor_circuit_open{dependency="scheduler"} == 1`（离线防抖直接降级，`CONNECT` 跳过取消） | `warning` | processor |
 | `IotProcessorProductCircuitOpen` | processor 侧的 product 熔断打开（`iot_processor_product_circuit_open`），`processor-uplink` 与 `processor-script-{pool}` 暂停拉取 | `warning` | processor |
-| `IotCommandResendDegraded` | `iot_command_status_resend_degraded_total` 增长，或定时器登记意图积压（scheduler 不可用时补发与重试等待补登记） | `warning` | command |
+| `IotCommandResendDegraded` | `iot_command_status_resend_degraded_total` 增长，或 `iot_command_timer_intent_lag_seconds{kind!="retry"} > 60` 持续 2 分钟（scheduler 不可用时等待补登记） | `warning` | command |
 | `IotCommandTimerQuotaExceeded` | `iot_command_timer_quota_exceeded_total` 增长：某租户的未结束定时器达到 scheduler 配额，其意图被隔离退避 | `warning` | command |
-| `IotSchedulerInternalCallsDenied` | `iot_scheduler_internal_calls_total{result="denied"}` 增长，或调用量相对基线突增（SEC-120 例外的条件） | `warning` | scheduler |
-| `IotScriptRunnerUnavailable` | 任一调用方的某个池的调用方熔断打开（`iot_scriptclient_pool_circuit_open == 1`，按 `job`、`pool` 分组），或 `iot_processor_script_retry_total` 持续增长。processor 侧：该池租户的脚本消息转存 SCRIPT_RETRY 等待恢复；command 侧：同步调用返回 `UNAVAILABLE`，异步指令保持 CREATED，由终结扫描重新投递 | `warning` | 调用方（processor、command） |
-| `IotProcessorScriptRetryBufferLow` | SCRIPT_RETRY 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"}`）低于 10 分钟；写满后 `processor-uplink` 暂停拉取，全部租户停顿 | `critical` | processor |
-| `IotConnectorRevocationDeadLetter` | `connector-dom-device` 有消息进入 DLQ（ADR-0035） | `critical` | connector |
-| `IotConnectorReaperBacklog` | 租约已过期但尚未回收的节点或会话积压 | `warning` | connector |
-| `IotConnectorUplinkAdmissionRejected` | `iot_connector_connects_total{result="uplink_unavailable"}` 增长，或 `iot_connector_conn_events_pending` 超过阈值：UPLINK 不可提交，新连接被拒绝准入 | `warning` | connector |
+| `IotSchedulerInternalCallsDenied` | `iot_scheduler_internal_calls_total{result="denied"}` 增长（SEC-120 例外的条件） | `warning` | scheduler |
+| `IotSchedulerInternalCallsBurst` | 某调用方 10 分钟内登记或取消的条目数（按 `iot_scheduler_timer_operations_total` 分别统计）超过此前 1 小时平均值的 10 倍，且超过 5 万条；没有历史数据时平均值按 0 计（SEC-120 例外的条件）。按条目统计是因为一次调用可带 500 条 | `info`，`team: security` | scheduler |
+| `IotSchedulerSupersededHigh` | processor 10 分钟内的登记条目中 `superseded` 超过 1000 条且占 20% 以上：断开登记大量失效，设备会停留在线，查会话 epoch 是否回退、最高版本是否被异常抬高 | `warning` | scheduler |
+| `IotScriptRunnerUnavailable` | 任一调用方的某个池的调用方熔断打开（`iot_scriptclient_pool_circuit_open == 1`，按 `job`、`pool` 分组），或 `iot_processor_script_retry_total{reason="platform"}` 持续增长。processor 侧：该池租户的脚本消息转存 SCRIPT_RETRY 等待恢复；command 侧：同步调用返回 `UNAVAILABLE`，异步指令由终结扫描（CREATED）或 `retry` 定时器（QUEUED）重新投递 | `warning` | 调用方（processor、command） |
+| `IotProcessorScriptRetryBufferLow` | SCRIPT_RETRY 有效缓冲时长（`iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"}`）低于 10 分钟，且剩余容量低于 45%（租户过载的转存不会使剩余容量低于一半）；写满后 `processor-uplink` 暂停拉取，全部租户停顿。表达式见表后 | `critical` | processor |
+| `IotProcessorScriptTenantOverloaded` | `iot_processor_script_retry_total{reason="tenant_overload"}` 持续增长 10 分钟：某租户的脚本过慢或流量过大，等不到名额或使 `processor-uplink` 积压，消息延后处理，超出转存上限的得到 6801；从 WARN 日志取得租户 | `warning` | processor |
+| `IotProcessorDedupUnavailable` | `iot_processor_dedup_errors_total` 持续增长 5 分钟：去重窗口不可用，设备重发的事件可能重复入库 | `warning` | processor |
+| `IotProcessorScriptOverrideStale` | `iot_processor_script_override_sync_failures_total` 持续增长 5 分钟：新的脚本熔断干预不能在全部副本生效 | `warning` | processor |
+| `IotProcessorAuditResultFailing` | `iot_processor_audit_result_failures_total` 在 10 分钟内增长：脚本熔断的人工干预已执行，但结果审计没有写入，审计中只有「已请求」；按 ERROR 日志与控制表核对 | `warning` | processor |
+| `IotConnectorRevocationDeadLetter` | `connector-dom-device` 或 `connector-dom-tenant` 有消息进入 DLQ（ADR-0035、[connector 设计](../design/connector.md) 第 6.6 节） | `critical` | connector |
+| `IotConnectorReaperBacklog` | `max(iot_connector_expired_nodes) > 0` 持续 2 分钟：租约已过期的节点未回收完 | `warning` | connector |
+| `IotConnectorUplinkAdmissionRejected` | `iot_connector_connects_total{result="uplink_unavailable"}` 5 分钟内增长，或任一分区 `iot_connector_uplink_partition_stalled == 1` 持续 1 分钟，或 `iot_connector_conn_events_pending` 超过 4000 持续 2 分钟：连接事件积压或新连接被拒绝准入 | `warning` | connector |
+| `IotConnectorUplinkInvalid` | `iot_connector_uplink_results_total{result="invalid"}` 10 分钟内增长：connector 构造的信封不合规，相关设备的上行无法提交 | `critical` | connector |
+| `IotConnectorRegistryUnavailable` | `iot_connector_lease_age_seconds > 15` 持续 1 分钟，或 `registry_unavailable` 占连接尝试 5% 以上持续 2 分钟 | `critical` | connector |
+| `IotConnectorConnectionsNearLimit` | 连接数超过单节点上限的 85% 持续 10 分钟 | `warning` | connector |
+| `IotConnectorAuthFailureBurst` | `iot_connector_connects_total{result="auth_failed"}` 超过基线 10 倍且 10 分钟内超过 5000 | `warning`，`team: security` | connector |
+| `IotConnectorWatermarkRegression` | `iot_connector_revocation_watermark_regressions_total` 10 分钟内增长 | `warning`，`team: security` | connector |
+| `IotConnectorReconcileStale` | `iot_connector_reconcile_age_seconds > 90` 持续 1 分钟 | `warning` | connector |
+| `IotConnectorTenantSyncStale` | `iot_connector_tenant_sync_age_seconds > 900` 持续 1 分钟 | `warning` | connector |
+| `IotConnectorTenantStateVersionJump` | `iot_connector_tenant_state_events_total{result="rejected_jump"}` 10 分钟内增长：租户状态事件可能是伪造的 | `critical`，`team: security` | connector |
+| `IotConnectorCrlStale` | `iot_connector_crl_age_seconds > 900` 持续 1 分钟：X.509 新连接逐次查询 pki | `warning` | connector |
+| `IotConnectorCrlRegressed` | `iot_connector_crl_regressed_issuers > 0`：该签发者的新连接全部被拒绝 | `critical` | connector |
+| `IotConnectorConfigReloadFailed` | 证书或黑名单热更新失败，10 分钟内增长 | `warning` | connector |
 | `IotCommandRrpcTimeoutWriteFailed` | `iot_command_rrpc_timeout_write_failures_total` 增长：同步调用超时写入失败，记录等待定时器或终结扫描置 TIMEOUT | `warning` | command |
+| `IotCommandRetryBacklog` | `iot_command_timer_intent_lag_seconds{kind="retry"} > 60` 持续 10 分钟：有租户等待重试的指令超过每秒 200 条的限速，常见原因是大量在线设备没有订阅下行 Topic。scheduler 不可用时同样触发，此时 `IotCommandResendDegraded` 也在触发 | `warning` | command |
+| `IotCommandOverdue` | `iot_command_overdue > 0` 持续 2 分钟：到期终结没有生效，指令停在未终结状态 | `critical` | command |
+| `IotCommandStatsMissing` | `absent(iot_command_overdue)` 持续 5 分钟：运行统计没有执行，逾期、排队长度与意图积压的告警失效 | `warning` | command |
+| `IotCommandTimerIntentQuarantined` | `iot_command_timer_intents{state="quarantined"} > 0`：scheduler 拒绝了登记内容，属于实现缺陷 | `warning` | command |
+| `IotCommandQueueRebuildFailing` | `iot_command_queue_rebuilds_total{result="error"}` 增长，或 `iot_command_queue_markers_not_ready > 0` 持续 5 分钟：离线队列可能不完整 | `warning` | command |
+| `IotCommandQueueLengthHigh` | `iot_command_queue_length > 1000000` 持续 10 分钟 | `warning` | command |
+| `IotCommandDeliveryUnknown` | `iot_command_failures_total{reason="COMMAND_DELIVERY_UNKNOWN"}` 10 分钟内增加超过 100 | `warning` | command |
+| `IotCommandReplyUnmatchedSpike` | 10 分钟内 `iot_command_reply_unmatched_total` 占应答的 20% 以上且超过 100 条；压测以无对应指令的应答补足流量时静默 | `warning` | command |
 | `IotScriptCircuitOpen` | 脚本熔断打开（`iot_script_circuit_open_total` 增长）；调用方侧租户熔断（全部调用方的 `iot_scriptclient_tenant_circuit_open_total`）按退避半开，持续打开超过一个半开周期，或疑似标记（`iot_scriptclient_suspect_total`）持续增长时同样触发；处置为经调用方服务的管理入口手动打开或重置该键的熔断 | `warning` | script-runner（调用方侧条件由 processor、command 的规则覆盖） |
-| `IotSchedulerFireDelayHigh` | 定时器到期时延 P99 超过 1 s | `warning` | scheduler |
+| `IotScriptTenantBusy` | `iot_script_rejections_total{reason="tenant_busy"}` 增长：某租户的脚本并发与排队超出配额，消息转存 SCRIPT_RETRY 延后处理，超出转存上限的得到 6801 | `warning` | script-runner |
+| `IotScriptOverloaded` | `iot_script_rejections_total{reason="overloaded"}` 持续 2 分钟：副本准入、执行槽位或 CPU 不足，调用方转存重试 | `warning` | script-runner |
+| `IotScriptSourceUnavailable` | `iot_script_source_loads_total{result="error"}` 持续 5 分钟：product 不可用或拒绝，未缓存的脚本不能执行 | `warning` | script-runner |
+| `IotScriptSourceMismatch` | `iot_script_source_loads_total{result="mismatch"}` 增长：product 中的脚本内容损坏，该版本的上行消息进入 DLQ，须立即重新发布脚本 | `critical` | script-runner |
+| `IotScriptWorkerCrash` | `iot_script_worker_exits_total{reason="crash"}` 增长：执行子进程因内存超限以外的原因异常退出 | `warning` | script-runner |
+| `IotScriptWorkerStartFailing` | `iot_script_worker_start_failures_total` 持续增长 5 分钟：执行子进程反复不能启动，副本槽位减少或不就绪 | `warning` | script-runner |
+| `IotScriptPodRestarting` | 同一实例 30 分钟内重启 2 次以上（`changes(process_start_time_seconds{job="script"}[30m]) > 1`） | `critical` | script-runner |
+| `IotScriptInternalCallsDenied` | `iot_script_internal_calls_total{result="denied"}` 增长 | `warning` | script-runner |
+| `IotSchedulerFireDelayHigh` | 定时器到期时延 SLO（99% ≤ 1 s）的多窗口燃烧率 | `warning` | scheduler |
+| `IotSchedulerDispatchStalled` | `max(iot_scheduler_dispatch_lag_seconds) > 30` 持续 1 分钟：TIMERS 写满、PG 或平台账号不可用、标记失败，已到期的定时器没有投递 | `critical` | scheduler |
+| `IotSchedulerShardUnowned` | 有持有者的分片少于 16 个（`iot_leader_is_leader{election=~"shard-[0-9]+[.]scheduler"}`），或没有样本，持续 1 分钟：副本或 NATS KV 不可用，或没有副本能访问 PostgreSQL | `critical` | scheduler |
+| `IotSchedulerPendingHigh` | `sum(iot_scheduler_timers_pending) > 2000000` 持续 10 分钟：command 的取消意图积压，或登记方只登记不取消 | `warning` | scheduler |
+| `IotSchedulerPurgeLagHigh` | `max(iot_scheduler_purge_lag_seconds) > 3600` 持续 30 分钟：已结束的定时器未及时清理 | `warning` | scheduler |
+| `IotPushUpstreamDropped` | `iot_push_dropped_total{reason="upstream"}` 增长：某租户的 `rt` 订阅超出待处理上限 | `warning` | push |
+| `IotPushSessionsSuspended` | 暂停推送的会话占比超过 10% 且多于 20 个，持续 5 分钟：device、iam 或 NATS 不可用 | `warning` | push |
+| `IotPushCapacityNearLimit` | 连接数或设备订阅数超过单副本上限的 80%，持续 10 分钟 | `warning` | push |
+| `IotPushInvalidMessages` | `iot_push_messages_total{result="invalid"}` 增长：发布方契约错误或伪造消息 | `warning` | push |
+| `IotPushJWKSStale` | 距上次成功拉取 iam JWKS 超过 1 小时 | `warning` | push |
+| `IotPushRevocationLagHigh` | `iot_push_revocation_lag_seconds` 的 P99 超过 5 秒，持续 10 分钟 | `warning` | push |
+| `IotPushRevocationMissed` | push 的吊销或停用广播发生重置（`iot_iamclient_broadcast_resets_total`），或 `iot_push_revocation_evictions_total` 增长：该副本可能漏掉吊销，最晚在令牌到期时生效（≤ 15 分钟） | `warning` | push |
 
-DLQ 新增的通用告警按 MQ-61 配置。
+`IotProcessorScriptRetryBufferLow` 的表达式：
+
+```promql
+iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"} < 600
+and on ()
+stream:iot_mq_remaining_bytes:min{stream_name="SCRIPT_RETRY"} / stream:iot_mq_limit_bytes:max{stream_name="SCRIPT_RETRY"} < 0.45
+```
+
+SLO 燃烧率告警（OBS-81），以及积压、outbox（MQ-73）、分区（PG-59）与 DLQ（MQ-61）告警各服务写法相同，条件见各设计的「监控告警」一节，上表不逐条列出：
+
+| 服务 | SLO 燃烧率告警（`critical` / `warning`） | 其他通用告警 |
+|---|---|---|
+| connector | `IotConnectorConnectBudgetBurn`、`IotConnectorUplinkBudgetBurn` | — |
+| processor | `IotProcessorLatencyBudgetBurn`、`IotProcessorApiAvailabilityBudgetBurn` | `IotProcessorConsumerLagHigh`；死信由 `IotMqDlqMessages` 覆盖 |
+| data | `IotDataQueryAvailabilityBudgetBurn`、`IotDataQueryLatencyHigh`、`IotDataWriteLatencyBudgetBurn` | `IotDataWriterLagHigh`、`IotDataOutboxLagHigh`、`IotDataOutboxQuarantined`；死信由 `IotDataWriterDlq`、`IotDataTslDeadLetter` 覆盖 |
+| command | `IotCommandApiAvailabilityBudgetBurn` | `IotCommandConsumerLagHigh`、`IotCommandOutboxLagHigh`、`IotCommandOutboxQuarantined`、`IotCommandPartitionShortage`、`IotCommandPartmanStalled`、`IotCommandDlqMessages` |
+| scheduler | `IotSchedulerInternalAvailabilityBudgetBurn`、`IotSchedulerInternalLatencyBudgetBurn`（只有 `warning`） | `IotSchedulerOutboxLagHigh`、`IotSchedulerOutboxQuarantined` |
+| script-runner | `IotScriptAvailabilityBudgetBurn`、`IotScriptLatencyBudgetBurn` | — |
+| push | `IotPushAvailabilityBudgetBurn`（握手可用性）、`IotPushDeliveryLatencyBudgetBurn`（投递时延） | — |
 
 ### 2.4 exemplar
 
@@ -418,7 +613,7 @@ startupProbe:
 |---|---|---|
 | `critical` | 正在影响用户或数据，需要立即处理 | 值班电话 / 即时通知，全天候 |
 | `warning` | 存在风险或部分降级，当日处理 | 团队群通知 |
-| `info` | 供参考 | 不通知，只在看板展示 |
+| `info` | 供参考 | 不通知，只在看板展示；带 `team: security` 的送安全值班 |
 
 ```yaml
 groups:

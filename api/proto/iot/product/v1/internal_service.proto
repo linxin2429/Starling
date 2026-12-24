@@ -25,7 +25,8 @@ import "iot/product/v1/types.proto";
 service InternalService {
   // ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
   //（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
-  // 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
+  // 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
+  // INTERNAL（metadata cause=data_corrupted）。
   // 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
   // processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -43,8 +44,8 @@ service InternalService {
   // version 为 0 时返回最新版本；产品尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED（processor 映射为设备错误码 6100）；
   // version 大于 0 但该产品没有这个版本（大于最新版本号）返回 PRODUCT_TSL_VERSION_NOT_FOUND（metadata product_id、version）；
   // 产品不存在或已删除返回 PRODUCT_NOT_FOUND。content 是发布时存储的规范字节，原样返回；读出时核对其 SHA-256 等于
-  // content_sha256，不一致返回 INTERNAL（数据损坏，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）读取，
-  // 格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
+  // content_sha256，不一致返回 INTERNAL（metadata cause=data_corrupted，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）
+  // 读取，格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
   rpc ResolveThingModel(ResolveThingModelRequest) returns (ResolveThingModelResponse) {
@@ -258,7 +259,7 @@ message ProductScript {
   // 脚本版本号。
   int64 version = 1;
   // JavaScript 源码（UTF-8，不超过 131072 字节，SEC-62），含 rawDataToProtocol、protocolToRawData、transformPayload
-  // 三个入口；未实现的入口被调用时该条结果为 EXCEPTION。
+  // 三个入口。可以只实现需要的入口；调用未实现的入口时，script-runner 整批返回 SCRIPT_COMPILE_FAILED，不计入熔断。
   string source = 2;
   // source 的 SHA-256（64 位小写十六进制）；script-runner 编译前核对，不一致按 INTERNAL 处理（数据损坏，不编译）。
   string source_sha256 = 3;

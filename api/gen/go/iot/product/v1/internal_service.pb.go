@@ -712,7 +712,7 @@ type ProductScript struct {
 	// 脚本版本号。
 	Version int64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// JavaScript 源码（UTF-8，不超过 131072 字节，SEC-62），含 rawDataToProtocol、protocolToRawData、transformPayload
-	// 三个入口；未实现的入口被调用时该条结果为 EXCEPTION。
+	// 三个入口。可以只实现需要的入口；调用未实现的入口时，script-runner 整批返回 SCRIPT_COMPILE_FAILED，不计入熔断。
 	Source string `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
 	// source 的 SHA-256（64 位小写十六进制）；script-runner 编译前核对，不一致按 INTERNAL 处理（数据损坏，不编译）。
 	SourceSha256 string `protobuf:"bytes,3,opt,name=source_sha256,json=sourceSha256,proto3" json:"source_sha256,omitempty"`

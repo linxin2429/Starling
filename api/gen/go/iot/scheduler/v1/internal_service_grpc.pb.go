@@ -42,7 +42,8 @@ type InternalServiceClient interface {
 	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
 	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
-	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。
+	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
+	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
 	// 按（owner, tenant_id, kind, key）与版本幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
@@ -62,6 +63,8 @@ type InternalServiceClient interface {
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
+	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
+	// 时相同。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
 	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
@@ -123,7 +126,8 @@ type InternalServiceServer interface {
 	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
 	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
-	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。
+	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
+	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
 	// 按（owner, tenant_id, kind, key）与版本幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
@@ -143,6 +147,8 @@ type InternalServiceServer interface {
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
+	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
+	// 时相同。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
 	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见

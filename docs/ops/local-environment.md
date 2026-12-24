@@ -117,7 +117,7 @@ sequenceDiagram
 | `infra` | postgres、valkey、nats、tdengine、tdengine-init、seaweedfs、s3-init、zlmediakit | `*-init` 为一次性初始化服务，幂等，可重复执行 |
 | `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `starling-local/*` |
 | `tools` | nats-box、aws-cli、telemetrygen、iam-seed、iam-dek-rewrap | 一次性工具，用 `run` 指定服务运行，不需要用 `--profile tools` 启用：nats-box、aws-cli、telemetrygen 直接 `docker compose ... run --rm <服务> <命令>`（smoke 也这样用）；iam-seed、iam-dek-rewrap 依赖 infra 的服务，运行时带 `--profile infra --profile demo`（第 9 节）。`iam-seed` 只由 `make seed` 执行。单独启用 `--profile tools` 时，compose 找不到 iam-seed 依赖的 infra 服务，会报 `depends on undefined service` |
-| `demo` | obsdemo（P0 示例服务）；iam 与它的一次性前置服务 nats-init、iam-migrate、iam-bootstrap；device 与 device-migrate；product 与它的一次性前置服务 product-migrate；pki 及 pki-pg-init、pki-migrate、pki-ca-init；apigw；后续的业务服务、模拟器 | 见第 9 节 |
+| `demo` | obsdemo（P0 示例服务）；iam 与它的一次性前置服务 nats-init、iam-migrate、iam-bootstrap；device 与 device-migrate；product 与它的一次性前置服务 product-migrate；pki 及 pki-pg-init、pki-migrate、pki-ca-init；apigw；后续的业务服务 | 见第 9 节 |
 
 镜像版本全部固定：
 
@@ -228,7 +228,7 @@ sequenceDiagram
 - key 前缀与写入方来自设计文档 §5.5；其他服务经 `pkg/session`、`pkg/latest` 只读访问：command、processor、data-api 使用各自用户中的只读权限（[P2 数据面共享契约](../design/data-plane.md) §11.2），其余只读方使用 `reader`。P2 的 processor、data-api 用户与限流前缀由 T2-17 写入 `deploy/valkey/start.sh` 与 `.env.example`。
 - `pkg/cache`、`pkg/mq` inbox 等新的 key 前缀先登记到设计文档 §5.5，再在 `deploy/valkey/start.sh` 中增加对应用户，并同步 `.env.example`。
 - `appendonly yes` + `appendfsync everysec`：apigw 的 `WAITAOF` 依赖 AOF，关闭后 apigw 的吊销与封禁消费者不再 ack（`make smoke` 校验 AOF 已开启）。
-- `maxmemory 512mb` + `noeviction`：状态类数据不允许被淘汰，满时拒绝写入、读取仍然成功，`redis_up` 不变；由 `IotInfraValkeyMemoryHigh`（80% warning、95% critical）提前告警（[runbook](runbooks/infra/iot-infra-valkey-memory-high.md)）。P2 压测环境（10 万在线设备、1 万 msg/s）的 Valkey 数据约 250 MB，`maxmemory` 至少 1 GiB（data-plane.md §9.1）。
+- `maxmemory 512mb` + `noeviction`：状态类数据不允许被淘汰，满时拒绝写入、读取仍然成功，`redis_up` 不变；由 `IotInfraValkeyMemoryHigh`（80% warning、95% critical）提前告警（[runbook](runbooks/infra/iot-infra-valkey-memory-high.md)）。P2 压测环境（10 万在线设备、1 万 msg/s）的 Valkey 数据约 290 MB，`maxmemory` 至少 1 GiB（data-plane.md §9.1）。
 
 ### 6.3 NATS
 
@@ -241,12 +241,12 @@ sequenceDiagram
 | `IOT` | `product` | `IOT_NATS_PRODUCT_PASSWORD` | 最小授权（`PRODUCT_PERMISSIONS`）：发布 `dom.product.>`（含产品缓存失效广播）、`audit.product.>`；查询 DOMAIN 与 AUDIT stream；leader 租约 key `outbox.product`；订阅 `dom.iam.permission.changed`；没有 durable consumer，不需要 `dlq.product.>` |
 | `IOT` | `device` | `IOT_NATS_DEVICE_PASSWORD` | 独立授权，发布 `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`。按流授权四类消费者，以及 `outbox.device`、`task-cleanup.device` 两把租约和 iam、product 广播 |
 | `IOT` | `data-api` | `make env` 随机生成 `data/secrets/nats-data-api.env` | 供 DLQ 查看与重放，禁止四个 core 广播。P2 起重放发布权增加 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`，并发布 `rt.*.task`（批量重放任务）、拉取与 ack TASKS 上的 `data-task-dlq-replay`、订阅产品与权限广播、使用 `task-cleanup.data` 租约；任务步骤 `task.data.>` 由 data-writer 的 outbox relay 发布 |
-| `IOT` | `connector`（每节点）、`processor`、`data-writer`、`command`、`scheduler`、`push`（P2） | 独立口令（T2-17 起由 `make env` 生成） | 按 [NATS 规范](../standards/messaging-nats.md) 第 13 节与 [P2 数据面共享契约](../design/data-plane.md) §11.1 的最小授权：connector 发布 `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`，只订阅本节点的 `iot.down` 与 `iot.node` 控制；processor 发布自己产出的 `iot.evt` 类型、`iot.scriptretry.>`（脚本池不可用时转存）、`iot.trace.*`、`iot.down.*`、`rt.*.prop`、`rt.*.status`；data-writer 只拉取自己的 durable 并发布 `audit.data.>`、`task.data.>`（data 的 outbox relay）；command 发布 `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`；scheduler 只发布 `timer.>`；push 只订阅 `rt.>` 与权限广播。script-runner 没有 NATS 账号 |
+| `IOT` | `connector`（每节点）、`processor`、`data-writer`、`command`、`scheduler`、`push`（P2） | 独立口令 `IOT_NATS_CONNECTOR_PASSWORD`、`IOT_NATS_PROCESSOR_PASSWORD`、`IOT_NATS_DATA_WRITER_PASSWORD`、`IOT_NATS_COMMAND_PASSWORD`、`IOT_NATS_SCHEDULER_PASSWORD`、`IOT_NATS_PUSH_PASSWORD`（T2-17 写入 `.env.example`） | 按 [NATS 规范](../standards/messaging-nats.md) 第 13 节与 [P2 数据面共享契约](../design/data-plane.md) §11.1 的最小授权：connector 发布 `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`、`audit.connector.>`，订阅 `iot.down.*`、`iot.node.*.ctl`（本地为静态账号，不能限定到单个节点；生产按节点限定，第 8 节）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed`；processor 发布自己产出的 `iot.evt` 类型、`iot.scriptretry.>`（脚本池不可用或租户过载时转存）、`iot.trace.*`、`iot.down.*`、`rt.*.prop`、`rt.*.status`、`audit.processor.>`；data-writer 只拉取自己的 durable 并发布 `audit.data.>`、`task.data.>`（data 的 outbox relay）；command 发布 `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；scheduler 只发布 `timer.>` 与 `audit.scheduler.>`；push 只订阅 `rt.>`、`dom.iam.permission.changed`、`dom.iam.token.revoked` 与 `dom.iam.tenant.disabled`（后两项见 ADR-0045）。script-runner 没有 NATS 账号 |
 | `IOT` | `pki` | `make env` 随机生成 `data/secrets/pki/nats.env` | `PKI_PERMISSIONS` 只发布吊销与审计、操作 `outbox.pki` / `expiry.pki` 租约、校验流并订阅 IAM 权限广播 |
-| `IOT` | `rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video`（P2 服务切换前还有上一行的六个服务） | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 拒绝破坏性流管理、产品、证书与设备专属发布、状态事件、device 与 pki 租约和四类 durable 操作。各服务接入时切换独立口令与最小授权；connector 在部署 `connector-dom-device` 之前切换，届时共用授权同时拒绝该 durable 的消费者 API 与 ack，以及 `iot.node.*.ctl` 的发布与订阅（ADR-0035）。P2 服务全部切换后，共用授权另拒绝发布 `iot.up.>`、`iot.evt.>`、`iot.scriptretry.>`、`iot.trace.>`、`iot.down.>`、`iot.node.>`、`iot.rpc.reply.>`、`rt.>`、`timer.>`、`task.data.>`，拒绝订阅 `iot.down.>`、`iot.node.>`、`rt.>` |
+| `IOT` | `rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video`（P2 服务切换前还有上一行的六个服务） | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 拒绝破坏性流管理、产品、证书与设备专属发布、状态事件、device 与 pki 租约和四类 durable 操作。各服务接入时切换独立口令与最小授权；connector 在部署 `connector-dom-device` 之前切换，届时共用授权同时拒绝该 durable 的消费者 API 与 ack，以及 `iot.node.*.ctl` 的发布与订阅（ADR-0035）。P2 服务全部切换后，共用授权另拒绝发布 `iot.up.>`、`iot.evt.>`、`iot.scriptretry.>`、`iot.trace.>`、`iot.down.>`、`iot.node.>`、`iot.rpc.reply.>`、`rt.>`、`timer.>`、`task.data.>`、`audit.connector.>`、`audit.processor.>`、`audit.data.>`、`audit.command.>`、`audit.scheduler.>`，拒绝订阅 `iot.down.>`、`iot.node.>`、`rt.>` |
 
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 10GB）；SYS 与 IOT 的 subject 空间互相隔离。
-- stream 与 leader 租约 bucket 不在服务端配置中：定义的唯一来源是 `pkg/mq`（DOMAIN、AUDIT、DLQ、TASKS、EVENTS_0 至 EVENTS_7）与 `pkg/leader`（`iot_leader`），由 demo profile 的一次性服务 `nats-init`（iotctl 镜像，以 `iotctl` 用户执行 `iotctl nats init`）在 iam 启动前幂等创建（MQ-11）。服务只校验，不建流；检查现状用 `iotctl nats status`。P1 的 12 个业务流每副本共用 8 GiB 预算，每个 EVENTS 分区上限为 512 MiB。分配与存量流升级见 [iotctl 第 7 节](iotctl.md#7-nats-jetstream-初始化) 和[容量设计](../design/jetstream.md)。P2 压测环境另有 UPLINK、TRACE 各 8 个分区、TIMERS 与 SCRIPT_RETRY，按[容量设计第 5 节](../design/jetstream.md#5-p2-数据面流)取值，业务流合计约 51 GiB，`max_file_store` 至少 64 GB。
+- stream 与 leader 租约 bucket 不在服务端配置中：定义的唯一来源是 `pkg/mq`（DOMAIN、AUDIT、DLQ、TASKS、EVENTS_0 至 EVENTS_7）与 `pkg/leader`（`iot_leader`），由 demo profile 的一次性服务 `nats-init`（iotctl 镜像，以 `iotctl` 用户执行 `iotctl nats init`）在 iam 启动前幂等创建（MQ-11）。服务只校验，不建流；检查现状用 `iotctl nats status`。P1 的 12 个业务流每副本共用 8 GiB 预算，每个 EVENTS 分区上限为 512 MiB。分配与存量流升级见 [iotctl 第 7 节](iotctl.md#7-nats-jetstream-初始化) 和[容量设计](../design/jetstream.md)。P2 压测环境另有 UPLINK、TRACE 各 8 个分区、TIMERS 与 SCRIPT_RETRY，按[容量设计第 5 节](../design/jetstream.md#5-p2-数据面流)取值，业务流合计约 52.5 GiB，`max_file_store` 至少 64 GB。
 - 精确授权见 `deploy/nats/nats-server.conf` 和 [NATS 规范](../standards/messaging-nats.md) 第 13 节。`make smoke` 验证 iam、apigw、product、device、pki、受限重放及共用账号。负例会在 nats-server 留下来自 NATS CLI 的预期拒绝记录，排障时应区分服务进程与测试客户端。
 - 生产 subject 授权方案见第 8 节。
 
@@ -408,7 +408,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
 本地 iam、apigw、product、device、pki 均使用独立授权，data-api 预留重放账号；P2 数据面服务由 T2-17 切换为独立授权（第 6.3 节）。其余尚未部署的服务使用第 6.3 节的共用账号策略。生产环境按 MQ-64、MQ-65 分配最小权限。
 
-1. **账号与凭据**：NATS 运行在 operator（JWT）模式，账号与用户由 `nsc` 管理并纳入配置即代码（`deploy/nats/`，私钥不入库）；账号仍为 `SYS` + `IOT`，`IOT` 内**每个部署单元**一个用户（如 `connector-mqtt`、`data-writer`、`data-api`、`rule-eval`、`rule-sink`），用户凭据（`.creds`）经 ExternalSecrets 挂载，服务以 `nats.creds_path` 读取。
+1. **账号与凭据**：NATS 运行在 operator（JWT）模式，账号与用户由 `nsc` 管理并纳入配置即代码（`deploy/nats/`，私钥不入库）；账号仍为 `SYS` + `IOT`，`IOT` 内**每个部署单元**一个用户（如 `connector-mqtt`、`data-writer`、`data-api`、`rule-eval`、`rule-sink`），用户凭据（`.creds`）经 ExternalSecrets 挂载，服务以 `nats.creds_path` 读取。connector 例外：挂载 scoped signing key 的种子（`nats_signing.seed`），由进程以节点 ID 为 name 自签用户 JWT，权限模板把订阅限定到自身节点（[connector 设计](../design/connector.md) 第 14 节）。
 2. **默认拒绝**：每个用户只授予 publish / subscribe 允许列表，禁止 `>` 全通配；JetStream API 只授予自己 durable 相关的 subject。
 3. **通用授权**（所有服务用户）：
 
@@ -429,12 +429,12 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
    | 部署单元 | 追加的 publish | 追加的 subscribe | 拉取的 durable |
    |---|---|---|---|
-   | connector-* | `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`（跨节点接管踢线与吊销踢线，节点控制只授予 connector）；选主 key `reaper.connector`（节点宕机回收者） | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（只订阅本节点，allow_responses）、`dom.device.device.changed`、`dom.product.product.changed` | `connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant`（DOMAIN） |
-   | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`（脚本池不可用时转存信封）、`iot.trace.*`、`iot.down.*`（系统应答）、`rt.*.prop`、`rt.*.status` | `dom.product.product.changed` | `processor-uplink`（UPLINK）、`processor-timer`（TIMERS）、各池的 `processor-script-{pool}`（SCRIPT_RETRY，按池名逐个列出） |
-   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`（schema 管理器的选主 key 由 data 设计给出） | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN） |
-   | data-api | DLQ 重放目标 subject：`dom.>`、`audit.>`、`iot.evt.>`、`iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>`、`timer.>`（拒绝四个 core 广播）；`rt.*.task`（批量重放任务）；`dlq.data.>`；选主 key `task-cleanup.data` | `dom.product.product.changed`、`dom.iam.permission.changed`；`data-task-dlq-replay` 的 MAX_DELIVERIES 通告 | 只读 DLQ：`$JS.API.STREAM.MSG.GET.DLQ`；`data-task-dlq-replay`（TASKS） |
+   | connector-* | `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`（跨节点接管踢线与吊销踢线，节点控制只授予 connector）、`audit.connector.>`（踢线的同步审计，ADR-0043）；选主 key `reaper.connector`（节点宕机回收者） | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（只订阅本节点，allow_responses）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed` | `connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant`（DOMAIN） |
+   | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`（脚本池不可用或租户过载时转存信封）、`iot.trace.*`、`iot.down.*`（系统应答）、`rt.*.prop`、`rt.*.status`、`audit.processor.>`（脚本熔断人工干预的同步审计，ADR-0043） | `dom.product.product.changed` | `processor-uplink`（UPLINK）、`processor-timer`（TIMERS）、各池的 `processor-script-{pool}`（SCRIPT_RETRY，按池名逐个列出） |
+   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`、`schema.data`、`cmdlog.data` | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN） |
+   | data-api | DLQ 重放目标 subject：`dom.>`、`audit.>`、`iot.evt.>`、`iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>`、`timer.>`（拒绝四个 core 广播）；`rt.*.task`（批量重放任务）；`dlq.data.>`；选主 key `task-cleanup.data` | `dom.product.product.changed`、`dom.iam.permission.changed`；`data-task-dlq-replay` 的 MAX_DELIVERIES 通告 | `data-task-dlq-replay`（TASKS）。另授予 DLQ 的统计、读取与删除：`$JS.API.STREAM.INFO.DLQ`、`$JS.API.STREAM.MSG.GET.DLQ`、`$JS.API.STREAM.MSG.DELETE.DLQ` |
    | command | `iot.down.*`、`iot.evt.*.cmd.>`（outbox relay）、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；选主 key `outbox.command`、`finalize.command`、`cq-rebuild.command` | `iot.rpc.reply.*`、`dom.product.product.changed`、`dom.iam.permission.changed` | `command-reply`、`command-delivery`、`command-status`（EVENTS）、`command-timer`（TIMERS） |
-   | scheduler | `timer.>`（只向 `timer.{owner}.{kind}` 发布）；分片租约 key 由 scheduler 设计给出 | — | — |
+   | scheduler | `timer.>`（只向 `timer.{owner}.{kind}` 发布）、`audit.scheduler.>`（outbox relay）；选主 key `shard-00.scheduler`～`shard-15.scheduler`（逐个列出）、`outbox.scheduler` | — | — |
    | device | `task.device.>`、`dom.device.>`、`audit.device.>`、`dlq.device.>`；P2 增加 `iot.up.*.sim`（在线调试注入，不含真实上行 `iot.up.*`）、`rt.*.task`（`pkg/lro`） | `dom.iam.permission.changed`、`dom.product.product.changed` | `device-status`（各 EVENTS 分区）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS） |
    | rule-eval | `sink.>`、`sub.>` | — | `rule-eval`（EVENTS） |
    | rule-sink | — | — | `rule-sink-<分组>`（SINK_<分组>） |
@@ -444,7 +444,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
    | apigw | — | `dom.iam.permission.changed`、`dom.iam.app.changed` | `apigw-dom-token`、`apigw-dom-tenant`（DOMAIN） |
    | product | — | `dom.iam.permission.changed` | —（只经 outbox 发布 `dom.product.>`、`audit.product.>`） |
    | pki | `dom.pki.certificate.revoked`、[设计 §9](../design/pki.md#9-事件与审计) 列出的审计主题 | `dom.iam.permission.changed` | 无，选主使用 `outbox.pki`、`expiry.pki` |
-   | push | — | `rt.>`（按有活动连接的租户订阅 `rt.{tenant}.>`）、`dom.iam.permission.changed` | — |
+   | push | — | `rt.>`（按有活动连接的租户订阅 `rt.{tenant}.>`）、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled` | — |
    | script-runner | 无 NATS 账号 | — | — |
    | video-sip | `iot.up.*` | — | 按 video 设计文档登记 |
    | 其余服务 | `notify.>`（需要发通知时）、`rt.<tenant>.>` 的发布方按设计文档登记 | — | 按设计文档登记的完整 durable 名（如 `<svc>-dom-<用途>`，DOMAIN） |
@@ -459,10 +459,12 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
          "iot.evt.*.reply.>", "iot.evt.*.raw.>", "iot.evt.*.delivery.>",
          "iot.scriptretry.>",
          "iot.trace.*", "iot.down.*", "rt.*.prop", "rt.*.status",
+         "audit.processor.>",
          "dlq.processor.>",
          "$JS.API.INFO",
          "$JS.API.STREAM.INFO.UPLINK_0", "$JS.API.STREAM.INFO.EVENTS_0", "$JS.API.STREAM.INFO.TRACE_0",
          "$JS.API.STREAM.INFO.TIMERS", "$JS.API.STREAM.INFO.SCRIPT_RETRY",
+         "$JS.API.STREAM.INFO.DLQ", "$JS.API.STREAM.INFO.AUDIT",
          "$JS.API.CONSUMER.CREATE.UPLINK_0.processor-uplink",
          "$JS.API.CONSUMER.DURABLE.CREATE.UPLINK_0.processor-uplink",
          "$JS.API.CONSUMER.INFO.UPLINK_0.processor-uplink",
@@ -500,7 +502,7 @@ docker run --rm -v "$PWD/deploy/observability/prometheus/rules:/rules:ro" --entr
 
 ## 9. demo profile 与关联验证
 
-`demo` profile 运行由本仓库构建的服务：P0 验收用的可观测性示例服务 **obsdemo**（`test/cmd/obsdemo`、`test/obsdemo`，改动记录 0019）、**iam**（改动记录 0035）、**device**（0075）、**product**（0055、0075）、**pki**（0081）与 **apigw**（改动记录 0044）；其余业务服务与模拟器按同样的约定加入。
+`demo` profile 运行由本仓库构建的服务：P0 验收用的可观测性示例服务 **obsdemo**（`test/cmd/obsdemo`、`test/obsdemo`，改动记录 0019）、**iam**（改动记录 0035）、**device**（0075）、**product**（0055、0075）、**pki**（0081）与 **apigw**（改动记录 0044）；其余业务服务按同样的约定加入。
 
 ```mermaid
 flowchart LR
@@ -675,7 +677,7 @@ flowchart LR
 
 - `device-migrate` 先执行迁移。device 等待 iam、PostgreSQL、NATS、`nats-init` 与 SeaweedFS 就绪，按需调用 product。product 等待 device 就绪，再开放网关。Compose 内部 gRPC 使用 DNS A 记录，关闭额外的 TXT 服务配置查询。
 - `product` 删除前清除上游令牌，用自己的服务身份调用 `CountProductDevices`。有设备时返回 `PRODUCT_HAS_DEVICES`，调用失败时返回 `UNAVAILABLE`。有设备的环境不得回退到 0075 之前的 product。
-- `make seed` 默认不保留设备密钥。模拟器需要时运行 `DEVICE_SEED_EXPORT=1 make seed`，两台设备的批量查看结果写入仓库 `tmp/demo-devices.*` 随机文件，权限 0600。只向本机当前用户显示路径，用完立即删除，禁止提交或粘贴内容。
+- `make seed` 默认不保留设备密钥。用通用 MQTT 客户端手工连接演示设备时，运行 `DEVICE_SEED_EXPORT=1 make seed`，两台设备的批量查看结果写入仓库 `tmp/demo-devices.*` 随机文件，权限 0600。只向本机当前用户显示路径，用完立即删除，禁止提交或粘贴内容。
 - `test/e2e/device_test.go` 经网关覆盖创建、密钥、分组、权限、1000 行导入与导出。`test/integration/device` 以真实中间件验证状态和产品删除事件。P1 还没有上线设备接入服务。
 
 **设备证书服务 pki**

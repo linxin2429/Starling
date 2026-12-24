@@ -23,7 +23,7 @@ service InternalService {
   // 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
   // 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
   // 角色不存在返回 ROLE_NOT_FOUND（NOT_FOUND 类，authz 视为无权限）。调用方按 (租户, 角色, 令牌 pv) 缓存，默认 5 分钟。
-  // 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
+  // 调用方白名单：全部登记的服务（P2 新登记 command、connector、data、push，用于北向 pkg/authz 鉴权）。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
   rpc ResolveRolePermissions(ResolveRolePermissionsRequest) returns (ResolveRolePermissionsResponse) {
@@ -38,7 +38,7 @@ service InternalService {
   // 不存在的部门被忽略。展开结果与 org_tree_version 在同一个只读快照（REPEATABLE READ，主库）中读出，
   // 保证不会出现「旧展开结果 + 新版本」。调用方按 (租户, 部门集合) 缓存并记下响应中的 org_tree_version；收到
   // dom.iam.permission.changed 且其中的 org_tree_version 更大时清除该租户的展开缓存（部门结构变化不递增 perm_version）。
-  // 调用方白名单：全部登记的服务（P2 新登记 command、data、push，用于北向 pkg/authz 鉴权）。
+  // 调用方白名单：需要自行展开部门的服务（device、pki）。command、connector、data、push 的设备范围由 device 展开，不调用。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
   rpc ExpandDepartments(ExpandDepartmentsRequest) returns (ExpandDepartmentsResponse) {

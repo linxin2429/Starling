@@ -57,15 +57,15 @@ type InternalServiceClient interface {
 	ResolveDeviceAuthContext(ctx context.Context, in *ResolveDeviceAuthContextRequest, opts ...grpc.CallOption) (*DeviceAuthContext, error)
 	// ResolveDeviceTargets 把目标（设备检索 DSL、分组、设备 ID 列表或设备名列表，四选一）解析为设备集合，键集分页，
 	// 供 command（单设备指令的对象级授权与取 device_name；Jobs 含列表 / CSV 目标）、data-api（TD-23）、push（订阅设备的
-	// 可见性）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除已删除的设备；scope.data_scope
-	// 未指定时返回空集。分页顺序稳定，可续跑，但调用方不得依赖具体排序。device 不缓存结果，全量遍历由调用方逐页拉取。
+	// 可见性）、connector（管理 API 的对象级授权）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除
+	// 已删除的设备；scope.data_scope 未指定时返回空集。分页顺序稳定，可续跑，但调用方不得依赖具体排序。device 不缓存结果，全量遍历由调用方逐页拉取。
 	// 错误：filter 不合法返回 INVALID_ARGUMENT（metadata field.filter）；分组不存在或属于他租户返回 DEVICE_GROUP_NOT_FOUND；
 	// page_token 与本次请求的目标不一致返回 INVALID_ARGUMENT；DATA_SCOPE_SELF 缺少 creator 返回 INVALID_ARGUMENT；
 	// 查询超时（语句超时 3s）返回 TIMEOUT；同一租户并发的设备集合解析过多返回 RATE_LIMITED（与北向列表分别计数，其他租户的查询
 	// 只会使本方法排队、不会使其被拒），调用方超时建议 5s。
 	// 调用方白名单：command（P2：单设备指令的对象级授权与取 device_name）、data（P2：TD-23 查询设备集合）、
-	// push（P2：订阅设备的可见性，新登记）；ota（P4 接入时登记）；其他服务接入时在 internal.callers 登记权限码、
-	// 在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
+	// push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
+	// 登记）；其他服务接入时在 internal.callers 登记权限码、在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceTargets(ctx context.Context, in *ResolveDeviceTargetsRequest, opts ...grpc.CallOption) (*ResolveDeviceTargetsResponse, error)
@@ -162,15 +162,15 @@ type InternalServiceServer interface {
 	ResolveDeviceAuthContext(context.Context, *ResolveDeviceAuthContextRequest) (*DeviceAuthContext, error)
 	// ResolveDeviceTargets 把目标（设备检索 DSL、分组、设备 ID 列表或设备名列表，四选一）解析为设备集合，键集分页，
 	// 供 command（单设备指令的对象级授权与取 device_name；Jobs 含列表 / CSV 目标）、data-api（TD-23）、push（订阅设备的
-	// 可见性）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除已删除的设备；scope.data_scope
-	// 未指定时返回空集。分页顺序稳定，可续跑，但调用方不得依赖具体排序。device 不缓存结果，全量遍历由调用方逐页拉取。
+	// 可见性）、connector（管理 API 的对象级授权）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除
+	// 已删除的设备；scope.data_scope 未指定时返回空集。分页顺序稳定，可续跑，但调用方不得依赖具体排序。device 不缓存结果，全量遍历由调用方逐页拉取。
 	// 错误：filter 不合法返回 INVALID_ARGUMENT（metadata field.filter）；分组不存在或属于他租户返回 DEVICE_GROUP_NOT_FOUND；
 	// page_token 与本次请求的目标不一致返回 INVALID_ARGUMENT；DATA_SCOPE_SELF 缺少 creator 返回 INVALID_ARGUMENT；
 	// 查询超时（语句超时 3s）返回 TIMEOUT；同一租户并发的设备集合解析过多返回 RATE_LIMITED（与北向列表分别计数，其他租户的查询
 	// 只会使本方法排队、不会使其被拒），调用方超时建议 5s。
 	// 调用方白名单：command（P2：单设备指令的对象级授权与取 device_name）、data（P2：TD-23 查询设备集合）、
-	// push（P2：订阅设备的可见性，新登记）；ota（P4 接入时登记）；其他服务接入时在 internal.callers 登记权限码、
-	// 在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
+	// push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
+	// 登记）；其他服务接入时在 internal.callers 登记权限码、在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceTargets(context.Context, *ResolveDeviceTargetsRequest) (*ResolveDeviceTargetsResponse, error)

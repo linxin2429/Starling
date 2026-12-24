@@ -36,15 +36,15 @@ const (
 	ScriptOutput_STATUS_UNSPECIFIED ScriptOutput_Status = 0
 	// 执行成功，ScriptOutput.data 为输出。
 	ScriptOutput_STATUS_OK ScriptOutput_Status = 1
-	// 脚本抛出异常。设备码 6801。
+	// 脚本抛出异常，或执行子进程因内存超限、异常退出而终止（error_message 注明）。设备码 6801。
 	ScriptOutput_STATUS_EXCEPTION ScriptOutput_Status = 2
-	// 单次执行超过 50 ms，被 goja Interrupt 中断；或超出 1.5 s 的整批时间预算而未执行（error_message 注明）。设备码 6802。
+	// 单次执行超过 50 ms 被中断或终止；或脚本自身耗时用完整批时间预算，条目未执行（error_message 注明）。设备码 6802。
 	ScriptOutput_STATUS_TIMEOUT ScriptOutput_Status = 3
 	// 输出不合法：解码或转换的输出不是合法 JSON 对象或数组，或编码的输出不是字节数组。设备码 6801。
 	ScriptOutput_STATUS_OUTPUT_INVALID ScriptOutput_Status = 4
-	// 输出超过 256 KiB。设备码 6801。
+	// 输出超过 256 KiB，或整批输出合计超过 16 MiB（error_message 注明）。设备码 6801。
 	ScriptOutput_STATUS_OUTPUT_TOO_LARGE ScriptOutput_Status = 5
-	// 草稿源码编译失败（语法错误或缺少被调用的入口函数），只用于 RunDraftScript。
+	// 草稿源码编译失败（语法错误、缺少被调用的入口函数、编译超时或超出内存上限），只用于 RunDraftScript。
 	ScriptOutput_STATUS_COMPILE_ERROR ScriptOutput_Status = 6
 )
 

@@ -1,5 +1,5 @@
 ---
-status: 提议
+status: 已接受
 date: 2026-12-24
 decision-makers: 仓库所有者 + 架构组
 ---
@@ -40,7 +40,7 @@ data 设计阶段在 TDengine 3.4.3.9 上测试，专用实例的拒绝规则只
 
 ## 决策结果
 
-选择：「A」。补偿措施全部到位并通过测试之后，data-api 才可在生产环境上线。
+选择：「A」。补偿措施全部到位并通过测试之后，data-api 才可在生产环境上线。仓库所有者知悉上表的实测结果后，于 2026-12-24 授权编写者决定是否接受剩余风险，编写者决定接受。
 
 约定：
 
@@ -48,7 +48,7 @@ data 设计阶段在 TDengine 3.4.3.9 上测试，专用实例的拒绝规则只
 2. **专用实例**：data-api 使用独立的 taosAdapter 与 `iot_reader` 账号；拒绝规则只放行以 `SELECT` 开头的语句；关闭全部协议插件。
 3. **网络**：NetworkPolicy 只允许 data-api 访问专用实例，并禁止它访问写入用的实例。
 4. **告警**：专用实例开启 SQL 与 STMT 日志并采集。正常情况下不应出现 `INSERT` 或 STMT 记录，出现即触发安全告警 `IotDataReaderAdapterWrite`（critical）。
-5. **结构核对**：schemaless 写入不进入上述日志。schema 管理器定期核对各库的结构，发现平台没有创建的超级表、列、标签，或宽度超过存储 schema 的字符串列时触发安全告警，不自动删除。经 schemaless 写入而没有改变结构的数据检测不到。
+5. **结构核对**：schemaless 写入不进入上述日志。schema 管理器在当选后与此后每小时核对一次各库的结构，发现平台没有创建的超级表、列、标签，或宽度超过存储 schema 的字符串列时触发安全告警，不自动删除。经 schemaless 写入而没有改变结构的数据检测不到。
 6. **凭据**：`iot_reader` 的口令独立注入，定期轮换。
 7. **升级**：升级 TDengine 或 taosAdapter 时重新执行上表的全部测试。
 
@@ -112,4 +112,4 @@ data 设计阶段在 TDengine 3.4.3.9 上测试，专用实例的拒绝规则只
 - 设计：`docs/design/data.md`
 - 规范：[TDengine 规范](../standards/database-tdengine.md) TD-52～TD-55；[安全规范](../standards/security.md) SEC-101
 - 相关 ADR：[ADR-0005 TDengine 时序存储](0005-tdengine-time-series-storage.md)、[ADR-0019 STMT2 写入验证](0019-tdengine-stmt2-verification.md) 约定 10
-- 改动记录：[0110 P2 服务设计依赖的 ADR](../0110-p2-design-adrs.md)
+- 改动记录：[0110 P2 服务设计依赖的 ADR](../0110-p2-design-adrs.md)（起草）、[0116 按八份服务设计修订 P2 共享契约与规范](../0116-p2-contract-revision.md)（接受）

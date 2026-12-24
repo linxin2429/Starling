@@ -410,7 +410,7 @@ type TenantStateChangedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 是否已停用（disabled 事件为 true，enabled 事件为 false）。
 	Disabled bool `protobuf:"varint,1,opt,name=disabled,proto3" json:"disabled,omitempty"`
-	// 状态变化的时间。
+	// 状态变化的时间；停用时等于 tenant.sessions_not_before，push 据此判定停用前签发的令牌（ADR-0045）。
 	ChangeTime    *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=change_time,json=changeTime,proto3" json:"change_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -549,7 +549,7 @@ func (x *PermissionChangedPayload) GetOrgTreeVersion() int64 {
 // 重复与乱序都安全，不得按版本丢弃。push 的每个副本另经 core 订阅收到，按同样的规则关闭连接或要求换令牌（ADR-0045）。
 type TokenRevokedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 用户 ID。
+	// 用户 ID，必填：push 按它查找连接。
 	UserId string `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
 	// 被吊销的会话 ID（refresh_allowed 为 false 时非空）；单条最多 100 个，超出时 iam 拆成多条事件。
 	SessionIds []string `protobuf:"bytes,2,rep,name=session_ids,json=sessionIds,proto3" json:"session_ids,omitempty"`

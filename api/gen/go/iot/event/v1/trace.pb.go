@@ -45,7 +45,7 @@ const (
 	ConnectionTraceKind_CONNECTION_TRACE_KIND_CONNECT_REJECTED ConnectionTraceKind = 2
 	// 连接断开：设备主动断开、心跳超时、踢线、会话接管、摘流等（设备协议 §11.7）。
 	ConnectionTraceKind_CONNECTION_TRACE_KIND_DISCONNECTED ConnectionTraceKind = 3
-	// 发布被拒绝：ACL 不允许、报文过大、限流等，按聚合窗口合并计数。
+	// 发布被拒绝：ACL 不允许、限流、Topic 或用户属性超限，按聚合窗口合并计数；报文过大时连接被断开，记为 DISCONNECTED。
 	ConnectionTraceKind_CONNECTION_TRACE_KIND_PUBLISH_REJECTED ConnectionTraceKind = 4
 	// 订阅被拒绝：ACL 不允许等，按聚合窗口合并计数。
 	ConnectionTraceKind_CONNECTION_TRACE_KIND_SUBSCRIBE_REJECTED ConnectionTraceKind = 5
@@ -118,11 +118,12 @@ type MessageTrace struct {
 	ReceiveTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=receive_time,json=receiveTime,proto3" json:"receive_time,omitempty"`
 	// 信封 Topic（设备协议 §3.1，不超过 256 字节）。
 	Topic string `protobuf:"bytes,7,opt,name=topic,proto3" json:"topic,omitempty"`
-	// 由 Topic 推导的 method，如 thing.property.post；自定义 Topic 与无法识别的 Topic 为空。
+	// 由 Topic 推导的 method，如 thing.property.post；自定义 Topic 与无法识别的 Topic 为空。透传信封取作为去重键的元素，
+	// 没有元素带 id 时取第一个元素，解码失败或 method 超过 128 字节时为空。
 	Method string `protobuf:"bytes,8,opt,name=method,proto3" json:"method,omitempty"`
-	// 报文中的消息 id（Alink 报文的 id 字段），报文无法解析或不带 id 时为空。
+	// 报文中的消息 id（Alink 报文的 id 字段），报文无法解析、不带 id 或 id 超过 64 字节时为空。透传信封取作为去重键的元素。
 	DeviceMessageId string `protobuf:"bytes,9,opt,name=device_message_id,json=deviceMessageId,proto3" json:"device_message_id,omitempty"`
-	// 处理结果，取设备协议的结果码，200 表示成功；不需要应答的报文也填写。
+	// 处理结果，取设备协议的结果码，200 表示成功；不需要应答的报文也填写。透传信封取全部元素按次序第一个不是 200 的值。
 	Code int32 `protobuf:"varint,10,opt,name=code,proto3" json:"code,omitempty"`
 	// 失败原因：errorx reason 或简短说明；成功时为空。
 	Reason string `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
@@ -133,6 +134,7 @@ type MessageTrace struct {
 	// 该信封产出的 DeviceEvent 数量，处理失败、去重命中或不产出事件的 Topic 为 0。
 	EventCount int32 `protobuf:"varint,14,opt,name=event_count,json=eventCount,proto3" json:"event_count,omitempty"`
 	// 从 receive_time 到 processor 处理完成的耗时（含 UPLINK 排队），与 iot_processor_process_duration_seconds 口径相同。
+	// receive_time 晚于 processor 的时钟时为 0。
 	ProcessLatency *durationpb.Duration `protobuf:"bytes,15,opt,name=process_latency,json=processLatency,proto3" json:"process_latency,omitempty"`
 	// 接收该信封的接入节点 ID（data-plane.md §6.2），沿用信封；在线调试注入为空。
 	Node string `protobuf:"bytes,16,opt,name=node,proto3" json:"node,omitempty"`
@@ -145,9 +147,10 @@ type MessageTrace struct {
 	// 为 true 表示命中 10 分钟去重窗口，本次未产出事件。
 	Duplicate bool `protobuf:"varint,20,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
 	// 被丢弃的数据点：宽松模式下因校验失败（含时间戳非法）丢弃的属性标识符（batch/post 为 {identifier}@{time}），以及
-	// get_reply 中未通过物模型校验的标识符；不论该信封是否产出 PROPERTY 都完整写入（data-plane.md §5.4、§5.6、§7.5）。
-	// 严格模式与没有丢弃时为空。条目数不超过单报文数据点上限 500（设备协议 §4.7）；单条不超过 97 字节：标识符部分不超过
-	// 物模型标识符上限 64 字节，{time} 部分为报文 time 取值的 JSON 文本、不超过 32 字节，超长部分由 processor 在 UTF-8 字符边界截断。
+	// get_reply 中未通过物模型校验的标识符；不论该信封是否产出 PROPERTY 都写入（data-plane.md §5.4、§5.6、§7.5）。
+	// 严格模式与没有丢弃时为空。最多 500 条（设备协议 §4.7），超出的省略，只有未知标识符过多的 get_reply 会超出；单条不超过
+	// 97 字节：标识符部分不超过物模型标识符上限 64 字节，{time} 部分为报文 time 取值的 JSON 文本、不超过 32 字节，超长部分由
+	// processor 在 UTF-8 字符边界截断。空字符串键写作 (empty)。
 	Dropped       []string `protobuf:"bytes,21,rep,name=dropped,proto3" json:"dropped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -357,18 +360,20 @@ type ConnectionTrace struct {
 	Protocol Protocol `protobuf:"varint,10,opt,name=protocol,proto3,enum=iot.event.v1.Protocol" json:"protocol,omitempty"`
 	// MQTT 协议版本，取值 3.1.1 或 5（与信封 properties 的 mqtt.version 相同）；非 MQTT 协议为空。
 	MqttVersion string `protobuf:"bytes,11,opt,name=mqtt_version,json=mqttVersion,proto3" json:"mqtt_version,omitempty"`
-	// MQTT 原因码，如 CONNACK 0x86、DISCONNECT 0x8E；MQTT 3.1.1 的 CONNACK 返回码同样记在这里；没有原因码时为 0。
+	// MQTT 原因码，如 CONNACK 0x86、DISCONNECT 0x8E；MQTT 3.1.1 的 CONNACK 返回码同样记在这里。直接关闭连接等没有原因码的
+	// 情形为 0；PUBLISH_REJECTED、SUBSCRIBE_REJECTED 对 3.1.1 与 QoS0 也填 MQTT 5 原因码。
 	ReasonCode int32 `protobuf:"varint,12,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
-	// 规范原因（设备协议 §2.10、§11.7），如 keepalive_timeout、session_taken_over；CONNECTED 时为空。
+	// 规范原因，CONNECTED 时为空。DISCONNECTED 取设备协议 §11.7，如 keepalive_timeout、session_taken_over；CONNECT_REJECTED 取
+	// connector 设计第 6.2.3 节的 result，如 auth_failed；PUBLISH_REJECTED、SUBSCRIBE_REJECTED 取同一设计第 6.7.3 节，如 acl_denied。
 	Reason string `protobuf:"bytes,13,opt,name=reason,proto3" json:"reason,omitempty"`
-	// 补充说明，如被拒绝的 Topic；不得包含报文内容与密钥。
+	// 补充说明，如被拒绝的 Topic，超长时在字符边界截断；不得包含报文内容与密钥。
 	Detail string `protobuf:"bytes,14,opt,name=detail,proto3" json:"detail,omitempty"`
 	// 发生次数：PUBLISH_REJECTED、SUBSCRIBE_REJECTED 为聚合窗口内的次数，其他种类为 1。
 	Count int32 `protobuf:"varint,15,opt,name=count,proto3" json:"count,omitempty"`
 	// 认证方式，取值同信封 properties 的 auth.method（设备协议 §14.1：secret、x509、jitp、psk、token、sub），
 	// P2 的 MQTT 直连为 secret 或 x509；认证前被拒绝而无法确定时为空。
 	AuthMethod string `protobuf:"bytes,16,opt,name=auth_method,json=authMethod,proto3" json:"auth_method,omitempty"`
-	// 协商后的 Keep Alive，只在 CONNECTED 时填写，0 表示设备关闭了心跳（MQTT Keep Alive 上限 65535 秒）。
+	// 平台实际采用的 Keep Alive，只在 CONNECTED 时填写；设备取值越界时为截断后的值（30～1200 秒，协议 §11.2）。
 	Keepalive     *durationpb.Duration `protobuf:"bytes,17,opt,name=keepalive,proto3" json:"keepalive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

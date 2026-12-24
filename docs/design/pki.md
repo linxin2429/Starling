@@ -307,7 +307,7 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | P1 发布 | [0081](../0081-pki-deploy-observability-e2e.md) 已接入[本地全栈](../ops/local-environment.md#611-pki-的初始化与凭据)与 [PKI 值班手册](../ops/runbooks/pki/README.md)。`TestPKIOverGateway` 验收签发与吊销、权限、同名重建、CRL、吊销事件和一次性交付 |
 | P1 越权矩阵 | [0090](../0090-pki-authorization-matrix.md) 已按 TEST-48 验证五个对外方法，覆盖缺权、跨租户、SELF 范围与拒绝后的持久化状态 |
 | ADR-0039 | 已接受（[0109](../0109-p2-dependent-adr-acceptance.md)）。未替代现有 ADR |
-| P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 拉取和缓存，规则按 ADR-0039，数值由 connector 设计给出。connector 接入前把签发材料从就绪检查中分离，使 KMS 故障期间仍能核验绑定（ADR-0039 约定 4 的前提） |
+| P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 拉取和缓存，规则按 ADR-0039，数值见 [connector 设计](connector.md) 第 6.5 节（0101）。connector 接入前把签发材料从就绪检查中分离，使 KMS 故障期间仍能核验绑定（ADR-0039 约定 4 的前提） |
 | P4 与 P5 | 租户 CA、JITP、在线轮换、按套餐限额、生产 Chart、压测及灾备演练 |
 
 ## 16. 评审记录

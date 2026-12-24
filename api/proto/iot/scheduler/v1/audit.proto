@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+// 本文件定义 scheduler 审计记录（audit.scheduler.{entity}.{action}，iot.event.v1.AuditRecord）使用的摘要，不用于任何 RPC。
+// 审计实体与动作见 docs/design/scheduler.md 第 8.3 节。
+
+package iot.scheduler.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// ShardLeaseAuditSummary 是 shard 实体 acquired、released 审计的新值，写入平台租户：平台账号的到期扫描、清理与统计按分片租约
+// 周期汇总审计（PG-28 受控例外）。acquired 只填写前三个字段。
+message ShardLeaseAuditSummary {
+  // ReleaseReason 是任期结束的原因。
+  enum ReleaseReason {
+    // 未指定，禁止使用。
+    RELEASE_REASON_UNSPECIFIED = 0;
+    // 持有数高于目标，让给其他副本。
+    RELEASE_REASON_REBALANCED = 1;
+    // 进程正常退出。
+    RELEASE_REASON_SHUTDOWN = 2;
+    // 续约失败，失去租约。
+    RELEASE_REASON_LEASE_LOST = 3;
+    // 本副本连续不能投递（访问不了 PostgreSQL 或 NATS），主动让出。
+    RELEASE_REASON_DISPATCH_UNAVAILABLE = 4;
+  }
+
+  // 执行副本的标识（Pod 名），与租约中的持有者标识相同。
+  string instance = 1;
+  // 取得租约时的 revision；acquired 与 released 以它和分片号对应同一任期。
+  int64 lease_revision = 2;
+  // 任期开始时间。
+  google.protobuf.Timestamp start_time = 3;
+  // 任期结束时间。
+  google.protobuf.Timestamp end_time = 4;
+  // 任期结束的原因。
+  ReleaseReason release_reason = 5;
+  // 本任期投递并标记为已到期的定时器数。
+  int64 fired_count = 6;
+  // 本任期投递失败的次数（同一定时器每失败一次计一次）。
+  int64 failed_count = 7;
+  // 本任期清理的已结束定时器数。
+  int64 purged_count = 8;
+}

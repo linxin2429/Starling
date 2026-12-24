@@ -43,7 +43,8 @@ message PropertyReport {
   repeated PropertyPoint points = 1;
   // 校验时被丢弃的非法字段：属性上报为宽松模式丢弃的标识符（batch/post 为 {identifier}@{time}，整条报文的丢弃列表只放在
   // 该报文产出的第一条 PROPERTY 中，没有 PROPERTY 产出时只写入 MessageTrace，data-plane.md §5.4）；get_reply 派生的
-  // PROPERTY 不区分校验模式，为未通过物模型校验的标识符（data-plane.md §5.6）。
+  // PROPERTY 不区分校验模式，为未通过物模型校验的标识符（data-plane.md §5.6）。条数上限、单条的截断与空字符串键的写法同
+  // MessageTrace.dropped。
   repeated string dropped = 2;
   // processor 校验所用的已发布物模型版本（product Q8）；data-writer 在其大于存储 schema 缓存版本时回源 ResolveStorageSchema。
   int64 thing_model_version = 3 [(buf.validate.field).int64.gte = 0];
@@ -197,7 +198,7 @@ message CommandDelivery {
   int32 qos = 5 [(buf.validate.field).int32.const = 1];
 }
 
-// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化携带全部字段，data-writer 按（create_time, command_mid）整行重写，
+// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化或补记携带全部字段，data-writer 按（create_time, command_mid）整行重写，
 // 只写入 revision 大于已存值的记录（批内先取最大者，跨批重投与 DLQ 重放的旧 revision 跳过，TD-25）。指令的当前状态以
 // command 的 PostgreSQL 为准；data-api 按 mid 查全链路时取 cmd_log 中 revision 最大的一行，可能落后于 PostgreSQL。
 // 整条消息小于 40 KiB。生产方 command 保证发布的每条记录都通过 protovalidate 校验（超限字段按各字段注释的规则替换为摘要或
@@ -205,7 +206,7 @@ message CommandDelivery {
 message CommandRecord {
   // 指令 mid（UUIDv7），即 cmd_log 的 mid 列。
   string command_mid = 1 [(buf.validate.field).string.uuid = true];
-  // 记录版本：从 1 起，每次状态变化加 1。
+  // 记录版本：从 1 起，每次状态变化或补记（迟到的应答、送达、写出时间）加 1。
   int64 revision = 2 [(buf.validate.field).int64.gte = 1];
   // 指令类型。
   CommandType type = 3 [(buf.validate.field).enum = {
@@ -234,12 +235,12 @@ message CommandRecord {
     gte: 0
     lte: 1
   }];
-  // 下发报文的 id：默认等于 command_mid，开启数字 ID 兼容时为十进制数字串；尚未下发时为空。
+  // 下发报文的 id，创建指令时即确定：默认等于 command_mid，开启数字 ID 兼容时为十进制数字串；自定义 Topic 下行没有报文 id，为空。
   string device_message_id = 9 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{0,64}$"];
   // 输入参数（紧凑 JSON 文本，≤ 16000 字节，与 cmd_log 列宽一致，P-N-17）：PROPERTY_SET、PROPERTY_GET、SERVICE_INVOKE 为请求
-  // params；RAW 为 EncodeRaw 之前的标准 JSON 请求；CUSTOM 的报文是合法 UTF-8 JSON 时原样存放，否则存
-  // {"encoding":"base64","data":"…"}。结果超过 16000 字节时整体替换为 {"truncated":true,"size":<原字节数>,"sha256":"<hex>"}，
-  // 不截断 JSON。
+  // params；RAW 为 EncodeRaw 之前的标准 JSON 请求；CUSTOM 的报文能转换为 google.protobuf.Value 时原样存放（判定条件见
+  // docs/design/command.md 第 10.1 节），否则存 {"encoding":"base64","data":"…"}。结果超过 16000 字节时整体替换为
+  // {"truncated":true,"size":<原字节数>,"sha256":"<hex>"}，不截断 JSON。
   // (-- api-linter: core::0140::base64=disabled
   //     aip.dev/not-precedent: 字段是写入 cmd_log VARCHAR 列的 JSON 文本，只有其中的 data 成员是编码后的二进制报文。 --)
   string params_json = 10 [(buf.validate.field).string.max_bytes = 16000];
@@ -247,10 +248,13 @@ message CommandRecord {
   int32 reply_code = 11 [(buf.validate.field).int32.gte = 0];
   // 设备应答说明（≤ 256 字节）：设备 msg 超过 256 字节时在 UTF-8 字符边界截断。
   string reply_message = 12 [(buf.validate.field).string.max_bytes = 256];
-  // 输出参数：设备应答的 data（含 PROPERTY_GET 的输出，任意应答码），紧凑 JSON 文本，≤ 16000 字节（P-N-17）；超过时按
-  // params_json 的摘要对象规则替换。
+  // 输出参数：设备应答的 data（含 PROPERTY_GET 的输出，任意应答码），紧凑 JSON 文本，≤ 16000 字节（P-N-17）；不能转换为
+  // google.protobuf.Value 或超过上限时，按 params_json 的规则替换为 base64 对象或摘要对象。
+  // (-- api-linter: core::0140::base64=disabled
+  //     aip.dev/not-precedent: 同 params_json。 --)
   string output_json = 13 [(buf.validate.field).string.max_bytes = 16000];
-  // 平台侧失败的 errorx reason（ERR-01），如 DEVICE_OFFLINE、TIMEOUT；设备应答失败或未失败时为空。
+  // 平台侧失败的 errorx reason（ERR-01），如 DEVICE_OFFLINE、COMMAND_DELIVERY_UNKNOWN。只在 FAILED 时填写；设备应答失败，
+  // 以及 TIMEOUT、EXPIRED、CANCELED 时为空，这三种状态本身已说明原因。
   string error_reason = 14 [(buf.validate.field).string.pattern = "^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$"];
   // 指令创建者的主体标识（PG-15）：user:<ID>、app:<ID> 或 system:<服务名>。
   // (-- api-linter: core::0140::prepositions=disabled
@@ -331,11 +335,11 @@ enum CommandState {
   COMMAND_STATE_DELIVERED = 4;
   // 成功：设备应答 200，或无需应答时按 QoS 完成写出或送达。
   COMMAND_STATE_SUCCEEDED = 5;
-  // 失败：设备应答非 200；同步指令遇到设备离线或任意非 WRITTEN 回执；异步指令遇到永久性错误（含离线补发时）；离线队列已满
-  // 被拒绝或被淘汰；结果未知的异步指令超出设备下行去重窗口仍未确认；终结扫描重投达到次数上限；同步调用的超时定时器登记
-  // 失败（scheduler 不可用、超时、熔断打开或该条 QUOTA_EXCEEDED，不下发），或透传编码 EncodeRaw 平台侧故障、按池熔断
-  // 打开；PROPERTY_SET 补发前已被同一设备更晚创建的属性设置取代（command 设计选定该规则时，data-plane.md §5.5）（原因见
-  // error_reason）。
+  // 失败：设备应答非 200；同步指令遇到设备离线或确定未写出的回执；异步指令遇到永久性错误（含离线补发时）；离线队列已满被拒绝
+  // 或被淘汰；结果未知的异步指令超出设备下行去重窗口仍未确认；终结扫描重投达到次数上限；同步调用的超时定时器登记失败
+  //（scheduler 不可用、超时、熔断打开或该条 QUOTA_EXCEEDED，不下发），或透传编码遇到平台侧故障；透传编码的脚本出错、脚本
+  // 内容损坏或编码后报文超过上限；属性设置（含透传产品）在写出前已被同一设备更晚创建、含相同属性的设置取代
+  //（data-plane.md §5.5）。原因见 error_reason。
   COMMAND_STATE_FAILED = 6;
   // 同步调用在超时时限内未收到应答（只用于同步调用）：等待应答的 command 副本超时时以条件更新置 TIMEOUT 后才返回调用方；
   // 该副本崩溃或未完成写入时，由超时定时器到期或终结扫描兜底（data-plane.md §5.6）。

@@ -123,7 +123,7 @@ sequenceDiagram
 | 服务 | 部署单元 | 核心职责 | 自有存储 |
 |---|---|---|---|
 | `apigw` | 1 | REST↔gRPC 转码；JWT/AK-SK 认证；会话吊销、用户授权版本与租户封禁检查（权限版本由各服务 authz 判定）；限流、幂等；访问日志；OpenAPI | Valkey |
-| `push` | 1 | WebSocket/SSE 实时订阅：属性、状态、告警、指令结果、站内信 | — |
+| `push` | 1 | WebSocket/SSE 实时订阅：属性、状态、指令结果、任务状态；告警与站内信（P3） | — |
 | `iam` | 1 | 租户/套餐/配额；用户/部门/客户；角色权限菜单、数据权限、资源授权；MFA/SSO/LDAP；应用 AK/SK；审计/登录日志；系统配置；租户生命周期 saga | PG（日志表按月分区） |
 | `product` | 1 | 品类与模板、产品、物模型（版本化）、Topic 类、解析脚本、LwM2M 映射、网络组件 | PG |
 | `device` | 1 | 设备注册与凭证、生命周期、标签、分组、检索 DSL、拓扑、影子、远程配置、设备文件、在线调试、状态落库 | PG、S3 |
@@ -145,7 +145,7 @@ sequenceDiagram
 | 工具 | 说明 |
 |---|---|
 | `edge-agent` | 上云链路、本地 broker、Modbus/OPC UA、本地规则（共享运行时）、断网续传、A/B 签名自升级、隧道客户端 |
-| `simulator` | 多协议、多认证的设备模拟与分布式压测，覆盖网关子设备/OTA/LwM2M/GB28181 场景 |
+| `simulator` | 多设备、多认证方式的设备模拟与分布式压测，并核对发送与落库、断开与离线记录、指令执行次数：P2 覆盖 MQTT（一机一密、X.509），网关子设备与 OTA 随 P4，LwM2M 等接入协议随 P6，GB28181 随 P9（`docs/design/device-sdk.md`） |
 | `iotctl` | 迁移、种子数据、超管、KEK/JWT/平台 CA 初始化与轮换、重加密、TDengine 库初始化、健康检查 |
 | `allinone` | 单进程合并部署 profile，用于开发和小规模私有化 |
 
@@ -275,7 +275,7 @@ sequenceDiagram
 | `EVENTS_{p}` | `iot.evt.{p}.{type}.{tenant}.{pid}`（type ∈ prop / event / status / reply / delivery / ota / job / shadow / topo / loc / raw / cmd / alarm / geofence / req.*） | Interest，MaxAge 24h + MaxBytes | processor / command（`cmd`，经 outbox）等 → data-writer（每个存储一个消费者）、rule、alarm、command、ota、device、asset、edge、video；push 走 core 订阅 |
 | `TRACE_{p}` | `iot.trace.{p}` | WorkQueue | connector / processor / rule → data-writer → TDengine `iot_trace` |
 | `TIMERS` | `timer.{svc}.{kind}`（`{svc}` 为登记定时器的服务） | WorkQueue，MaxAge 7d + MaxBytes | scheduler（到期）/ data-api 重放 → 所属服务的 durable（P2 为 processor、command；ADR-0040） |
-| `SCRIPT_RETRY` | `iot.scriptretry.{pool}`、`iot.scriptretry.{pool}.sim`（`{pool}` 为 script-runner 池名） | WorkQueue，MaxAge 24h + MaxBytes | processor（脚本池不可用时转存上行信封）/ data-api 重放 → processor 的每池 durable，按池隔离重试（`docs/design/data-plane.md` §5.9） |
+| `SCRIPT_RETRY` | `iot.scriptretry.{pool}`、`iot.scriptretry.{pool}.sim`（`{pool}` 为 script-runner 池名） | WorkQueue，MaxAge 24h + MaxBytes | processor（脚本池不可用或租户过载时转存上行信封）/ data-api 重放 → processor 的每池 durable，按池隔离重试（`docs/design/data-plane.md` §5.9） |
 | `DOMAIN` | `dom.{svc}.{entity}.{action}` | Limits 7d | outbox relay → 缓存失效、saga、联动 |
 | `TASKS` / `NOTIFY` / `AUDIT` | `task.{svc}.>` / `notify.>` / `audit.>` | WorkQueue | 内部任务 / 通知请求 / 业务审计（含变更前后值） |
 | `SINK_{分组}` | `sink.{tenant}.{target}` | WorkQueue | rule-eval → rule-sink（按租户×目标隔离） |
@@ -342,8 +342,8 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 - **子表**：命名为 `{前缀}_{deviceId 32 位十六进制}`，写入时自动建表（`USING … TAGS`）。
 
 - **schema 演进**：
-  - 物模型发布后触发领域事件，data 的 schema 管理器执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE ADD COLUMN`；固定超级表由 schema 管理器在启动时幂等创建；由选主的单个实例还是全部副本执行由 data 服务设计确定（TD-27）。ADR-0005 约定 5 规定由 schema 管理器的 leader 执行 DDL：如果 data 设计选择全部副本执行，或写入补偿（TD-28）在 writer 的本副本执行 DDL 而不转交 leader，须先新写 ADR，部分取代 ADR-0005 约定 5，并登记到 ADR 索引的取代关系。
-  - 写入时若遇到 schema 不一致，用 singleflight 同步执行 DDL 后重试。
+  - 全部 DDL 由 data 的 schema 管理器在选主的 leader 上执行（ADR-0005 约定 5、TD-27，`docs/design/data.md` §6.5）：物模型发布触发领域事件后，执行 `CREATE STABLE IF NOT EXISTS`、`ALTER STABLE ADD COLUMN` 或加宽字符串列；固定超级表在当选后幂等创建。
+  - 写入时遇到表结构落后于存储 schema，writer 按超级表用 singleflight 合并请求，经 PG 表 `schema_request` 转交 leader 补齐，成功后重试一次（TD-28）。
 
 - **写入**（经 `pkg/tdx`，实测结论见 ADR-0019）：
   - `ws/unified` STMT2 参数绑定，按表攒批；常规遥测下每批每张子表约 1 行，单节点实测约 36～53 万行/秒（约为峰值 10 万行/秒的 4 倍），每表多行时可达约 200 万行/秒。
@@ -365,7 +365,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 
 - **租户隔离**：
   - 由应用层强制：data 服务是唯一访问方，所有查询都带 `tenant_id` 标签条件，并按库路由。
-  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，删除与 DDL 语句由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则阻止，写入不能阻止（ADR-0046，提议），并由 NetworkPolicy 限定 data-api 只能访问专用实例（`database-tdengine.md` TD-52、TD-54、TD-55）。
+  - TDengine 账号：writer 和 reader 使用不同账号。社区版不支持 `GRANT`（ADR-0019 实测），账号分离不构成授权边界，删除与 DDL 语句由代码路径隔离与 data-api 专用 taosAdapter 的 SQL 拒绝规则阻止，写入不能阻止（ADR-0046），并由 NetworkPolicy 限定 data-api 只能访问专用实例（`database-tdengine.md` TD-52、TD-54、TD-55）。
 
 - **安全补偿**（这些能力在开源版中缺失）：
   - 传输加密：服务网格 mTLS。
@@ -378,13 +378,13 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 
 | key 模式 | 写入方 | 内容 |
 |---|---|---|
-| `iot:sess:*` | connector | 会话注册表 `iot:sess:{<pk>.<dn>}`（按认证前的路由键，不带租户段，读取方比对条目中的 `did` / `tid`，SEC-55）与 epoch 计数器；吊销水位与代标记和会话键位于同一 slot，前缀由 connector 设计确定（ADR-0035） |
-| `iot:node:*` | connector | 节点租约 `iot:node:<node>`（TTL 15s，每 5s 续约）、节点索引 `iot:node:index`（节点 → 租约到期时间，回收者据此发现宕机节点）、节点会话索引 `iot:node:{<node>}:sess`、租户停用状态 `iot:node:tenants`（可由 iam `ListTenantStates` 重建） |
-| `iot:proc:*` | processor | 上行去重窗口（每设备按 5 分钟分桶，查询当前与前两个分桶）；Valkey 不可用时放行并计数 |
-| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW，事件时间相等时覆盖（同一消息重投结果不变）；TTL 30 天，每次写入续期；丢失时按设备子表用 `LAST(列)` 从 TDengine 回填（不用 `LAST_ROW`，见 ADR-0019） |
-| `iot:cq:*` | command | 离线指令队列、指令下行报文与数字 ID 映射 |
+| `iot:sess:*` | connector | 会话注册表 `iot:sess:{<pk>.<dn>}`（按认证前的路由键，不带租户段，读取方比对条目中的 `did` / `tid`，SEC-55）与 epoch 计数器；吊销水位 `iot:sess:{<pk>.<dn>}:wm:<tenant32>:<device32>` 与会话键同一 slot，代标记 `iot:sess:gen:{<slottag>}` 每个 slot 一个（ADR-0035）；踢线接口的 `request_id` 去重 `iot:sess:req:*` |
+| `iot:node:*` | connector | 节点租约 `iot:node:<node>`（TTL 15s，每 5s 续约；被回收后写墓碑，保留 24 小时）、节点索引 `iot:node:index`（节点 → 租约到期时间，回收者据此发现宕机节点）、节点会话索引 `iot:node:{<node>}:sess`、租户停用状态 `iot:node:tenants`（可由 iam `ListTenantStates` 重建） |
+| `iot:proc:*` | processor | 上行去重窗口（每设备按 5 分钟分桶，查询接收时间的前两个分桶到处理时刻所在分桶，最多到后两个），Valkey 不可用时放行并计数；脚本熔断的人工干预（各副本轮询） |
+| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW，事件时间相等时覆盖（同一消息重投结果不变）；TTL 30 天，每次写入续期；保留字段 `@backfilled` 表示该键已与 TDengine 合并。丢失后由 data-writer 从 TDengine 逐列取 `LAST` 与它自己的采样时间回填（不用 `LAST_ROW`，见 ADR-0019），条件见 TD-59 |
+| `iot:cq:*` | command | 离线指令队列（只存指令 mid，报文在 command 的 PG）、数字 ID 的分配计数、队列丢失检测的代标记 |
 | `iot:rs:*` | rule | 规则状态 |
-| `iot:sch:*` | scheduler | 定时器 |
+| `iot:sch:*` | scheduler | 近端到期索引（2 秒内到期的登记，PG 为事实来源）、副本名单，见 `docs/design/scheduler.md` §8.5 |
 | `iot:iam:*` | iam | 登录验证码答案（HMAC）、登录失败计数与锁定标记（键中登录名与 IP 只存 HMAC），见 `docs/design/iam.md` §8.5 |
 | `iot:apigw:*` | apigw | 会话吊销标记、用户授权版本下限、吊销表纪元、租户状态（封禁）表、幂等记录，见 `docs/design/apigw.md` §7.1 |
 | `iot:rl:*` | 使用 `pkg/ratelimit` 的服务（apigw、connector、command 等） | 分布式限流状态（GCRA，ADR-0023）；P2 有 `iot:rl:connector:*`（连接频率、IP 与租户准入）与 `iot:rl:command:*`（每产品广播频率） |
@@ -407,7 +407,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 
 1. **上线**：
    1. 认证：本地缓存 + singleflight + 负缓存；超出准入限速时回 CONNACK 0x9F。
-   2. 先把会话登记到本节点的会话索引（供宕机回收），再在 Valkey 中以 Lua 脚本生成 epoch（取「计数加一」与 Valkey `TIME` 微秒值中的较大值，Valkey 数据丢失后仍单调，ADR-0020 落地约定 4），再用 Lua CAS 写入会话，同一脚本按认证上下文的 `device_id` 比较吊销水位，低于水位即拒绝（ADR-0035）；Valkey 不可用时拒绝上线（CONNACK 0x88）。
+   2. 先把会话登记到本节点的会话索引（供宕机回收），再以一段 Lua 完成登记：核对代标记，按认证上下文的 `device_id` 比较吊销水位，低于水位即拒绝（ADR-0035），生成 epoch（取「计数加一」与 Valkey `TIME` 微秒值中的较大值，Valkey 数据丢失后仍单调，ADR-0020 约定 4），写入会话条目。Valkey 不可用时拒绝上线（CONNACK 0x88）。
    3. 向旧节点发踢线指令。
    4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 按 epoch 合并状态事件后落库（逐条条件 UPSERT，是否改为批量写入由 P2 压测决定，`docs/design/device.md` D-N-16）。
 2. **上报**：见 §1 时序图。
@@ -416,8 +416,8 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
    2. 状态依次推进：已投递（节点回执）→ 已送达（PUBACK）→ 已回复。
    3. processor 只发布 reply 事件；command 的 `command-reply` 消费者记录结果后发布 `iot.rpc.reply.{mid}` 并取消超时定时器，发起调用的副本收到后返回；超时先到时，发起调用的副本以条件更新把未终结的记录置为 TIMEOUT 后再返回，条件落空（应答已先记录）时返回已记录的结果；定时器到期经 TIMERS 只在该副本崩溃或未完成写入时兜底置 TIMEOUT（[P2 数据面共享契约](../design/data-plane.md) §5.6）。设备可见的行为不变。
 4. **离线指令**：
-   1. 设备离线时，指令进入 `iot:cq`（带 TTL 和长度上限）。
-   2. 设备上线后，按顺序限速补发。
+   1. 设备离线时，指令的 mid 进入离线队列 `iot:cq`（带 TTL 和长度上限），报文留在 command 的 PG。
+   2. 设备上线后，按指令创建顺序限速补发。
 5. **节点宕机**：节点租约过期后，connector 选主的回收者对注册表中仍指向该节点的会话补发 `DISCONNECT(node_down)` 信封并删除条目，之后与普通断开一样经 processor 防抖，到期产出离线事件（node_down）。
 6. **领域事件**：
    1. 业务数据与 outbox 在同一事务中写入。
@@ -452,14 +452,14 @@ sequenceDiagram
 ### 5.7 接入集群要点
 
 - **mochi 适配层**：
-  - 位置：`internal/connector/mqtt/engine`。
+  - 位置：`services/connector/internal/service/mqtt/engine`，是唯一引用 mochi 类型的包（connector 设计第 16 节）。
   - 只暴露认证、ACL、上下行、QoS 完成、断开这几个能力。
   - 关闭 $SYS 发布和 retained 过期清理（v2.7.9 无法关闭 $SYS 发布，只能把间隔设为极大值）。
   - mochi fork 到 `third_party/mochi-mqtt`（基于 v2.7.9），补丁只修复入站 / 出站报文标识符共用 inflight 表、发送配额耗尽时暂存的下行延迟写出后被删出 inflight 等问题，范围见 ADR-0020。
 - **会话语义**：会话不跨节点保持（clean start）。离线下发统一走 command 队列，并写入文档。
 - **会话登记与接管**（ADR-0020 实测）：
-  - CONNECT 时依次：生成 epoch（Lua，取计数加一与时间下限中的较大值）→ 本地登记（待定状态）→ Lua CAS 写入注册表 → 踢掉旧会话（本节点直接断开；跨节点经 `iot.node.{node}.ctl` 请求-应答，超时不阻塞上线）→ CONNACK。
-  - Lua CAS 失败（并发上线中较旧的连接），或 Valkey 不可用（生成 epoch、CAS 出错）时，回 CONNACK 0x88（3.1.1 为 0x03）。
+  - CONNECT 时依次：认证并在本地登记（待定状态）→ `SADD` 节点会话索引 → 一段 Lua 核对代标记与吊销水位、生成 epoch（取计数加一与时间下限中的较大值）并写入注册表 → 踢掉旧会话（本节点直接断开；跨节点经 `iot.node.{node}.ctl` 请求-应答，超时不阻塞上线）→ CONNACK。
+  - 代标记或水位核对不通过时绕过缓存回源后重新登记，一次 CONNECT 合计至多 3 次；登记次数用尽、写出 CONNACK 之前已被更大的 epoch 取代，或 Valkey 不可用时，回 CONNACK 0x88（3.1.1 为 0x03）。
   - mochi 内部客户端 ID 改写为连接级唯一的 `{clientId}#{epoch}`，同一 ClientId 的接管只由注册表决定，不使用 mochi 的本地会话接管。
   - CONNACK 之后复核注册表；周期对账兜底踢线指令丢失，以及 mochi 未回调 OnDisconnect 的连接；断开时用 Lua CAS 只删除自己的 epoch。对账读取出错时跳过本轮；条目 epoch 大于本连接时断开；条目缺失或 epoch 小于本连接时（不论条目属于哪个节点），在同一段 Lua 中核对 epoch 计数器，计数器大于本连接 epoch（已被更新的会话取代）才断开，否则用本连接的会话覆盖该条目；对账引起的断开按节点分批限速（ADR-0020 落地约定 4）。
   - 已被取代、尚未断开的旧连接：上行不提交也不确认（设备在新连接上重发），下行扇出与新订阅由 ACL 读检查拒绝；踢线指令到达之前旧连接已提交的上行保留（信封带 epoch，只用于排障）。
@@ -472,7 +472,7 @@ sequenceDiagram
 - **资源保护**：
   - 单设备消息速率和字节数限制、报文大小上限。
   - 租户连接数配额、黑名单。
-- **管理 API**：会话查询、踢线、节点、连接统计。
+- **管理 API**：会话查询、踢线、节点、连接统计（P2 提供单设备的会话查询与踢线，其余后移，见 §10）。
 
 ### 5.8 可靠性语义
 
@@ -546,7 +546,7 @@ sequenceDiagram
   - 出站工作负载单独部署，配合 NetworkPolicy。
 - **脚本执行**：只在 script-runner 中运行。
   - 内建函数加固、超时中断、大小上限。
-  - 按租户分池，设进程内存上限，出现异常即熔断并告警。
+  - 按租户分池；脚本在受限的执行子进程中运行，超时或内存超限时只终止该子进程；出现异常即熔断并告警。
   - expr 设置 MaxNodes 和内存预算。
 - **账号与传输**：
   - NATS / Valkey / PG / TDengine 每个服务独立账号，最小权限。
@@ -651,10 +651,12 @@ sequenceDiagram
 
 **processor**
 
-- 处理流程：系统 Topic 全路由；透传解码；物模型校验；时间戳校正
-- 消息整理：补传打标；拆分网关打包消息
-- 输出：发布事件、回复设备、直接应答 NTP；产生 TRACE
-- 计量与配额：输出计量指标；检查日配额
+- 处理流程：系统 Topic 全路由；透传解码；物模型校验；时间戳校正；设备重发去重
+- 消息整理：补传打标；拆分批量上报（P2）与网关打包消息（P4）
+- 连接状态：产出上下线事件，经 scheduler 完成离线防抖
+- 输出：发布事件、回复设备、实时推送；直接应答 NTP（P4）；产生 TRACE
+- 脚本熔断的人工干预入口（平台管理员）
+- 计量与配额：输出计量指标；检查日配额（P4）
 
 **data**
 
@@ -677,8 +679,9 @@ sequenceDiagram
 
 - 指令类型：属性读写、服务调用（同步 / 异步）、透传、自定义 Topic、广播
 - 离线缓存：TTL、上限、覆盖策略
-- 指令管理：取消、QoS 回执、结果事件
-- **Jobs 引擎**：
+- 指令管理：取消、QoS 回执、结果事件；指令记录保留 30 天，更早的流水由 data-api 查询 `cmd_log`
+- 透传产品下行编码；脚本熔断的人工干预入口（平台管理员）
+- **Jobs 引擎**（P4）：
   - 目标：列表 / 分组 / 产品 / DSL / CSV
   - 类型：属性 / 服务 / 消息 / 配置 / 影子 / OTA
   - 调度：立即、定时、持续型
@@ -688,17 +691,18 @@ sequenceDiagram
 
 **scheduler**
 
-- 定时类型：延迟、超时、cron（带时区）
-- 定时操作：创建、取消、查询
-- 可靠性：分片租约、in-flight 回收、幂等投递
+- 定时类型：延迟、超时（P2）；持续时长、cron（带时区，P3）
+- 定时操作：按版本登记与取消（P2）；查询（P3，按 rule 的需要）
+- 可靠性：16 个分片与租约、副本间均衡、in-flight 回收、幂等投递
+- 配额：每个（登记方, 租户）的未结束定时器上限
 - 可观测：积压与延迟指标
 
 **script**
 
-- decode / encode / transform 批量执行
-- 内建函数加固、限额
-- 按租户分池
-- 熔断隔离与告警
+- decode / encode / transform 批量执行，草稿脚本运行
+- goja 在受限的执行子进程中运行：内建函数白名单，单条 50 ms，编译、内存、输出与源码大小上限
+- 按租户哈希分池，每租户并发与字节配额
+- 按租户 × 产品 × 脚本版本熔断隔离与告警
 
 **rule**
 
@@ -811,9 +815,12 @@ sequenceDiagram
   - 认证、内部 principal 令牌（60 秒）
   - 分层限流：IP / 用户 / 租户 / 应用
   - 幂等、统一错误、i18n（中 / 英）、访问日志
-- push：
-  - 订阅协议、对象级权限校验
-  - 心跳、慢消费者保护
+- push（[设计](../design/push.md)）：
+  - WebSocket 与 SSE 端点，由 Ingress 直接转发，不经 apigw
+  - 用户令牌认证与连接内更换令牌；按更新类型的权限码与设备可见性两级过滤
+  - 会话吊销、租户停用与用户授权变化广播到每个副本，约 5 秒内关闭连接或要求换令牌（ADR-0045）
+  - 按设备列表订阅属性、状态、指令结果；推送导入导出与 DLQ 批量重放的任务状态
+  - 心跳、有界发送队列、慢消费者保护与丢失通知
 
 ---
 
@@ -1039,7 +1046,8 @@ Starling/
 | `api/proto/iot/event/v1/*.proto` | 事件契约 |
 | `pkg/mq` | 消息总线封装 |
 | `pkg/tdx` | TDengine 访问封装 |
-| `services/connector/internal/session` | 会话注册表 |
+| `pkg/session` | 会话注册表的键构造、编解码与只读访问 |
+| `services/connector/internal/biz/session`、`internal/data/registry` | 本地会话表与会话编排；注册表写入（Lua） |
 | `deploy/compose/docker-compose.yaml` | 本地全栈环境 |
 
 ---
@@ -1051,7 +1059,7 @@ Starling/
 - 全栈运行在 `deploy/compose`：
   - 依赖（单节点）：PG、Valkey、NATS、TDengine + taosAdapter、SeaweedFS、ZLMediaKit
   - 可观测性：OTel Collector、Prometheus、Alertmanager、Grafana、Loki、Tempo
-  - 全部业务服务和模拟器
+  - 全部业务服务（simulator 在宿主机上运行，不是 compose 服务）
 - 常用命令：`make up`、`make seed`、`make e2e`。
 
 **生产（Helm Chart `starling`）**
@@ -1072,7 +1080,7 @@ Starling/
 | 组件 | 规格 |
 |---|---|
 | connector | 每节点约 8 万连接，共 15 节点（8C16G） |
-| processor | 8–10 个（4C8G） |
+| processor | 8–10 个（4C8G）；超过 4 个副本前按 MQ-53 重新核算各消费者的 MaxAckPending（processor 设计第 10 节） |
 | NATS | 5 节点（8C32G NVMe），P=8 |
 | Valkey | 6 分片主从 |
 | TDengine | 3–6 dnode（16C64G NVMe）；VGROUPS 按 dnode × 核数规划；约 500 万子表；写入峰值 10 万行/秒（余量很大）；压缩后约 15GB/天 |
@@ -1119,13 +1127,15 @@ Starling/
 | 后移项 | 承接阶段 | P2 的行为 |
 |---|---|---|
 | command 通用 Jobs 引擎（设备群批量操作） | P4，与 Jobs / OTA 同批 | 只支持单设备指令与按产品广播 |
-| data-api 状态分析、统计计量、异步导出、降采样、仪表盘配置 | 由 data 设计按依赖确定，不早于 P3（降采样依赖 scheduler cron） | 只提供最新值、原始数据、窗口聚合查询，按 mid 查全链路，DLQ 查看、重放与丢弃 |
+| data 状态分析、插值、异步导出、降采样 | P3（降采样依赖 scheduler cron） | 只提供最新值、原始数据、窗口聚合与流水查询，按 mid 查全链路，DLQ 查看、重放与丢弃 |
+| data 统计计量、仪表盘配置、设备日志、报文重放、删除 saga 的数据清理 | P4 | 已删除设备的数据按 KEEP 过期 |
 | push 告警、站内信 | P3（随 alarm、notify） | 只推送属性、状态、指令结果，以及 device 导入导出与 data-api DLQ 批量重放的任务状态 |
 | 设备日志 `thing/log/post`、历史补传 `thing/history/post` | P4 | 日志：产品未开启回 412，开启回 501；历史补传回 501 |
 | NTP | P4 | 不应答，计数；应答路径已在 P2 冻结 |
 | 租户日消息配额（6900） | P4（配额） | 不检查 |
 | 租户在线连接数配额（协议 §11.6，CONNACK 0x97 / 0x03） | P4（配额） | connector 不计数、不检查；租户停用仍按 P2 的停用处置回 0x97 / 0x03 |
-| 定时器 cron 与持续时长 | P3（随 rule） | scheduler 只提供一次性定时器 |
+| 定时器 cron、持续时长与查询接口 | P3（随 rule） | scheduler 只提供一次性定时器的登记与取消；排障使用只读账号与 runbook |
+| connector 管理 API 的节点列表、连接统计、黑名单管理 | P5 | 只提供单设备的会话查询与踢线；节点与连接统计看指标与看板，黑名单使用部署文件 |
 
 **执行方式**
 
@@ -1146,7 +1156,7 @@ Starling/
 **e2e 主线**（`test/e2e`），依次覆盖：
 
 1. 建租户、产品/物模型、设备
-2. 模拟器上线（四种认证 + 子设备）→ 上报
+2. 模拟器上线（四种认证 + 子设备）→ 上报；P2 为一机一密与 X.509，动态注册、JITP 与子设备随 P4
 3. 查询：历史、聚合、状态窗口、最新值、事件；按 mid 查全链路
 4. 实时推送、属性设置、同步调用
 5. 离线补发、场景告警、通知送达

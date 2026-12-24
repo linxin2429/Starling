@@ -170,10 +170,13 @@ flowchart LR
 | `biz-layer` | 同上 | `github.com/redis/go-redis` | biz 层禁止依赖缓存客户端 |
 | `biz-layer` | 同上 | `github.com/nats-io` | biz 层禁止依赖消息客户端 |
 | `biz-layer` | 同上 | `github.com/taosdata` | biz 层禁止依赖 TDengine 驱动 |
-| `biz-layer` | 同上 | `google.golang.org/grpc`、`net/http` | biz 层禁止依赖传输层 |
+| `biz-layer` | 同上 | `google.golang.org/grpc`、`net/http`、`github.com/coder/websocket` | biz 层禁止依赖传输层 |
 | `biz-layer` | 同上 | `github.com/linxin2429/Starling/api/gen`、`google.golang.org/protobuf` | 使用领域模型，不使用生成的 proto 代码 |
 | `biz-layer` | 同上 | 封装基础设施的 `pkg` 包（见下文） | 定义端口，由 data 层实现（LAY-22） |
 | `deprecated-and-archived` | 全部 | `github.com/golang/protobuf`、`github.com/pkg/errors`、`github.com/google/wire`、`io/ioutil`、`math/rand`（精确匹配 v1）、`github.com/sirupsen/logrus`、`go.uber.org/zap` | 见 [依赖管理规范](dependency-management.md) |
+| `script-sandbox` | `services/script/**`，`internal/data/sandbox/**` 除外 | `github.com/dop251/goja` | goja 只能在执行子进程中使用（SEC-80） |
+
+`github.com/coder/websocket` 一项与 `script-sandbox` 规则分别由 push、script-runner 的首批实现任务（PU-2、S1）加入 `.golangci.yml`。
 
 `biz-layer` 还禁止 `google.golang.org/protobuf`，以及封装了基础设施的 `pkg` 包：`pkg/db`、`pkg/tdx`、`pkg/mq`、`pkg/cache`、`pkg/grpcx`、`pkg/httpx`、`pkg/egress`、`pkg/crypto`、`pkg/authn`、`pkg/audit`、`pkg/ratelimit`、`pkg/leader`、`pkg/iamclient`、`pkg/dekstore`、`pkg/productclient`、`pkg/oss`、`pkg/lro`、`pkg/aip`、`pkg/session`、`pkg/downlink`、`pkg/deviceclient`、`pkg/latest`、`pkg/scriptclient`（LAY-22，由 depguard 强制：改动记录 0028 起覆盖前面各包，0050 起加入 `pkg/dekstore`，0059 起加入 `pkg/productclient`、`pkg/oss`、`pkg/lro`、`pkg/aip`，0100 起加入 P2 数据面的五个包；`pkg/oss`、`pkg/lro` 与 P2 的五个包可先于包本身登记）。`pkg/listing` 是纯工具包，不在禁止清单中。
 
@@ -260,10 +263,10 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) error {
 ## 7. 跨服务交互
 
 - **LAY-40 必须**：服务之间只通过两种方式交互：`api` 模块生成的 gRPC 客户端，或 `api/proto/iot/event/v1` 定义的事件契约（经 NATS 传输，见 [消息规范](messaging-nats.md)）。
-- **LAY-41 禁止**：访问其他服务的数据库、表、Valkey key 或 S3 前缀。数据单一归属：每张表、每类 key 只有一个写入方；Valkey 中其他服务的数据只能通过 `pkg/session`（会话注册表，读取方为 command、processor）、`pkg/latest`（设备最新值，读取方为 data-api 与 P3 的 rule）等只读封装访问。
+- **LAY-41 禁止**：访问其他服务的数据库、表、Valkey key 或 S3 前缀。数据单一归属：每张表、每类 key 只有一个写入方；Valkey 中其他服务的数据只能通过 `pkg/session`（会话注册表，读取方为 command、processor）、`pkg/latest`（设备最新值，读取方为 data-api 与 P3 的 rule）等只读封装访问。压测工具对 TDengine 的只读核对是受控例外，见 TD-54。
 - **LAY-42 必须**：调用其他服务的 gRPC 客户端放在 data 层，实现 biz 定义的接口（例如 command 的 biz 定义 `DeviceDirectory`，data 用 device 服务的 gRPC 客户端实现）。
 - **LAY-43 必须**：热路径（设备消息处理链路）不做同步跨服务调用，改用本地读模型 + 领域事件失效（架构原则 3）。受控例外只有以下两种：
-  - processor（P3 起含 rule、connector）调用 script-runner 的批量 decode / encode / transform，command 只调用 `EncodeRaw`（透传下行编码，包括请求路径的首次下发，以及 `command-status` / `command-timer` 补发时的重新编码）（已接受的 ADR-0012 约定 1：脚本只能在 script-runner 执行）。command 侧依赖不可用（平台侧故障、超时或按池熔断打开）时，同步调用置 FAILED 并返回 `UNAVAILABLE`，异步指令保持 CREATED（补发路径保持现状态），由终结扫描重新投递，不得静默丢弃；按池与按租户的熔断由 command 侧的 `pkg/scriptclient` 承担；
+  - processor（P3 起含 rule、connector）调用 script-runner 的批量 decode / encode / transform，command 只调用 `EncodeRaw`（透传下行编码，包括请求路径的首次下发，以及 `command-status` / `command-timer` 补发时的重新编码）（已接受的 ADR-0012 约定 1：脚本只能在 script-runner 执行）。command 侧依赖不可用（平台侧故障、超时或按池熔断打开）时，同步调用置 FAILED 并返回 `UNAVAILABLE`，异步指令首次下发时保持 CREATED，由终结扫描重新投递；已在离线队列中的保持 QUEUED，由 `retry` 定时器重新投递，不得静默丢弃；按池与按租户的熔断由 command 侧的 `pkg/scriptclient` 承担；
   - processor、command 调用 scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040：登记是 ack 上游消息之前的同步提交点）。
 
   例外调用必须同时满足：带 deadline（LAY-44）；按批调用（script-runner 1～256 条，scheduler 1～500 条）；按版本或内容幂等，可以安全重试（script-runner 的调用只调用一次，不经 `pkg/grpcx` 重试，以免把造成进程退出的请求发到同池其他副本，重试在消息层完成）；依赖不可用时的处理在服务设计中写明（退避、降级、暂停拉取或转存隔离重试），不得静默丢弃；script-runner 的调用（按池与按租户）与 processor 对 scheduler 的调用配熔断，超时（`DEADLINE_EXCEEDED`）与熔断打开按依赖不可用处理。新增例外必须写 ADR 并登记到本条。

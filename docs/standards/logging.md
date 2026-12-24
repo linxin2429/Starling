@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 适用范围 | 所有服务与应用的运行日志；apigw 的访问日志；与业务审计、设备报文日志的边界 |
+| 适用范围 | 所有服务与应用的运行日志；apigw 与 push 的访问日志；与业务审计、设备报文日志的边界 |
 | 依据 | AGENTS.md §5；设计文档 §5.12、§7.4；[ADR-0011 可观测性标准栈](../adr/0011-observability-standard-stack.md) |
 | 门禁 | forbidigo（禁止 `fmt.Print*`、标准库 `log`）、depguard（禁止 logrus、zap）、代码评审 |
 | 相关 | [可观测性规范](observability.md)、[错误码规范](error-codes.md)、[安全规范](security.md) |
@@ -14,7 +14,7 @@
 | 类别 | 内容 | 产生方 | 存储 | 受众 |
 |---|---|---|---|---|
 | 运行日志 | 服务运行状态、错误、诊断信息 | 所有服务，经 `pkg/log` 输出到 stdout | Loki（经 OTel Collector 采集） | 平台运维、开发 |
-| 访问日志 | 每个北向 HTTP 请求一行 | apigw（INFO 级完整留存）；其他服务的访问记录只在 DEBUG 级可见（第 8 节） | Loki | 平台运维、安全 |
+| 访问日志 | 每个北向 HTTP 请求一行；push 另有实时连接认证与关闭各一行 | apigw、push（INFO 级完整留存）；其他服务的访问记录只在 DEBUG 级可见（第 8 节） | Loki | 平台运维、安全 |
 | 业务审计 | 谁在何时对什么资源做了什么，含变更前后值 | 各服务通过 outbox 发到 `AUDIT` 流（例外见 LOG-01） | iam 的 PostgreSQL 月分区表（保留 ≥ 180 天） | 租户管理员、审计管理员 |
 | 设备报文与规则执行记录 | 设备上下行报文元数据、连接日志、规则执行记录 | connector、processor、rule 经 `TRACE` 流 | TDengine（`iot_trace`、`iot_ops`） | 租户（产品功能，通过 API 查询） |
 
@@ -176,11 +176,11 @@ if err != nil {
 
 | 组件 | 成功 | 客户端错误类（4xx） | 服务端错误类（5xx） | 字段 |
 |---|---|---|---|---|
-| HTTP（`httpx.AccessLog`） | 由调用方指定：后端 DEBUG，apigw INFO（LOG-71）「HTTP 请求」 | INFO「HTTP 请求被拒绝」（401、403 为 WARN） | ERROR「HTTP 请求失败」 | `method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`remote`（TCP 对端）、`user_agent`，以及 ctx 中的固定字段与内层处理器追加的字段（apigw：`client_ip`、`principal_type`、`auth`、`rpc`、`error_reason` 等） |
+| HTTP（`httpx.AccessLog`） | 由调用方指定：后端 DEBUG，apigw 与 push INFO（LOG-71）「HTTP 请求」 | INFO「HTTP 请求被拒绝」（401、403 为 WARN） | ERROR「HTTP 请求失败」 | `method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`remote`（TCP 对端）、`user_agent`，以及 ctx 中的固定字段与内层处理器追加的字段（apigw：`client_ip`、`principal_type`、`auth`、`rpc`、`error_reason` 等） |
 | gRPC（grpcx 拦截器） | DEBUG「gRPC 调用」 | INFO「gRPC 调用被拒绝」 | ERROR「gRPC 调用失败」 | `method`、`code`、`duration_ms`、`error`、`error_reason`，以及 ctx 中的固定字段 |
 
-- **LOG-70 必须**：后端服务直接使用上述组件，失败请求因此在边界记录且只记录一次（第 5 节），成功请求只在 DEBUG 级别可见。
-- **LOG-71 必须**：apigw 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。apigw 以 `httpx.AccessLog(logger, slog.LevelInfo)` 记录，且使用不经采样的日志器（LOG-61 的采样会丢弃同一消息的高频日志）；客户端地址以 SEC-67 还原的 `client_ip` 为准，`remote` 只是 TCP 对端（apigw 设计第 14 节）。内层处理器经 `httpx.AddLogAttrs` 追加字段，不采样日志器由 `(*app.App).AccessLogger()` 提供。
+- **LOG-70 必须**：北向入口（LOG-71）以外的服务直接使用上述组件，失败请求因此在边界记录且只记录一次（第 5 节），成功请求只在 DEBUG 级别可见。
+- **LOG-71 必须**：apigw 与 push 是北向入口，访问日志必须完整：生产环境中成功请求也要以 INFO 级别留存一行（满足安全审计与排障需要）。两者以 `httpx.AccessLog(logger, slog.LevelInfo)` 记录，且使用不经采样的日志器（LOG-61 的采样会丢弃同一消息的高频日志）；客户端地址以 SEC-67 还原的 `client_ip` 为准，`remote` 只是 TCP 对端（apigw 设计第 14 节）。内层处理器经 `httpx.AddLogAttrs` 追加字段，不采样日志器由 `(*app.App).AccessLogger()` 提供。push 的 WebSocket 在握手之后才认证，另以同一日志器记录连接的认证与关闭（[push 设计](../design/push.md) §15.2）。
 - **LOG-72 必须**：访问日志不记录查询串、请求体和响应体；`route` 使用路由模板（未匹配时为 `unmatched`）。健康检查与指标端点位于独立的管理端口，不经过访问日志中间件。
 
 ## 9. 采集与检索

@@ -33,33 +33,36 @@ const (
 // 仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，
 // ADR-0027）；script 的 principal_token.keys 登记 processor、command、product 的 kid，并按调用方白名单（internal.callers：
 // 服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED。
-// 脚本只在本服务执行（SEC-03）：goja 沙箱，单次执行 50 ms 后以 Interrupt 中断，输出不超过 256 KiB，不提供文件、网络、进程与
-// 定时器能力。一批输入只能属于同一租户、同一产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按
-// （tenant_id, product_id, version）经 product.ResolveProductScript 回源，编译结果在进程内缓存；版本不可变，缓存不需要失效通知。
+// 脚本只在本服务执行（SEC-03）：goja 沙箱在受限的执行子进程中运行（ADR-0042），单次执行 50 ms 后以 Interrupt 中断，原生函数或
+// 编译不返回时在 100 ms 终止子进程；输出不超过 256 KiB，不提供文件、网络、进程与定时器能力。一批输入只能属于同一租户、同一
+// 产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按（tenant_id, product_id, version）经
+// product.ResolveProductScript 回源并缓存在服务进程，编译结果缓存在执行子进程；版本不可变，缓存不需要失效通知。
 // 隔离：按「租户 × 产品 × 脚本版本」熔断，按租户限制每个副本的并发执行数；部署按租户哈希分为若干池，调用方经
-// pkg/scriptclient 按 fnv1a32(tenant_id) % 池数与专属表路由到池，并按 256 条与 4 MiB 切批（ADR-0012 约定 4）。goja 无法逐次
-// 检测内存，超大分配导致的进程退出只影响该池。pkg/scriptclient 对每次调用只调用一次（MaxAttempts = 1，不经 pkg/grpcx 重试，
-// 避免把造成进程退出的请求重发到同池的其他副本），并做两类调用方熔断：按池统计连接被拒绝、池内没有可用副本、连接建立失败、
-// UNAVAILABLE 与 DEADLINE_EXCEEDED，打开后对该池的调用立即失败，调用方按平台侧故障处理；按（租户, 产品, 脚本版本）跟踪
+// pkg/scriptclient 按 fnv1a32(tenant_id) % 共享池数与专属表路由到池，并按 16 条与输入合计 3.5 MiB 切批（ADR-0012 约定 4）。内存超限只使
+// 执行子进程退出，对应条目返回 STATUS_EXCEPTION；服务进程自身崩溃只影响该池。pkg/scriptclient 对每次调用只调用一次
+// （MaxAttempts = 1，不经 pkg/grpcx 重试，避免把造成进程退出的请求重发到同池的其他副本），并做两类调用方熔断：按池统计连接被
+// 拒绝、池内没有可用副本、连接建立失败、UNAVAILABLE、DEADLINE_EXCEEDED 与其他平台侧故障（归类见 data-plane.md 第 8.3 节），
+// 打开后对该池的调用立即失败，调用方按平台侧故障处理；按（租户, 产品, 脚本版本）跟踪
 // 「本租户请求已发出、在途时连接被服务端中断」（流被 reset 或 EOF）：普通批中出现中断只把该键标为疑似、不计数，被中断的请求
 // 按平台侧故障处理（转存 SCRIPT_RETRY 或 NAK）；疑似键的调用改为单条输入，本副本全部疑似键共用一个串行通道，只有隔离调用
 // 再次被中断才计 1 次，隔离调用成功即清零并恢复普通批；连续 3 次后打开，打开后该键逐条按 6801 快速失败；打开后按指数退避做
 // 单条探测（首次 5 min，失败翻倍，上限 1 h），探测成功即关闭，被中断则重新打开；该产品的脚本版本变化或运维经调用方服务的
 // 管理入口手动重置时立即关闭。
-// 调用超时 2 s（RunDraftScript 为 5 s）。批量方法在 1.5 s 的整批时间预算内结束：一批输入串行执行，超出预算尚未执行的条目
-// 直接返回 STATUS_TIMEOUT，调用方不会因整批超时得到 DEADLINE_EXCEEDED。
+// 调用超时 2 s（RunDraftScript 为 5 s）。批量方法在 1.5 s 的整批时间预算内结束，一批输入串行执行：回源与排队不能为执行保留
+// 足够时间时整批返回 UNAVAILABLE 或 SCRIPT_TENANT_BUSY；开始执行后预算用完时，因脚本自身耗时未执行的条目返回
+// STATUS_TIMEOUT，因平台 CPU 争用则整批返回 UNAVAILABLE。调用方不会因整批超时得到 DEADLINE_EXCEEDED。
 // 逐条结果在 ScriptOutput.status（ScriptOutput.Status）中表达，调用方映射为设备码：STATUS_OK 之外为 6801，STATUS_TIMEOUT
 // 为 6802。
-// 整批错误见各方法注释与 ScriptErrorReason：属于该租户的错误（熔断打开、租户并发已满）由调用方逐条快速失败，不重投；
+// 整批错误见各方法注释与 ScriptErrorReason：熔断打开由调用方逐条快速失败，不重投；租户并发已满由调用方按租户过载延后处理；
 // 依赖故障 UNAVAILABLE（metadata retry_after_ms）由调用方只调用一次，作为平台侧故障处理：processor 把消息转存到该池的
 // SCRIPT_RETRY subject，按池隔离重试并按 retry_after_ms 退避。设计见 docs/design/data-plane.md 第 5.9、8.3 节。
 type InternalServiceClient interface {
 	// DecodeRaw 对一批透传上行报文执行 rawDataToProtocol(bytes)，每条输出 UTF-8 JSON 对象或数组（是否含 method 等语义校验由
 	// processor 负责）。调用方白名单：processor。
 	// 整批错误：脚本版本不存在或未发布 SCRIPT_NOT_FOUND（设备码 6800）；已发布版本无法编译 SCRIPT_COMPILE_FAILED（6801）；
-	// 熔断打开 SCRIPT_CIRCUIT_OPEN 与租户并发已满 SCRIPT_TENANT_BUSY（调用方逐条按 6801 快速失败，消息照常 ack，不 NAK 重投、
-	// 不进 DLQ）；超限或混租户 INVALID_ARGUMENT；回源 product 失败等依赖故障 UNAVAILABLE（metadata retry_after_ms，调用方只
-	// 调用一次，按平台侧故障转存 SCRIPT_RETRY 后重试）。
+	// 熔断打开 SCRIPT_CIRCUIT_OPEN（调用方逐条按 6801 快速失败，消息照常 ack，不 NAK 重投、不进 DLQ）；租户并发已满
+	// SCRIPT_TENANT_BUSY（脚本没有执行，调用方按租户过载延后处理）；超限或混租户 INVALID_ARGUMENT；回源 product 失败等依赖故障
+	// UNAVAILABLE（metadata retry_after_ms，调用方只调用一次，按平台侧故障转存 SCRIPT_RETRY 后重试）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	DecodeRaw(ctx context.Context, in *DecodeRawRequest, opts ...grpc.CallOption) (*DecodeRawResponse, error)
@@ -138,33 +141,36 @@ func (c *internalServiceClient) RunDraftScript(ctx context.Context, in *RunDraft
 // 仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，
 // ADR-0027）；script 的 principal_token.keys 登记 processor、command、product 的 kid，并按调用方白名单（internal.callers：
 // 服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED。
-// 脚本只在本服务执行（SEC-03）：goja 沙箱，单次执行 50 ms 后以 Interrupt 中断，输出不超过 256 KiB，不提供文件、网络、进程与
-// 定时器能力。一批输入只能属于同一租户、同一产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按
-// （tenant_id, product_id, version）经 product.ResolveProductScript 回源，编译结果在进程内缓存；版本不可变，缓存不需要失效通知。
+// 脚本只在本服务执行（SEC-03）：goja 沙箱在受限的执行子进程中运行（ADR-0042），单次执行 50 ms 后以 Interrupt 中断，原生函数或
+// 编译不返回时在 100 ms 终止子进程；输出不超过 256 KiB，不提供文件、网络、进程与定时器能力。一批输入只能属于同一租户、同一
+// 产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按（tenant_id, product_id, version）经
+// product.ResolveProductScript 回源并缓存在服务进程，编译结果缓存在执行子进程；版本不可变，缓存不需要失效通知。
 // 隔离：按「租户 × 产品 × 脚本版本」熔断，按租户限制每个副本的并发执行数；部署按租户哈希分为若干池，调用方经
-// pkg/scriptclient 按 fnv1a32(tenant_id) % 池数与专属表路由到池，并按 256 条与 4 MiB 切批（ADR-0012 约定 4）。goja 无法逐次
-// 检测内存，超大分配导致的进程退出只影响该池。pkg/scriptclient 对每次调用只调用一次（MaxAttempts = 1，不经 pkg/grpcx 重试，
-// 避免把造成进程退出的请求重发到同池的其他副本），并做两类调用方熔断：按池统计连接被拒绝、池内没有可用副本、连接建立失败、
-// UNAVAILABLE 与 DEADLINE_EXCEEDED，打开后对该池的调用立即失败，调用方按平台侧故障处理；按（租户, 产品, 脚本版本）跟踪
+// pkg/scriptclient 按 fnv1a32(tenant_id) % 共享池数与专属表路由到池，并按 16 条与输入合计 3.5 MiB 切批（ADR-0012 约定 4）。内存超限只使
+// 执行子进程退出，对应条目返回 STATUS_EXCEPTION；服务进程自身崩溃只影响该池。pkg/scriptclient 对每次调用只调用一次
+// （MaxAttempts = 1，不经 pkg/grpcx 重试，避免把造成进程退出的请求重发到同池的其他副本），并做两类调用方熔断：按池统计连接被
+// 拒绝、池内没有可用副本、连接建立失败、UNAVAILABLE、DEADLINE_EXCEEDED 与其他平台侧故障（归类见 data-plane.md 第 8.3 节），
+// 打开后对该池的调用立即失败，调用方按平台侧故障处理；按（租户, 产品, 脚本版本）跟踪
 // 「本租户请求已发出、在途时连接被服务端中断」（流被 reset 或 EOF）：普通批中出现中断只把该键标为疑似、不计数，被中断的请求
 // 按平台侧故障处理（转存 SCRIPT_RETRY 或 NAK）；疑似键的调用改为单条输入，本副本全部疑似键共用一个串行通道，只有隔离调用
 // 再次被中断才计 1 次，隔离调用成功即清零并恢复普通批；连续 3 次后打开，打开后该键逐条按 6801 快速失败；打开后按指数退避做
 // 单条探测（首次 5 min，失败翻倍，上限 1 h），探测成功即关闭，被中断则重新打开；该产品的脚本版本变化或运维经调用方服务的
 // 管理入口手动重置时立即关闭。
-// 调用超时 2 s（RunDraftScript 为 5 s）。批量方法在 1.5 s 的整批时间预算内结束：一批输入串行执行，超出预算尚未执行的条目
-// 直接返回 STATUS_TIMEOUT，调用方不会因整批超时得到 DEADLINE_EXCEEDED。
+// 调用超时 2 s（RunDraftScript 为 5 s）。批量方法在 1.5 s 的整批时间预算内结束，一批输入串行执行：回源与排队不能为执行保留
+// 足够时间时整批返回 UNAVAILABLE 或 SCRIPT_TENANT_BUSY；开始执行后预算用完时，因脚本自身耗时未执行的条目返回
+// STATUS_TIMEOUT，因平台 CPU 争用则整批返回 UNAVAILABLE。调用方不会因整批超时得到 DEADLINE_EXCEEDED。
 // 逐条结果在 ScriptOutput.status（ScriptOutput.Status）中表达，调用方映射为设备码：STATUS_OK 之外为 6801，STATUS_TIMEOUT
 // 为 6802。
-// 整批错误见各方法注释与 ScriptErrorReason：属于该租户的错误（熔断打开、租户并发已满）由调用方逐条快速失败，不重投；
+// 整批错误见各方法注释与 ScriptErrorReason：熔断打开由调用方逐条快速失败，不重投；租户并发已满由调用方按租户过载延后处理；
 // 依赖故障 UNAVAILABLE（metadata retry_after_ms）由调用方只调用一次，作为平台侧故障处理：processor 把消息转存到该池的
 // SCRIPT_RETRY subject，按池隔离重试并按 retry_after_ms 退避。设计见 docs/design/data-plane.md 第 5.9、8.3 节。
 type InternalServiceServer interface {
 	// DecodeRaw 对一批透传上行报文执行 rawDataToProtocol(bytes)，每条输出 UTF-8 JSON 对象或数组（是否含 method 等语义校验由
 	// processor 负责）。调用方白名单：processor。
 	// 整批错误：脚本版本不存在或未发布 SCRIPT_NOT_FOUND（设备码 6800）；已发布版本无法编译 SCRIPT_COMPILE_FAILED（6801）；
-	// 熔断打开 SCRIPT_CIRCUIT_OPEN 与租户并发已满 SCRIPT_TENANT_BUSY（调用方逐条按 6801 快速失败，消息照常 ack，不 NAK 重投、
-	// 不进 DLQ）；超限或混租户 INVALID_ARGUMENT；回源 product 失败等依赖故障 UNAVAILABLE（metadata retry_after_ms，调用方只
-	// 调用一次，按平台侧故障转存 SCRIPT_RETRY 后重试）。
+	// 熔断打开 SCRIPT_CIRCUIT_OPEN（调用方逐条按 6801 快速失败，消息照常 ack，不 NAK 重投、不进 DLQ）；租户并发已满
+	// SCRIPT_TENANT_BUSY（脚本没有执行，调用方按租户过载延后处理）；超限或混租户 INVALID_ARGUMENT；回源 product 失败等依赖故障
+	// UNAVAILABLE（metadata retry_after_ms，调用方只调用一次，按平台侧故障转存 SCRIPT_RETRY 后重试）。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	DecodeRaw(context.Context, *DecodeRawRequest) (*DecodeRawResponse, error)

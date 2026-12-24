@@ -15,7 +15,7 @@
 |---|---|---|
 | SEC-01 | 不得提交任何密钥、口令、令牌、证书私钥、`.env` | gitleaks（pre-commit、`make secrets`）、`.gitignore` |
 | SEC-02 | 出站 HTTP / TCP 请求（webhook、sink、外部拉流、OIDC 发现等访问租户或外部地址的请求）必须经过 `pkg/egress` | forbidigo（`services/**` 非测试代码，标签 `[SEC-02]`，见第 8 节）+ 代码评审 |
-| SEC-03 | 租户上传的脚本只能在 script-runner 中执行，其他服务禁止内嵌脚本引擎执行用户脚本 | depguard `script-engine`：只有 `services/script/**`、`apps/edge-agent/**` 可以引用 `github.com/dop251/goja` |
+| SEC-03 | 租户上传的脚本只能在 script-runner 中执行，其他服务禁止内嵌脚本引擎执行用户脚本 | depguard `script-engine`：只有 `services/script/**`、`apps/edge-agent/**` 可以引用 `github.com/dop251/goja`；`script-sandbox`：在 `services/script` 内只有执行子进程的 `internal/data/sandbox` 可以引用 |
 | SEC-04 | 敏感字段（设备密钥、AK secret、渠道凭据、CA 私钥）必须经 `pkg/crypto` 信封加密后落库 | 代码评审、迁移评审（`*_cipher` + `key_version` 列） |
 | SEC-05 | 预发布和生产环境检测到默认密钥或口令，服务必须拒绝启动 | `conf.Load` 在 `staging` 和 `prod` 检查全部 `secret` 标签字段（见 [配置规范](configuration.md) 第 6 节） |
 | SEC-06 | 所有数据访问都携带并校验 `tenant_id`；对象级权限在服务内校验 | RLS 兜底、越权矩阵测试、代码评审 |
@@ -92,14 +92,16 @@ sequenceDiagram
   | 存储 | 隔离措施 |
   |---|---|
   | PostgreSQL | 查询带 `tenant_id`；RLS 兜底（事务内 `SET LOCAL app.tenant_id`，应用账号不是表 owner） |
-  | TDengine | 只有 data 服务访问；查询必带 `tenant_id` 标签条件，并按库路由 |
+  | TDengine | 只有 data 服务访问（测试工具的受控例外见 TD-54）；查询必带 `tenant_id` 标签条件，并按库路由 |
   | NATS | subject 带租户段；每个服务独立账号并做 subject 授权 |
-  | Valkey | key 中带租户；按服务配置 ACL 与 key 前缀。受控例外：scheduler 的近端到期索引 `iot:sch:*` 按分片组织、键中不带租户段，值中带 `tenant_id`，到期处理按该租户进行，只有 scheduler 能访问该前缀（ADR-0040 约定 4） |
+  | Valkey | key 中带租户；按服务配置 ACL 与 key 前缀。受控例外：scheduler 的近端到期索引 `iot:sch:*` 按分片组织、键中不带租户段，值中带 `tenant_id`，到期处理按该租户进行，只有 scheduler 能访问该前缀（ADR-0040 约定 4）；processor 的脚本熔断控制表 `iot:proc:scriptctl` 键中不带租户段，哈希的字段名带租户：各副本须一次读取全部记录并按该租户应用，最多 1000 条，只有 processor 能访问该前缀 |
   | S3 | key 前缀 `{tenantId}/`；下载与上传使用预签名 URL，有效期尽量短 |
   | 缓存 | 进程内缓存的 key 必须包含租户 |
 
-  - 例外：认证前还不知道租户的路径，可以按能唯一且永久确定租户的路由键缓存：键中决定租户的部分（如 `productKey`）全平台唯一且永不复用，键中可不含租户，但缓存值必须带 `tenant_id`，命中后的处理按该租户进行。当前有三处：按 `productKey` 的产品配置缓存（ADR-0033）、按 `(productKey, deviceName)` 的设备认证上下文缓存（ADR-0035），以及 Valkey 会话注册表 `iot:sess:{<pk>.<dn>}`（P2，connector 写入，command、processor 经 `pkg/session` 只读）；`productKey` 的唯一性由 `product_key_route` 保证（ADR-0034）。`deviceName` 在设备删除后可以复用，因此会话注册表的读取方必须比对条目中的 `did` 与 `tid`，与自己持有的设备和租户一致后才使用。Valkey 中的吊销水位键仍带租户段。
+  - 例外：认证前还不知道租户的路径，可以按能唯一且永久确定租户的路由键缓存：键中决定租户的部分（如 `productKey`）全平台唯一且永不复用，键中可不含租户，但缓存值必须带 `tenant_id`，命中后的处理按该租户进行。当前有三处：按 `productKey` 的产品配置缓存（ADR-0033）、按 `(productKey, deviceName)` 的设备认证上下文缓存（ADR-0035），以及 Valkey 会话注册表 `iot:sess:{<pk>.<dn>}`（P2，connector 写入，command、processor 经 `pkg/session` 只读）；`productKey` 的唯一性由 `product_key_route` 保证（ADR-0034）。`deviceName` 在设备删除后可以复用，因此会话注册表的读取方必须比对条目中的 `did` 与 `tid`，与自己持有的设备和租户一致后才使用。Valkey 中的吊销水位键 `iot:sess:{<pk>.<dn>}:wm:<tenant32>:<device32>` 仍带租户段；connector 的会话代标记 `iot:sess:gen:{<slottag>}` 与 command 的离线队列代标记 `iot:cq:gen:{<slottag>}` 都是每个 hash slot 一个的平台状态，不含租户数据，离线队列与数字 ID 计数的键都带租户段。
   - data-api 的 DLQ 重放发布权在 P2 扩展到 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`（[NATS 规范](messaging-nats.md) 第 13 节）。processor 信任上行信封中的设备身份，data-api 被攻破时可以伪造设备上行（包括脚本池转存的上行）与定时器到期，越过 NATS 的 subject 授权；这是新增的剩余风险。data-api 的设计必须给出重放的访问控制、逐次审计与 `Iot-Replay` 告警。
+  - 该风险的控制措施（[data 设计](../design/data.md) 第 5.6、6.9、14 节）：死信接口只对平台租户的用户主体开放，拒绝代租户主体；重放按来源 durable 的登记过滤核对原 subject；审计先于发布；某消费者收到的重放消息多于 data-api 的发布记录时告警。
+  - data-api 被攻破时可以经专用 taosAdapter 写入或覆盖任意租户的时序数据，并经 schemaless 写入新建超级表、加列、加标签、加宽字符串列；不能删除数据、表与列。补偿措施与上线条件见 [ADR-0046](../adr/0046-tdengine-reader-write-risk-acceptance.md)。
   - device 的在线调试注入只授予 `iot.up.*.sim`，不授予真实上行 `iot.up.*`；processor 按 subject 决定模拟语义（`.sim` 上一律按模拟处理，非 `.sim` 上的模拟信封丢弃），因此 device 被攻破时只能注入不写时序库、不发应答、不改变设备状态的模拟数据（[P2 数据面共享契约](../design/data-plane.md) §5.13）。
 
 - **SEC-56 必须**：每个对外 API 都纳入越权矩阵测试（跨租户、跨数据范围、低权限角色），见 [测试规范](testing.md)。
@@ -137,7 +139,7 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
 - **SEC-65 必须**：导出 CSV/Excel 时，对以 `=`、`+`、`-`、`@` 开头的单元格加前缀转义，防止公式注入。
 - **SEC-66 必须**：表达式（expr-lang）设置 MaxNodes 与内存预算；检索 DSL、filter 有长度上限与字段白名单。
 - **SEC-67 必须**：客户端 IP 与客户端标识按「可信代理」规则还原，客户端自带的转发类请求头一律视为不可信输入：
-  - 只有北向入口（apigw）还原客户端 IP：以 TCP 对端地址（RemoteAddr）为起点，对端属于配置的可信代理 CIDR（入口负载均衡 / Ingress 网段）时，才从 `X-Forwarded-For` **自右向左**剥离可信代理地址，取第一个不可信地址；对端不是可信代理时直接取对端地址。**禁止取最左值**（最左值由客户端任意填写）。
+  - 只有北向入口（apigw，以及直接接收 Ingress 流量的 push）还原客户端 IP，两者使用 `pkg/httpx` 的同一份实现：以 TCP 对端地址（RemoteAddr）为起点，对端属于配置的可信代理 CIDR（入口负载均衡 / Ingress 网段）时，才从 `X-Forwarded-For` **自右向左**剥离可信代理地址，取第一个不可信地址；对端不是可信代理时直接取对端地址。**禁止取最左值**（最左值由客户端任意填写）。
   - 入口在转发到后端之前删除客户端自带的 `x-forwarded-for`、`x-forwarded-host`、`x-forwarded-proto`、`forwarded`、`x-real-ip` 以及与内部 metadata 同名的头（grpc-gateway 的 `AnnotateContext` 会把客户端自带的 XFF 拼上对端地址后无条件转发），只以内部 metadata（如 `x-iot-client-ip`、`x-iot-user-agent`）传递还原结果。
   - 内部服务**不读取** `X-Forwarded-For` 等转发头；只在请求携带可信调用方（入口网关）签发、受众正确的有效内部主体令牌时采信内部客户端 metadata（`pkg/grpcx`）。来源不可信时，对端地址只能用于限流等不授予权限的用途，**不得**参与 IP 白名单等授权判定。
   - 依赖客户端 IP 的安全控制（登录 IP 白名单、按 IP 限流、审计中的来源地址）都以上述还原结果为准，可信代理 CIDR 作为部署配置随环境评审。
@@ -185,7 +187,7 @@ resp, err := uc.egress.Do(ctx, egress.Request{
 ## 9. 脚本执行隔离
 
 - **SEC-80 必须**：租户脚本（解码、编码、转换、拆包插件）只在 script-runner 中执行（[ADR-0012](../adr/0012-script-runner-isolation.md)）：按租户哈希分池；脚本在受限的执行子进程中运行，子进程设内存上限（[ADR-0042](../adr/0042-script-execution-subprocess.md)）；单次执行超时以 `Interrupt` 中断，原生函数或编译不返回时终止子进程；源码与结果设大小上限；异常时熔断并告警。
-- **SEC-81 必须**：脚本运行时只暴露加固后的内建函数，不提供文件、网络、进程、定时器等能力。
+- **SEC-81 必须**：脚本运行时只暴露白名单内建函数（清单见 [script 设计](../design/script.md) §5.3），不提供文件、网络、进程、定时器与动态编译代码的能力。
 - **SEC-82 禁止**：在 script-runner 以外的服务中引入 goja 等脚本引擎执行用户代码。edge-agent 在设备侧本地运行脚本属于设备自有资源，不受此限，但同样需要超时与大小限制。
 
 ## 10. 依赖与供应链
@@ -197,13 +199,13 @@ resp, err := uc.egress.Do(ctx, egress.Request{
 ## 11. 容器与运行时
 
 - **SEC-100 必须**：镜像使用 distroless nonroot 基础镜像、`CGO_ENABLED=0` 静态编译；容器以非 root 运行、只读根文件系统、丢弃全部 capabilities、`seccompProfile: RuntimeDefault`、禁止特权与 hostPath。例外（如 ZLMediaKit 的 hostNetwork）在设计文档中说明并单独加固。
-- **SEC-101 必须**：命名空间默认拒绝网络访问，按需放行；TDengine 只放行 data 服务；服务间通信使用服务网格 mTLS（同时补齐 TDengine 开源版缺失的传输加密）。
+- **SEC-101 必须**：命名空间默认拒绝网络访问，按需放行；TDengine 只放行 data 服务（测试工具的受控例外见 TD-54）；服务间通信使用服务网格 mTLS（同时补齐 TDengine 开源版缺失的传输加密）。
 - **SEC-102 必须**：PostgreSQL、NATS、Valkey、TDengine 为每个服务分配独立账号，按最小权限授权；应用账号不是表 owner，不具备 DDL 权限（迁移使用单独账号）。
 
 ## 12. 传输安全
 
 - **SEC-110 必须**：设备侧支持 TLS / DTLS / mTLS，服务端证书使用 ECDSA 并支持热加载；北向只提供 HTTPS，入口开启 HSTS。
-- **SEC-111 必须**：apigw 的 CORS 只放行配置的来源；响应带 `X-Content-Type-Options: nosniff` 等安全头；错误信息不暴露内部细节（见 [错误码规范](error-codes.md)）。
+- **SEC-111 必须**：apigw 与 push 的 CORS 只放行配置的来源，push 的 WebSocket 握手以同一份列表检查 `Origin`；响应带 `X-Content-Type-Options: nosniff` 等安全头；错误信息不暴露内部细节（见 [错误码规范](error-codes.md)）。
 
 ## 13. 审计与个人信息保护
 
@@ -232,7 +234,11 @@ OWASP ASVS L2 按当前版本的章节组织核对，重点覆盖：认证、会
 ## 15. 威胁建模与安全测试
 
 - **SEC-130 必须**：每个服务的设计文档包含 STRIDE 威胁分析（模板见 [设计文档模板](../templates/design-doc.md)），至少覆盖身份伪造、越权、数据篡改、拒绝服务、信息泄露。
-- **SEC-131 必须**：安全测试纳入验收：越权矩阵与租户隔离（含 RLS 兜底）、SSRF 与 DNS rebinding、脚本沙箱逃逸与资源耗尽、ZAP 扫描（设计文档 §10、§11）。脚本资源耗尽的验收按 [P2 数据面共享契约](../design/data-plane.md) §12.7 判定：租户 A 的脚本死循环时，同一池中租户 B 的解码成功率 100%、P99 增量 < 50 ms；A 的脚本超大分配使所在池的进程退出时，其他池的租户 B 成功率 100%、P99 增量 < 50 ms，同一池的租户 B 经 SCRIPT_RETRY 重新处理最终全部成功，B 的调用方侧熔断要么不打开，要么被误伤打开后在一个半开周期（5 min）内经探测关闭；在 A 的脚本版本不变、未手动重置期间，池进程退出次数在熔断打开前不超过「调用方副本数 ×（每池副本数 + 3）」、打开后每 24 小时不超过「26 × 调用方副本数」（调用方对 script-runner 只调用一次，不重试到其他副本；疑似键单条隔离调用，半开探测按退避进行），A 的调用方侧熔断打开后 B 的成功率在 60 s 内恢复到 100% 并保持；两种场景下 A 的消息都得到 6801 / 6802 应答且 UPLINK 无积压。一个池整体不可用或处于 CrashLoopBackOff 期间，非脚本租户与其他池租户的处理时延不受影响，恢复后该池消息全部处理完成且 DLQ 为空；调用方侧熔断按（租户, 产品, 脚本版本）隔离，同一租户其他产品不受影响。
+- **SEC-131 必须**：安全测试纳入验收：越权矩阵与租户隔离（含 RLS 兜底）、SSRF 与 DNS rebinding、脚本沙箱逃逸与资源耗尽、ZAP 扫描（设计文档 §10、§11）。脚本资源耗尽的验收按 [P2 数据面共享契约](../design/data-plane.md) §12.7 判定：
+  - **脚本失控**：租户 A 的脚本死循环、调用不可中断的原生函数、灾难性回溯或超大分配时，同一池中租户 B 的解码成功率 100%、P99 增量 < 50 ms，池进程退出次数为 0。
+  - **服务进程崩溃**：script-runner 服务进程崩溃时，其他池的租户不受影响，同一池的租户 B 经 SCRIPT_RETRY 重新处理最终全部成功，同池租户的调用方侧熔断要么不打开，要么被误伤打开后在一个半开周期（5 min）内经探测关闭；在 A 的脚本版本不变、未手动重置期间，池进程退出次数在熔断打开前不超过「调用方副本数 ×（每池副本数 + 3）」、打开后每 24 小时不超过「26 × 调用方副本数」（调用方对 script-runner 只调用一次，不重试到其他副本；疑似键单条隔离调用，半开探测按退避进行），A 的调用方侧熔断打开后 B 的成功率在 60 s 内恢复到 100% 并保持。
+  - 以上场景下 A 的消息都得到 6801 / 6802 应答且 UPLINK 无积压。
+  - **整池不可用**：一个池整体不可用或处于 CrashLoopBackOff 期间，非脚本租户与其他池租户的处理时延不受影响，恢复后该池消息全部处理完成且 DLQ 为空；调用方侧熔断按（租户, 产品, 脚本版本）隔离，同一租户其他产品不受影响。
 
 ## 16. 漏洞响应
 

@@ -51,7 +51,7 @@ message TenantUpdatedPayload {
 message TenantStateChangedPayload {
   // 是否已停用（disabled 事件为 true，enabled 事件为 false）。
   bool disabled = 1;
-  // 状态变化的时间。
+  // 状态变化的时间；停用时等于 tenant.sessions_not_before，push 据此判定停用前签发的令牌（ADR-0045）。
   google.protobuf.Timestamp change_time = 2;
 }
 
@@ -121,7 +121,7 @@ message TokenRevokedPayload {
     REASON_USER_DEPARTMENT_CHANGED = 9;
   }
 
-  // 用户 ID。
+  // 用户 ID，必填：push 按它查找连接。
   string user_id = 1;
   // 被吊销的会话 ID（refresh_allowed 为 false 时非空）；单条最多 100 个，超出时 iam 拆成多条事件。
   repeated string session_ids = 2;

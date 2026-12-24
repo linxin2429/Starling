@@ -84,6 +84,7 @@ depguard 规则 `deprecated-and-archived`（`.golangci.yml`）对所有文件生
 | UUID | `github.com/google/uuid`（v7，经 `pkg/idgen`） | 其他 UUID 库 |
 | TDengine 驱动 | `github.com/taosdata/driver-go/v3` 的 WebSocket 实现 | 需要 CGO 的原生驱动 |
 | 对象存储 | `aws-sdk-go-v2` 的 S3 客户端 | 厂商专有 SDK |
+| MQTT 客户端 | `eclipse/paho.golang`（5.0）、`eclipse/paho.mqtt.golang`（3.1.1），按双许可中的 BSD-3-Clause 使用；设备侧只经 `sdk/device-go` 使用 | 在 `services` 或 `apps` 中自行封装另一套重连与重发 |
 
 ## 5. 多模块依赖规则
 

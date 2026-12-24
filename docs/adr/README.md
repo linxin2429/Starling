@@ -55,7 +55,7 @@
 | ADR-0043 | [没有 PostgreSQL 的服务对登记过的写操作同步发布审计，执行前后各写一条](0043-synchronous-audit-without-postgresql.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0028（落地约定第 2 条的 outbox 写入与第 4 条的「每个资源一条、只记录成功」，只限登记的方法） |
 | ADR-0044 | [定时器配额按有时限的缓存计数近似判定，部分取代 ADR-0040 约定 9 的硬上限](0044-scheduler-timer-quota-approximation.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0040（落地约定第 9 条中「会使该（owner, 租户）超限的条目结果为 `QUOTA_EXCEEDED` 且不生效」的硬上限） |
 | ADR-0045 | [会话吊销、租户停用与用户授权变化广播给每个 push 副本，约 5 秒内生效，广播丢失时以令牌到期兜底](0045-push-session-revocation-broadcast.md) | 已接受 | 2026-12-24 | 部分取代 ADR-0026（落地约定第 10 条的按版本接受，只限 push） |
-| ADR-0046 | [data-api 的 TDengine 查询通道不能阻止写入，接受剩余风险并以补偿措施上线](0046-tdengine-reader-write-risk-acceptance.md) | 提议 | 2026-12-24 | — |
+| ADR-0046 | [data-api 的 TDengine 查询通道不能阻止写入，接受剩余风险并以补偿措施上线](0046-tdengine-reader-write-risk-acceptance.md) | 已接受 | 2026-12-24 | — |
 
 下一个可用编号：**0047**（P0 技术验证预留的 0019、0020、0022 均已使用，当前没有预留编号）。
 

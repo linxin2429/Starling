@@ -319,8 +319,8 @@ func (DeliveryResult) EnumDescriptor() ([]byte, []int) {
 
 // UplinkEnvelope 是接入层投递到 UPLINK 流的统一上行信封，所有协议在接入层归一为此结构（协议 §14.1，data-plane.md §7.2）。
 // subject 为 iot.up.{p}（mq.UplinkSubject），p = mq.Partition(device_id)，网关打包上报（pack/post、history/post）取网关 ID；
-// 在线调试注入使用 iot.up.{p}.sim（mq.UplinkSimSubject）。script-runner 池不可用时，processor 把信封原样转存到 SCRIPT_RETRY
-// 流的 iot.scriptretry.{pool}（模拟信封为 iot.scriptretry.{pool}.sim，mq.ScriptRetrySubject），头与消息体不变。
+// 在线调试注入使用 iot.up.{p}.sim（mq.UplinkSimSubject）。script-runner 池不可用或租户过载时，processor 把信封原样转存到
+// SCRIPT_RETRY 流的 iot.scriptretry.{pool}（模拟信封为 iot.scriptretry.{pool}.sim，mq.ScriptRetrySubject），头与消息体不变。
 // ce-type 为 iot.connector.uplink.received.v1，ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 receive_time，ce-tenant 为 tenant_id。
 // 发布方为 connector（只发布 iot.up.{p}）；在线调试注入由 device 发布到 iot.up.{p}.sim（simulated = true，node 与
 // connection_id 为空，epoch 为 0）；DLQ 重放由 data-api 发布回原 subject，ce-id 与消息体不变，Nats-Msg-Id 为 {mid}-r{n}。
@@ -605,8 +605,8 @@ type DownlinkMessage struct {
 	Payload []byte `protobuf:"bytes,10,opt,name=payload,proto3" json:"payload,omitempty"`
 	// QoS 等级：指令类默认 1；系统应答为 0；广播为 0 或 1。平台下行只用 QoS0 / 1，不发 QoS2 下行。
 	Qos int32 `protobuf:"varint,11,opt,name=qos,proto3" json:"qos,omitempty"`
-	// 过期时间，超过后不再投递，接入节点回 EXPIRED。指令类为指令有效期与发送时间加 30 s 中的较早者；系统应答为发送时间加
-	// 10 s；广播为发送时间加 30 s。MQTT 5 同时设置 Message Expiry Interval。
+	// 过期时间，超过后不再投递，接入节点回 EXPIRED。指令类为指令有效期、发送时间加 30 s、首次可能写出的时间加 10 分钟（设备
+	// 去重窗口）中的最早者；系统应答为发送时间加 10 s；广播为发送时间加 30 s。MQTT 5 同时设置 Message Expiry Interval。
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 协议附加属性，如 mqtt.response_topic、mqtt.correlation_data、mqtt.user.{key}；键名约定同 UplinkEnvelope.properties。
 	Properties    map[string]string `protobuf:"bytes,13,rep,name=properties,proto3" json:"properties,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -738,8 +738,8 @@ func (x *DownlinkMessage) GetProperties() map[string]string {
 // DeliveryAck 是接入节点对指令类下行消息的投递回执（协议 §14.4），发布到请求的 reply subject。
 // ce-type 为 iot.connector.downlink.acknowledged.v1，ce-id 为新 UUIDv7，ce-time 为处理时间；消费者为 command，无副作用。
 // RATE_LIMITED 与 ERROR 保证下行未写入设备连接；WRITTEN 之后没有「已送达」（UPLINK_KIND_DELIVERED）的下行可能已被设备
-// 收到，不得当作未投递而重试。广播不产生「已送达」，这一规则不适用于广播。请求超时或 no responders 时结果未知，command
-// 重新查会话后用同一 mid 重试一次。
+// 收到，不得当作未投递而重试。广播不产生「已送达」，这一规则不适用于广播。请求超时时结果未知；no responders 表示没有节点
+// 收到请求，确定未写出。两种情况下 command 都重新查会话后用同一 mid 重试一次。
 type DeliveryAck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 下行消息 ID（DownlinkMessage.mid）。

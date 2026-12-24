@@ -4,19 +4,19 @@
 
 ## 1. 单副本容量评估
 
-本地 NATS 的 `max_file_store: 10GB` 对应 exporter 的 10,737,418,240 字节。单副本业务流预算 8 GiB，剩余 2 GiB 给选主 KV、存储开销和波动。下表按流量假设 × 时间 × 1.5 估算并向上取整。假设用于开发环境配置，生产上线前需用实际消息大小、突发流量和最长停机时间重新计算。
+下表按流量假设 × 时间 × 1.5 估算并向上取整，合计 9.5 GiB。加上 P2 数据面流在本地默认环境的 480 MiB（第 5 节），业务流共 10,208 MiB，单副本业务流预算取 10 GiB，本地 NATS 的 `max_file_store` 取 12GB（对应 exporter 的 12,884,901,888 字节），余下 2 GiB 给选主 KV、存储开销和波动。现有部署文件为 `max_file_store` 10GB、预算 8 GiB、AUDIT 1 GiB，没有 UPLINK、TRACE、TIMERS、SCRIPT_RETRY，由 T2-17 改为本文取值。假设用于开发环境配置，生产上线前需用实际消息大小、突发流量和最长停机时间重新计算。
 
 | 流 | 规划入流 | 覆盖时间 | 估算所需 | 默认 MaxBytes | 达到上限的行为 |
 |---|---|---|---|---|---|
 | DOMAIN | 2 KiB/s | 7 天 | 1,772 MiB | 2 GiB | 丢弃最旧领域事件，慢消费者可能出现缺口 |
-| AUDIT | 8 KiB/s | 24 小时 | 1,013 MiB | 1 GiB | 拒绝新审计消息，发布方处理背压 |
+| AUDIT | 20 KiB/s | 24 小时 | 2,531 MiB | 2.5 GiB | 拒绝新审计消息，发布方处理背压 |
 | TASKS | 4 KiB/s | 24 小时 | 507 MiB | 512 MiB | 拒绝新任务 |
 | DLQ | 256 B/s | 14 天 | 443 MiB | 512 MiB | 丢弃最旧死信，可能失去重放依据 |
 | EVENTS_0 至 EVENTS_7 | 每分区 4 KiB/s | 24 小时 | 每分区 507 MiB | 每分区 512 MiB，合计 4 GiB | 拒绝新设备事件 |
 
-- AUDIT 参考 [iam 审计写入估算](iam.md#12-容量评估) 的平均 5 条/秒、每条约 1.5 KB。EVENTS 参考 [device 状态事件](device.md#12-容量评估) 的稳态 12 条/秒，按每条 1 KiB、8 分区平均每分区 1.5 KiB/s，另留分区偏斜与重连尖峰余量。DOMAIN、TASKS 与 DLQ 为本地规划值，需用实测校准。
+- AUDIT 为 [iam 审计写入估算](iam.md#12-容量评估) 的平均 5 条/秒、每条约 1.5 KB，加 command 日均 10 条/秒、每条约 1.2 KB（每次下发写一条审计，[command 设计](command.md) 第 12 节）。持续下发 100 条/秒的压测期间，缓冲时长约 6 小时，会触发 24 小时阈值的告警，压测时静默。EVENTS 参考 [device 状态事件](device.md#12-容量评估) 的稳态 12 条/秒，按每条 1 KiB、8 分区平均每分区 1.5 KiB/s，另留分区偏斜与重连尖峰余量。DOMAIN、TASKS 与 DLQ 为本地规划值，需用实测校准。
 - WorkQueue 和 Interest 流按消费者停机时长估算。Limits 流即使消费者健康也会保留历史消息，按整个保留周期测算。MaxAge 是最长保留时间，写满可能更早触发丢弃或背压。
-- 生产 R3 按各分区实际峰值及故障场景测算，至少为全部副本预留可用容量，并逐节点核对放置、重建、其他流及系统开销。以表中参数为例，三份副本合计预留 24 GiB 的业务流额度。P2 数据面流的容量见第 5 节。
+- 生产 R3 按各分区实际峰值及故障场景测算，至少为全部副本预留可用容量，并逐节点核对放置、重建、其他流及系统开销。以表中参数为例，三份副本合计预留 28.5 GiB 的业务流额度。P2 数据面流的容量见第 5 节。
 
 ## 2. 部署与服务启动
 
@@ -55,17 +55,27 @@ flowchart TD
 
 ## 5. P2 数据面流
 
-P2 验收在本机压测环境运行 10 万连接、1 万 msg/s，数据面流按 [P2 数据面共享契约](data-plane.md) §13 设置容量。消息大小含约 400 B 的 CloudEvents 头：UPLINK、EVENTS 每条约 1 KiB，TRACE、TIMERS 每条约 0.5 KiB。
+P2 验收在本机压测环境运行 10 万连接、1 万 msg/s，数据面流按 [P2 数据面共享契约](data-plane.md) §13 设置容量。消息大小含约 400 B 的 CloudEvents 头：UPLINK、EVENTS 每条约 1 KiB，TRACE 每条约 0.5 KiB，TIMERS 每条约 0.9 KiB（防抖到期消息携带断开信封）。
 
 | 流 | 规划入流 | 压测环境 MaxBytes | 依据 | 达到上限的行为 |
 |---|---|---|---|---|
 | UPLINK_0 至 UPLINK_7 | 1 万条/秒，约 10 MiB/s | 每分区 1.5 GiB，合计 12 GiB | processor 停顿约 20 分钟 | 拒绝新上行，connector 回 0x83 或断开 |
 | EVENTS_0 至 EVENTS_7 | 约 1.11 万条/秒，约 10.8 MiB/s（含 `batch/post` 按时间组与事件点拆出的事件） | 每分区 3.5 GiB，合计 28 GiB | TDengine 宕机约 44 分钟（验收要求 30 分钟，设计要求不少于 40 分钟） | 拒绝新设备事件，背压传到 processor 与设备 |
 | TRACE_0 至 TRACE_7 | 1 万条/秒，约 5 MiB/s | 每分区 512 MiB，合计 4 GiB | TDengine 熔断或 data-writer-trace 停顿时保留最近约 13 分钟 | 丢弃最旧追踪记录，不阻塞主链路；不纳入 TDengine 宕机「补写完整」的范围 |
-| TIMERS | 稳态 < 100 条/秒，重连尖峰 1700 条/秒 | 1 GiB | 不分区，重连尖峰下仍有余量 | 拒绝新到期消息，scheduler 下一轮重发 |
-| SCRIPT_RETRY | 平时为 0；一个 script-runner 池不可用时约 500 条/秒，约 0.5 MiB/s | 2 GiB | 单池不可用 30 分钟约 1 GiB（含 1.2 倍余量），两个池同时不可用也覆盖约 30 分钟 | 拒绝新的转存，processor 按整体故障暂停拉取 UPLINK，全部租户停顿 |
+| TIMERS | 稳态 < 100 条/秒，重连尖峰 1700 条/秒，约 1.5 MB/s | 1 GiB | 不分区；所属服务的消费者全部停止、持续以尖峰速率写入时约可缓冲 12 分钟，10 万设备的一次重连尖峰约 90 MB | 拒绝新到期消息，定时器留在 scheduler 的 PG 中，退避后重发 |
+| SCRIPT_RETRY | 平时为 0；一个 script-runner 池不可用时约 500 条/秒，约 0.5 MiB/s；租户过载时另有该租户的转存 | 2 GiB | 单池不可用 30 分钟约 1 GiB（含 1.2 倍余量）；没有租户过载时，两个池同时不可用也覆盖约 30 分钟；租户过载的转存不超过容量的一半（[processor 设计](processor.md) 第 6.8 节） | 拒绝新的转存，processor 按整体故障暂停拉取 UPLINK，全部租户停顿 |
 
-- 业务流合计约 51 GiB，压测环境 NATS 的 `max_file_store` 至少 64 GB；三副本时每个副本同样预留（MQ-07）。
-- 有效缓冲时长告警阈值按流区分：EVENTS 为 1,800 秒（TD-36，低于 30 分钟即无法覆盖 TDengine 宕机验收），由 `IotDataEventsBufferLow` 单独告警，`IotMqStreamBufferLow` 排除 EVENTS；DOMAIN、AUDIT、TASKS、DLQ 沿用 86,400 秒。UPLINK、TRACE、TIMERS、SCRIPT_RETRY 纳入记录规则时的阈值由 T2-17 按上表的设计停顿时长确定，不沿用 86,400 秒（SCRIPT_RETRY 由 `IotProcessorScriptRetryBufferLow` 告警，阈值 10 分钟）。
-- compose 默认环境保持单副本与第 1 节的较小 MaxBytes，`iotctl nats init` 在压测环境使用本节取值（T2-17）。
+- 连同第 1 节的 DOMAIN、AUDIT、TASKS、DLQ，业务流合计约 52.5 GiB，压测环境 NATS 的 `max_file_store` 至少 64 GB；三副本时每个副本同样预留（MQ-07）。
+- 有效缓冲时长告警阈值按流区分：EVENTS 为 1,800 秒（TD-36，低于 30 分钟即无法覆盖 TDengine 宕机验收），由 `IotDataEventsBufferLow` 单独告警，`IotMqStreamBufferLow` 排除 EVENTS；DOMAIN、AUDIT、TASKS、DLQ 沿用 86,400 秒。UPLINK、TRACE、TIMERS、SCRIPT_RETRY 纳入记录规则时的阈值由 T2-17 按上表的设计停顿时长确定，不沿用 86,400 秒：
+  - TIMERS 建议 600 秒：规则按 5 分钟平均入流估算，60 秒的重连尖峰下估算值仍在 3,000 秒以上，只有持续以接近尖峰的速率写入，或积压占去大部分容量时才触发；
+  - SCRIPT_RETRY 由 `IotProcessorScriptRetryBufferLow` 告警，阈值 10 分钟且剩余容量低于 45%。
+- 本地默认环境为单副本，用于开发、e2e 与 `smoke` 场景（约 6 条/秒）。DOMAIN、AUDIT、TASKS、DLQ、EVENTS 取第 1 节的值；数据面流按 100 条/秒估算，合计 480 MiB：
+
+  | 流 | 本地默认 MaxBytes | 缓冲时长 |
+  |---|---|---|
+  | UPLINK_0 至 UPLINK_7 | 每分区 32 MiB，合计 256 MiB | 约 43 分钟 |
+  | TRACE_0 至 TRACE_7 | 每分区 16 MiB，合计 128 MiB | 约 43 分钟 |
+  | TIMERS | 32 MiB | 10 条/秒约 1 小时 |
+  | SCRIPT_RETRY | 64 MiB | 100 条/秒全部转存约 11 分钟 |
+
 - 生产容量由 P5 按同一公式重算：MaxBytes = 峰值字节速率 × 目标缓冲时长 × 1.2，目标缓冲时长不少于 TDengine 维护窗口的 1.5 倍（TD-04），并按压测实测的消息大小校准。

@@ -123,11 +123,11 @@ cd protocol && go test -run='^$' -fuzz='^FuzzParseTopic$' -fuzztime=5m ./topic
 
 ## 9. e2e、互通、压测与混沌
 
-- **TEST-39 必须**：e2e 放在 `test/e2e`，文件首行为 `//go:build e2e`，针对 compose 全栈运行（`make up`），用 simulator 模拟设备、用 REST 客户端调用北向 API；连接参数从 `IOT_E2E_` 前缀的环境变量读取。
+- **TEST-39 必须**：e2e 放在 `test/e2e`，文件首行为 `//go:build e2e`，针对 compose 全栈运行（`make up`），用 `sdk/device-go`（测试进程内的单台设备）或 `apps/simulator`（多设备）模拟设备、用 REST 客户端调用北向 API；连接参数从 `IOT_E2E_` 前缀的环境变量读取。
 - **TEST-40 必须**：e2e 每次运行都创建独立的租户（名称带运行 ID），结束时通过租户注销 saga 清理（同时验证 saga）；用例之间不共享可变数据。
-- **TEST-41 必须**：e2e 主线覆盖设计文档 §11 的 8 个场景：建租户、产品 / 物模型、设备；模拟器以四种认证方式和子设备上线并上报；历史、聚合、状态窗口、最新值、事件查询与按 mid 的全链路排查；实时推送、属性设置、同步调用；离线补发、场景告警、通知送达；Job 与 OTA；断网补传；LwM2M、GB28181、边缘互通。
+- **TEST-41 必须**：e2e 主线覆盖设计文档 §11 的 8 个场景：建租户、产品 / 物模型、设备；模拟器以四种认证方式和子设备上线并上报（P2 为一机一密与 X.509，动态注册、JITP 与子设备随 P4）；历史、聚合、状态窗口、最新值、事件查询与按 mid 的全链路排查；实时推送、属性设置、同步调用；离线补发、场景告警、通知送达；Job 与 OTA；断网补传；LwM2M、GB28181、边缘互通。
 - **TEST-42 必须**：互通测试放在 `test/interop`，覆盖 Leshan、Anjay（LwM2M）、GB28181、paho（MQTT 3.1.1 / 5.0），对端用容器启动。
-- **TEST-43 必须**：压测放在 `test/load`，由 `apps/simulator` 产生负载。本机基线：10 万连接 + 1 万 msg/s 持续 30 分钟，处理延迟 P99 小于 1 秒，零丢失（WSL2 用多个 loopback 源地址突破单地址的端口限制）；集群方案（100 万连接、10 万 msg/s）见 `docs/ops/load-test.md`（后续编写）。零丢失的判定方法：按「设备 × 时间窗口」核对发送计数与落库计数，并抽样按 mid 查全链路。
+- **TEST-43 必须**：压测放在 `test/load`，由 `apps/simulator` 产生负载。本机基线：10 万连接 + 1 万 msg/s 持续 30 分钟，处理延迟 P99 小于 1 秒，零丢失（WSL2 用多个 loopback 源地址突破单地址的端口限制）；集群方案（100 万连接、10 万 msg/s）见 `docs/ops/load-test.md`（后续编写）。零丢失的判定方法：按「设备 × 时间窗口」核对发送计数与落库计数，并抽样按 mid 查全链路。判定由 `simulator verify` 执行，场景、窗口口径与运行有效性条件见 [device-sdk 设计](../design/device-sdk.md) 第 6.11～6.13、15.2 节；运行无效（退出码 4）时不得作为通过的依据。作为零丢失验收依据的基线运行使用三节点 NATS、UPLINK 三副本（ADR-0020 约定 7）。
 - **TEST-44 必须**：混沌测试放在 `test/chaos`：用 toxiproxy 注入延迟与网络分区；分别 kill connector、processor、NATS 单节点、TDengine 单个 dnode、Valkey 主节点；验证至少一次语义成立、没有幽灵在线、能够自动恢复，结果写入演练报告。
 - **TEST-45 必须**：P0 技术验证代码放在 `test/spike`，结论以新的 ADR 记录。
 - **TEST-46 推荐**：interop、load、chaos 用例较重，只按目录运行，不要在 `test` 模块根目录对 `./...` 加 `-tags e2e` 一次性全部运行；这类用例在环境变量 `IOT_TEST_SUITE` 未包含对应名称时跳过。

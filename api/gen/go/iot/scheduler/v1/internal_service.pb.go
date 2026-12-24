@@ -39,8 +39,9 @@ const (
 	ScheduleResult_OUTCOME_UNCHANGED ScheduleResult_Outcome = 3
 	// 版本低于最高版本，或等于最高版本但该版本已到期或已取消，本次登记不生效。
 	ScheduleResult_OUTCOME_SUPERSEDED ScheduleResult_Outcome = 4
-	// 登记会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000），本条不生效；同批其他条目不受影响。
-	// 调用方隔离该租户的登记并告警（data-plane.md 第 5.5、6.4 节）。
+	// 登记会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000），本条不生效；同批其他条目不受影响。上限按有时限
+	// 的计数近似判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。调用方隔离该租户的登记并告警（同文第 5.5、
+	// 6.4 节）。
 	ScheduleResult_OUTCOME_QUOTA_EXCEEDED ScheduleResult_Outcome = 5
 )
 

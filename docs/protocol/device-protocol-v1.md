@@ -451,7 +451,8 @@ sequenceDiagram
 | 遗嘱 Topic 无发布权限（11.3 节） | 0x87 | 0x05 | — | 不重试，修正遗嘱 Topic |
 | 准入限速（按 IP、租户、单设备） | 0x9F | 0x03 | 429 / 4.29 | 退避重试 |
 | 租户连接数配额已满、租户停用 | 0x97 | 0x03 | 429 / 4.29 | 长退避 |
-| 认证依赖或会话注册表不可用、节点摘流中 | 0x88 或 0x89 | 0x03 | 503 / 5.03 | 退避重试 |
+| 认证依赖或会话注册表不可用、设备所在的上行分区不可提交 | 0x88 | 0x03 | 503 / 5.03 | 退避重试 |
+| 节点过载、节点摘流中 | 0x89 | 0x03 | 503 / 5.03 | 退避重试 |
 | 同一设备的并发连接中较旧的连接（会话注册表中已有更大的 epoch，11.7 节） | 0x88 | 0x03 | — | 退避重试；频繁出现时检查是否有重复设备 |
 
 认证失败的原因只记录在平台的连接日志（`conn_log`）中。设备不存在（含已删除）与签名错误返回相同的原因码；设备状态（禁用等）与节点类型只在签名校验通过后才检查和返回，避免枚举设备。
@@ -463,7 +464,7 @@ sequenceDiagram
 ### 3.1 命名规则
 
 - **前缀**：系统 Topic 只使用 `/sys/`、`/ota/`、`/ext/`、`/broadcast/` 四个前缀，自定义 Topic 使用 `/{pk}/{dn}/user/`。所有 Topic 以 `/` 开头。
-- **不使用 `$SYS`**：MQTT 规范 4.7.2 节建议服务端阻止客户端用 `$SYS` 主题互相通信。平台嵌入的 mochi-mqtt v2.7.9 在 `IsValidFilter(topic, forPublish=true)` 中用 `strings.EqualFold` 比较前缀，凡是以 `$SYS`（**大小写不敏感**，`$sys`、`$Sys` 同样命中）开头的发布一律视为非法，`processPublish` 直接丢弃且不回 PUBACK。因此平台 Topic 统一用 `/sys/…`，设备**禁止**向任何 `$` 开头的 Topic 发布。
+- **不使用 `$SYS`**：MQTT 规范 4.7.2 节建议服务端阻止客户端用 `$SYS` 主题互相通信。平台嵌入的 mochi-mqtt v2.7.9 在 `IsValidFilter(topic, forPublish=true)` 中用 `strings.EqualFold` 比较前缀，凡是以 `$SYS`（**大小写不敏感**，`$sys`、`$Sys` 同样命中）开头的发布一律视为非法，`processPublish` 直接丢弃且不回 PUBACK。因此平台 Topic 统一用 `/sys/…`，设备**禁止**向任何 `$` 开头的 Topic 发布。connector 在 mochi 处理之前改写这类 Topic，使其按 ACL 拒绝应答（3.4 节），QoS1 / QoS2 发布不会得不到确认。
 - **长度与层级**：Topic 不超过 256 字节、不超过 12 级；不得包含空层级（`//`）、空字符和 MQTT 通配符（发布时）。系统 Topic 在 `pk`、`dn` 取最大长度时也不超过该上限；自定义 Topic 类与广播的 `{path}` 长度另有约束（3.3 节、10.1 节），保证实例化后同样不超过该上限。
 - **占位符**：`{pk}`、`{dn}` 按 2.1 节字符集；`{eid}`、`{sid}` 为物模型标识符，模块内为 `{module}:{identifier}`（`:` 在 MQTT Topic 中合法）。
 - **应答 Topic**：请求 Topic 加 `_reply` 后缀；例外为 NTP 与动态注册（`request` / `response`）、影子（`shadow/update` / `shadow/get`）。
@@ -644,14 +645,14 @@ connector 在 SUBSCRIBE 与 PUBLISH 时逐条做 ACL 检查，规则只依据认
 | 400～499 | 请求错误（设备侧问题） | 修正后重发，不应原样重试 |
 | 500～599 | 平台错误 | 按 4.8 节退避后重试 |
 | 6000～6999 | 平台领域错误 | 按具体码处理 |
-| 10000～19999 | 设备自定义错误码 | 只出现在设备对下行请求的应答中，平台原样记录 |
+| 10000～19999 | 设备自定义错误码 | 只出现在设备对下行请求的应答中，平台原样记录。10000～10099 由平台官方设备 SDK 保留（10000 为未分类的失败，10001 为上次执行被中断、结果未知，10002 为应答超过报文上限），设备自定义码从 10100 起 |
 
 **通用码**
 
 | code | 含义 | 典型场景 |
 |---|---|---|
 | 200 | 成功 | — |
-| 400 | 报文格式错误 | JSON 解析失败、缺少必填字段、`method` 与 Topic 不一致、`version` 主版本不支持 |
+| 400 | 报文格式错误 | JSON 解析失败（含报文不是合法 UTF-8，1.4 节）、缺少必填字段、`method` 与 Topic 不一致、`version` 主版本不支持 |
 | 401 | 未认证 | HTTP / CoAP 令牌缺失、过期或已吊销 |
 | 403 | 无权限 | 资源不属于该设备、产品未开启对应功能 |
 | 404 | 资源不存在 | 设备、文件、配置、Job 不存在 |
@@ -659,7 +660,7 @@ connector 在 SUBSCRIBE 与 PUBLISH 时逐条做 ACL 检查，规则只依据认
 | 412 | 前置条件不满足 | 设备状态不允许当前操作、产品未开启日志上报 |
 | 413 | 报文过大 | 超过 4.7 节的大小限制 |
 | 429 | 请求过于频繁 | 单设备或产品限流 |
-| 460 | 参数错误 | `params` 结构或取值不合法（物模型以外的参数校验） |
+| 460 | 参数错误 | `params` 结构或取值不合法（物模型以外的参数校验），例如 `params` 不是对象、事件缺少 `value`、`batch/post` 的结构不对或数据点缺少 `value` 或 `time` |
 | 500 | 平台内部错误 | — |
 | 501 | 不支持 | 平台未实现该方法，或设备不支持该指令 |
 | 503 | 服务不可用 | 平台过载、依赖不可用 |
@@ -748,7 +749,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | `DEADLINE_EXCEEDED`、`CANCELED` | 504 |
 | 其他 | 500 |
 
-`SCRIPT_*` 为 script-runner 的整批错误（[P2 数据面共享契约](../design/data-plane.md) §8.3）；逐条执行结果不经过 errorx：超时为 6802，其他失败为 6801，由 `pkg/scriptclient` 映射。`SCRIPT_CIRCUIT_OPEN`（该租户脚本熔断打开）与 `SCRIPT_TENANT_BUSY`（租户并发配额已满）都按 6801 逐条应答，平台不重投；script-runner 自身不可用属平台故障，平台退避重投，不应答设备。物模型校验错误不经过 errorx：6101～6108 由 `protocol/tsl` 校验器直接产出；6100（物模型未发布）与 6109（时间戳不合法，需要接收时间，见 4.6 节）由 processor 判定（`docs/design/product.md` §5.6）。
+`SCRIPT_*` 为 script-runner 的整批错误（[P2 数据面共享契约](../design/data-plane.md) §8.3）；逐条执行结果不经过 errorx：超时为 6802，其他失败为 6801，由 `pkg/scriptclient` 映射。`SCRIPT_CIRCUIT_OPEN`（该租户脚本熔断打开）按 6801 逐条应答，平台不重投；`SCRIPT_TENANT_BUSY`（租户并发配额已满，脚本没有执行）由平台延后处理，超出平台的转存上限时才应答 6801；script-runner 自身不可用属平台故障，平台退避重投，不应答设备。物模型校验错误不经过 errorx：6101～6108 由 `protocol/tsl` 校验器直接产出；6100（物模型未发布）与 6109（时间戳不合法，需要接收时间，见 4.6 节）由 processor 判定（`docs/design/product.md` §5.6）。
 
 ### 4.6 时间戳与时区
 
@@ -758,9 +759,9 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 
 | 情况 | 处理 |
 |---|---|
-| 未携带 `ts` 或属性 `time` | 使用接收时间 |
+| 未携带 `ts` 或属性 `time` | 使用接收时间；`batch/post` 的数据点必须带 `time`，缺少时整条返回 460（5.6 节） |
 | 超前接收时间超过 5 分钟 | 改用接收时间，事件标记 `event_time_corrected=true` |
-| 早于 2000-01-01 或无法解析 | 按数据点判定，错误码 6109：严格模式下整条报文返回 6109 且不写入；宽松模式下丢弃该数据点并列入 `data.dropped`（`property/post` 列标识符，`batch/post` 列 `{identifier}@{time}`），其余数据点照常写入，`code=200`。报文顶层 `ts` 无法解析时整条返回 6109 |
+| 早于 2000-01-01 或无法解析 | 按数据点判定，错误码 6109：严格模式下整条报文返回 6109 且不写入；宽松模式下丢弃该数据点并列入 `data.dropped`（`property/post` 列标识符，`batch/post` 列 `{identifier}@{time}`），其余数据点照常写入，`code=200`。报文顶层 `ts` 无法解析时整条返回 6109；报文顶层 `ts` 早于 2000-01-01 时，自带合法 `time` 的数据点照常处理，事件时间改用接收时间并标记 `event_time_corrected=true` |
 | 实时 Topic（`property/post`、`event/{eid}/post`、`batch/post`、`pack/post`）落后接收时间超过产品配置的「迟到阈值」（默认 1 小时） | 照常写入，但标记 `backfill=true`，默认不触发实时规则 |
 | `history/post` | 一律标记 `backfill=true` |
 | 早于租户存储保留期 | 丢弃该数据点并计入指标，不影响同一报文中的其他数据点 |
@@ -778,6 +779,7 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 | 单次属性上报的属性数 | 200 |
 | `text` 属性值 | 物模型定义的长度，最大 10 KB（超长属性按总体设计 §5.3 存扩展表）。物模型定义期保证满足类型约束的取值放得下扩展表单值（16 KiB）、事件参数（16000 字节）与服务输入、输出参数（各 16000 字节）的上限（`docs/design/product.md` §5.3），超出这些上限的取值必然违反类型约束，按 6102 / 6103 / 6106 / 6108 返回 |
 | `batch/post` 数据点 | 每报文 500 个（属性取值与事件合计） |
+| 透传报文的解码输出 | 每报文合计 500 个数据点：属性与批量上报按数据点计，属性获取应答计 2，其他消息与没有数据点的上报计 1 |
 | `history/post` | 每报文 500 个数据点，最多 50 个设备 |
 | `pack/post` | 每报文最多 50 个子设备、500 个数据点 |
 | `combine/batch_login`、`batch_logout`、`topo/add`、`topo/delete`、`sub/register` | 每报文 50 个子设备 |
@@ -826,10 +828,11 @@ processor、connector 及应答设备请求的服务（device、ota、command �
 **应用层重发**（设备侧，设备 SDK 内置）
 
 - **未确认的 QoS1 / QoS2 上行**：设备在本地保留已发布、尚未收到成功 PUBACK / PUBREC 的报文。连接断开后，设备在重连并完成订阅后，把这些报文作为**新的 PUBLISH**（新的报文标识符，DUP=0）重新发布，JSON 报文的 `id` 与内容保持不变。
-- **收到否定确认**：PUBACK / PUBREC 原因码为 0x83 或 0x97 时，按 11.8 节退避后以新的 PUBLISH 重发，`id` 与内容不变；原因码为 0x87、0x90、0x99 时不应原样重发（修正固件或配置）。
+- **收到否定确认**：PUBACK / PUBREC 原因码为 0x83 或 0x97 时，按 11.8 节退避后以新的 PUBLISH 重发（0x83 按全抖动退避；0x97 至少等待 30 秒。退避期间暂停该设备的全部 QoS1 / QoS2 上行，不只是被拒绝的那一条），`id` 与内容不变；原因码为 0x87、0x90、0x99 时不应原样重发（修正固件或配置）。
 - **需要应答的请求**（`sys.ack=1`）：设备在 10 秒内未收到应答时**可以**重发，最多 3 次，间隔按 2、4、8 秒加随机抖动；重发**必须**使用相同的 `id` 与完全相同的报文内容。
 - 收到 5xx、429 应答时按 11.8 节退避；收到 4xx（429 除外）和 6xxx 不应原样重试。
 - 平台对上述重发按 4.9 节去重，因此端到端为「至少一次 + 平台尽力去重」。
+- **重连后的积压**：设备重发积压时**应**自行限速，使总速率低于 11.6 节的单设备限额。一次写出全部积压会触发限流：MQTT 5 设备可能因 60 秒内累计拒绝超过 100 条而被断开，MQTT 3.1.1 设备会在同一位置反复断开，积压无法排空。
 
 **QoS1 上行的提交点与失败处理**
 
@@ -908,7 +911,7 @@ sequenceDiagram
 
 - 属性值可以直接写值，也可以写成 `{"value": …, "time": …}` 为单个属性指定采样时间；未指定时使用 `ts`。判定规则：取值是 JSON 对象且含 `value` 键时按包装形式解析（只允许 `value` 与可选的 `time` 两个键，否则按 6102 处理）；其余按直接取值解析。物模型中 struct 的字段不得命名为 `value`、`time`（不区分大小写），因此 struct 属性的直接取值不会被误判为包装形式。
 - 模块属性写作 `{module}:{identifier}`。
-- 校验：严格模式下任何一个属性不合法（6101～6103，或属性 `time` 不合法 6109，4.6 节），整条报文返回对应错误码且不写入；宽松模式下丢弃不合法的属性，其余写入，应答 `code=200`，`data.dropped` 列出被丢弃的标识符。
+- 校验：严格模式下任何一个属性不合法（6101～6103，或属性 `time` 不合法 6109，4.6 节），整条报文返回对应错误码且不写入；宽松模式下丢弃不合法的属性，其余写入，应答 `code=200`，`data.dropped` 列出被丢弃的标识符。`data.dropped` 中的标识符超过 64 字节、`{time}`（5.6 节）超过 32 字节时截断，空字符串键写作 `(empty)`。
 
 ```json
 {"id": "a3f1-1001", "code": 200, "msg": "success", "data": {"dropped": []}}
@@ -1133,7 +1136,7 @@ sequenceDiagram
 }
 ```
 
-- 每个数据点**必须**带 `time`。
+- 每个数据点**必须**带 `value` 与 `time`。缺少任一项，或 `properties`、`events` 的结构不是上例的形式时，整条返回 460，与校验模式无关。
 - processor 把报文拆分为多条标准化事件，派生 `mid` 按 MQ-28 确定性生成：`properties` 按数据点的 `time` 分组，每组产出一条属性事件（含该时间的全部标识符），按该时间在报文中首次出现的顺序排列；`events` 的每个数据点产出一条事件，排在属性事件之后，按标识符出现顺序与数组下标排列。上例产出 3 条：`1731045600000` 的属性组（`temperature`、`humidity`）、`1731045660000` 的属性组、`highTemperature` 事件。
 - 时间判定按组：每条属性事件的事件时间取该组的 `time`（越界时改用接收时间），迟到标记与时间修正按该组时间逐组判定（4.6 节）；事件按自身 `time` 判定。
 - 校验与宽松模式规则同 5.1 节；应答 `data.dropped` 中以 `{identifier}@{time}` 列出被丢弃的数据点。宽松模式下全部数据点都被丢弃时不产出事件，应答仍为 200 并带 `data.dropped`。
@@ -1885,7 +1888,7 @@ sequenceDiagram
 | `S/thing/model/down_raw` | 下行 | 平台下行请求（属性设置、服务调用等）经脚本编码后的二进制 |
 | `S/thing/model/down_raw_reply` | 上行 | 设备对下行请求的二进制应答 |
 
-解析脚本（JavaScript）需要实现两个函数：
+解析脚本（JavaScript）有两个入口函数：
 
 ```javascript
 // 设备二进制 → 标准 JSON 报文（4.1 / 4.2 节结构，必须包含 method，应答需包含 id 与 code）
@@ -1895,9 +1898,12 @@ function rawDataToProtocol(bytes) { /* 返回对象或对象数组 */ }
 function protocolToRawData(json) { /* 返回字节数组 */ }
 ```
 
+- 运行环境：`bytes` 为 `Uint8Array`，`json` 为对象；`protocolToRawData` 返回 `Uint8Array`、`ArrayBuffer` 或元素为 0～255 整数的数组。每条报文使用新的运行环境，全局变量不保留；时区为 UTC；不支持 `async` 入口函数与模块加载。可用的内建函数见 [script 设计](../design/script.md) §5.2、§5.3。
+- 可以只实现需要的函数。没有实现 `protocolToRawData` 时，平台应答改用 JSON，`code` 保留处理结果。
 - `rawDataToProtocol` 的输出按 `method` 分派，等同于设备在对应 Topic 上发送了该 JSON 报文（例如 `thing.property.post`、`thing.event.{eid}.post`、`thing.service.{sid}` 的应答），之后的校验、存储、应答完全相同。
+- 输出中全部消息合计超过 500 个数据点（4.7 节）时，整条报文返回 413，不写入任何数据。
 - 平台需要应答时，用 `protocolToRawData` 把应答编码后发往 `up_raw_reply`。
-- 执行限制（默认）：单次 50 ms、输出 256 KB；超时返回 6802，异常返回 6801，未配置脚本返回 6800。这些错误应答无法经脚本编码，以 JSON 发往 `up_raw_reply`，格式为 `{"id":"","code":6801,"msg":"…"}`：没有解码出的报文，`id` 按 4.2 节填空字符串；也无从判断 `sys.ack`，因此一律发送。
+- 执行限制：单次 50 ms（含脚本顶层代码与结果序列化）、输出 256 KB、源码 128 KB、源码编译 100 ms；超时返回 6802，异常返回 6801，未配置脚本返回 6800。这些错误应答无法经脚本编码，以 JSON 发往 `up_raw_reply`，格式为 `{"id":"","code":6801,"msg":"…"}`：没有解码出的报文，`id` 按 4.2 节填空字符串；也无从判断 `sys.ack`，因此一律发送。
 - 平台已处理、但应答经脚本编码失败时，同样改用 JSON 应答，`code` 保留处理结果（例如 200），`id` 取解码输出中第一个带 `id` 的请求元素。
 - 非物模型类的 Topic（OTA、NTP、拓扑、影子等）在透传产品中仍使用 JSON。
 
@@ -2015,9 +2021,9 @@ sequenceDiagram
 
 - 会话不跨连接、不跨节点保持（clean start，总体设计 §5.7）；设备每次连接后重新订阅。
 - 设备离线期间的指令进入 command 的离线队列（`iot:cq:*`，带 TTL 与长度上限，超限按产品配置的覆盖策略丢弃最旧或拒绝最新）。
-- 设备上线后，command 在消费到该设备的上线状态事件（`DeviceEvent` 类型 `STATUS`，ONLINE）后延迟「补发延迟」（默认 5 秒）开始补发，按入队顺序限速（默认每设备每秒 5 条）。补发前核对会话：设备已再次离线或 `epoch` 已变化时放弃本轮，等待新会话重新开始。
+- 设备上线后，command 在消费到该设备的上线状态事件（`DeviceEvent` 类型 `STATUS`，ONLINE）后延迟「补发延迟」（默认 5 秒）开始补发，按指令创建顺序限速（默认每设备每秒 5 条）。补发前核对会话：设备已再次离线或 `epoch` 已变化时放弃本轮，等待新会话重新开始。
 - 平台**不**感知设备何时完成订阅：订阅状态不进入事件契约（14.6 节），也不从 `/sys/{pk}/{dn}/#` 等通配订阅推断「已覆盖某个 Topic」。connector 只在投递时按本节点的订阅树判定是否有匹配的订阅，没有则回执 `NOT_SUBSCRIBED`。
-- 投递回执为 `NOT_SUBSCRIBED` 的指令留在队列中，在本次会话内按 5、10、20、40 秒退避重试，之后每 60 秒重试一次，直到指令过期、设备下线或投递成功；设备下次上线时重新开始补发。
+- 投递回执为 `NOT_SUBSCRIBED` 的指令留在队列中，在本次会话内按 5、10、20、40 秒退避重试，之后每 60 秒重试一次（同一租户等待重试的指令过多时，平台限速会使间隔变长），直到指令过期、设备下线或投递成功；设备下次上线时重新开始补发。
 - 投递回执为 `NO_SESSION` 的指令（设备已离线、已休眠，或 HTTP 设备当前没有挂起的长轮询）**不算失败**，留在（或放回）离线队列，等待下一个补发触发点；在指令过期前都不会丢弃。
 - 同步服务调用和属性获取不进离线队列。
 
@@ -2037,13 +2043,14 @@ sequenceDiagram
 |---|---|---|
 | 单设备上行消息速率 | 30 条/秒，突发 60 | MQTT 5：QoS1 回 PUBACK 0x97、QoS2 回 PUBREC 0x97，报文不写入，设备按 4.8 节在应用层退避重发；QoS0 丢弃。MQTT 3.1.1：QoS1/2 断开连接（`reason=rate_limited`），设备退避重连后在应用层重发；QoS0 丢弃。HTTP / CoAP：429 / 4.29 |
 | 单设备上行字节速率 | 256 KB/秒 | 同上 |
-| 网关上行（含子设备代理） | 500 条/秒（QoS1 下受单连接在途上限 256 与 PubAck 往返的约束，见 4.8 节；网关应使用 `pack/post`、`batch/post` 合并上报） | 同上 |
+| 网关上行（含子设备代理） | 500 条/秒、2 MB/秒（QoS1 下受单连接在途上限 256 与 PubAck 往返的约束，见 4.8 节；网关应使用 `pack/post`、`batch/post` 合并上报） | 同上 |
 | 单设备下行速率 | 50 条/秒 | 超出的下行回执 `RATE_LIMITED`，由 command 延后重试 |
 | 单设备连接频率 | 每分钟 10 次 | CONNACK 0x9F（3.1.1 为 0x03），并在 60 秒内拒绝该设备的连接 |
 | 来源 IP / 租户连接速率 | 按部署配置的令牌桶 | CONNACK 0x9F（3.1.1 为 0x03） |
 | 租户在线连接数 | 按套餐 | CONNACK 0x97（3.1.1 为 0x03） |
 | 租户日消息配额 | 按套餐 | 应答 6900，报文不写入；连接保持 |
 
+- 单设备连接频率只统计签名（或证书）校验通过的连接。校验失败的连接按（ClientId，来源 IP）另行计数，同样每分钟 10 次，超限只拒绝该来源，避免用错误口令使合法设备被限制。
 - 持续超限：同一连接在 60 秒滑动窗口内被上行限流拒绝（含丢弃的 QoS0）累计超过 100 条时，平台断开连接（MQTT 5 原因码 0x96，3.1.1 直接关闭），并在 60 秒内拒绝其重连（CONNACK 0x9F / 0x03）。按条数累计而不是按「连续超限时长」判定，设备即使间歇发送也会被识别。
 - 0x96（Message rate too high）只用于 DISCONNECT；PUBACK / PUBREC 不使用 0x96（MQTT 5 规范不允许），单条超限一律用 0x97（Quota exceeded）。
 - 限流与配额的计数、拒绝都计入指标与连接日志，平台在租户维度告警。
@@ -2092,11 +2099,11 @@ sequenceDiagram
   V-->>B: 旧会话在节点 A
   B->>A: iot.node.{node}.ctl 踢线（新 epoch）
   A->>D1: DISCONNECT 0x8E
-  A->>A: 发送 DISCONNECT 信封（旧 epoch，被消费者丢弃）
+  A->>A: 发送 DISCONNECT 信封（旧 epoch，不会覆盖新会话的状态）
   B-->>D2: CONNACK 0x00
 ```
 
-- 旧会话在同一节点时直接断开，不经 NATS。踢线在写出新连接的 CONNACK 之前完成；踢线请求超时（默认 2 秒）不阻塞上线，由旧节点的周期对账兜底断开旧连接。
+- 旧会话在同一节点时直接断开，不发送踢线指令。踢线在写出新连接的 CONNACK 之前完成；踢线请求超时（默认 2 秒）不阻塞上线，由旧节点的周期对账兜底断开旧连接。
 - 同一设备的多个连接并发上线时，epoch 由会话注册表中的 Lua 脚本生成（取计数加一与时间下限中的较大值，Valkey 数据丢失后仍单调，ADR-0020 落地约定 4）、写入由 Lua CAS 决定：写入失败的较旧连接收到 CONNACK 0x88（3.1.1 为 0x03，2.10 节）；写入成功但随后被更大 epoch 取代的连接收到 DISCONNECT 0x8E。最终只保留 epoch 最大的连接（ADR-0020 实测）。
 - 会话注册表不可用时平台拒绝上线：CONNACK 0x88（3.1.1 为 0x03），设备按 11.8 节退避重连；已建立的连接不受影响。
 - 旧连接被标记为已取代之后、断开之前，平台不确认它上面的 QoS1 / QoS2 上行（也不写入），也不再向它投递下行。设备**应**把这些未确认的报文在新连接上按 4.8 节重发。
@@ -2143,7 +2150,7 @@ sequenceDiagram
 - 长轮询响应：`{"code":200,"data":{"messages":[{"topic":"/sys/{pk}/{dn}/thing/property/post_reply","payload":"<Base64>","qos":0}]}}`，无消息时 `messages` 为空数组。写入 HTTP 响应即视为已投递，不保证送达，可靠性由指令超时与重试保证。
 - **长轮询与离线队列**：HTTP 设备的下行只在 command 的离线队列中排队（11.5 节），由长轮询拉取，不依赖上线状态事件补发。connector 处理 `GET /v1/down` 的步骤：
   1. 在会话注册表中把该设备的长轮询节点登记为本节点（epoch 不变，不产生状态事件）。同一设备同时只保留一个长轮询，新的长轮询使旧的立即以空 `messages` 返回。
-  2. 调用 command 的内部拉取接口（14.6 节），按入队顺序取出该设备未过期的指令，单次最多 50 条；取到则立即返回。**先登记再拉取**，保证在两步之间到达的指令要么被拉取、要么按会话路由推送到本节点，不会两头落空。
+  2. 调用 command 的内部拉取接口（14.6 节），按指令创建顺序取出该设备未过期的指令，单次最多 50 条；取到则立即返回。**先登记再拉取**，保证在两步之间到达的指令要么被拉取、要么按会话路由推送到本节点，不会两头落空。
   3. 没有待投递指令时挂起最多 `wait` 秒，期间 command 新下发的 `DownlinkMessage` 按会话路由到本节点（`iot.down.{node}`），写入响应后立即返回。
 - 拉取或推送的指令写入响应即视为已投递（`WRITTEN`）。没有挂起的长轮询时到达的 `DownlinkMessage`，connector 回执 `NO_SESSION`，指令留在离线队列，由下一次长轮询拉取。因此设备**应**在收到长轮询响应后立即发起下一次长轮询；长期不轮询的设备，其指令在过期前一直留在队列中。
 - HTTP 状态码：成功 200；错误按 `code` 映射（400、401、403、404、413、429、500、503，409 与 412 照用；460 与领域码 6xxx 用 400，例外是 6602 用 429）。
@@ -2211,7 +2218,7 @@ LwM2M 设备在 connector-coap 中按产品的「LwM2M 映射」（product 服�
   - **进入休眠**：唤醒窗口结束时，connector 在会话注册表中把会话标记为休眠，并发送 `kind=SLEEP` 的上行信封（沿用当前 epoch）；processor 产出 `STATUS` 事件，`state=SLEEP`，不防抖。`UPLINK_KIND_SLEEP` 尚未进入 proto，登记在 14.6 节，在 connector-coap 落地时按兼容方式新增。
   - **唤醒**：休眠中的设备发来 Update 或任意上行时，connector 在会话注册表中生成新的 epoch（ADR-0020 落地约定 4），先发送 `kind=CONNECT` 的上行信封（新 epoch，`properties` 带 `lwm2m.wake=1`），再处理该请求；processor 产出 `STATUS` 事件，`state=ONLINE`。唤醒使用新 epoch，是因为同一 epoch 内的 ONLINE 与 SLEEP 事件无法按 epoch 排序（11.1 节）；迟到的旧 epoch 的 SLEEP 事件会被丢弃；同一 epoch 内的状态事件，消费者按 ONLINE < SLEEP < OFFLINE 的先后取最终状态。
   - **休眠期间的下行**：只在 command 的离线队列中排队（11.5 节），connector 不在本地暂存。command 看到设备处于休眠时直接入队；已推送到 connector 的下行回执 `NO_SESSION`，同样留在队列中。
-  - **补发**：command 消费到唤醒产生的 `ONLINE` 事件后立即（补发延迟为 0）按入队顺序补发，必须在唤醒窗口内完成；窗口内未补发完的指令在下一次唤醒时继续。
+  - **补发**：command 消费到唤醒产生的 `ONLINE` 事件后立即（补发延迟为 0）按指令创建顺序补发，必须在唤醒窗口内完成；窗口内未补发完的指令在下一次唤醒时继续。
 
 **LwM2M 注册、观察与队列模式**
 
@@ -2366,7 +2373,7 @@ sequenceDiagram
 |---|---|---|
 | `CONNECT`（含 LwM2M 唤醒）、`SUB_LOGIN` | `ONLINE` | 立即产出；防抖期内的重新上线同时取消防抖（11.4 节） |
 | `DISCONNECT` 且原因需要防抖（11.7 节「是否防抖」为是）、`SUB_LOGOUT` 且 `reason=gateway_offline` | 收到时不产出；防抖期满仍未以更大 epoch 上线时产出 `OFFLINE` | `epoch`、`reason`、`node` 沿用断开信封；防抖期内重新上线则不产出（11.4 节） |
-| `DISCONNECT` 且原因不防抖（11.7 节「是否防抖」为否）、`SUB_LOGOUT` 的其他原因（9.7 节） | `OFFLINE` | 立即产出；`session_taken_over` 的旧 epoch 事件会被消费者按 epoch 丢弃 |
+| `DISCONNECT` 且原因不防抖（11.7 节「是否防抖」为否）、`SUB_LOGOUT` 的其他原因（9.7 节） | `OFFLINE` | 立即产出；`session_taken_over` 的旧 epoch 事件不会覆盖新会话的状态，先于新会话的 `ONLINE` 到达时会短暂显示离线 |
 | `SLEEP`（13.3 节，待新增） | `SLEEP` | 立即产出，不防抖，沿用当前 epoch |
 | LwM2M 超过 lifetime 未 Update（connector 发送 `DISCONNECT`，`reason=lifetime_expired`） | `OFFLINE` | 按产品防抖配置处理 |
 
@@ -2403,7 +2410,7 @@ sequenceDiagram
 | 缺口 | 规划 | 需要的组件 | 说明 |
 |---|---|---|---|
 | LwM2M 进入休眠没有信封类型 | `UplinkKind` 新增 `UPLINK_KIND_SLEEP`（兼容变更，追加枚举值），processor 产出 `STATUS` 事件 `state=SLEEP`（`CONNECTIVITY_STATE_SLEEP` 已存在） | connector-coap、processor | 13.3 节；唤醒复用 `UPLINK_KIND_CONNECT`（新 epoch，`lwm2m.wake=1`），不另增类型 |
-| HTTP 长轮询拉取离线队列 | command 新增内部 gRPC 接口（例如 `PullPendingDownlinks(device_id, max)`，名称与权限码在 command 落地时确定），按入队顺序原子地取出未过期指令并记为已投递 | command、connector-http | 13.1 节；HTTP 设备不依赖上线状态事件补发 |
+| HTTP 长轮询拉取离线队列 | command 新增内部 gRPC 接口（例如 `PullPendingDownlinks(device_id, max)`，名称与权限码在 command 实现该接口时确定），按指令创建顺序原子地取出未过期指令并记为已投递 | command、connector-http | 13.1 节；HTTP 设备不依赖上线状态事件补发 |
 
 P2 已补齐的契约：下行「已送达」回执为 `UPLINK_KIND_DELIVERED`（`downlink_mid`）→ `DELIVERY` 事件（`CommandDelivery`，ce-type `iot.device.command.delivered.v1`）；节点控制为 `iot.event.v1.NodeControl` / `NodeControlResult`（`node_control.proto`，subject `iot.node.{node}.ctl`，ce-type `iot.connector.node.control_requested.v1` / `iot.connector.node.control_completed.v1`），只在 connector 节点之间使用。
 
@@ -2464,9 +2471,12 @@ P2 已补齐的契约：下行「已送达」回执为 `UPLINK_KIND_DELIVERED`�
 | 网关子设备数 | 1500 | 套餐 | 9.1 |
 | 预签名 URL 有效期 | 1 小时（配置、上传）；OTA 按任务配置 | — | 7.1、7.5、8.2 |
 | 证书轮换宽限期 | 7 天 | — | 7.6 |
-| 透传脚本单次执行 | 50 ms、输出 256 KB | — | 10.3 |
+| 透传脚本 | 单次执行 50 ms、输出 256 KB、源码 128 KB、源码编译 100 ms | — | 10.3 |
 | 服务端 Receive Maximum（MQTT 5） | 1024 | — | 4.8 |
 | 单连接在途上行（QoS1 批量异步提交） | 256 条 | ≤ 服务端 Receive Maximum | 4.8 |
+| 网关上行限流 | 500 条/秒（突发 1000）、2 MB/秒 | 套餐 | 11.6 |
+| 入站 Topic Alias Maximum（MQTT 5） | 8 | — | 2.3 |
+| 平台下行在途（QoS1，每连接） | 64 | ≤ 设备的 Receive Maximum | 4.8 |
 
 ## 附录 B 修订记录
 
@@ -2477,3 +2487,8 @@ P2 已补齐的契约：下行「已送达」回执为 `UPLINK_KIND_DELIVERED`�
 | 1.0 | 2026-12-19 | [0100](../0100-p2-data-plane-contracts.md) | P2 数据面共享契约。3.2 节：补充 P4 报文在 P2 的拒绝行为，即 P2 期间设备能看到的临时应答。4.2 节：平台无法取得请求 `id` 时应答的 `id` 为空字符串，设备 SDK 不据此配对请求。4.5 节：登记 `SCRIPT_*` 的映射。4.6、5.1 节：时间戳不合法（6109）改为按数据点判定，严格模式下整条报文拒绝且不写入，宽松模式下丢弃该数据点并列入 `data.dropped`，顶层 `ts` 无法解析时整条拒绝。4.8 节：平台不发送 QoS2 下行；设备以 QoS0 订阅时不跟踪「已送达」。4.9 节：自定义 Topic 不去重；透传报文按解码后的 `method` 与 `id` 去重。5.3 节：`get_reply` 的 `data` 按直接取值解析，不接受 `{"value","time"}` 包装，属性时间取应答的接收时间。5.5 节：同步调用应答改由 command 记录结果后发布（平台内部）。5.7、7.4 节：注明 P4 实现。10.1 节：QoS1 广播的 PUBACK 不算「已送达」。10.3 节：无法经脚本编码的错误应答格式为 `{"id":"","code":…}`，不受 `sys.ack` 影响。11.7 节：新增 `CONNECT` 信封无法提交时以 0x89 / `uplink_unavailable` 断开的规则、设备证书吊销时以 0x98 / `certificate_revoked` 断开以该证书认证的连接，以及原因的取值约束；9.7 节引用同一约束。14.1 节：MQTT 5 用户属性的键名映射（转小写、替换字符、截断到 54 字节、重名保留先出现的）。14.3、14.4 节：指令下行只写给设备 ID 一致的会话，同名重建时回 `NO_SESSION`。14.1～14.6 节：登记 `UPLINK_KIND_DELIVERED`（`downlink_mid`）、`DeliveryAck.recipient_count`、系统应答不回执、RAW / DELIVERY / COMMAND 事件、`PropertyReport.thing_model_version`、派生 mid 规则、`REPLY` 与 `get_reply` 派生 `PROPERTY` 的事件时间、`NodeControl`。以上调整在数据面首次实现（P2）之前完成，此前没有设备按旧语义接入，因此仍为 1.0，不升版本 |
 | 1.0 | 2026-12-22 | [0109](../0109-p2-dependent-adr-acceptance.md) | 2.7.1 节：写明证书吊销状态由 connector 按吊销事件失效缓存、拉取签名 CRL 并周期复核（ADR-0039，平台内部）。不改变报文格式与设备侧行为 |
 | 1.0 | 2026-12-24 | [0112](../0112-protocol-devicesign.md) | 2.4 节：写明口令的长度上限、重复键与 `et` 的格式要求，在平台首次实现之前补充，不影响按原规则生成的口令。附录 A 登记口令长度 |
+| 1.0 | 2026-12-24 | [0101](../0101-connector-mqtt-design.md) | 2.10 节：区分 CONNACK 0x88（依赖不可用、上行分区不可提交）与 0x89（节点过载、摘流）。3.1 节：写明向 `$` 开头的 Topic 发布时按 ACL 拒绝应答。11.6 节：写明网关上行的字节速率，以及连接频率只统计校验通过的连接、校验失败按来源另计。附录 A 登记网关上行限流、入站 Topic Alias Maximum 与平台下行在途上限。不改变报文格式 |
+| 1.0 | 2026-12-24 | [0102](../0102-processor-design.md) | 4.4、4.6、5.6 节：写明 460 与 6109 的划分，非法 UTF-8 回 400，以及顶层 `ts` 过早而数据点自带合法 `time` 时的处理。4.7、10.3 节：透传解码输出的数据点上限。5.1 节：`data.dropped` 中超长内容的截断与空字符串键的写法。不改变报文格式 |
+| 1.0 | 2026-12-24 | [0104](../0104-command-design.md) | 11.5、13.1、13.3、14.6 节：离线补发的顺序由「入队顺序」明确为「指令创建顺序」，两者只在并发创建的指令之间可能不同。11.5 节：写明未订阅时的重试间隔会因平台按租户限速而变长。不改变报文格式与设备侧行为 |
+| 1.0 | 2026-12-24 | [0106](../0106-script-runner-design.md) | 4.5 节：租户的脚本并发已满时先延后处理。10.3 节：写明解析脚本的运行环境、可以只实现需要的入口函数，以及源码大小与编译时间的限制；附录 A 同步。不改变报文格式 |
+| 1.0 | 2026-12-24 | [0108](../0108-device-sdk-simulator-design.md) | 4.8 节：写明否定确认 0x83 与 0x97 的等待时间与暂停范围，以及重发积压时自行限速。4.4 节：10000～10099 由平台官方设备 SDK 保留。不改变报文格式与平台行为 |

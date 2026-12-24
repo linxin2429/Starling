@@ -10,7 +10,7 @@
 ## 1. 总则
 
 - **API-01 必须**：契约先行。proto 是服务间接口与北向 API 的唯一事实来源；先评审 proto，再写实现。
-- **API-02 必须**：服务之间用 gRPC；北向 REST 只由 apigw 通过 grpc-gateway 转码对外提供，后端服务不直接暴露 HTTP 业务接口。
+- **API-02 必须**：服务之间用 gRPC；北向 REST 只由 apigw 通过 grpc-gateway 转码对外提供，后端服务不直接暴露 HTTP 业务接口。唯一的例外是 push 的实时订阅端点（API-142）。
 - **API-03 必须**：遵循 Google AIP 的资源化设计。本文对 AIP 的落地取舍见第 1.1 节，取舍之外的 AIP 规则一律遵守。
 - **API-04 必须**：proto 通过 buf lint（`STANDARD` + `COMMENTS` 规则集）、buf format、api-linter 和 buf breaking；每个元素（service、rpc、message、field、enum、enum value）都有中文注释（`COMMENTS` 规则集强制）。
 
@@ -101,7 +101,7 @@ breaking:
 - **API-10 必须**：API 围绕资源建模。资源名（AIP-122）格式为 `{集合}/{id}`，嵌套资源为 `{父集合}/{父 id}/{集合}/{id}`；资源消息的 `name` 字段保存资源名，标注 `IDENTIFIER`。
 - **API-11 必须**：REST 路径由资源名映射而来：`/api/v1/{name=devices/*}` 对外就是 `/api/v1/devices/{id}`，与设计文档 §7.3 的 `/api/v1/{复数}/{id}` 一致。
 - **API-12 必须**：集合 ID 为 lowerCamelCase 复数：`devices`、`deviceGroups`、`thingModels`、`otaPackages`。
-- **API-13 必须**：`{id}` 为服务端生成的 UUIDv7 字符串；`productKey`、`deviceName` 这类业务键是资源的普通字段，不作为资源名。
+- **API-13 必须**：`{id}` 为服务端生成的 UUIDv7 字符串；`productKey`、`deviceName` 这类业务键是资源的普通字段，不作为资源名。例外：data 的 `dlqMessages/{sequence}` 使用 DLQ 流序号，死信不落库，流序号是它唯一稳定的标识；DLQ 流重建后序号失效，死信也随之消失。
 - **API-14 必须**：资源类型（AIP-123）写成 `<domain>.iot/<Type>`，如 `device.iot/Device`、`product.iot/Product`；`<domain>.iot` 与该服务错误的 `ErrorInfo.domain`（`<服务名>.iot`）使用同一命名。
 - **API-15 必须**：引用其他资源的字段保存对方的资源名，并标注 `google.api.resource_reference`（如 `string product`，值为 `products/{id}`）；内部实现中由 service 层解析为 UUID。
 - **API-16 必须**：资源名中不包含租户；租户一律取自认证主体，禁止客户端通过请求字段传入 `tenant_id` 改变访问范围。`X-Tenant-Id` 头只供被授权代管多个租户的主体（平台管理员 `padm`）使用：apigw 校验后把内部主体的租户改写为目标租户（`htid` 记录本人租户），不再转发该头；其他主体携带即返回 `TENANT_MISMATCH`。服务端只从主体取租户，不读取 `x-tenant-id`（apigw 设计第 5.4 节）。
@@ -418,7 +418,7 @@ message DisableDeviceRequest {
 
 ## 9. 长任务
 
-- **API-70 必须**：执行时间可能超过 30 秒、或涉及大量设备与数据的操作（导入、导出、重放、批量下发）不得同步执行，立即返回一个可查询的任务资源。
+- **API-70 必须**：执行时间可能超过 30 秒、或涉及大量设备与数据的操作（导入、导出、重放、批量下发）不得同步执行，立即返回一个可查询的任务资源。command 的同步服务调用与属性获取按此上限设计：等待设备应答最长 30 秒，apigw 对该后端的截止时间为 33 秒，多出的 3 秒只用于授权、落库与返回结果。
 - **API-71 必须**：面向设备群的批量操作（批量属性设置、服务调用、OTA）返回 command 服务 Jobs 引擎的 Job 资源。
 - **API-72 必须**：其他长任务返回所属服务的任务资源，命名 `<动作>Tasks`（如 `deviceImportTasks/{id}`、`exportTasks/{id}`），字段统一为：
 
@@ -459,7 +459,7 @@ stateDiagram-v2
 - **API-82 必须**：REST 客户端使用 `Idempotency-Key` 请求头表达幂等，语义同 API-81，由 **apigw 统一处理**（apigw 设计第 5.5、8.6 节），不转发给后端：
   - 只对已认证的非 GET 请求生效（匿名路由与 GET 忽略该头）；键为「租户 + 调用主体 + HTTP 方法与路由模板 + `Idempotency-Key`」，记录请求摘要与响应 24 小时；
   - 内容不同返回 `IDEMPOTENCY_KEY_REUSED`（400）；仍在处理返回 `CONFLICT`（409，metadata `idempotency_state = in_progress`）；回放带响应头 `Idempotent-Replayed: true`；
-  - 结果分三类：确定结果（2xx 与确定性 4xx）记录 24 小时并回放；确定未执行（请求未发到后端，或后端明确返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED`、`UNIMPLEMENTED`，以及 401、408、429）不记录，可用同一键重试；请求已发到后端后超时、传输中途中断或后端返回 `INTERNAL` 类错误时记为结果未知，重复请求返回 `CONFLICT`（`idempotency_state = outcome_unknown`），客户端先查询资源再换新键。后端返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED` 时事务必须已回滚，不得留下部分提交的副作用；
+  - 结果分三类：确定结果（2xx 与确定性 4xx）记录 24 小时并回放；确定未执行（请求未发到后端，或后端明确返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED`、`UNIMPLEMENTED`，以及 401、408、429）不记录，可用同一键重试；请求已发到后端后超时、传输中途中断或后端返回 `INTERNAL` 类错误时记为结果未知，重复请求返回 `CONFLICT`（`idempotency_state = outcome_unknown`），客户端先查询资源再换新键。后端返回 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED` 时事务必须已回滚，不得留下部分提交的副作用。command 在指令创建之后、确定没有写到设备时返回这类错误，保留一条 FAILED 记录供排查：没有任何下行，也不会再产生下行，不属于部分提交的副作用（[command 设计](../design/command.md) 第 5.5、9.5 节）；
   - 客户端断开不取消已占位的请求，重试时直接回放；
   - 响应中可能输出 `SENSITIVITY_SECRET` 字段（不计 `INPUT_ONLY` 字段）的方法（如签发访问密钥）不保存响应体，重复请求返回 `CONFLICT`（`idempotency_state = completed_not_replayable`）；记录受租户与全局预算约束，预算耗尽时返回 `RATE_LIMITED`（`idempotency_state = quota_exhausted`）且不转发；
   - apigw 不解析业务请求体：请求体中的 `request_id` 字段仍按 API-81 由服务处理，服务间调用（API-83）只能依赖它；北向 REST 客户端应使用 `Idempotency-Key`。
@@ -654,7 +654,7 @@ enum PrincipalType {
 
 - **API-140 必须**：HTTP 映射写在 proto 的 `google.api.http` 注解中，不使用外部 YAML 映射文件；路径统一以 `/api/v1` 开头。
 - **API-141 必须**：Create、Update 的 `body` 指向资源字段（`body: "device"`）；自定义方法用 `body: "*"`；GET、DELETE 不带 body，其余参数通过查询串传递。
-- **API-142 必须**：流式 RPC 不经 apigw 暴露；实时数据走 push 服务（WebSocket / SSE）。
+- **API-142 必须**：流式 RPC 不经 apigw 暴露；实时数据走 push 服务的 `GET /api/v1/realtime/ws`（WebSocket）与 `POST /api/v1/realtime/sse`（SSE），由 Ingress 按前缀 `/api/v1/realtime/` 直接转发。帧以 proto 消息定义（`iot.push.v1`）、按 protojson 编码，受 buf breaking 与 protovalidate 约束；两个端点不是 RPC，不进入聚合 OpenAPI，也没有 `auth` 注解，授权规则见 [push 设计](../design/push.md) §5.3、§5.4。
 - **API-143 必须**：网关只转发白名单内的请求头（`pkg/httpx.IncomingHeaderMatcher`），其余一律丢弃（例如伪造的 `Grpc-Metadata-X-Iot-Principal` 头）；apigw 另在出站 gRPC 拦截器中只保留白名单 metadata（`x-iot-principal`、`x-request-id`、`accept-language`、`if-match`、`x-iot-client-ip`、`x-iot-user-agent`），grpc-gateway 自行追加的 `authorization`、`x-forwarded-for`、`x-forwarded-host` 不出站（apigw 设计第 8.3 节）：
 
   | HTTP 头 | 处理 |

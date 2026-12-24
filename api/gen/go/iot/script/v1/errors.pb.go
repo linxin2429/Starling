@@ -26,9 +26,10 @@ const (
 // 生成的 Reason() 去掉 SCRIPT_ERROR_REASON_ 前缀，例如 SCRIPT_NOT_FOUND。
 // 逐条执行失败（异常、超时、输出不合法或过大）不用错误，而在 ScriptOutput.status 中用 ScriptOutput.Status 表达。
 // 能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID_ARGUMENT（metadata field.*）；回源 product 失败等依赖故障
-// UNAVAILABLE（metadata retry_after_ms，调用方只调用一次，作为平台侧故障处理，不经 pkg/grpcx 重试）。调用方
-// （pkg/scriptclient）按 reason 而不是 gRPC code 区分，并按设备协议 §4.5 把本枚举映射为设备码：SCRIPT_NOT_FOUND 为 6800，SCRIPT_COMPILE_FAILED、SCRIPT_CIRCUIT_OPEN 与
-// SCRIPT_TENANT_BUSY 为 6801。设计见 docs/design/data-plane.md 第 8.3 节。
+// UNAVAILABLE（metadata retry_after_ms，调用方只调用一次，作为平台侧故障处理，不经 pkg/grpcx 重试）。源码摘要或版本不符
+// INTERNAL（metadata cause=source_mismatch，重试不会成功，调用方不转存、不计入按池熔断）。调用方（pkg/scriptclient）按
+// reason 而不是 gRPC code 区分，并按设备协议 §4.5 把本枚举映射为设备码：SCRIPT_NOT_FOUND 为 6800，SCRIPT_COMPILE_FAILED、
+// SCRIPT_CIRCUIT_OPEN 与不再延后的 SCRIPT_TENANT_BUSY 为 6801。设计见 docs/design/data-plane.md 第 8.3 节。
 type ScriptErrorReason int32
 
 const (
@@ -37,16 +38,17 @@ const (
 	// 请求的脚本版本不存在、未发布，或产品不存在、已删除（回源 product 得到 PRODUCT_NOT_FOUND 或 PRODUCT_SCRIPT_NOT_FOUND）。
 	// metadata：product_id、version。设备协议 §4.5 的专用映射为 6800。
 	ScriptErrorReason_SCRIPT_ERROR_REASON_SCRIPT_NOT_FOUND ScriptErrorReason = 1
-	// 已发布的脚本版本无法编译（语法错误、超过源码大小上限或缺少被调用的入口函数）。错误信息不含脚本源码。
-	// metadata：version。设备协议 §4.5 的专用映射为 6801。
+	// 已发布的脚本版本无法编译（语法错误、超过源码大小上限、缺少被调用的入口函数，或编译超时、超出内存上限）。错误信息不含脚本
+	// 源码。metadata：version。设备协议 §4.5 的专用映射为 6801。
 	ScriptErrorReason_SCRIPT_ERROR_REASON_SCRIPT_COMPILE_FAILED ScriptErrorReason = 2
-	// 「租户 × 产品 × 脚本版本」的熔断处于打开状态，整批不执行。调用方不重投，按逐条 6801 快速失败以隔离该租户的该产品
-	//（ADR-0012 约定 4），同一租户其他产品的脚本不受影响。熔断打开是预期的隔离状态，使用 FAILED_PRECONDITION，不重试，
-	// 也不按服务端故障记录日志与 SLO。metadata：product_id、version、retry_after_ms（距熔断半开探测的毫秒数，只作提示）。
+	// 「租户 × 产品 × 脚本版本」的熔断处于打开状态，或在本批执行中打开且本批没有成功的条目，整批没有结果。调用方不重投，按逐条
+	// 6801 快速失败以隔离该租户的该产品（ADR-0012 约定 4），同一租户其他产品的脚本不受影响。熔断打开是预期的隔离状态，使用
+	// FAILED_PRECONDITION，不重试，也不按服务端故障记录日志与 SLO。metadata：product_id、version、retry_after_ms（距熔断半开探测的毫秒数，只作提示）。
 	// 设备协议 §4.5 的专用映射为 6801。
 	ScriptErrorReason_SCRIPT_ERROR_REASON_SCRIPT_CIRCUIT_OPEN ScriptErrorReason = 3
-	// 租户在本副本的并发执行配额已满，整批不执行。调用方不重投，按逐条 6801 快速失败，消息照常 ack（不占用 UPLINK 的在途
-	// 额度）；RunDraftScript 原样返回 product。metadata：retry_after_ms（只作提示）。设备协议 §4.5 的专用映射为 6801。
+	// 租户在本副本的准入额度（批数、请求字节）已满，或本租户自己的批占用执行名额、等待到期，整批不执行。调用方按租户过载延后
+	// 处理，不计入熔断：processor 转存 SCRIPT_RETRY 或退避重试，超出转存上限或投递次数用完时才按 6801 应答；command 重新投递；
+	// RunDraftScript 原样返回 product。metadata：retry_after_ms（只作提示）。设备协议 §4.5 的专用映射为 6801。
 	ScriptErrorReason_SCRIPT_ERROR_REASON_SCRIPT_TENANT_BUSY ScriptErrorReason = 4
 )
 

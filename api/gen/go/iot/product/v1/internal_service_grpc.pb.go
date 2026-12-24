@@ -44,7 +44,8 @@ const (
 type InternalServiceClient interface {
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
-	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
+	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
+	// INTERNAL（metadata cause=data_corrupted）。
 	// 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
 	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -55,8 +56,8 @@ type InternalServiceClient interface {
 	// version 为 0 时返回最新版本；产品尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED（processor 映射为设备错误码 6100）；
 	// version 大于 0 但该产品没有这个版本（大于最新版本号）返回 PRODUCT_TSL_VERSION_NOT_FOUND（metadata product_id、version）；
 	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND。content 是发布时存储的规范字节，原样返回；读出时核对其 SHA-256 等于
-	// content_sha256，不一致返回 INTERNAL（数据损坏，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）读取，
-	// 格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
+	// content_sha256，不一致返回 INTERNAL（metadata cause=data_corrupted，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）
+	// 读取，格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveThingModel(ctx context.Context, in *ResolveThingModelRequest, opts ...grpc.CallOption) (*ResolveThingModelResponse, error)
@@ -167,7 +168,8 @@ func (c *internalServiceClient) ResolveProductScript(ctx context.Context, in *Re
 type InternalServiceServer interface {
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
-	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。
+	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
+	// INTERNAL（metadata cause=data_corrupted）。
 	// 调用方白名单：connector、processor、device、command、data（P2 的 connector、processor、command、data 均已在白名单；
 	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -178,8 +180,8 @@ type InternalServiceServer interface {
 	// version 为 0 时返回最新版本；产品尚未发布物模型返回 PRODUCT_TSL_NOT_PUBLISHED（processor 映射为设备错误码 6100）；
 	// version 大于 0 但该产品没有这个版本（大于最新版本号）返回 PRODUCT_TSL_VERSION_NOT_FOUND（metadata product_id、version）；
 	// 产品不存在或已删除返回 PRODUCT_NOT_FOUND。content 是发布时存储的规范字节，原样返回；读出时核对其 SHA-256 等于
-	// content_sha256，不一致返回 INTERNAL（数据损坏，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）读取，
-	// 格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
+	// content_sha256，不一致返回 INTERNAL（metadata cause=data_corrupted，不返回内容）。调用方用 tsl.ParseCanonical（宽容解析）
+	// 读取，格式演进规则见设计文档第 5.5 节。调用方白名单：processor、command、data。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveThingModel(context.Context, *ResolveThingModelRequest) (*ResolveThingModelResponse, error)
