@@ -18,10 +18,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	scriptv1 "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -96,16 +99,34 @@ func (fakeIAM) ResolveRolePermissions(_ context.Context, req *iamv1.ResolveRoleP
 	return &iamv1.ResolveRolePermissionsResponse{Permissions: perms, PermVersion: 1}, nil
 }
 
-// startFakeIAM 启动替身 iam，返回地址。
-func startFakeIAM(t *testing.T) string {
+// unusedScriptPool 用于未绑定脚本的产品。任何草稿调用都会使测试失败。
+type unusedScriptPool struct {
+	scriptv1.UnimplementedInternalServiceServer
+	t *testing.T
+}
+
+// RunDraftScript 拒绝执行任何脚本。
+func (s unusedScriptPool) RunDraftScript(context.Context, *scriptv1.RunDraftScriptRequest,
+) (*scriptv1.RunDraftScriptResponse, error) {
+	s.t.Error("未配置脚本的 JSON 产品不应调用脚本池")
+	return nil, status.Error(codes.FailedPrecondition, "场景未配置脚本")
+}
+
+// startFakeBackends 让 iam 和脚本池替身共用一个本机临时端口。
+func startFakeBackends(t *testing.T) string {
 	t.Helper()
 	var lc net.ListenConfig
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	s := grpc.NewServer()
 	iamv1.RegisterInternalServiceServer(s, fakeIAM{})
-	go func() { _ = s.Serve(ln) }()
-	t.Cleanup(s.Stop)
+	scriptv1.RegisterInternalServiceServer(s, unusedScriptPool{t: t})
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ln) }()
+	t.Cleanup(func() {
+		s.Stop()
+		require.NoError(t, <-done)
+	})
 	return ln.Addr().String()
 }
 
@@ -143,7 +164,7 @@ type stack struct {
 	nats    *mq.Conn
 }
 
-// startStack 迁移独立测试库并启动 product（替身 iam），再以下游服务的身份建立 productclient 客户端、缓存与广播订阅。
+// startStack 迁移独立测试库并启动 product，再以下游服务的身份建立 productclient 客户端、缓存与广播订阅。
 func startStack(t *testing.T) *stack {
 	t.Helper()
 	logs := &logBuffer{}
@@ -174,7 +195,9 @@ func startStack(t *testing.T) *stack {
 	cfg.NATS.Servers = []string{natsURL}
 	cfg.NATS.User = ""
 	cfg.KMS.Local = crypto.LocalKMSConfig{Primary: 1, Keys: crypto.FormatKeyringEntry(1, crypto.GenerateKey())}
-	cfg.IAM.Target = "passthrough:///" + startFakeIAM(t)
+	backend := "passthrough:///" + startFakeBackends(t)
+	cfg.IAM.Target = backend
+	cfg.Script.Pools = map[string]grpcx.ClientConfig{"p0": {Target: backend, MaxAttempts: 1}}
 	cfg.ServiceToken = conf.ServiceTokenConfig{Active: productKID, Keys: map[string]conf.ServiceKey{
 		productKID: {PrivateKey: self.private},
 	}}

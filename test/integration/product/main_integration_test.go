@@ -1,7 +1,7 @@
 //go:build integration
 
 // Package product 是 product 的服务级集成场景（product 设计文档第 17 节）：在进程内经 services/product/server 的公开入口
-// 启动真实的 product，PostgreSQL、NATS 由 testcontainers 提供，iam 的内部接口由测试替身提供（只解析角色权限）。
+// 启动真实的 product，PostgreSQL、NATS 由 testcontainers 提供。iam 替身只解析角色权限，脚本池替身拒绝草稿调用。
 // 用户主体以测试持有的 apigw 签名密钥签发内部令牌（与 apigw 转码后的调用相同），下游服务以各自的服务身份经
 // pkg/productclient 调用内部接口；走通建产品 → 编辑物模型 → 发布 → 内部接口读取 → tsl.published 事件 → 产品缓存经
 // dom.product.product.changed 广播失效。
