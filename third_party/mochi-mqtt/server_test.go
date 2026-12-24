@@ -3948,3 +3948,57 @@ func TestMinimum(t *testing.T) {
 	require.EqualValues(t, -1, minimum(-1, 20))
 	require.EqualValues(t, -2, minimum(-1, -2))
 }
+
+type publishedHook struct {
+	HookBase
+	packets []packets.Packet
+}
+
+func (h *publishedHook) Provides(code byte) bool { return code == OnPublished }
+
+func (h *publishedHook) OnPublished(_ *Client, pk packets.Packet) {
+	h.packets = append(h.packets, pk)
+}
+
+// Receive Maximum 只记录尚未完成确认的 QoS1、QoS2 消息。
+func TestPublishAtReceiveMaximum(t *testing.T) {
+	for _, qos := range []byte{0, 1, 2} {
+		t.Run(fmt.Sprintf("QoS%d", qos), func(t *testing.T) {
+			s := newServer()
+			h := new(publishedHook)
+			require.NoError(t, s.AddHook(h, nil))
+			r, w := net.Pipe()
+			defer r.Close()
+			defer w.Close()
+			conn := &recordingConn{Conn: w}
+			cl := s.NewClient(conn, "test", "client", false)
+			cl.Properties.ProtocolVersion = 5
+			cl.State.Inflight.ResetReceiveQuota(1)
+			first := *packets.TPacketData[packets.Publish].Get(packets.TPublishQos2).Packet
+			require.NoError(t, s.processPacket(cl, first))
+			require.Zero(t, cl.State.Inflight.receiveQuota)
+			require.Len(t, h.packets, 1)
+			conn.sent.Reset()
+
+			pk := packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Publish, Qos: qos}, TopicName: "test/in"}
+			if qos > 0 {
+				pk.PacketID = first.PacketID + 1
+			}
+			err := s.processPacket(cl, pk)
+			if qos == 0 {
+				require.NoError(t, err)
+				require.False(t, cl.Closed())
+				require.Empty(t, conn.sent.Bytes())
+				require.Len(t, h.packets, 2)
+				require.Equal(t, pk.TopicName, h.packets[1].TopicName)
+			} else {
+				require.ErrorIs(t, err, packets.ErrReceiveMaximum)
+				require.ErrorIs(t, cl.StopCause(), packets.ErrReceiveMaximum)
+				require.Equal(t, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectReceiveMaximum).RawBytes, conn.sent.Bytes())
+				require.Len(t, h.packets, 1)
+			}
+			require.Zero(t, cl.State.Inflight.receiveQuota)
+			require.Equal(t, 1, cl.State.Inbound.Len())
+		})
+	}
+}
