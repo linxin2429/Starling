@@ -1375,6 +1375,125 @@ func (x *BatchRevealDeviceSecretsResponse) GetSecrets() []*DeviceSecret {
 	return nil
 }
 
+// DebugDeviceRequest 注入模拟上行的请求。
+type DebugDeviceRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 设备资源名。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 完整的上行 Topic，如 /sys/{productKey}/{deviceName}/thing/property/post，不超过 256 字节；允许的范围见方法注释。
+	Topic string `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	// 报文，1 字节～64 KiB，按设备上报的原样处理，不要求是 JSON；在 JSON 请求中以 Base64 表示。
+	Payload []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再注入一条，mid 不同。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DebugDeviceRequest) Reset() {
+	*x = DebugDeviceRequest{}
+	mi := &file_iot_device_v1_device_service_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DebugDeviceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DebugDeviceRequest) ProtoMessage() {}
+
+func (x *DebugDeviceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_device_service_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DebugDeviceRequest.ProtoReflect.Descriptor instead.
+func (*DebugDeviceRequest) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_device_service_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *DebugDeviceRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DebugDeviceRequest) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *DebugDeviceRequest) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *DebugDeviceRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// DebugDeviceResponse 注入模拟上行的响应。
+type DebugDeviceResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 模拟上行的消息 ID（UUIDv7），在报文日志、消息全链路与实时推送中标识本次注入。
+	Mid           string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DebugDeviceResponse) Reset() {
+	*x = DebugDeviceResponse{}
+	mi := &file_iot_device_v1_device_service_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DebugDeviceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DebugDeviceResponse) ProtoMessage() {}
+
+func (x *DebugDeviceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_device_service_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DebugDeviceResponse.ProtoReflect.Descriptor instead.
+func (*DebugDeviceResponse) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_device_service_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *DebugDeviceResponse) GetMid() string {
+	if x != nil {
+		return x.Mid
+	}
+	return ""
+}
+
 var File_iot_device_v1_device_service_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_device_service_proto_rawDesc = "" +
@@ -1499,7 +1618,16 @@ const file_iot_device_v1_device_service_proto_rawDesc = "" +
 	"deviceName\x12)\n" +
 	"\rdevice_secret\x18\x04 \x01(\tB\x04\xd8\xf3\x18\x01R\fdeviceSecret\"Y\n" +
 	" BatchRevealDeviceSecretsResponse\x125\n" +
-	"\asecrets\x18\x01 \x03(\v2\x1b.iot.device.v1.DeviceSecretR\asecrets2\xcd\x0e\n" +
+	"\asecrets\x18\x01 \x03(\v2\x1b.iot.device.v1.DeviceSecretR\asecrets\"\xeb\x01\n" +
+	"\x12DebugDeviceRequest\x12L\n" +
+	"\x04name\x18\x01 \x01(\tB8\xe2A\x01\x02\xfaA\x13\n" +
+	"\x11device.iot/Device\xbaH\x1br\x192\x17^devices/[0-9a-f-]{36}$R\x04name\x12$\n" +
+	"\x05topic\x18\x02 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\x02R\x05topic\x12)\n" +
+	"\apayload\x18\x03 \x01(\fB\x0f\xe2A\x01\x02\xbaH\bz\x06\x10\x01\x18\x80\x80\x04R\apayload\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"'\n" +
+	"\x13DebugDeviceResponse\x12\x10\n" +
+	"\x03mid\x18\x01 \x01(\tR\x03mid2\xee\x0f\n" +
 	"\rDeviceService\x12\x88\x01\n" +
 	"\tGetDevice\x12\x1f.iot.device.v1.GetDeviceRequest\x1a\x15.iot.device.v1.Device\"C\xdaA\x04name\xc2\xf3\x18\x18\n" +
 	"\x12device:device:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02\x1a\x12\x18/api/v1/{name=devices/*}\x12\x89\x01\n" +
@@ -1522,7 +1650,9 @@ const file_iot_device_v1_device_service_proto_rawDesc = "" +
 	"\x12RevealDeviceSecret\x12(.iot.device.v1.RevealDeviceSecretRequest\x1a).iot.device.v1.RevealDeviceSecretResponse\"U\xc2\xf3\x18!\n" +
 	"\x1adevice:device:revealSecret\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=devices/*}:revealSecret\x12\xce\x01\n" +
 	"\x18BatchRevealDeviceSecrets\x12..iot.device.v1.BatchRevealDeviceSecretsRequest\x1a/.iot.device.v1.BatchRevealDeviceSecretsResponse\"Q\xc2\xf3\x18!\n" +
-	"\x1adevice:device:revealSecret\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/devices:batchRevealSecretB\x8f\x05\x92A\xcc\x03\x12\x19\n" +
+	"\x1adevice:device:revealSecret\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/devices:batchRevealSecret\x12\x9e\x01\n" +
+	"\vDebugDevice\x12!.iot.device.v1.DebugDeviceRequest\x1a\".iot.device.v1.DebugDeviceResponse\"H\xc2\xf3\x18\x1b\n" +
+	"\x13device:device:debug\x18\x01\"\x02\x01\x02\x82\xd3\xe4\x93\x02#:\x01*\"\x1e/api/v1/{name=devices/*}:debugB\x8f\x05\x92A\xcc\x03\x12\x19\n" +
 	"\x13Starling Device API2\x02v1Z\x9c\x03\n" +
 	"\xed\x01\n" +
 	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
@@ -1547,7 +1677,7 @@ func file_iot_device_v1_device_service_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_device_v1_device_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_device_v1_device_service_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_iot_device_v1_device_service_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_iot_device_v1_device_service_proto_goTypes = []any{
 	(Device_State)(0),                        // 0: iot.device.v1.Device.State
 	(*Device)(nil),                           // 1: iot.device.v1.Device
@@ -1570,21 +1700,23 @@ var file_iot_device_v1_device_service_proto_goTypes = []any{
 	(*BatchRevealDeviceSecretsRequest)(nil),  // 18: iot.device.v1.BatchRevealDeviceSecretsRequest
 	(*DeviceSecret)(nil),                     // 19: iot.device.v1.DeviceSecret
 	(*BatchRevealDeviceSecretsResponse)(nil), // 20: iot.device.v1.BatchRevealDeviceSecretsResponse
-	nil,                                      // 21: iot.device.v1.Device.TagsEntry
-	(*DeviceConnectivity)(nil),               // 22: iot.device.v1.DeviceConnectivity
-	(*v1.GeoLocation)(nil),                   // 23: iot.common.v1.GeoLocation
-	(*timestamppb.Timestamp)(nil),            // 24: google.protobuf.Timestamp
-	(*fieldmaskpb.FieldMask)(nil),            // 25: google.protobuf.FieldMask
-	(*emptypb.Empty)(nil),                    // 26: google.protobuf.Empty
+	(*DebugDeviceRequest)(nil),               // 21: iot.device.v1.DebugDeviceRequest
+	(*DebugDeviceResponse)(nil),              // 22: iot.device.v1.DebugDeviceResponse
+	nil,                                      // 23: iot.device.v1.Device.TagsEntry
+	(*DeviceConnectivity)(nil),               // 24: iot.device.v1.DeviceConnectivity
+	(*v1.GeoLocation)(nil),                   // 25: iot.common.v1.GeoLocation
+	(*timestamppb.Timestamp)(nil),            // 26: google.protobuf.Timestamp
+	(*fieldmaskpb.FieldMask)(nil),            // 27: google.protobuf.FieldMask
+	(*emptypb.Empty)(nil),                    // 28: google.protobuf.Empty
 }
 var file_iot_device_v1_device_service_proto_depIdxs = []int32{
 	0,  // 0: iot.device.v1.Device.state:type_name -> iot.device.v1.Device.State
-	22, // 1: iot.device.v1.Device.connectivity:type_name -> iot.device.v1.DeviceConnectivity
-	21, // 2: iot.device.v1.Device.tags:type_name -> iot.device.v1.Device.TagsEntry
-	23, // 3: iot.device.v1.Device.location:type_name -> iot.common.v1.GeoLocation
-	24, // 4: iot.device.v1.Device.activate_time:type_name -> google.protobuf.Timestamp
-	24, // 5: iot.device.v1.Device.create_time:type_name -> google.protobuf.Timestamp
-	24, // 6: iot.device.v1.Device.update_time:type_name -> google.protobuf.Timestamp
+	24, // 1: iot.device.v1.Device.connectivity:type_name -> iot.device.v1.DeviceConnectivity
+	23, // 2: iot.device.v1.Device.tags:type_name -> iot.device.v1.Device.TagsEntry
+	25, // 3: iot.device.v1.Device.location:type_name -> iot.common.v1.GeoLocation
+	26, // 4: iot.device.v1.Device.activate_time:type_name -> google.protobuf.Timestamp
+	26, // 5: iot.device.v1.Device.create_time:type_name -> google.protobuf.Timestamp
+	26, // 6: iot.device.v1.Device.update_time:type_name -> google.protobuf.Timestamp
 	1,  // 7: iot.device.v1.ListDevicesResponse.devices:type_name -> iot.device.v1.Device
 	1,  // 8: iot.device.v1.CreateDeviceRequest.device:type_name -> iot.device.v1.Device
 	1,  // 9: iot.device.v1.CreateDeviceResponse.device:type_name -> iot.device.v1.Device
@@ -1592,7 +1724,7 @@ var file_iot_device_v1_device_service_proto_depIdxs = []int32{
 	1,  // 11: iot.device.v1.CreatedDevice.device:type_name -> iot.device.v1.Device
 	8,  // 12: iot.device.v1.BatchCreateDevicesResponse.devices:type_name -> iot.device.v1.CreatedDevice
 	1,  // 13: iot.device.v1.UpdateDeviceRequest.device:type_name -> iot.device.v1.Device
-	25, // 14: iot.device.v1.UpdateDeviceRequest.update_mask:type_name -> google.protobuf.FieldMask
+	27, // 14: iot.device.v1.UpdateDeviceRequest.update_mask:type_name -> google.protobuf.FieldMask
 	1,  // 15: iot.device.v1.ResetDeviceSecretResponse.device:type_name -> iot.device.v1.Device
 	19, // 16: iot.device.v1.BatchRevealDeviceSecretsResponse.secrets:type_name -> iot.device.v1.DeviceSecret
 	2,  // 17: iot.device.v1.DeviceService.GetDevice:input_type -> iot.device.v1.GetDeviceRequest
@@ -1606,19 +1738,21 @@ var file_iot_device_v1_device_service_proto_depIdxs = []int32{
 	14, // 25: iot.device.v1.DeviceService.ResetDeviceSecret:input_type -> iot.device.v1.ResetDeviceSecretRequest
 	16, // 26: iot.device.v1.DeviceService.RevealDeviceSecret:input_type -> iot.device.v1.RevealDeviceSecretRequest
 	18, // 27: iot.device.v1.DeviceService.BatchRevealDeviceSecrets:input_type -> iot.device.v1.BatchRevealDeviceSecretsRequest
-	1,  // 28: iot.device.v1.DeviceService.GetDevice:output_type -> iot.device.v1.Device
-	4,  // 29: iot.device.v1.DeviceService.ListDevices:output_type -> iot.device.v1.ListDevicesResponse
-	6,  // 30: iot.device.v1.DeviceService.CreateDevice:output_type -> iot.device.v1.CreateDeviceResponse
-	9,  // 31: iot.device.v1.DeviceService.BatchCreateDevices:output_type -> iot.device.v1.BatchCreateDevicesResponse
-	1,  // 32: iot.device.v1.DeviceService.UpdateDevice:output_type -> iot.device.v1.Device
-	26, // 33: iot.device.v1.DeviceService.DeleteDevice:output_type -> google.protobuf.Empty
-	1,  // 34: iot.device.v1.DeviceService.EnableDevice:output_type -> iot.device.v1.Device
-	1,  // 35: iot.device.v1.DeviceService.DisableDevice:output_type -> iot.device.v1.Device
-	15, // 36: iot.device.v1.DeviceService.ResetDeviceSecret:output_type -> iot.device.v1.ResetDeviceSecretResponse
-	17, // 37: iot.device.v1.DeviceService.RevealDeviceSecret:output_type -> iot.device.v1.RevealDeviceSecretResponse
-	20, // 38: iot.device.v1.DeviceService.BatchRevealDeviceSecrets:output_type -> iot.device.v1.BatchRevealDeviceSecretsResponse
-	28, // [28:39] is the sub-list for method output_type
-	17, // [17:28] is the sub-list for method input_type
+	21, // 28: iot.device.v1.DeviceService.DebugDevice:input_type -> iot.device.v1.DebugDeviceRequest
+	1,  // 29: iot.device.v1.DeviceService.GetDevice:output_type -> iot.device.v1.Device
+	4,  // 30: iot.device.v1.DeviceService.ListDevices:output_type -> iot.device.v1.ListDevicesResponse
+	6,  // 31: iot.device.v1.DeviceService.CreateDevice:output_type -> iot.device.v1.CreateDeviceResponse
+	9,  // 32: iot.device.v1.DeviceService.BatchCreateDevices:output_type -> iot.device.v1.BatchCreateDevicesResponse
+	1,  // 33: iot.device.v1.DeviceService.UpdateDevice:output_type -> iot.device.v1.Device
+	28, // 34: iot.device.v1.DeviceService.DeleteDevice:output_type -> google.protobuf.Empty
+	1,  // 35: iot.device.v1.DeviceService.EnableDevice:output_type -> iot.device.v1.Device
+	1,  // 36: iot.device.v1.DeviceService.DisableDevice:output_type -> iot.device.v1.Device
+	15, // 37: iot.device.v1.DeviceService.ResetDeviceSecret:output_type -> iot.device.v1.ResetDeviceSecretResponse
+	17, // 38: iot.device.v1.DeviceService.RevealDeviceSecret:output_type -> iot.device.v1.RevealDeviceSecretResponse
+	20, // 39: iot.device.v1.DeviceService.BatchRevealDeviceSecrets:output_type -> iot.device.v1.BatchRevealDeviceSecretsResponse
+	22, // 40: iot.device.v1.DeviceService.DebugDevice:output_type -> iot.device.v1.DebugDeviceResponse
+	29, // [29:41] is the sub-list for method output_type
+	17, // [17:29] is the sub-list for method input_type
 	17, // [17:17] is the sub-list for extension type_name
 	17, // [17:17] is the sub-list for extension extendee
 	0,  // [0:17] is the sub-list for field type_name
@@ -1636,7 +1770,7 @@ func file_iot_device_v1_device_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_device_v1_device_service_proto_rawDesc), len(file_iot_device_v1_device_service_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   21,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

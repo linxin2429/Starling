@@ -28,6 +28,7 @@ var templateDigests = map[int]string{
 	3: "a8d4b2bed3ef9d8ca3b97fb16bc7554cbaff1f8cb545a7b8a9236fa32ed581e8",
 	4: "0d20dc5068365b28d531be2595ac461e60365abccc1f02579addb3b730887c70",
 	5: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead",
+	6: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead", // 只增加菜单操作「在线调试」，模板不变
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -320,7 +321,8 @@ func TestDeviceCatalog(t *testing.T) {
 	external, _ := protoPermissions(t)
 	for code, parent := range map[string]string{
 		"device-device": "device", "device-group": "device", "device-import-task": "device", "device-export-task": "device",
-		"device-device-reveal-secret": "device-device", "device-group-add-devices": "device-group",
+		"device-device-reveal-secret": "device-device", "device-device-debug": "device-device",
+		"device-group-add-devices":  "device-group",
 		"device-import-task-cancel": "device-import-task", "device-export-task-create": "device-export-task",
 	} {
 		m := mustMenu(t, c, code)
@@ -352,7 +354,7 @@ func TestDeviceCatalog(t *testing.T) {
 		assert.True(t, admin.AllowsCode(p), "tenant_admin 应拥有 %s", p)
 		assert.Equal(t, strings.HasSuffix(p, ":read"), viewer.AllowsCode(p), "tenant_viewer 只有读权限：%s", p)
 	}
-	assert.Equal(t, 20, deviceCodes, "device 对外权限码：设备 8、分组 6、导入任务 3、导出任务 3")
+	assert.Equal(t, 21, deviceCodes, "device 对外权限码：设备 9、分组 6、导入任务 3、导出任务 3")
 	for _, p := range deviceInternalPermissions {
 		assert.False(t, admin.AllowsCode(p), "模板逐资源列举，不匹配内部权限码 %s", p)
 	}

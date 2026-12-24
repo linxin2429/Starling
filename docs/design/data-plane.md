@@ -1467,7 +1467,7 @@ erDiagram
 | command | `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>` | `iot.rpc.reply.*`、`dom.product.product.changed`、`dom.iam.permission.changed` | `command-reply`、`command-delivery`、`command-status`、`command-timer` | `outbox.command`、`finalize.command`（终结扫描与定时器登记者）、`cq-rebuild.command`（离线队列重建者，第 12.5 节） |
 | scheduler | `timer.>`（发布时只能写 `timer.{owner}.{kind}`，owner 由服务端从调用方身份取得）、`audit.scheduler.>`（分片租约审计，经 outbox relay） | — | — | `shard-00.scheduler`～`shard-15.scheduler`（16 个分片租约）、`outbox.scheduler` |
 | push | — | `rt.>`、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`（后两项见第 5.15 节，ADR-0045） | — | — |
-| device（增量） | `iot.up.*.sim`（在线调试注入，只能发布模拟信封）、`rt.*.task`（`pkg/lro`） | — | — | — |
+| device（增量） | `iot.up.*.sim`（在线调试注入，只能发布模拟信封）、`rt.*.task`（`pkg/lro`）、`$JS.API.STREAM.INFO.UPLINK_0`～`UPLINK_7`（启动时校验流，MQ-11） | — | — | — |
 | script-runner | 无 NATS 账号 | — | — | — |
 
 - 共用的 `SERVICE_PERMISSIONS` 在 P2 服务全部切换为独立用户后，publish 另 deny `iot.up.>`、`iot.evt.>`、`iot.scriptretry.>`、`iot.trace.>`、`iot.down.>`、`iot.node.>`、`iot.rpc.reply.>`、`rt.>`、`timer.>`、`task.data.>`、`audit.connector.>`、`audit.processor.>`、`audit.data.>`、`audit.command.>`、`audit.scheduler.>`，以及 P2 新增 durable（含 `data-writer-cmdlog`、`data-task-dlq-replay`）的拉取与 ack、选主键 `reaper.connector`、`outbox.command`、`finalize.command`、`cq-rebuild.command`、`outbox.data`、`schema.data`、`cmdlog.data`、`task-cleanup.data`、`outbox.scheduler`、`shard-00.scheduler`～`shard-15.scheduler`（逐键列出），subscribe deny `iot.down.>`、`iot.node.>`、`rt.>`。T2-17 的验收包含反例：data 以外的用户不能发布 `task.data.>`，也不能拉取 `data-task-dlq-replay`。
@@ -2308,7 +2308,7 @@ var (
 
 ### 16.17 T2-17 授权与流参数基线
 
-- `deploy/nats/nats-server.conf`：第 11.1 节的独立用户与 `SERVICE_PERMISSIONS` 收紧，各用户的口令变量 `IOT_NATS_<用户>_PASSWORD`（大写，`-` 换成 `_`）写入 `.env.example`，并加入 compose 中 `nats` 与 `nats-box` 的环境变量（data-api 沿用现有的随机口令文件）；`deploy/valkey/start.sh` 与 `.env.example`：第 11.2 节用户；`smoke.sh` 正反例；`deploy/valkey/start.sh` 以环境变量 `IOT_VALKEY_MAXMEMORY`（默认 `512mb`）设置 `maxmemory`。本机压测环境的 NATS `max_file_store`（第 13 节）与 `IOT_VALKEY_MAXMEMORY=1gb` 由 SIM-6 的压测叠加配置设置（[device-sdk 设计](device-sdk.md)第 18 节）。
+- `deploy/nats/nats-server.conf`：第 11.1 节的独立用户与 `SERVICE_PERMISSIONS` 收紧，各用户的口令变量 `IOT_NATS_<用户>_PASSWORD`（大写，`-` 换成 `_`）写入 `.env.example`，并加入 compose 中 `nats` 与 `nats-box` 的环境变量（data-api 沿用现有的随机口令文件）；`deploy/valkey/start.sh` 与 `.env.example`：第 11.2 节用户；`smoke.sh` 正反例，其中 device 用户的用例见 [device 设计](device.md)第 10 节：只缺发布授权时 device 照常就绪，注入与任务推送的消息被丢弃，因此两项「允许」用例须在上线前通过；`deploy/valkey/start.sh` 以环境变量 `IOT_VALKEY_MAXMEMORY`（默认 `512mb`）设置 `maxmemory`。本机压测环境的 NATS `max_file_store`（第 13 节）与 `IOT_VALKEY_MAXMEMORY=1gb` 由 SIM-6 的压测叠加配置设置（[device-sdk 设计](device-sdk.md)第 18 节）。
 - 流容量，依据见 [JetStream 容量](jetstream.md) 第 1、5 节：
   - `iotctl nats init` 与 `status` 增加 UPLINK、TRACE、TIMERS、SCRIPT_RETRY，配置键为 `uplink_max_bytes`、`trace_max_bytes`（均为每个分区）、`timers_max_bytes`、`script_retry_max_bytes`，与现有各流一并计入 `stream_budget_bytes` 的合计校验。
   - 本地默认环境（`configs/iotctl/dev.yaml`）：`audit_max_bytes` 2.5 GiB（2684354560），UPLINK 每分区 32 MiB，TRACE 每分区 16 MiB，TIMERS 32 MiB，SCRIPT_RETRY 64 MiB，其余流不变；`stream_budget_bytes` 10 GiB（10737418240），`deploy/nats/nats-server.conf` 的 `max_file_store` 12GB。
@@ -2347,7 +2347,7 @@ var (
 | script-runner | 执行子进程的结构、时限、内存上限与更换（ADR-0042），内建函数白名单、池划分、并发与熔断参数、整批时间预算、草稿运行限制；`SCRIPT_*` reason 的英文模板在服务装配时注册（ERR-41） |
 | push | WebSocket / SSE 协议；鉴权按第 5.15 节：`RemoteJWKS` 与 `UserTokenVerifier` 校验令牌，建立连接与令牌续期时检查 `sid`、`tid` 不变与 `pv`，连接存活不超过令牌 `exp`，不接受 `X-Tenant-Id`；会话吊销、租户停用与用户授权变化的撤销（ADR-0045）；按 rt 类型的功能级授权（引用 data、command、device 登记的权限码）；订阅模型、可见性刷新（合并、抖动、fail closed）、慢连接保护、多副本扇出 |
 | product（P2 修订） | 解析脚本的存储、版本与北向 API，`ResolveProductScript`，`script_version`，`script_enabled` 的写入与校验，单个产品数据损坏的错误分类（product 设计第 19.2 节 PS-1～PS-4，0117）；经 `pkg/scriptclient` 调用 script-runner，池配置与专属表从该客户端的配置加载 |
-| device（P2 修订） | 在线调试注入 API（D-N-2）；`DeviceTarget.device_name`；push 白名单；`DeviceConnectivity.epoch` |
+| device（P2 修订） | 在线调试注入 API（D-N-2）；`ResolveDeviceTargets` 返回 `device_name`，先于 command C3 与 connector C9；connector、push 的白名单；`DeviceConnectivity.epoch`；`device-status` 的参数与告警；任务状态推送接入（device 设计第 19.2 节 DR-1～DR-6，0118） |
 | SDK、simulator | 签名、订阅（CONNACK 后 5 秒内完成）、QoS1 与应用层重发、退避；下行 `id` 去重缓存的容量与 10 分钟过期（含重启后的行为）；空 `id` 应答的处理；压测负载模型（`seq` 属性、互不相同的时间戳、多源地址、第 13.1 节的批量组成）；按第 12.7 节 G1 的落库行计数规则，按「设备 × 1 分钟窗口」分别记录属性行与事件行的发送计数。契约测试：10 分钟内用同一 `id` 重复下发服务调用，设备只执行一次，两次应答的 `code` 与 `data` 相同；收到 `id` 为空的应答时不结束任何待确认请求 |
 
 ### 17.2 开放问题

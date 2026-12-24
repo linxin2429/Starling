@@ -41,7 +41,7 @@ func TestDocsEndpoints(t *testing.T) {
 		assert.True(t, ops[operationID(t, rt.RPC)], rt.RPC)
 		backendOps[rt.Backend]++
 	}
-	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 29, "pki": 5}, backendOps,
+	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 30, "pki": 5}, backendOps,
 		"聚合文档包含 product、device 与 pki 的全部路由")
 
 	r = e.do(t, http.MethodGet, service.DocsPrefix, "", nil)

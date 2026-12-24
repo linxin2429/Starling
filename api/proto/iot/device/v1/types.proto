@@ -31,6 +31,10 @@ message DeviceConnectivity {
   string reason = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 最近一次连接使用的接入协议，小写协议名，如 mqtt、http、coap、lwm2m（不超过 16 字节）。
   string protocol = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 会话 epoch：设备每次建立会话时取得更大的值，只用于判断连接状态的新旧（设计文档第 5.3 节的合并规则：较大者为新，相同时
+  // 按 ONLINE、SLEEPING、OFFLINE 的次序取后者），与实时推送 iot.push.v1.StatusUpdate.epoch 相同。change_time 不能用于判断
+  // 新旧：会话被其他节点接管时，旧会话的离线时间可能晚于新会话的上线时间。
+  int64 epoch = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // TaskResultFile 是任务结果文件的元数据。资源中不含下载地址：下载地址由各任务服务的 Generate*DownloadUrl 方法签发

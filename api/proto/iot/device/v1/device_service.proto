@@ -278,6 +278,36 @@ service DeviceService {
       principal_types: [PRINCIPAL_TYPE_USER]
     };
   }
+
+  // DebugDevice 以设备的身份注入一条模拟上行，用于在线调试物模型、解析脚本与上报格式（设计文档第 6.13 节）。模拟上行与真实
+  // 上行走相同的解码、校验与标准化，但不写时序库与最新值、不应答设备、不去重，也不改变设备与指令的状态；设备不必在线，也不必
+  // 已激活。
+  // 允许的 Topic：thing/property/post、thing/event/{eventIdentifier}/post、thing/batch/post、thing/model/up_raw（只处理解码出的
+  // 请求元素），以及产品为设备授予发布权限的自定义 Topic；Topic 中的 productKey 与 deviceName 必须是该设备的。
+  // 返回即表示报文已提交处理。本方法不校验报文内容（格式、物模型），处理结果按响应中的 mid 查看：处理结论与事件数见 data 的
+  // GetMessageTrace 与 ListMessageLogs；属性类报文的取值另由 push 的属性更新推送（simulated 为 true）。
+  // 经解析脚本处理的报文与真实上行共用该脚本版本的熔断：反复注入使脚本超时或内存超限的报文，会使同一产品的脚本暂停执行。应先以
+  // 同一报文调用 product 的 RunScriptDraft 检查脚本，再调用本方法。
+  // 注入前先提交审计，审计无法提交时不注入；审计含 mid、Topic 与报文长度，不含报文内容。
+  // 错误：设备不可见返回 DEVICE_NOT_FOUND；设备已禁用返回 DEVICE_DISABLED；产品不存在或已删除返回 DEVICE_PRODUCT_NOT_FOUND；
+  // Topic 名称不合法返回 INVALID_ARGUMENT（metadata field.topic），不在允许范围内返回 DEVICE_DEBUG_TOPIC_NOT_ALLOWED；
+  // 超过租户的注入频率返回 RATE_LIMITED；产品配置无法取得、审计无法提交、注入前请求的剩余时间不足或消息系统拒绝写入返回
+  // UNAVAILABLE，报文没有注入，可以重试；消息系统没有在时限内确认返回 TIMEOUT（metadata mid），报文可能已经注入，先按该 mid
+  // 查询结果再决定是否重试。
+  rpc DebugDevice(DebugDeviceRequest) returns (DebugDeviceResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:debug"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:device:debug"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
 }
 
 // Device 是租户内某个产品下的设备。
@@ -643,4 +673,43 @@ message DeviceSecret {
 message BatchRevealDeviceSecretsResponse {
   // 每台设备的密钥，顺序与请求一致（最多 500 项）。
   repeated DeviceSecret secrets = 1;
+}
+
+// DebugDeviceRequest 注入模拟上行的请求。
+message DebugDeviceRequest {
+  // 设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // 完整的上行 Topic，如 /sys/{productKey}/{deviceName}/thing/property/post，不超过 256 字节；允许的范围见方法注释。
+  string topic = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 报文，1 字节～64 KiB，按设备上报的原样处理，不要求是 JSON；在 JSON 请求中以 Base64 表示。
+  bytes payload = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 65536
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。device 只接受、不去重；重复提交再注入一条，mid 不同。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DebugDeviceResponse 注入模拟上行的响应。
+message DebugDeviceResponse {
+  // 模拟上行的消息 ID（UUIDv7），在报文日志、消息全链路与实时推送中标识本次注入。
+  string mid = 1;
 }

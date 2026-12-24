@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 14 个，reason 147 个。
+- 错误枚举 14 个，reason 148 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -138,16 +138,17 @@
 
 - 定义：`iot/device/v1/errors.proto` 中的 `iot.device.v1.DeviceErrorReason`
 - 默认类别：`FAILED_PRECONDITION`
-- 说明：DeviceErrorReason 是 device 域（ErrorInfo.domain = device.iot）的错误原因。生成的 Reason() 去掉 DEVICE\_ERROR\_REASON\_ 前缀，例如 DEVICE\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA\_EXCEEDED（metadata quota：devices\_per\_tenant、device\_groups\_per\_tenant、devices\_per\_static\_group、active\_tasks\_per\_tenant、import\_uploads\_per\_tenant\_per\_day、export\_tasks\_per\_tenant\_per\_day）；批量操作、密钥操作设备数与按租户的范围查询并发的限流 RATE\_LIMITED（metadata retry\_after\_ms）；字段格式与检索 DSL INVALID\_ARGUMENT（metadata field.\*，DSL 为 field.filter = "<rule> at <pos>"）；查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
+- 说明：DeviceErrorReason 是 device 域（ErrorInfo.domain = device.iot）的错误原因。生成的 Reason() 去掉 DEVICE\_ERROR\_REASON\_ 前缀，例如 DEVICE\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA\_EXCEEDED（metadata quota：devices\_per\_tenant、device\_groups\_per\_tenant、devices\_per\_static\_group、active\_tasks\_per\_tenant、import\_uploads\_per\_tenant\_per\_day、export\_tasks\_per\_tenant\_per\_day）；批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 RATE\_LIMITED（metadata retry\_after\_ms）；字段格式与检索 DSL INVALID\_ARGUMENT（metadata field.\*，DSL 为 field.filter = "<rule> at <pos>"）；查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
 
 | reason | 类别 | HTTP 状态 | 说明 |
 |---|---|---|---|
 | `DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 设备不存在、已删除、属于他租户或不在调用方的数据范围内（BOLA 统一返回本原因）；认证上下文接口中还包括产品不存在或产品已删除（有墓碑），与设备不存在不区分。metadata：device（按名称查找时为 product\_key、device\_name）。设备协议 §4.5 的专用映射为 404。 |
-| `DEVICE_DISABLED` | `FAILED_PRECONDITION` | 400 | 设备已禁用，不允许需要启用状态的操作。由 device 产生的场景随 P4 的动态注册与 JITP 落地（设计文档附录 A D-N-10、D-N-20）；P1 没有返回本原因的方法。connector 依据认证上下文的 disabled 直接拒绝认证（设备协议 §2.10），不经本原因。metadata：device。设备协议 §4.5 的专用映射为 6901。 |
+| `DEVICE_DISABLED` | `FAILED_PRECONDITION` | 400 | 设备已禁用，不允许需要启用状态的操作：DebugDevice 返回；P4 起还有动态注册与 JITP（设计文档附录 A D-N-10、D-N-20）。connector 依据认证上下文的 disabled 直接拒绝认证（设备协议 §2.10），不经本原因。metadata：device。设备协议 §4.5 的专用映射为 6901。 |
 | `DEVICE_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 产品内已有同名的未删除设备（deviceName 在产品内唯一，删除后可复用）。metadata：product、device\_name。 |
-| `DEVICE_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 创建设备、批量创建或导入时，产品不存在、属于他租户或已删除（device 中有产品墓碑）。metadata：product。 |
+| `DEVICE_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 创建设备、批量创建、导入或在线调试注入时，产品不存在、属于他租户或已删除（device 中有产品墓碑）。metadata：product。 |
 | `DEVICE_DEPARTMENT_INVALID` | `INVALID_ARGUMENT` | 400 | 部门不存在或不在调用方的数据范围内（两者不区分），或调用方的数据范围为部门类（本部门、本部门及下级、自定义）却未指定部门（全部数据与本人范围的调用方可以不指定部门）。metadata：department。 |
 | `DEVICE_NODE_TYPE_UNSUPPORTED` | `FAILED_PRECONDITION` | 400 | 产品的节点类型不支持经设备接口登记设备：边缘（P8 由 edge 登记）与视频（P9 由 video 登记）。创建设备、批量创建、导入时返回。metadata：product、node\_type。 |
+| `DEVICE_DEBUG_TOPIC_NOT_ALLOWED` | `FAILED_PRECONDITION` | 400 | 该 Topic 不能用于在线调试注入：不属于允许的物模型上行，Topic 中的 productKey 或 deviceName 不是该设备的，或产品没有为设备授予这个自定义 Topic 的发布权限（DebugDevice）。metadata：topic。 |
 | `DEVICE_GROUP_NOT_FOUND` | `NOT_FOUND` | 404 | 设备分组不存在、已删除或属于他租户。metadata：device\_group。 |
 | `DEVICE_GROUP_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内已有同名（display\_name）的设备分组。metadata：display\_name。 |
 | `DEVICE_GROUP_TYPE_MISMATCH` | `FAILED_PRECONDITION` | 400 | 分组类型不支持该操作：对动态分组增删成员，或给静态分组设置条件。metadata：device\_group、type。 |

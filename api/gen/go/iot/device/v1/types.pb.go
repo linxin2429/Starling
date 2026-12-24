@@ -94,7 +94,11 @@ type DeviceConnectivity struct {
 	// 最近一次变化的原因，如 connect、keepalive_timeout、kicked、node_down、gateway_offline（不超过 32 字节）。
 	Reason string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 最近一次连接使用的接入协议，小写协议名，如 mqtt、http、coap、lwm2m（不超过 16 字节）。
-	Protocol      string `protobuf:"bytes,4,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Protocol string `protobuf:"bytes,4,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	// 会话 epoch：设备每次建立会话时取得更大的值，只用于判断连接状态的新旧（设计文档第 5.3 节的合并规则：较大者为新，相同时
+	// 按 ONLINE、SLEEPING、OFFLINE 的次序取后者），与实时推送 iot.push.v1.StatusUpdate.epoch 相同。change_time 不能用于判断
+	// 新旧：会话被其他节点接管时，旧会话的离线时间可能晚于新会话的上线时间。
+	Epoch         int64 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -155,6 +159,13 @@ func (x *DeviceConnectivity) GetProtocol() string {
 		return x.Protocol
 	}
 	return ""
+}
+
+func (x *DeviceConnectivity) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
 }
 
 // TaskResultFile 是任务结果文件的元数据。资源中不含下载地址：下载地址由各任务服务的 Generate*DownloadUrl 方法签发
@@ -294,13 +305,14 @@ var File_iot_device_v1_types_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_types_proto_rawDesc = "" +
 	"\n" +
-	"\x19iot/device/v1/types.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x16iot/iam/v1/types.proto\"\xb5\x02\n" +
+	"\x19iot/device/v1/types.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x16iot/iam/v1/types.proto\"\xd1\x02\n" +
 	"\x12DeviceConnectivity\x12C\n" +
 	"\x05state\x18\x01 \x01(\x0e2'.iot.device.v1.DeviceConnectivity.StateB\x04\xe2A\x01\x03R\x05state\x12A\n" +
 	"\vchange_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"changeTime\x12\x1c\n" +
 	"\x06reason\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\x06reason\x12 \n" +
-	"\bprotocol\x18\x04 \x01(\tB\x04\xe2A\x01\x03R\bprotocol\"W\n" +
+	"\bprotocol\x18\x04 \x01(\tB\x04\xe2A\x01\x03R\bprotocol\x12\x1a\n" +
+	"\x05epoch\x18\x05 \x01(\x03B\x04\xe2A\x01\x03R\x05epoch\"W\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ONLINE\x10\x01\x12\x11\n" +

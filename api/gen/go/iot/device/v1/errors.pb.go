@@ -27,7 +27,7 @@ const (
 // 能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA_EXCEEDED（metadata quota：devices_per_tenant、
 // device_groups_per_tenant、devices_per_static_group、active_tasks_per_tenant、import_uploads_per_tenant_per_day、
 // export_tasks_per_tenant_per_day）；
-// 批量操作、密钥操作设备数与按租户的范围查询并发的限流 RATE_LIMITED（metadata retry_after_ms）；字段格式与检索 DSL INVALID_ARGUMENT（metadata field.*，DSL 为 field.filter = "<rule> at <pos>"）；
+// 批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 RATE_LIMITED（metadata retry_after_ms）；字段格式与检索 DSL INVALID_ARGUMENT（metadata field.*，DSL 为 field.filter = "<rule> at <pos>"）；
 // 查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
 type DeviceErrorReason int32
 
@@ -38,13 +38,13 @@ const (
 	// 或产品已删除（有墓碑），与设备不存在不区分。metadata：device（按名称查找时为 product_key、device_name）。
 	// 设备协议 §4.5 的专用映射为 404。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_NOT_FOUND DeviceErrorReason = 1
-	// 设备已禁用，不允许需要启用状态的操作。由 device 产生的场景随 P4 的动态注册与 JITP 落地（设计文档附录 A D-N-10、D-N-20）；
-	// P1 没有返回本原因的方法。connector 依据认证上下文的 disabled 直接拒绝认证（设备协议 §2.10），不经本原因。metadata：device。
+	// 设备已禁用，不允许需要启用状态的操作：DebugDevice 返回；P4 起还有动态注册与 JITP（设计文档附录 A D-N-10、D-N-20）。
+	// connector 依据认证上下文的 disabled 直接拒绝认证（设备协议 §2.10），不经本原因。metadata：device。
 	// 设备协议 §4.5 的专用映射为 6901。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_DISABLED DeviceErrorReason = 2
 	// 产品内已有同名的未删除设备（deviceName 在产品内唯一，删除后可复用）。metadata：product、device_name。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_NAME_DUPLICATED DeviceErrorReason = 3
-	// 创建设备、批量创建或导入时，产品不存在、属于他租户或已删除（device 中有产品墓碑）。metadata：product。
+	// 创建设备、批量创建、导入或在线调试注入时，产品不存在、属于他租户或已删除（device 中有产品墓碑）。metadata：product。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_PRODUCT_NOT_FOUND DeviceErrorReason = 4
 	// 部门不存在或不在调用方的数据范围内（两者不区分），或调用方的数据范围为部门类（本部门、本部门及下级、自定义）却未指定部门
 	//（全部数据与本人范围的调用方可以不指定部门）。metadata：department。
@@ -52,6 +52,9 @@ const (
 	// 产品的节点类型不支持经设备接口登记设备：边缘（P8 由 edge 登记）与视频（P9 由 video 登记）。创建设备、批量创建、导入时返回。
 	// metadata：product、node_type。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED DeviceErrorReason = 6
+	// 该 Topic 不能用于在线调试注入：不属于允许的物模型上行，Topic 中的 productKey 或 deviceName 不是该设备的，或产品没有为设备
+	// 授予这个自定义 Topic 的发布权限（DebugDevice）。metadata：topic。
+	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_DEBUG_TOPIC_NOT_ALLOWED DeviceErrorReason = 7
 	// 设备分组不存在、已删除或属于他租户。metadata：device_group。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_GROUP_NOT_FOUND DeviceErrorReason = 10
 	// 租户内已有同名（display_name）的设备分组。metadata：display_name。
@@ -87,6 +90,7 @@ var (
 		4:  "DEVICE_ERROR_REASON_DEVICE_PRODUCT_NOT_FOUND",
 		5:  "DEVICE_ERROR_REASON_DEVICE_DEPARTMENT_INVALID",
 		6:  "DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED",
+		7:  "DEVICE_ERROR_REASON_DEVICE_DEBUG_TOPIC_NOT_ALLOWED",
 		10: "DEVICE_ERROR_REASON_DEVICE_GROUP_NOT_FOUND",
 		11: "DEVICE_ERROR_REASON_DEVICE_GROUP_NAME_DUPLICATED",
 		12: "DEVICE_ERROR_REASON_DEVICE_GROUP_TYPE_MISMATCH",
@@ -98,22 +102,23 @@ var (
 		25: "DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE",
 	}
 	DeviceErrorReason_value = map[string]int32{
-		"DEVICE_ERROR_REASON_UNSPECIFIED":                  0,
-		"DEVICE_ERROR_REASON_DEVICE_NOT_FOUND":             1,
-		"DEVICE_ERROR_REASON_DEVICE_DISABLED":              2,
-		"DEVICE_ERROR_REASON_DEVICE_NAME_DUPLICATED":       3,
-		"DEVICE_ERROR_REASON_DEVICE_PRODUCT_NOT_FOUND":     4,
-		"DEVICE_ERROR_REASON_DEVICE_DEPARTMENT_INVALID":    5,
-		"DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED": 6,
-		"DEVICE_ERROR_REASON_DEVICE_GROUP_NOT_FOUND":       10,
-		"DEVICE_ERROR_REASON_DEVICE_GROUP_NAME_DUPLICATED": 11,
-		"DEVICE_ERROR_REASON_DEVICE_GROUP_TYPE_MISMATCH":   12,
-		"DEVICE_ERROR_REASON_DEVICE_IMPORT_TASK_NOT_FOUND": 20,
-		"DEVICE_ERROR_REASON_DEVICE_EXPORT_TASK_NOT_FOUND": 21,
-		"DEVICE_ERROR_REASON_DEVICE_TASK_FINISHED":         22,
-		"DEVICE_ERROR_REASON_DEVICE_IMPORT_FILE_INVALID":   23,
-		"DEVICE_ERROR_REASON_DEVICE_EXPORT_LIMIT_EXCEEDED": 24,
-		"DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE": 25,
+		"DEVICE_ERROR_REASON_UNSPECIFIED":                    0,
+		"DEVICE_ERROR_REASON_DEVICE_NOT_FOUND":               1,
+		"DEVICE_ERROR_REASON_DEVICE_DISABLED":                2,
+		"DEVICE_ERROR_REASON_DEVICE_NAME_DUPLICATED":         3,
+		"DEVICE_ERROR_REASON_DEVICE_PRODUCT_NOT_FOUND":       4,
+		"DEVICE_ERROR_REASON_DEVICE_DEPARTMENT_INVALID":      5,
+		"DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED":   6,
+		"DEVICE_ERROR_REASON_DEVICE_DEBUG_TOPIC_NOT_ALLOWED": 7,
+		"DEVICE_ERROR_REASON_DEVICE_GROUP_NOT_FOUND":         10,
+		"DEVICE_ERROR_REASON_DEVICE_GROUP_NAME_DUPLICATED":   11,
+		"DEVICE_ERROR_REASON_DEVICE_GROUP_TYPE_MISMATCH":     12,
+		"DEVICE_ERROR_REASON_DEVICE_IMPORT_TASK_NOT_FOUND":   20,
+		"DEVICE_ERROR_REASON_DEVICE_EXPORT_TASK_NOT_FOUND":   21,
+		"DEVICE_ERROR_REASON_DEVICE_TASK_FINISHED":           22,
+		"DEVICE_ERROR_REASON_DEVICE_IMPORT_FILE_INVALID":     23,
+		"DEVICE_ERROR_REASON_DEVICE_EXPORT_LIMIT_EXCEEDED":   24,
+		"DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE":   25,
 	}
 )
 
@@ -148,7 +153,7 @@ var File_iot_device_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/device/v1/errors.proto\x12\riot.device.v1\x1a\x1fiot/common/v1/annotations.proto*\xe6\x06\n" +
+	"\x1aiot/device/v1/errors.proto\x12\riot.device.v1\x1a\x1fiot/common/v1/annotations.proto*\x9e\a\n" +
 	"\x11DeviceErrorReason\x12#\n" +
 	"\x1fDEVICE_ERROR_REASON_UNSPECIFIED\x10\x00\x12.\n" +
 	"$DEVICE_ERROR_REASON_DEVICE_NOT_FOUND\x10\x01\x1a\x04\xd0\xf3\x18\x05\x12'\n" +
@@ -156,7 +161,8 @@ const file_iot_device_v1_errors_proto_rawDesc = "" +
 	"*DEVICE_ERROR_REASON_DEVICE_NAME_DUPLICATED\x10\x03\x1a\x04\xd0\xf3\x18\x06\x126\n" +
 	",DEVICE_ERROR_REASON_DEVICE_PRODUCT_NOT_FOUND\x10\x04\x1a\x04\xd0\xf3\x18\x05\x127\n" +
 	"-DEVICE_ERROR_REASON_DEVICE_DEPARTMENT_INVALID\x10\x05\x1a\x04\xd0\xf3\x18\x03\x124\n" +
-	"0DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED\x10\x06\x124\n" +
+	"0DEVICE_ERROR_REASON_DEVICE_NODE_TYPE_UNSUPPORTED\x10\x06\x126\n" +
+	"2DEVICE_ERROR_REASON_DEVICE_DEBUG_TOPIC_NOT_ALLOWED\x10\a\x124\n" +
 	"*DEVICE_ERROR_REASON_DEVICE_GROUP_NOT_FOUND\x10\n" +
 	"\x1a\x04\xd0\xf3\x18\x05\x12:\n" +
 	"0DEVICE_ERROR_REASON_DEVICE_GROUP_NAME_DUPLICATED\x10\v\x1a\x04\xd0\xf3\x18\x06\x122\n" +

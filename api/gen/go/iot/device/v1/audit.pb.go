@@ -73,6 +73,70 @@ func (x *DeviceSecretAuditSummary) GetCredentialRevision() int64 {
 	return 0
 }
 
+// DeviceDebugAuditSummary 是 device 实体 debug_requested 与 debug_failed 审计的新值（DebugDevice）。不含报文内容。
+type DeviceDebugAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 模拟上行的 mid，与报文日志、消息全链路中的 mid 相同。
+	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
+	// 上行 Topic。
+	Topic string `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	// 报文长度（字节）。
+	PayloadSizeBytes int32 `protobuf:"varint,3,opt,name=payload_size_bytes,json=payloadSizeBytes,proto3" json:"payload_size_bytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *DeviceDebugAuditSummary) Reset() {
+	*x = DeviceDebugAuditSummary{}
+	mi := &file_iot_device_v1_audit_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceDebugAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceDebugAuditSummary) ProtoMessage() {}
+
+func (x *DeviceDebugAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_audit_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceDebugAuditSummary.ProtoReflect.Descriptor instead.
+func (*DeviceDebugAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *DeviceDebugAuditSummary) GetMid() string {
+	if x != nil {
+		return x.Mid
+	}
+	return ""
+}
+
+func (x *DeviceDebugAuditSummary) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *DeviceDebugAuditSummary) GetPayloadSizeBytes() int32 {
+	if x != nil {
+		return x.PayloadSizeBytes
+	}
+	return 0
+}
+
 // DeviceGroupMembershipAuditSummary 是 device_group 实体 devices_added 与 devices_removed 审计的新值。
 type DeviceGroupMembershipAuditSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -86,7 +150,7 @@ type DeviceGroupMembershipAuditSummary struct {
 
 func (x *DeviceGroupMembershipAuditSummary) Reset() {
 	*x = DeviceGroupMembershipAuditSummary{}
-	mi := &file_iot_device_v1_audit_proto_msgTypes[1]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -98,7 +162,7 @@ func (x *DeviceGroupMembershipAuditSummary) String() string {
 func (*DeviceGroupMembershipAuditSummary) ProtoMessage() {}
 
 func (x *DeviceGroupMembershipAuditSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_device_v1_audit_proto_msgTypes[1]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -111,7 +175,7 @@ func (x *DeviceGroupMembershipAuditSummary) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use DeviceGroupMembershipAuditSummary.ProtoReflect.Descriptor instead.
 func (*DeviceGroupMembershipAuditSummary) Descriptor() ([]byte, []int) {
-	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{1}
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *DeviceGroupMembershipAuditSummary) GetDevices() []string {
@@ -142,7 +206,7 @@ type DeviceTaskCleanupAuditSummary struct {
 
 func (x *DeviceTaskCleanupAuditSummary) Reset() {
 	*x = DeviceTaskCleanupAuditSummary{}
-	mi := &file_iot_device_v1_audit_proto_msgTypes[2]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -154,7 +218,7 @@ func (x *DeviceTaskCleanupAuditSummary) String() string {
 func (*DeviceTaskCleanupAuditSummary) ProtoMessage() {}
 
 func (x *DeviceTaskCleanupAuditSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_device_v1_audit_proto_msgTypes[2]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -167,7 +231,7 @@ func (x *DeviceTaskCleanupAuditSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceTaskCleanupAuditSummary.ProtoReflect.Descriptor instead.
 func (*DeviceTaskCleanupAuditSummary) Descriptor() ([]byte, []int) {
-	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{2}
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *DeviceTaskCleanupAuditSummary) GetDeletedCount() int32 {
@@ -200,7 +264,7 @@ type DeviceImportUploadAuditSummary struct {
 
 func (x *DeviceImportUploadAuditSummary) Reset() {
 	*x = DeviceImportUploadAuditSummary{}
-	mi := &file_iot_device_v1_audit_proto_msgTypes[3]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -212,7 +276,7 @@ func (x *DeviceImportUploadAuditSummary) String() string {
 func (*DeviceImportUploadAuditSummary) ProtoMessage() {}
 
 func (x *DeviceImportUploadAuditSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_device_v1_audit_proto_msgTypes[3]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -225,7 +289,7 @@ func (x *DeviceImportUploadAuditSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceImportUploadAuditSummary.ProtoReflect.Descriptor instead.
 func (*DeviceImportUploadAuditSummary) Descriptor() ([]byte, []int) {
-	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{3}
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *DeviceImportUploadAuditSummary) GetUploadId() string {
@@ -263,7 +327,7 @@ type DeviceTaskDownloadAuditSummary struct {
 
 func (x *DeviceTaskDownloadAuditSummary) Reset() {
 	*x = DeviceTaskDownloadAuditSummary{}
-	mi := &file_iot_device_v1_audit_proto_msgTypes[4]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -275,7 +339,7 @@ func (x *DeviceTaskDownloadAuditSummary) String() string {
 func (*DeviceTaskDownloadAuditSummary) ProtoMessage() {}
 
 func (x *DeviceTaskDownloadAuditSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_device_v1_audit_proto_msgTypes[4]
+	mi := &file_iot_device_v1_audit_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -288,7 +352,7 @@ func (x *DeviceTaskDownloadAuditSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceTaskDownloadAuditSummary.ProtoReflect.Descriptor instead.
 func (*DeviceTaskDownloadAuditSummary) Descriptor() ([]byte, []int) {
-	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{4}
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *DeviceTaskDownloadAuditSummary) GetFile() string {
@@ -311,7 +375,11 @@ const file_iot_device_v1_audit_proto_rawDesc = "" +
 	"\n" +
 	"\x19iot/device/v1/audit.proto\x12\riot.device.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"K\n" +
 	"\x18DeviceSecretAuditSummary\x12/\n" +
-	"\x13credential_revision\x18\x01 \x01(\x03R\x12credentialRevision\"`\n" +
+	"\x13credential_revision\x18\x01 \x01(\x03R\x12credentialRevision\"o\n" +
+	"\x17DeviceDebugAuditSummary\x12\x10\n" +
+	"\x03mid\x18\x01 \x01(\tR\x03mid\x12\x14\n" +
+	"\x05topic\x18\x02 \x01(\tR\x05topic\x12,\n" +
+	"\x12payload_size_bytes\x18\x03 \x01(\x05R\x10payloadSizeBytes\"`\n" +
 	"!DeviceGroupMembershipAuditSummary\x12\x18\n" +
 	"\adevices\x18\x01 \x03(\tR\adevices\x12!\n" +
 	"\fmember_count\x18\x02 \x01(\x05R\vmemberCount\"g\n" +
@@ -342,18 +410,19 @@ func file_iot_device_v1_audit_proto_rawDescGZIP() []byte {
 	return file_iot_device_v1_audit_proto_rawDescData
 }
 
-var file_iot_device_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_iot_device_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_iot_device_v1_audit_proto_goTypes = []any{
 	(*DeviceSecretAuditSummary)(nil),          // 0: iot.device.v1.DeviceSecretAuditSummary
-	(*DeviceGroupMembershipAuditSummary)(nil), // 1: iot.device.v1.DeviceGroupMembershipAuditSummary
-	(*DeviceTaskCleanupAuditSummary)(nil),     // 2: iot.device.v1.DeviceTaskCleanupAuditSummary
-	(*DeviceImportUploadAuditSummary)(nil),    // 3: iot.device.v1.DeviceImportUploadAuditSummary
-	(*DeviceTaskDownloadAuditSummary)(nil),    // 4: iot.device.v1.DeviceTaskDownloadAuditSummary
-	(*timestamppb.Timestamp)(nil),             // 5: google.protobuf.Timestamp
+	(*DeviceDebugAuditSummary)(nil),           // 1: iot.device.v1.DeviceDebugAuditSummary
+	(*DeviceGroupMembershipAuditSummary)(nil), // 2: iot.device.v1.DeviceGroupMembershipAuditSummary
+	(*DeviceTaskCleanupAuditSummary)(nil),     // 3: iot.device.v1.DeviceTaskCleanupAuditSummary
+	(*DeviceImportUploadAuditSummary)(nil),    // 4: iot.device.v1.DeviceImportUploadAuditSummary
+	(*DeviceTaskDownloadAuditSummary)(nil),    // 5: iot.device.v1.DeviceTaskDownloadAuditSummary
+	(*timestamppb.Timestamp)(nil),             // 6: google.protobuf.Timestamp
 }
 var file_iot_device_v1_audit_proto_depIdxs = []int32{
-	5, // 0: iot.device.v1.DeviceImportUploadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
-	5, // 1: iot.device.v1.DeviceTaskDownloadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
+	6, // 0: iot.device.v1.DeviceImportUploadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
+	6, // 1: iot.device.v1.DeviceTaskDownloadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
 	2, // [2:2] is the sub-list for method output_type
 	2, // [2:2] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
@@ -372,7 +441,7 @@ func file_iot_device_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_device_v1_audit_proto_rawDesc), len(file_iot_device_v1_audit_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

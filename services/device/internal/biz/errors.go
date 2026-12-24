@@ -20,6 +20,8 @@ var (
 	ErrDeviceProductNotFound     = errorx.NotFound("DEVICE_PRODUCT_NOT_FOUND", "产品不存在")
 	ErrDeviceDepartmentInvalid   = errorx.InvalidArgument("DEVICE_DEPARTMENT_INVALID", "部门不存在或不在数据范围内")
 	ErrDeviceNodeTypeUnsupported = errorx.FailedPrecondition("DEVICE_NODE_TYPE_UNSUPPORTED", "产品的节点类型不支持登记设备")
+	// ErrDeviceDebugTopicNotAllowed 由在线调试注入返回（设计第 6.13 节，实现随 DR-3）。
+	ErrDeviceDebugTopicNotAllowed = errorx.FailedPrecondition("DEVICE_DEBUG_TOPIC_NOT_ALLOWED", "该 Topic 不能用于在线调试")
 
 	ErrDeviceGroupNotFound       = errorx.NotFound("DEVICE_GROUP_NOT_FOUND", "设备分组不存在")
 	ErrDeviceGroupNameDuplicated = errorx.AlreadyExists("DEVICE_GROUP_NAME_DUPLICATED", "租户内已有同名分组")

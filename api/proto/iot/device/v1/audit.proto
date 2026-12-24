@@ -15,6 +15,16 @@ message DeviceSecretAuditSummary {
   int64 credential_revision = 1;
 }
 
+// DeviceDebugAuditSummary 是 device 实体 debug_requested 与 debug_failed 审计的新值（DebugDevice）。不含报文内容。
+message DeviceDebugAuditSummary {
+  // 模拟上行的 mid，与报文日志、消息全链路中的 mid 相同。
+  string mid = 1;
+  // 上行 Topic。
+  string topic = 2;
+  // 报文长度（字节）。
+  int32 payload_size_bytes = 3;
+}
+
 // DeviceGroupMembershipAuditSummary 是 device_group 实体 devices_added 与 devices_removed 审计的新值。
 message DeviceGroupMembershipAuditSummary {
   // 本次实际加入或移除的设备资源名（devices/{device}），最多 500 个（与一次请求的上限相同，约 25 KB，小于审计单值上限 32 KiB）。

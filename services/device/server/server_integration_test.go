@@ -514,6 +514,9 @@ func validRequests() map[string]proto.Message {
 		devicev1.DeviceService_BatchRevealDeviceSecrets_FullMethodName: &devicev1.BatchRevealDeviceSecretsRequest{
 			Names: []string{device},
 		},
+		devicev1.DeviceService_DebugDevice_FullMethodName: &devicev1.DebugDeviceRequest{
+			Name: device, Topic: "/sys/pk/dev-0001/thing/property/post", Payload: []byte("{}"),
+		},
 		devicev1.DeviceGroupService_GetDeviceGroup_FullMethodName:   &devicev1.GetDeviceGroupRequest{Name: group},
 		devicev1.DeviceGroupService_ListDeviceGroups_FullMethodName: &devicev1.ListDeviceGroupsRequest{},
 		devicev1.DeviceGroupService_CreateDeviceGroup_FullMethodName: &devicev1.CreateDeviceGroupRequest{
@@ -627,7 +630,7 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 	e := startServer(t)
 	reqs := validRequests()
 	methods := allMethods()
-	require.Len(t, methods, 33, "DeviceService 11、DeviceGroupService 7、导入 6、导出 5、内部 4")
+	require.Len(t, methods, 34, "DeviceService 12、DeviceGroupService 7、导入 6、导出 5、内部 4")
 	require.Len(t, reqs, len(methods), "每个方法都有合法请求")
 	tenant := biz.PlatformTenantID.String()
 

@@ -229,6 +229,7 @@ menus:
           - {code: device-device-disable, kind: action, name: {zh: 禁用, en: "Disable"}, permission: device:device:disable, sort_order: 50}
           - {code: device-device-reset-secret, kind: action, name: {zh: 重置密钥, en: "Reset secret"}, permission: device:device:resetSecret, sort_order: 60}
           - {code: device-device-reveal-secret, kind: action, name: {zh: 查看密钥, en: "Reveal secret"}, permission: device:device:revealSecret, sort_order: 70}
+          - {code: device-device-debug, kind: action, name: {zh: 在线调试, en: "Debug"}, permission: device:device:debug, sort_order: 75}
       - code: device-group
         kind: page
         name: {zh: 分组, en: "Device groups"}

@@ -47,7 +47,7 @@ func splitRPC(t *testing.T, rpc string) (svc, method string) {
 	return svc, method
 }
 
-// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条、device 29 条、pki 5 条）、每条路由的 RPC 属于
+// TestBackendRoutes 校验路由表（设计第 8.1、8.2 节）：每个后端的路由数（iam 65 条、product 29 条、device 30 条、pki 5 条）、每条路由的 RPC 属于
 // 该后端登记的服务、匿名方法与限流类别、InternalService 不可达。
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
@@ -69,8 +69,8 @@ func TestBackendRoutes(t *testing.T) {
 			anonymous[r.RPC] = r.AnonymousClass
 		}
 	}
-	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 29, "pki": 5}, perBackend)
-	assert.Equal(t, 65+29+29+5, tbl.Len())
+	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 30, "pki": 5}, perBackend)
+	assert.Equal(t, 65+29+30+5, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
 		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,

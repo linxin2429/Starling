@@ -11,21 +11,22 @@ import (
 // englishMessages 是 device 领域错误的英文消息模板（ERR-42）；中文消息取自 biz 中哨兵的默认文案。
 // 模板中的 {name} 引用同名 metadata（键名见 errors.proto 的注释与设计第 9.6 节）。
 var englishMessages = map[string]string{
-	biz.ErrDeviceNotFound.Reason():            "Device not found",
-	biz.ErrDeviceDisabled.Reason():            "The device is disabled",
-	biz.ErrDeviceNameDuplicated.Reason():      "A device named {device_name} already exists in the product",
-	biz.ErrDeviceProductNotFound.Reason():     "Product not found",
-	biz.ErrDeviceDepartmentInvalid.Reason():   "The department does not exist or is outside your data scope",
-	biz.ErrDeviceNodeTypeUnsupported.Reason(): "Devices cannot be registered under products of node type {node_type}",
-	biz.ErrDeviceGroupNotFound.Reason():       "Device group not found",
-	biz.ErrDeviceGroupNameDuplicated.Reason(): "A device group named {display_name} already exists",
-	biz.ErrDeviceGroupTypeMismatch.Reason():   "The operation is not supported by {type} device groups",
-	biz.ErrDeviceImportTaskNotFound.Reason():  "Device import task not found",
-	biz.ErrDeviceExportTaskNotFound.Reason():  "Device export task not found",
-	biz.ErrDeviceTaskFinished.Reason():        "The task has finished ({state}) and cannot be canceled",
-	biz.ErrDeviceImportFileInvalid.Reason():   "Invalid import file ({rule})",
-	biz.ErrDeviceExportLimitExceeded.Reason(): "The export exceeds the limit of {limit} devices; narrow the filter",
-	biz.ErrDeviceTaskFileUnavailable.Reason(): "The result file {file} is unavailable ({rule})",
+	biz.ErrDeviceNotFound.Reason():             "Device not found",
+	biz.ErrDeviceDisabled.Reason():             "The device is disabled",
+	biz.ErrDeviceNameDuplicated.Reason():       "A device named {device_name} already exists in the product",
+	biz.ErrDeviceProductNotFound.Reason():      "Product not found",
+	biz.ErrDeviceDepartmentInvalid.Reason():    "The department does not exist or is outside your data scope",
+	biz.ErrDeviceNodeTypeUnsupported.Reason():  "Devices cannot be registered under products of node type {node_type}",
+	biz.ErrDeviceDebugTopicNotAllowed.Reason(): "Topic {topic} cannot be used for online debugging",
+	biz.ErrDeviceGroupNotFound.Reason():        "Device group not found",
+	biz.ErrDeviceGroupNameDuplicated.Reason():  "A device group named {display_name} already exists",
+	biz.ErrDeviceGroupTypeMismatch.Reason():    "The operation is not supported by {type} device groups",
+	biz.ErrDeviceImportTaskNotFound.Reason():   "Device import task not found",
+	biz.ErrDeviceExportTaskNotFound.Reason():   "Device export task not found",
+	biz.ErrDeviceTaskFinished.Reason():         "The task has finished ({state}) and cannot be canceled",
+	biz.ErrDeviceImportFileInvalid.Reason():    "Invalid import file ({rule})",
+	biz.ErrDeviceExportLimitExceeded.Reason():  "The export exceeds the limit of {limit} devices; narrow the filter",
+	biz.ErrDeviceTaskFileUnavailable.Reason():  "The result file {file} is unavailable ({rule})",
 }
 
 // RegisterMessages 把 device 领域错误的英文消息注册到 catalog，在服务装配时调用。
@@ -36,7 +37,7 @@ func RegisterMessages(catalog *errorx.Catalog) {
 // allErrors 是 biz 中声明的全部 device 领域错误（errors_test.go 与 proto 枚举逐一对照）。
 var allErrors = []*errorx.Error{
 	biz.ErrDeviceNotFound, biz.ErrDeviceDisabled, biz.ErrDeviceNameDuplicated, biz.ErrDeviceProductNotFound,
-	biz.ErrDeviceDepartmentInvalid, biz.ErrDeviceNodeTypeUnsupported,
+	biz.ErrDeviceDepartmentInvalid, biz.ErrDeviceNodeTypeUnsupported, biz.ErrDeviceDebugTopicNotAllowed,
 	biz.ErrDeviceGroupNotFound, biz.ErrDeviceGroupNameDuplicated, biz.ErrDeviceGroupTypeMismatch,
 	biz.ErrDeviceImportTaskNotFound, biz.ErrDeviceExportTaskNotFound, biz.ErrDeviceTaskFinished,
 	biz.ErrDeviceImportFileInvalid, biz.ErrDeviceExportLimitExceeded, biz.ErrDeviceTaskFileUnavailable,

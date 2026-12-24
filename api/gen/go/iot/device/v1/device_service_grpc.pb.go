@@ -31,6 +31,7 @@ const (
 	DeviceService_ResetDeviceSecret_FullMethodName        = "/iot.device.v1.DeviceService/ResetDeviceSecret"
 	DeviceService_RevealDeviceSecret_FullMethodName       = "/iot.device.v1.DeviceService/RevealDeviceSecret"
 	DeviceService_BatchRevealDeviceSecrets_FullMethodName = "/iot.device.v1.DeviceService/BatchRevealDeviceSecrets"
+	DeviceService_DebugDevice_FullMethodName              = "/iot.device.v1.DeviceService/DebugDevice"
 )
 
 // DeviceServiceClient is the client API for DeviceService service.
@@ -125,6 +126,22 @@ type DeviceServiceClient interface {
 	// (-- api-linter: core::0136::http-uri-suffix=disabled
 	//     aip.dev/not-precedent: 集合 devices 上的批量方法，URI 动词与单台的 :revealSecret 及权限码对应。 --)
 	BatchRevealDeviceSecrets(ctx context.Context, in *BatchRevealDeviceSecretsRequest, opts ...grpc.CallOption) (*BatchRevealDeviceSecretsResponse, error)
+	// DebugDevice 以设备的身份注入一条模拟上行，用于在线调试物模型、解析脚本与上报格式（设计文档第 6.13 节）。模拟上行与真实
+	// 上行走相同的解码、校验与标准化，但不写时序库与最新值、不应答设备、不去重，也不改变设备与指令的状态；设备不必在线，也不必
+	// 已激活。
+	// 允许的 Topic：thing/property/post、thing/event/{eventIdentifier}/post、thing/batch/post、thing/model/up_raw（只处理解码出的
+	// 请求元素），以及产品为设备授予发布权限的自定义 Topic；Topic 中的 productKey 与 deviceName 必须是该设备的。
+	// 返回即表示报文已提交处理。本方法不校验报文内容（格式、物模型），处理结果按响应中的 mid 查看：处理结论与事件数见 data 的
+	// GetMessageTrace 与 ListMessageLogs；属性类报文的取值另由 push 的属性更新推送（simulated 为 true）。
+	// 经解析脚本处理的报文与真实上行共用该脚本版本的熔断：反复注入使脚本超时或内存超限的报文，会使同一产品的脚本暂停执行。应先以
+	// 同一报文调用 product 的 RunScriptDraft 检查脚本，再调用本方法。
+	// 注入前先提交审计，审计无法提交时不注入；审计含 mid、Topic 与报文长度，不含报文内容。
+	// 错误：设备不可见返回 DEVICE_NOT_FOUND；设备已禁用返回 DEVICE_DISABLED；产品不存在或已删除返回 DEVICE_PRODUCT_NOT_FOUND；
+	// Topic 名称不合法返回 INVALID_ARGUMENT（metadata field.topic），不在允许范围内返回 DEVICE_DEBUG_TOPIC_NOT_ALLOWED；
+	// 超过租户的注入频率返回 RATE_LIMITED；产品配置无法取得、审计无法提交、注入前请求的剩余时间不足或消息系统拒绝写入返回
+	// UNAVAILABLE，报文没有注入，可以重试；消息系统没有在时限内确认返回 TIMEOUT（metadata mid），报文可能已经注入，先按该 mid
+	// 查询结果再决定是否重试。
+	DebugDevice(ctx context.Context, in *DebugDeviceRequest, opts ...grpc.CallOption) (*DebugDeviceResponse, error)
 }
 
 type deviceServiceClient struct {
@@ -245,6 +262,16 @@ func (c *deviceServiceClient) BatchRevealDeviceSecrets(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *deviceServiceClient) DebugDevice(ctx context.Context, in *DebugDeviceRequest, opts ...grpc.CallOption) (*DebugDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DebugDeviceResponse)
+	err := c.cc.Invoke(ctx, DeviceService_DebugDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeviceServiceServer is the server API for DeviceService service.
 // All implementations must embed UnimplementedDeviceServiceServer
 // for forward compatibility.
@@ -337,6 +364,22 @@ type DeviceServiceServer interface {
 	// (-- api-linter: core::0136::http-uri-suffix=disabled
 	//     aip.dev/not-precedent: 集合 devices 上的批量方法，URI 动词与单台的 :revealSecret 及权限码对应。 --)
 	BatchRevealDeviceSecrets(context.Context, *BatchRevealDeviceSecretsRequest) (*BatchRevealDeviceSecretsResponse, error)
+	// DebugDevice 以设备的身份注入一条模拟上行，用于在线调试物模型、解析脚本与上报格式（设计文档第 6.13 节）。模拟上行与真实
+	// 上行走相同的解码、校验与标准化，但不写时序库与最新值、不应答设备、不去重，也不改变设备与指令的状态；设备不必在线，也不必
+	// 已激活。
+	// 允许的 Topic：thing/property/post、thing/event/{eventIdentifier}/post、thing/batch/post、thing/model/up_raw（只处理解码出的
+	// 请求元素），以及产品为设备授予发布权限的自定义 Topic；Topic 中的 productKey 与 deviceName 必须是该设备的。
+	// 返回即表示报文已提交处理。本方法不校验报文内容（格式、物模型），处理结果按响应中的 mid 查看：处理结论与事件数见 data 的
+	// GetMessageTrace 与 ListMessageLogs；属性类报文的取值另由 push 的属性更新推送（simulated 为 true）。
+	// 经解析脚本处理的报文与真实上行共用该脚本版本的熔断：反复注入使脚本超时或内存超限的报文，会使同一产品的脚本暂停执行。应先以
+	// 同一报文调用 product 的 RunScriptDraft 检查脚本，再调用本方法。
+	// 注入前先提交审计，审计无法提交时不注入；审计含 mid、Topic 与报文长度，不含报文内容。
+	// 错误：设备不可见返回 DEVICE_NOT_FOUND；设备已禁用返回 DEVICE_DISABLED；产品不存在或已删除返回 DEVICE_PRODUCT_NOT_FOUND；
+	// Topic 名称不合法返回 INVALID_ARGUMENT（metadata field.topic），不在允许范围内返回 DEVICE_DEBUG_TOPIC_NOT_ALLOWED；
+	// 超过租户的注入频率返回 RATE_LIMITED；产品配置无法取得、审计无法提交、注入前请求的剩余时间不足或消息系统拒绝写入返回
+	// UNAVAILABLE，报文没有注入，可以重试；消息系统没有在时限内确认返回 TIMEOUT（metadata mid），报文可能已经注入，先按该 mid
+	// 查询结果再决定是否重试。
+	DebugDevice(context.Context, *DebugDeviceRequest) (*DebugDeviceResponse, error)
 	mustEmbedUnimplementedDeviceServiceServer()
 }
 
@@ -379,6 +422,9 @@ func (UnimplementedDeviceServiceServer) RevealDeviceSecret(context.Context, *Rev
 }
 func (UnimplementedDeviceServiceServer) BatchRevealDeviceSecrets(context.Context, *BatchRevealDeviceSecretsRequest) (*BatchRevealDeviceSecretsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BatchRevealDeviceSecrets not implemented")
+}
+func (UnimplementedDeviceServiceServer) DebugDevice(context.Context, *DebugDeviceRequest) (*DebugDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DebugDevice not implemented")
 }
 func (UnimplementedDeviceServiceServer) mustEmbedUnimplementedDeviceServiceServer() {}
 func (UnimplementedDeviceServiceServer) testEmbeddedByValue()                       {}
@@ -599,6 +645,24 @@ func _DeviceService_BatchRevealDeviceSecrets_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeviceService_DebugDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DebugDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceServiceServer).DebugDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceService_DebugDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceServiceServer).DebugDevice(ctx, req.(*DebugDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeviceService_ServiceDesc is the grpc.ServiceDesc for DeviceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -649,6 +713,10 @@ var DeviceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BatchRevealDeviceSecrets",
 			Handler:    _DeviceService_BatchRevealDeviceSecrets_Handler,
+		},
+		{
+			MethodName: "DebugDevice",
+			Handler:    _DeviceService_DebugDevice_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
