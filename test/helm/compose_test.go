@@ -40,7 +40,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		}
 		return result
 	}
-	for _, name := range []string{"iam", "product", "device", "pki"} {
+	for _, name := range migrationServices() {
 		m := cfg.Services[name+"-migrate"]
 		require.Equal(t, []string{"migrate", "up"}, m.Command)
 		require.ElementsMatch(t, []string{"pg_migrator_password", "dev-secret.sha256"}, names(m))
@@ -49,11 +49,57 @@ func TestComposeMigrationAccess(t *testing.T) {
 			prefix + "APP__DEV_SECRET_SHA256_FILE": "/run/secrets/dev-secret.sha256",
 			prefix + "MIGRATE__PASSWORD_FILE":      "/run/secrets/pg_migrator_password",
 		}, m.Environment)
-		if name != "iam" {
-			require.NotContains(t, names(cfg.Services[name]), "pg_migrator_password")
+	}
+	// 只有 IAM 与 command 的常驻进程需要迁移连接维护分区。检查展开后的每个副本和独立单元。
+	for _, name := range append(workloads(), "connector-1", "connector-2") {
+		if name == "connector" {
+			continue // Compose 单列两个节点
+		}
+		s, ok := cfg.Services[name]
+		require.True(t, ok, "缺少 %s", name)
+		var migrationEnv []string
+		for key := range s.Environment {
+			if strings.Contains(key, "_MIGRATE__") {
+				migrationEnv = append(migrationEnv, key)
+			}
+		}
+		if name == "iam" || name == "command" {
+			file := "IOT_" + strings.ToUpper(name) + "_MIGRATE__PASSWORD_FILE"
+			require.Equal(t, []string{file}, migrationEnv, name)
+			require.Contains(t, names(s), "pg_migrator_password", name)
+			require.Equal(t, "/run/secrets/pg_migrator_password", s.Environment[file], name)
+		} else {
+			require.NotContains(t, names(s), "pg_migrator_password", name)
+			require.Empty(t, migrationEnv, name)
 		}
 	}
-	// 只有 IAM 常驻进程需要迁移连接维护分区。工具作业保留其余配置与各自独立的附加凭据。
+	// 两个单元复用配置文件，但 NATS、Valkey 和 TDengine 的身份、口令以及 TDengine 端点独立。
+	for _, role := range []struct{ unit, user, endpoint string }{
+		{"api", "reader", "tdengine-reader-adapter:6041"},
+		{"writer", "writer", "tdengine:6041"},
+	} {
+		workload := "data-" + role.unit
+		s := cfg.Services[workload]
+		require.Equal(t, role.unit, s.Environment["IOT_DATA_UNITS"])
+		require.Equal(t, workload, s.Environment["IOT_DATA_NATS__USER"])
+		require.Equal(t, workload, s.Environment["IOT_DATA_CACHE__USERNAME"])
+		require.Equal(t, "iot_"+role.user, s.Environment["IOT_DATA_TDENGINE__USER"])
+		require.Equal(t, role.endpoint, s.Environment["IOT_DATA_TDENGINE__ENDPOINTS"])
+		mounts := []string{"dev-secret.sha256", "pg_app_password", "principal_datadev1_key"}
+		for section, secret := range map[string]string{
+			"NATS":     "nats_data_" + role.unit + "_password",
+			"CACHE":    "valkey_data_" + role.unit + "_password",
+			"TDENGINE": "tdengine_" + role.user + "_password",
+		} {
+			require.Equal(t, "/run/secrets/"+secret, s.Environment["IOT_DATA_"+section+"__PASSWORD_FILE"])
+			mounts = append(mounts, secret)
+		}
+		if role.unit == "api" {
+			mounts = append(mounts, "principal_apigwdev1_pub", "pg_platform_password", "data_pagination_key")
+		}
+		require.ElementsMatch(t, mounts, names(s), workload)
+	}
+	// IAM 工具作业保留其余配置与各自独立的附加凭据。
 	const migrateFile = "IOT_IAM_MIGRATE__PASSWORD_FILE"
 	iam := cfg.Services["iam"]
 	base := names(iam)

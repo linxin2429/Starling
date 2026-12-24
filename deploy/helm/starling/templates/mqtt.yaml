@@ -1,0 +1,19 @@
+{{- if not (or .Values.writerBootstrap .Values.migrationAccessFor .Values.readerAccessFor .Values.writerAccessFor) }}
+{{- $ctx := dict "root" . "name" "connector" "role" "serve" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "starling.instance" . }}-mqtt
+  labels:
+    {{/* 与管理 Service 分开选择，防止 ServiceMonitor 抓取设备入口。 */}}
+    {{- include "starling.labels" (dict "root" . "name" "connector" "role" "mqtt") | nindent 4 }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "starling.selector" $ctx | nindent 4 }}
+  ports:
+    {{- range include "starling.devicePorts" . | fromJsonArray }}
+    - {name: {{ .name }}, port: {{ .port }}, targetPort: {{ .name }}, protocol: TCP}
+    {{- end }}
+{{- end }}

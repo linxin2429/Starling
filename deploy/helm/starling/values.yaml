@@ -1,12 +1,26 @@
-# 迁移访问层独立发布。指定应用 release 名后，只同步四份迁移凭据和对应的网络策略。
+# 迁移访问层独立发布。指定应用 release 名后，同步七份迁移凭据和对应的网络策略。
 # 应用 release 留空。两个 release 在同一命名空间，顺序见 README。
 migrationAccessFor: ""
+# data-api 专用 taosAdapter 所在命名空间的访问层，独立于迁移和应用 release。
+readerAccessFor: ""
+readerClientNamespace: ""
+# 写入用 taosAdapter 的访问层与读端分别发布，支持两个实例位于不同命名空间。
+writerAccessFor: ""
+writerClientNamespace: ""
+# 在迁移访问层和写端访问层临时指定同一 iotctl Job 的名称，为其放行 DNS 和写端。
+writerJobName: ""
+# 首次安装时先部署 data-writer、scheduler 及接入依赖，确认 EVENTS 消费者与调度分片就绪后再升级到完整清单。
+writerBootstrap: false
 environment: staging
+# 由集群预置。配置后仅 connector、processor 使用高优先级。
+dataPlanePriorityClass: ""
 image:
   repository: starling
   tag: starling
-  # 生产必须为五个服务分别指定 sha256 摘要，使用摘要时忽略 tag。
+  # 生产必须为十二个服务分别指定 sha256 摘要，使用摘要时忽略 tag。
   digests: {}
+  # 同一服务分阶段发布时，仅覆盖指定工作负载的摘要，例如 data-writer、script-p1。
+  canary: {}
 # 变更外部配置或轮换密钥后递增，触发服务滚动更新。
 configRevision: "1"
 externalSecrets:
@@ -24,6 +38,10 @@ keyIDs:
   pki: pki1
   data: data1
   connector: connector1
+  command: command1
+  processor: processor1
+  push: push1
+  script: script1
 
 # 仅供 IAM 轮换时预发布或保留其他 kid。当前签发密钥仍由外置配置中的 active 选择。
 # 此处只填标识，材料来自 <prefix>/iam/serve。每个 kid 在两组配置中全局唯一。
@@ -55,7 +73,7 @@ migrationResources:
 # port 指 Pod 监听端口。dns 使用 k8s-app 标签。集群需支持 NetworkPolicy。
 peers:
   dns: {namespace: kube-system, name: kube-dns, port: 53}
-  gateway: {namespace: ingress-nginx, name: ingress-nginx}
+  gateway: {namespace: nginx-ingress, name: nginx-ingress}
   prometheus: {namespace: monitoring, name: prometheus}
   otel: {namespace: monitoring, name: otel-collector, port: 4317}
   postgres: {namespace: databases, name: postgres, port: 5432}
@@ -64,6 +82,102 @@ peers:
   nats: {namespace: messaging, name: nats, port: 4222}
   transit: {namespace: security, name: openbao, port: 8200}
   s3: {namespace: storage, name: seaweedfs-s3, port: 8333}
+  # hosts 填写两条独立的服务 DNS 名，后端 Pod 必须匹配同组选择器。
+  tdengineReader:
+    namespace: databases
+    name: taosadapter-reader
+    port: 6041
+    hosts: [taosadapter-reader-a.databases.svc, taosadapter-reader-b.databases.svc]
+  tdengineWriter:
+    namespace: databases
+    name: taosadapter-writer
+    port: 6041
+    hosts: [taosadapter-writer-a.databases.svc, taosadapter-writer-b.databases.svc]
 
 # 供 Prometheus 的 serviceMonitorSelector 选择。
 monitorLabels: {}
+
+# 北向 HTTPS 与 WebSocket/SSE 共用一个域名，由集群入口控制器终止 TLS。
+ingress:
+  enabled: true
+  realtime: true
+  className: nginx
+  host: api.starling.example
+  tlsSecretName: starling-api-tls
+  idleTimeoutSeconds: 90
+
+# 设备入口由四层负载均衡保留源 IP，TLS 在 connector 中终止。
+connector:
+  tlsSecretName: starling-mqtt-tls
+  policyConfigMapName: starling-mqtt-policy
+  plaintextTCP: false
+  plaintextWS: false
+  waitReplicas: 1
+  terminationGracePeriodSeconds: 180
+  targetConnections: 25000
+
+# pools 接收新请求。standbyPools 仅部署，drainingPools 还保留 processor 的重试消费者。
+script:
+  pools: [p0, p1]
+  dedicated: {}
+  standbyPools: []
+  drainingPools: []
+
+# 名称按工作负载区分，script 下的值应用到每个池。P1 服务沿用 resources 默认值。
+workloadResources:
+  scheduler:
+    requests: {cpu: "1", memory: 512Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  command:
+    requests: {cpu: "1", memory: 512Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  processor:
+    requests: {cpu: "2", memory: 2Gi}
+    limits: {cpu: "2", memory: 2Gi}
+  connector:
+    requests: {cpu: "2", memory: 4Gi}
+    limits: {cpu: "4", memory: 4Gi}
+  data-api:
+    requests: {cpu: "2", memory: 1Gi}
+    limits: {cpu: "2", memory: 1Gi}
+  data-writer:
+    requests: {cpu: "2", memory: 1Gi}
+    limits: {cpu: "2", memory: 1Gi}
+  push:
+    requests: {cpu: "1", memory: 512Mi}
+    limits: {cpu: "4", memory: 1536Mi}
+  script:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "4", memory: 2Gi}
+
+goMemoryLimit:
+  command: 400MiB
+  processor: 1600MiB
+  data-writer: 800MiB
+  data-api: 800MiB
+  connector: 3584MiB
+  script: 640MiB
+  push: 1228MiB
+
+# 分区消费者按四副本计算 MaxAckPending，connector 的吊销消费者按五副本计算。
+workloadScaling:
+  connector: {minReplicas: 4, maxReplicas: 5, cpuUtilization: 70}
+  data-api: {minReplicas: 2, maxReplicas: 4, cpuUtilization: 70}
+  script: {minReplicas: 2, maxReplicas: 6, cpuUtilization: 60}
+  processor: {minReplicas: 2, maxReplicas: 4}
+  command: {minReplicas: 2, maxReplicas: 4}
+  data-writer: {minReplicas: 2, maxReplicas: 4}
+
+# KEDA 由集群提供。监控端口只向 KEDA 等受控客户端开放，业务 Pod 不直接访问。
+# 每副本每分区的积压目标是部署起点，按业务流量和延迟实测调整。
+keda:
+  monitoringEndpoint: nats.messaging.svc:8222
+  account: "$G"
+  useHttps: false
+  lagThreshold:
+    processor-uplink: 1000
+    data-writer-tdengine: 5000
+    data-writer-latest: 1000
+    command-reply: 100
+    command-status: 200
+    command-timer: 100

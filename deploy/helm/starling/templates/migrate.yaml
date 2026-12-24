@@ -1,5 +1,5 @@
-{{- if not .Values.migrationAccessFor }}
-{{- range $i, $name := list "iam" "product" "device" "pki" }}
+{{- if not (or .Values.migrationAccessFor .Values.readerAccessFor .Values.writerAccessFor) }}
+{{- range $i, $name := include "starling.migrations" . | fromJsonArray }}
 {{- $id := printf "%s-%s-migrate" (include "starling.instance" $) $name }}
 {{- $ctx := dict "root" $ "name" $name "id" $id "role" "migrate" }}
 ---

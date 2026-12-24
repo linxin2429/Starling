@@ -2,10 +2,11 @@
 {{- define "starling.pod" -}}
 {{- $migrating := eq .role "migrate" -}}
 {{- $v := .root.Values -}}
-{{- $ctx := . -}}
+{{- $svc := include "starling.service" .name -}}
+{{- $resources := get $v.workloadResources (include "starling.resourceKey" .name) | default $v.resources -}}
 automountServiceAccountToken: false
 enableServiceLinks: false
-terminationGracePeriodSeconds: 60
+terminationGracePeriodSeconds: {{ ternary $v.connector.terminationGracePeriodSeconds 60 (eq .name "connector") }}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -16,6 +17,9 @@ securityContext:
 {{- if $migrating }}
 restartPolicy: Never
 {{- else }}
+{{- if and $v.dataPlanePriorityClass (has .name (list "connector" "processor")) }}
+priorityClassName: {{ $v.dataPlanePriorityClass | quote }}
+{{- end }}
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
@@ -23,6 +27,15 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         {{- include "starling.selector" . | nindent 8 }}
+{{- if eq .name "connector" }}
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels:
+            {{- include "starling.selector" . | nindent 12 }}
+{{- end }}
 {{- end }}
 containers:
   - name: {{ .name }}
@@ -34,12 +47,7 @@ containers:
       capabilities:
         drop: ["ALL"]
     env:
-      - name: IOT_{{ .name | upper }}_APP__ENV
-        value: {{ $v.environment | quote }}
-      {{- range include "starling.fields" . | fromJsonArray }}
-      - name: IOT_{{ $ctx.name | upper }}_{{ . }}_FILE
-        value: /var/run/secrets/iot/{{ . }}
-      {{- end }}
+      {{- include "starling.env" . | nindent 6 }}
     volumeMounts:
       - name: config
         mountPath: /etc/iot
@@ -47,6 +55,14 @@ containers:
       - name: credentials
         mountPath: /var/run/secrets/iot
         readOnly: true
+      {{- if eq .name "connector" }}
+      - name: mqtt-tls
+        mountPath: /var/run/secrets/mqtt
+        readOnly: true
+      - name: mqtt-policy
+        mountPath: /etc/mqtt
+        readOnly: true
+      {{- end }}
     {{- if $migrating }}
     args: ["migrate", "up"]
     resources:
@@ -54,13 +70,11 @@ containers:
     {{- else }}
     args: ["serve"]
     ports:
-      {{- if ne .name "apigw" }}
-      - {name: grpc, containerPort: 9000}
+      {{- $ports := include "starling.ports" .name | fromJsonArray -}}
+      {{- if eq .name "connector" }}{{ $ports = concat $ports (include "starling.devicePorts" .root | fromJsonArray) }}{{ end }}
+      {{- range $ports }}
+      - {name: {{ .name }}, containerPort: {{ .port }}}
       {{- end }}
-      {{- if has .name (list "iam" "apigw") }}
-      - {name: http, containerPort: 8080}
-      {{- end }}
-      - {name: admin, containerPort: 9090}
     startupProbe:
       httpGet: {path: /healthz, port: admin}
       periodSeconds: 5
@@ -75,14 +89,14 @@ containers:
       periodSeconds: 10
       timeoutSeconds: 3
     resources:
-      {{- toYaml $v.resources | nindent 6 }}
+      {{- toYaml $resources | nindent 6 }}
     {{- end }}
 volumes:
   - name: config
     configMap:
       name: {{ .id }}-config
       items:
-        - {key: {{ .name }}.yaml, path: {{ .name }}.yaml}
+        - {key: {{ $svc }}.yaml, path: {{ $svc }}.yaml}
   - name: credentials
     secret:
       secretName: {{ .id }}
@@ -91,4 +105,19 @@ volumes:
         {{- range include "starling.fields" . | fromJsonArray }}
         - {key: {{ . }}, path: {{ . }}}
         {{- end }}
+  {{- if eq .name "connector" }}
+  - name: mqtt-tls
+    secret:
+      secretName: {{ $v.connector.tlsSecretName | quote }}
+      defaultMode: 0400
+      items:
+        - {key: tls.crt, path: tls.crt}
+        - {key: tls.key, path: tls.key}
+  - name: mqtt-policy
+    configMap:
+      name: {{ $v.connector.policyConfigMapName | quote }}
+      items:
+        - {key: ca.crt, path: ca.crt}
+        - {key: blocklist.yaml, path: blocklist.yaml}
+  {{- end }}
 {{- end -}}

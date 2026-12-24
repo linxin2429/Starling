@@ -267,6 +267,8 @@ lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellc
 lint-helm: tools ## Helm 模板、迁移隔离及配置装载检查（需 helm）
 	@helm lint --strict deploy/helm/starling
 	@helm lint --strict deploy/helm/starling --set migrationAccessFor=p1
+	@helm lint --strict deploy/helm/starling --namespace databases --set readerAccessFor=p1,readerClientNamespace=iot
+	@helm lint --strict deploy/helm/starling --namespace databases --set writerAccessFor=p1,writerClientNamespace=iot
 	@cd test && golangci-lint run --build-tags helm ./helm && $(GO) test -race -shuffle=on -tags helm -count=1 ./helm
 
 .PHONY: lint-commits

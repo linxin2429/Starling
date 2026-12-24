@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -18,27 +19,48 @@ import (
 // 结构检查验证 Helm 能渲染、但 Kubernetes 的 OpenAPI 无法表达的跨资源约束。
 type object = map[string]any
 
-func manifests(t *testing.T) map[string]object {
+func workloads() []string {
+	return []string{
+		"iam", "product", "device", "pki", "apigw", "scheduler", "command",
+		"processor", "connector", "data-api", "data-writer", "script-p0", "script-p1", "push",
+	}
+}
+
+func migrationServices() []string {
+	return []string{"iam", "product", "device", "pki", "scheduler", "command", "data"}
+}
+
+func serviceName(workload string) string {
+	switch {
+	case strings.HasPrefix(workload, "script-"):
+		return "script"
+	case workload == "data-api", workload == "data-writer":
+		return "data"
+	default:
+		return workload
+	}
+}
+
+func renderObjects(t *testing.T, name string, flags ...string) map[string]object {
 	t.Helper()
+	args := append([]string{"template", name, chart}, flags...)
+	out, err := exec.CommandContext(t.Context(), "helm", args...).Output()
+	if e, ok := errors.AsType[*exec.ExitError](err); ok {
+		t.Fatalf("helm template 失败：%s", e.Stderr)
+	}
+	require.NoError(t, err)
 	objects := map[string]object{}
-	for _, flags := range [][]string{
-		{"template", "p1", chart},
-		{"template", "access", chart, "--set-string", "migrationAccessFor=p1"},
-	} {
-		out, err := exec.CommandContext(t.Context(), "helm", flags...).Output()
-		require.NoError(t, err)
-		decoder := yaml.NewDecoder(bytes.NewReader(out))
-		for {
-			var obj object
-			err := decoder.Decode(&obj)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			require.NoError(t, err)
-			key := obj["kind"].(string) + "/" + field(t, obj, "metadata.name").(string)
-			require.NotContains(t, objects, key)
-			objects[key] = obj
+	decoder := yaml.NewDecoder(bytes.NewReader(out))
+	for {
+		var obj object
+		err := decoder.Decode(&obj)
+		if errors.Is(err, io.EOF) {
+			break
 		}
+		require.NoError(t, err)
+		key := obj["kind"].(string) + "/" + field(t, obj, "metadata.name").(string)
+		require.NotContains(t, objects, key)
+		objects[key] = obj
 	}
 	return objects
 }
@@ -64,49 +86,76 @@ func field(t *testing.T, value any, path string) any {
 
 func TestWorkloads(t *testing.T) {
 	t.Parallel()
-	all := manifests(t)
-	require.Len(t, all, 47)
-	for _, svc := range []string{"iam", "product", "device", "pki", "apigw"} {
-		name := "p1-" + svc
-		t.Run(svc, func(t *testing.T) {
+	all := renderObjects(t, "p1")
+	// 每个常驻工作负载七个对象，另有七个迁移 Job、一个设备入口和一个北向入口。
+	// 每个工作负载只选一种扩缩方式，与对应的策略及 ServiceMonitor 一同登记。
+	require.Len(t, all, 7*len(workloads())+len(migrationServices())+2)
+	for _, workload := range workloads() {
+		name := "p1-" + workload
+		t.Run(workload, func(t *testing.T) {
 			t.Parallel()
 			deploy := all["Deployment/"+name]
 			pod := checkPod(t, all, deploy, name)
+			svc := all["Service/"+name]
 			selector := field(t, deploy, "spec.selector.matchLabels")
-			require.Equal(t, selector, field(t, all["Service/"+name], "spec.selector"))
+			require.Equal(t, selector, field(t, svc, "spec.selector"))
 			require.Equal(t, selector, field(t, all["PodDisruptionBudget/"+name], "spec.selector.matchLabels"))
-			require.Equal(t, selector, field(t, all["ServiceMonitor/"+name], "spec.selector.matchLabels"))
+			require.Equal(t, 1, field(t, all["PodDisruptionBudget/"+name], "spec.maxUnavailable"))
 			monitor := all["ServiceMonitor/"+name]
-			require.Equal(t, "app.kubernetes.io/name", field(t, monitor, "spec.jobLabel"))
-			require.Equal(t, svc, field(t, monitor, "spec.endpoints.0.relabelings.0.replacement"))
+			require.Equal(t, selector, field(t, monitor, "spec.selector.matchLabels"))
+			shortName := workload
+			if serviceName(workload) == "script" {
+				shortName = "script"
+				require.Equal(t, "None", field(t, svc, "spec.clusterIP"))
+			}
+			label := field(t, monitor, "spec.jobLabel").(string)
+			require.Equal(t, shortName, field(t, svc, "metadata.labels").(object)[label])
+			require.Equal(t, shortName, field(t, monitor, "spec.endpoints.0.relabelings.0.replacement"))
 			require.Equal(t, "service", field(t, monitor, "spec.endpoints.0.relabelings.0.targetLabel"))
-			require.Equal(t, name, field(t, all["HorizontalPodAutoscaler/"+name], "spec.scaleTargetRef.name"))
+			require.Equal(t, "admin", field(t, monitor, "spec.endpoints.0.port"))
+			require.Equal(t, "/metrics", field(t, monitor, "spec.endpoints.0.path"))
 			require.NotContains(t, deploy["spec"], "replicas")
 			for probe, route := range map[string]string{"livenessProbe": "/healthz", "startupProbe": "/healthz", "readinessProbe": "/readyz"} {
 				require.Equal(t, object{"path": route, "port": "admin"}, field(t, pod, "containers.0."+probe+".httpGet"))
 			}
-			// 服务端和容器端口名称及编号保持一致。
-			require.Equal(t, "ClusterIP", field(t, all["Service/"+name], "spec.type"))
-			ports := field(t, all["Service/"+name], "spec.ports").([]any)
-			require.Len(t, field(t, pod, "containers.0.ports"), len(ports))
-			for i, p := range ports {
-				containerPort := field(t, pod, "containers.0.ports."+strconv.Itoa(i))
-				require.Equal(t, field(t, p, "targetPort"), field(t, containerPort, "name"))
-				require.Equal(t, field(t, p, "port"), field(t, containerPort, "containerPort"))
-			}
-			if svc == "apigw" {
-				require.NotContains(t, all, "Job/"+name+"-migrate")
-				return
-			}
-			migration := name + "-migrate"
-			job := all["Job/"+migration]
-			checkPod(t, all, job, migration)
-			require.Equal(t, "pre-install,pre-upgrade", field(t, job, "metadata.annotations").(object)["helm.sh/hook"])
-			require.Len(t, field(t, all["ExternalSecret/"+migration], "spec.data"), 2)
-			policy := all["NetworkPolicy/"+migration]
+			require.Equal(t, "starling/"+serviceName(workload)+":starling", field(t, pod, "containers.0.image"))
+			checkPorts(t, workload, svc, pod, all["Service/p1-mqtt"])
+			checkScaling(t, workload, all)
+			checkNetwork(t, workload, all)
+			checkCredentials(t, workload, all["ExternalSecret/"+name])
+			checkResources(t, workload, deploy)
+		})
+	}
+	checkEntrypoints(t, all)
+}
+
+func TestMigrationAccess(t *testing.T) {
+	t.Parallel()
+	all := renderObjects(t, "p1")
+	access := renderObjects(t, "access", "--set-string", "migrationAccessFor=p1")
+	require.Len(t, access, 2*len(migrationServices()))
+	for key := range access {
+		require.NotContains(t, all, key)
+	}
+	maps.Copy(all, access)
+	for weight, service := range migrationServices() {
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			name := "p1-" + service + "-migrate"
+			job := all["Job/"+name]
+			pod := checkPod(t, all, job, name)
+			require.Equal(t, "starling/"+service+":starling", field(t, pod, "containers.0.image"))
+			require.Equal(t, "Never", field(t, pod, "restartPolicy"))
+			annotations := field(t, job, "metadata.annotations").(object)
+			require.Equal(t, "pre-install,pre-upgrade", annotations["helm.sh/hook"])
+			require.Equal(t, strconv.Itoa(weight), annotations["helm.sh/hook-weight"])
+			require.Equal(t, "before-hook-creation,hook-succeeded", annotations["helm.sh/hook-delete-policy"])
+			require.Len(t, field(t, all["ExternalSecret/"+name], "spec.data"), 2)
+			policy := all["NetworkPolicy/"+name]
 			require.Empty(t, field(t, policy, "spec.ingress"))
-			require.Len(t, field(t, policy, "spec.egress"), 2)
-			require.Equal(t, 5432, field(t, policy, "spec.egress.1.ports.0.port"))
+			require.ElementsMatch(t, []string{
+				"kube-system/kube-dns:53/TCP", "kube-system/kube-dns:53/UDP", "databases/postgres:5432/TCP",
+			}, connections(t, policy, "egress"))
 		})
 	}
 }
@@ -137,6 +186,7 @@ func checkPod(t *testing.T, all map[string]object, workload object, name string)
 	require.Equal(t, name, field(t, all["ExternalSecret/"+name], "spec.target.name"))
 	for _, m := range field(t, c, "volumeMounts").([]any) {
 		require.Equal(t, true, field(t, m, "readOnly"))
+		require.NotContains(t, m, "subPath")
 	}
 	return pod
 }
@@ -155,14 +205,47 @@ func TestRejectUnsafeValues(t *testing.T) {
 		"keyIDs.device=invalid-id",
 		"migrationAccessFor=Not-DNS",
 		"peers.postgres.port=0",
+		"peers.tdengineReader.hosts={single}",
+		"peers.tdengineWriter.hosts={same,same}",
+		"peers.tdengineWriter.hosts={taosadapter-reader-a.databases.svc,other}",
+		"peers.tdengineReader.name=taosadapter-writer",
+		"peers.tdengineReader.name=postgres",
+		"peers.tdengineWriter.name=pgbouncer",
+		"readerAccessFor=p1,readerClientNamespace=iot",
+		"readerClientNamespace=iot",
+		"writerAccessFor=p1,writerClientNamespace=iot",
+		"writerClientNamespace=iot",
+		"writerJobName=td-maintenance",
+		"migrationAccessFor=p1,writerJobName=InvalidJob",
+		"script.pools={p0,p0}",
+		"script.standbyPools={p0}",
+		"script.drainingPools={p1}",
+		"script.dedicated.badtenant=p0",
+		"script.dedicated.00000000-0000-0000-0000-000000000000=p0",
+		"script.dedicated." + tenant + "=unknown",
+		"script.pools={p0},script.dedicated." + tenant + "=p0",
+		"workloadScaling.command.maxReplicas=5",
+		"workloadScaling.processor.maxReplicas=2,workloadScaling.processor.minReplicas=3",
+		"workloadScaling.data-writer.maxReplicas=5",
+		"workloadScaling.connector.maxReplicas=6",
+		"connector.terminationGracePeriodSeconds=179",
+		"ingress.idleTimeoutSeconds=74",
+		"ingress.host=bad..name",
+		"keda.monitoringEndpoint=nats:65536",
+		"keda.lagThreshold.processor-uplink=0",
 	} {
 		t.Run(override, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.CommandContext(t.Context(), "helm", "template", "p1", chart, "--set", override)
-			_, err := cmd.Output()
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit)
-			require.Contains(t, string(exit.Stderr), "Error")
+			reject(t, "--set", override)
 		})
 	}
+}
+
+func reject(t *testing.T, flags ...string) {
+	t.Helper()
+	args := append([]string{"template", "p1", chart}, flags...)
+	_, err := exec.CommandContext(t.Context(), "helm", args...).Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Contains(t, string(exit.Stderr), "Error")
 }

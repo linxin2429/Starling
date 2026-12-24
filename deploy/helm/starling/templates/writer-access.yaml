@@ -1,0 +1,3 @@
+{{- if .Values.writerAccessFor }}
+{{ include "starling.adapterAccess" (dict "root" . "unit" "writer") }}
+{{- end }}

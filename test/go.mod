@@ -21,15 +21,22 @@ require (
 	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/sdk/device-go v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/command v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/connector v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/data v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/device v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/pki v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/processor v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/push v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/scheduler v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/script v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
 	github.com/mochi-mqtt/server/v2 v2.7.9
 	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nkeys v0.4.16
 	github.com/pion/dtls/v3 v3.1.15
 	github.com/plgd-dev/go-coap/v3 v3.8.0
 	github.com/prometheus/client_golang v1.25.0
@@ -132,7 +139,6 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/jwt/v2 v2.8.2 // indirect
 	github.com/nats-io/nats-server/v2 v2.15.2 // indirect
-	github.com/nats-io/nkeys v0.4.16 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
@@ -187,10 +193,16 @@ replace (
 	github.com/linxin2429/Starling/protocol => ../protocol
 	github.com/linxin2429/Starling/sdk/device-go => ../sdk/device-go
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
+	github.com/linxin2429/Starling/services/command => ../services/command
+	github.com/linxin2429/Starling/services/connector => ../services/connector
+	github.com/linxin2429/Starling/services/data => ../services/data
 	github.com/linxin2429/Starling/services/device => ../services/device
 	github.com/linxin2429/Starling/services/iam => ../services/iam
 	github.com/linxin2429/Starling/services/pki => ../services/pki
+	github.com/linxin2429/Starling/services/processor => ../services/processor
 	github.com/linxin2429/Starling/services/product => ../services/product
+	github.com/linxin2429/Starling/services/push => ../services/push
 	github.com/linxin2429/Starling/services/scheduler => ../services/scheduler
+	github.com/linxin2429/Starling/services/script => ../services/script
 	github.com/mochi-mqtt/server/v2 => ../third_party/mochi-mqtt
 )

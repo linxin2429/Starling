@@ -1,0 +1,50 @@
+{{- $v := .Values -}}
+{{- $extra := $v.additionalKeyIDs | default dict -}}
+{{- $kids := concat (values $v.keyIDs) ($extra.jwt | default list) ($extra.refresh | default list) -}}
+{{- if ne (len (uniq $kids)) (len $kids) }}{{ fail "kid 不得重复" }}{{ end -}}
+{{- $id := include "starling.instance" . -}}
+{{- $access := compact (list $v.readerAccessFor $v.writerAccessFor $v.migrationAccessFor) -}}
+{{- if gt (len $access) 1 }}{{ fail "读端、写端与迁移访问层须分别发布" }}{{ end -}}
+{{- if and $v.writerBootstrap (or .Release.IsUpgrade $access) -}}
+  {{- fail "writerBootstrap 只能用于新装应用，不得在升级或访问层使用" -}}
+{{- end -}}
+{{- if and $v.writerJobName (not (or $v.writerAccessFor $v.migrationAccessFor)) -}}
+  {{- fail "writerJobName 仅用于写端和迁移访问层" -}}
+{{- end -}}
+
+{{/* 禁止共用 taosAdapter 及将其他依赖的选择器指向专用实例。 */}}
+{{- range $unit := list "reader" "writer" -}}
+  {{- $role := printf "tdengine%s" (title $unit) -}}
+  {{- $adapter := get $v.peers $role -}}
+  {{- $for := get $v (printf "%sAccessFor" $unit) -}}
+  {{- $ns := get $v (printf "%sClientNamespace" $unit) -}}
+  {{- if ne (empty $for) (empty $ns) -}}
+    {{- fail (printf "%sAccessFor 和 %sClientNamespace 必须同时指定" $unit $unit) -}}
+  {{- end -}}
+  {{- if and $for (ne $.Release.Namespace $adapter.namespace) -}}
+    {{- fail (printf "%s 访问层必须发布到对应 taosAdapter 所在命名空间" $role) -}}
+  {{- end -}}
+  {{- range $name, $peer := $v.peers -}}
+    {{- if and (ne $name $role) (eq $peer.name $adapter.name) (eq $peer.namespace $adapter.namespace) -}}
+      {{- fail (printf "%s 不能与 %s 共用 Pod 选择器" $role $name) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- range $host := $v.peers.tdengineReader.hosts -}}
+  {{- if has $host $v.peers.tdengineWriter.hosts }}{{ fail "读写 taosAdapter 不能共用端点" }}{{ end -}}
+{{- end -}}
+
+{{- $pools := concat $v.script.pools $v.script.standbyPools $v.script.drainingPools -}}
+{{- if ne (len (uniq $pools)) (len $pools) }}{{ fail "脚本池不能同时处于接收请求、待命或排空状态" }}{{ end -}}
+{{- range $pool := $pools -}}
+  {{- if gt (len (printf "%s-script-%s" $id $pool)) 63 }}{{ fail "脚本池 Service 名最多 63 个字符" }}{{ end -}}
+{{- end -}}
+{{- range $name, $_ := $v.image.canary -}}
+  {{- if and (ne $name "data-writer") (not (has (trimPrefix "script-" $name) $pools)) }}{{ fail "灰度镜像必须指向已部署的脚本池" }}{{ end -}}
+{{- end -}}
+{{- range $tenant, $pool := $v.script.dedicated -}}
+  {{- if not (has $pool $v.script.pools) }}{{ fail "专属池必须存在于 script.pools" }}{{ end -}}
+{{- end -}}
+{{- if and (eq $v.environment "prod") (lt (int $v.connector.waitReplicas) 1) }}{{ fail "生产环境必须等待 Valkey 副本持久化" }}{{ end -}}
+{{- if eq (len (values $v.script.dedicated | uniq)) (len $v.script.pools) }}{{ fail "必须至少保留一个共享脚本池" }}{{ end -}}
+{{- if gt (int (last (splitList ":" $v.keda.monitoringEndpoint))) 65535 }}{{ fail "NATS 监控端口不得超过 65535" }}{{ end -}}
