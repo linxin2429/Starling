@@ -383,7 +383,7 @@ message DisableDeviceRequest {
 
 - **API-30 必须**：更新使用 `PATCH` + `google.protobuf.FieldMask update_mask`（AIP-134），`update_mask` 标注 `OPTIONAL`。
 - **API-31 必须**：语义如下：
-  - 省略 `update_mask`：只更新请求中有值的字段；
+  - 省略 `update_mask`：只更新请求中有值的字段。REST 的掩码只取自查询参数 `updateMask`，网关不从请求体推断；
   - `update_mask` 为 `*`：全量替换（未提供的可变字段被清空）；
   - mask 中出现未知或不可更新的字段：`INVALID_ARGUMENT`（metadata `field.update_mask` 说明原因）；
   - 修改 `IMMUTABLE` 字段：`INVALID_ARGUMENT`；

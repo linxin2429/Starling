@@ -22,6 +22,8 @@ plugins:
     opt:
       - paths=source_relative
       - generate_unbound_methods=false
+      # 省略 updateMask 时网关不从请求体推断掩码，由服务按 API-31 只取有值的字段；推断会把 etag 与零值字段写入掩码
+      - allow_patch_feature=false
   - local: protoc-gen-go-errors
     out: gen/go
     opt: paths=source_relative
@@ -33,5 +35,7 @@ plugins:
       - disable_default_errors=true
       # {name=users/*} 展开为 users/{user}，各资源的路径在聚合文档中互不冲突（Swagger 2.0 的路径键不含变量模式）
       - expand_slashed_path_patterns=true
+      # 与 grpc-gateway 取值相同；为 false 时 PATCH 接口的文档列出查询参数 updateMask
+      - allow_patch_feature=false
 inputs:
   - directory: proto

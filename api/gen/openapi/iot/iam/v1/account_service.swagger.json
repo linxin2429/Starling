@@ -125,6 +125,13 @@
               },
               "title": "要更新的账号，etag 用于乐观锁。"
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段，如 user.display_name。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [

@@ -266,6 +266,13 @@
                 "nodeType"
               ]
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段；\"*\" 表示全量替换可更新字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [

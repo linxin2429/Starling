@@ -232,6 +232,13 @@
                 "type"
               ]
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段，只允许 display_name、description、filter；\"*\" 表示全量替换这三个（API-31，见方法注释）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [

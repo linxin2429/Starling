@@ -17,6 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -137,21 +141,40 @@ func TestRouteTableConsistency(t *testing.T) {
 	}, notReplayable)
 }
 
-// recordingBackend 是接受任意方法的 bufconn 后端：记录方法名，回复空消息（客户端按响应类型的零值解码）。
+// recordingBackend 是接受任意方法的 bufconn 后端：记录方法名与最近一次请求的编码，回复空消息（客户端按响应类型的零值解码）。
 type recordingBackend struct {
 	mu      sync.Mutex
 	methods []string
+	request []byte
 }
 
 func (b *recordingBackend) handle(_ any, stream grpc.ServerStream) error {
 	m, _ := grpc.MethodFromServerStream(stream)
+	req := &emptypb.Empty{}
+	err := stream.RecvMsg(req)
 	b.mu.Lock()
 	b.methods = append(b.methods, m)
+	b.request = req.ProtoReflect().GetUnknown() // 全部字段对 Empty 都是未知字段，即请求的原始编码
 	b.mu.Unlock()
-	if err := stream.RecvMsg(&emptypb.Empty{}); err != nil {
+	if err != nil {
 		return err
 	}
 	return stream.SendMsg(&emptypb.Empty{})
+}
+
+// lastRequest 按 RPC 的请求类型解码最近一次请求。
+func (b *recordingBackend) lastRequest(t *testing.T, rpc string) protoreflect.Message {
+	t.Helper()
+	svc, method := splitRPC(t, rpc)
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(svc + "." + method))
+	require.NoError(t, err)
+	md, ok := d.(protoreflect.MethodDescriptor)
+	require.True(t, ok, rpc)
+	msg := dynamicpb.NewMessage(md.Input())
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	require.NoError(t, proto.Unmarshal(b.request, msg))
+	return msg
 }
 
 func (b *recordingBackend) take() []string {
@@ -324,6 +347,45 @@ func TestGatewayResolvesEveryRoute(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, w.Code, p)
 	}
 	assert.Empty(t, backend.take())
+}
+
+// TestPatchMaskOnlyFromQuery 校验 API-31：每个 PATCH 接口的掩码只取自查询参数 updateMask。省略时后端收到空掩码，由后端只更新
+// 有值的字段，因此请求体可以携带 etag；若网关从请求体推断掩码，etag 会进入掩码而被后端以 INVALID_ARGUMENT 拒绝。
+func TestPatchMaskOnlyFromQuery(t *testing.T) {
+	t.Parallel()
+	h, backend, _ := routedGateway(t)
+	withEtag := 0
+	for _, r := range gatewayRoutes(t).Routes() {
+		if r.Method != http.MethodPatch {
+			continue
+		}
+		for query, want := range map[string]string{"": "", "?updateMask=a,b": "a,b"} {
+			for _, body := range []string{"{}", `{"etag":"\"1\""}`} {
+				req := httptest.NewRequestWithContext(context.Background(), r.Method, samplePath(r.Template)+query,
+					strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer good")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if body != "{}" && w.Code == http.StatusBadRequest {
+					continue // 资源没有 etag 字段
+				}
+				require.Equal(t, http.StatusOK, w.Code, "%s %s: %s", r.RPC, body, w.Body.String())
+				if body != "{}" {
+					withEtag++
+				}
+				msg := backend.lastRequest(t, r.RPC)
+				mask := msg.Get(msg.Descriptor().Fields().ByName("update_mask")).Message()
+				paths := mask.Get(mask.Descriptor().Fields().ByName("paths")).List()
+				got := make([]string, 0, paths.Len())
+				for i := range paths.Len() {
+					got = append(got, paths.Get(i).String())
+				}
+				assert.Equal(t, want, strings.Join(got, ","), "%s%s %s", r.RPC, query, body)
+			}
+		}
+	}
+	assert.Positive(t, withEtag, "至少一个 PATCH 资源带 etag")
 }
 
 func TestSamplePath(t *testing.T) {

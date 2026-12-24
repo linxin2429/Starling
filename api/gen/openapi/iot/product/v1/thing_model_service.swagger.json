@@ -95,6 +95,13 @@
               },
               "title": "要更新的草稿，name 标识目标资源，etag 用于乐观锁。"
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段，只接受 thing_model 或 *。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [

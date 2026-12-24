@@ -258,6 +258,13 @@
                 "deviceName"
               ]
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段，只允许 display_name、tags、location、department；\"*\" 表示全量替换这四个（未提供的字段被清空，API-31）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [

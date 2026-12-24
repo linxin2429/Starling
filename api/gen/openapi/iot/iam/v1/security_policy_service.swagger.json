@@ -105,6 +105,13 @@
               },
               "title": "要更新的安全策略，etag 用于乐观锁。"
             }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段（支持子字段路径，如 lockout_policy.max_failures）；\"*\" 表示全量替换。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
