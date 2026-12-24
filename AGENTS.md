@@ -212,7 +212,7 @@ configs/  docs/  scripts/
 ## 7. 测试要求
 
 - **单元测试**：表驱动；禁止 sleep，改用 eventually 辅助函数；时钟可控。
-  - 覆盖率门禁：pkg / protocol ≥ 80%、biz ≥ 70%、变更行 ≥ 80%。
+  - 覆盖率门禁：pkg / protocol / sdk ≥ 80%、biz ≥ 70%、变更行 ≥ 80%。
 - **集成测试**：使用 testcontainers 起真实依赖，文件头加 `//go:build integration`。
 - **fuzz**：协议解析、TSL、DSL、拆包器等解析类代码必须有 fuzz 测试。
 - **e2e**：放在 `test/e2e`，使用模拟器 + REST 客户端，跑在 compose 全栈上。

@@ -947,7 +947,7 @@ services/<svc>/
 |---|---|
 | lint | golangci-lint、buf lint/breaking、api-linter、生成代码漂移检查、hadolint、helm lint、squawk、gitleaks |
 | **docs-lint** | Markdown lint；所有 ```` ```mermaid ```` 代码块用 mermaid-cli 渲染校验 |
-| test | `go test -race -shuffle=on`；变更行覆盖率 ≥ 80%，biz ≥ 70%，pkg ≥ 80% |
+| test | `go test -race -shuffle=on`；变更行覆盖率 ≥ 80%，biz ≥ 70%，pkg / protocol / sdk ≥ 80% |
 | integration | testcontainers：PG / Valkey / NATS / TDengine / SeaweedFS |
 | security | govulncheck；trivy（HIGH/CRITICAL 阻断）；go-licenses；syft 生成 SBOM；cosign 签名 |
 | build | 多架构镜像（amd64/arm64），ldflags 注入版本 |

@@ -56,7 +56,7 @@ flowchart LR
 
 - [ ] 包职责单一，不含某个服务专属的业务逻辑；依赖符合模块依赖矩阵（`protocol`、`sdk` 不引入重型依赖）
 - [ ] 每个导出符号有中文文档注释，`doc.go` 说明包的用途、并发安全性与使用示例；关键用法有可运行的 `Example` 测试
-- [ ] 覆盖率达到门禁：`pkg/`、`protocol/` ≥ 80%（`make cover-check`）
+- [ ] 覆盖率达到门禁：`pkg/`、`protocol/`、`sdk/` ≥ 80%（`make cover-check`）
 - [ ] 解析类代码（协议、Topic、TSL、DSL、拆包器）有 fuzz 测试，发现的失败输入已入库（TEST-32～TEST-34）
 - [ ] 涉及外部依赖的包（`db`、`tdx`、`mq`、`cache` 等）有集成测试
 - [ ] 启动 goroutine 的组件提供明确的停止方式，测试中无 goroutine 泄漏

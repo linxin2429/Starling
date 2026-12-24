@@ -10,11 +10,14 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
+	github.com/gorilla/websocket v1.5.3
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.33.0
 	github.com/icholy/digest v1.2.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/sdk/device-go v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/device v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
@@ -91,7 +94,6 @@ require (
 	github.com/gobwas/ws v1.5.0 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.1 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
@@ -108,7 +110,6 @@ require (
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/v2 v2.4.1 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
-	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magiconair/properties v1.18.12 // indirect
 	github.com/maypok86/otter/v2 v2.4.0 // indirect
@@ -181,6 +182,7 @@ replace (
 	github.com/linxin2429/Starling/api => ../api
 	github.com/linxin2429/Starling/pkg => ../pkg
 	github.com/linxin2429/Starling/protocol => ../protocol
+	github.com/linxin2429/Starling/sdk/device-go => ../sdk/device-go
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
 	github.com/linxin2429/Starling/services/device => ../services/device
 	github.com/linxin2429/Starling/services/iam => ../services/iam

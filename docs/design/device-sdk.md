@@ -943,7 +943,7 @@ func (c *Client) Pending() int // 尚未完成的上行条数
 func (c *Client) UpdateCredential(cred Credential) error
 
 // 上行：默认阻塞到完成、失败或 ctx 结束。可并发调用，可在 Run 之前调用。
-// 三个 Publish 方法只接受 WithCompletion，传入其他选项时返回错误。
+// 三个 Publish 方法接受 WithCompletion 与 WithPublicationID，传入其他选项时返回错误。
 func (c *Client) ReportProperties(ctx context.Context, props Properties, opts ...ReportOption) (*Receipt, error)
 func (c *Client) ReportEvent(ctx context.Context, eventID string, params any, opts ...ReportOption) (*Receipt, error)
 func (c *Client) ReportBatch(ctx context.Context, batch *Batch, opts ...ReportOption) (*Receipt, error)
@@ -962,7 +962,7 @@ func (c *Client) HandleBroadcast(h func(ctx context.Context, path string, payloa
 
 // Receipt 是一次上行的结果。
 type Receipt struct {
-    ID        string       // 报文 id；透传与自定义 Topic 为空
+    ID        string       // 报文 id；透传与自定义 Topic 默认留空
     Committed bool         // 平台已持久化
     Reply     *alink.Reply // 平台应答；不要求应答时为 nil
     Attempts  int          // 写出次数
@@ -996,6 +996,10 @@ func WithQoS0() ReportOption                 // 不入队，不等待确认与�
 // WithCompletion 使方法在入队后立即返回，此时 Receipt 只有 ID；入队失败直接返回错误，不调用 f。
 // 报文结束时调用一次 f，参数与阻塞调用的返回值相同。f 的限制与 Hooks 相同；不能与 WithQoS0 同用。
 func WithCompletion(f func(*Receipt, error)) ReportOption
+
+// WithPublicationID 只为 Publish、PublishRaw、PublishUser 关联本地回执与回调。
+// 标识由应用提供，不写入报文，不用于配对应答，也不改变 MQTT 的确认方式。
+func WithPublicationID(id string) ReportOption
 
 // PropertySet 是一次属性设置。参数保留原始 JSON，避免整数丢失精度。
 type PropertySet struct {
@@ -1037,7 +1041,7 @@ func WithRawErrorEncoder(f func(payload []byte, code int) (reply []byte, ok bool
 报文确认过一次之后，后续重发无论如何结束，`Committed` 都为真。
 
 - `State` 与全部上报方法并发安全。`Client` 不启动不受 `Run` 管理的 goroutine，`Run` 等处理函数全部返回后才返回（第 6.4 节）。
-- **回调**：`Hooks` 的字段都可以为空，同步调用，不得阻塞，也不得调用会等待结果的上报方法。应用据此接入自己的指标系统，SDK 不依赖 Prometheus 与 OpenTelemetry。
+- **回调**：`Hooks` 的字段都可以为空。回调在对应操作中同步执行，多个操作之间可能并发调用。回调须保证并发安全，不得阻塞，也不得调用会等待结果的上报方法。应用据此接入自己的指标系统，SDK 不依赖 Prometheus 与 OpenTelemetry。
 
   | 字段 | 参数 | 时机 |
   |---|---|---|
@@ -1045,7 +1049,8 @@ func WithRawErrorEncoder(f func(payload []byte, code int) (reply []byte, ok bool
   | `Disconnected` | `Disconnect{Online, AcceptedAt, By, Code, Err, Class, RetryIn}` | 断开或一次连接尝试失败。`Online` 为此前是否在线；`AcceptedAt` 含义同上，没有收到成功的 CONNACK 时为零值；`By` 为 `local`、`server`、`network`；`Class` 为第 6.2 节的分类；`RetryIn` 为下次重连前的等待 |
   | `Alert` | `Alert{Class, Code, Err}` | 进入长退避，或持续超限被断开 |
   | `SubscriptionRejected` | `filter string, code byte` | 自定义或广播过滤器被拒绝 |
-  | `UplinkAttempt` | `UplinkAttempt{Method, ID, Topic, Attempt, Bytes, Code, Duration, Err}` | 每次写出得到确认结果；`Duration` 为写出到确认 |
+  | `UplinkSending` | `id string, at time.Time` | 每次上报写入传输层前触发，含 QoS0 与重发，不含下行应答。`id` 为本地回执 ID，可以为空。`at` 与 `UplinkAttempt.SentAt` 一致。可借此归属先于 PUBACK 到达的透传应答，写出是否成功仍由后续回调反映 |
+  | `UplinkAttempt` | `UplinkAttempt{Method, ID, Topic, Attempt, Bytes, Code, SentAt, Duration, RetryCause, Err}` | 每次写出得到确认结果。`SentAt` 为开始写出的时刻，`Duration` 为写出到确认的耗时。`RetryCause` 首次写出为空，重发时为 `nack`、`disconnect`（含 PUBACK 超时）、`reply_timeout` 或 `reply_error` |
   | `UplinkDone` | `UplinkResult{Method, ID, Topic, Receipt, ReplyLatency, Err}` | 一条上行结束，下行应答在得到确认或被永久拒绝时同样触发；`ReplyLatency` 为最后一次写出到应答 |
   | `UplinkFault` | `UplinkFault{Method, Code, Msg, LastID, LastSent}` | 收到 `id` 为空的应答；后两项为该 method 最近一次写出的线索 |
   | `UplinkPaused` | `code byte, wait time.Duration` | 否定确认使队列暂停 |

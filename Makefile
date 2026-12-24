@@ -315,7 +315,8 @@ test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
 	@mkdir -p $(COVER_DIR)
 	@for d in $(MODULE_DIRS); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+		coverpkg=; case "$$d" in $(ROOT)/sdk/*) coverpkg=-coverpkg=./... ;; esac; \
+		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic $$coverpkg \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
 	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
@@ -332,9 +333,9 @@ test-scripts: tools ## 脚本自测（scripts/*-test.sh）
 	@for f in scripts/*-test.sh; do "./$$f"; done
 
 .PHONY: cover-check
-cover-check: tools ## 覆盖率门禁（pkg ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
+cover-check: tools ## 覆盖率门禁（pkg / protocol / sdk ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
 	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
-		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' \
+		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule 'sdk/=$(COVER_PKG_MIN)' \
 		-rule 'services/*/internal/biz/=$(COVER_BIZ_MIN)' -rule 'apps/*/internal/biz/=$(COVER_BIZ_MIN)'
 
 # 同时读取单元测试与集成测试（存在时）的覆盖率，只由集成测试覆盖的 data 层代码也能计入

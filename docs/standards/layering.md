@@ -295,7 +295,7 @@ flowchart LR
 | `api` | 只放 proto 与生成代码；生成代码入库并做漂移检查；不依赖任何本地模块 |
 | `pkg` | 只放与业务无关的基础设施；每个包有清晰的 godoc；覆盖率 ≥ 80% |
 | `protocol` | 只依赖标准库和极少量轻量库；禁止引入 grpc、pgx、nats 等重型依赖；覆盖率 ≥ 80% |
-| `sdk/device-go` | 只依赖 `protocol`；第三方依赖需特别评审（设备侧体积与兼容性） |
+| `sdk/device-go` | 只依赖 `protocol`；第三方依赖需特别评审（设备侧体积与兼容性）；覆盖率 ≥ 80% |
 | `apps/*` | 遵循与服务相同的分层思想；`allinone` 只做装配，不写业务逻辑 |
 | `test` | 可依赖任意模块；e2e 与集成测试使用 build tag（见 [测试规范](testing.md)） |
 | `tools` | 独立模块；新增工具见 [依赖管理规范](dependency-management.md) |
