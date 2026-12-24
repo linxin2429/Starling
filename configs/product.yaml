@@ -50,7 +50,7 @@ kms:
 
 # 内部主体令牌（受众 iot-internal）的签发方策略：apigw 可代表用户、应用与服务，
 # 下游服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入。
-# 内部接口按 internal.callers 逐方法放行；connector、processor、command 有本地密钥对后在此登记
+# 内部接口按 internal.callers 逐方法放行；只有 script 能读取已发布脚本源码。
 principal_token:
   keys:
     apigwdev1:
@@ -62,8 +62,20 @@ principal_token:
     datadev1:
       service: data
       principal_types: [service]
+    connectordev1:
+      service: connector
+      principal_types: [service]
+    processordev1:
+      service: processor
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
+    scriptdev1:
+      service: script
+      principal_types: [service]
 
-# product 的服务身份签名密钥（调用 iam 的 ResolveRolePermissions 和 device 的 CountProductDevices）：当前 kid，私钥经 *_FILE 注入
+# product 的服务身份签名密钥（调用 iam、device、script）：当前 kid，私钥经 *_FILE 注入
 service_token:
   active: productdev1
 
@@ -75,3 +87,10 @@ device:
   target: dns:///device:9000
   timeout: 1s
   max_attempts: 1
+
+# 池名与专属表和 processor、command 保持一致。调试与检查使用 5s 上限且不重试。
+script:
+  pools:
+    p0: {target: "dns:///script-p0:9000", timeout: 2s, max_attempts: 1}
+    p1: {target: "dns:///script-p1:9000", timeout: 2s, max_attempts: 1}
+  dedicated: {}

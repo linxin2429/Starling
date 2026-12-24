@@ -12,7 +12,7 @@ import (
 func registerTopicClass(w *wireCtx) ([]app.Component, error) {
 	uc := biz.NewTopicClassUsecase(biz.TopicClassDeps{
 		Tx: w.tx, Events: w.events, Auditor: w.auditor, IDs: w.ids, Products: data.NewProductRepo(w.data),
-		TopicClasses: data.NewTopicClassRepo(w.data), Metrics: w.metrics,
+		TopicClasses: data.NewTopicClassRepo(w.data), Scripts: data.NewScriptRepo(w.data), Metrics: w.metrics,
 	})
 	service.RegisterTopicClassAudit(w.auditCodec)
 	productv1.RegisterTopicClassServiceServer(w.grpc.GRPC(), service.NewTopicClassService(uc))

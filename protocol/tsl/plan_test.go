@@ -638,3 +638,50 @@ func BenchmarkParsePlan1000(b *testing.B) {
 		}
 	}
 }
+
+// TestReservedServiceIdentifier 核对保留后缀只影响新服务，历史模型仍可解码、编辑和再发布。
+func TestReservedServiceIdentifier(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"x_reply", "X_REPLY", "reply", "x_reply_v2"} {
+		t.Run(id, func(t *testing.T) {
+			s := Service{Identifier: id, Name: "服务", CallType: CallSync}
+			m := &Model{
+				Services: []Service{s},
+				Modules:  []Module{{Identifier: "pump", Name: "水泵", Services: []Service{s}}},
+			}
+			raw, err := m.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous, err := ParseCanonical(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := (&Ledger{}).Plan(m, PlanOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id == "x_reply" {
+				errs := first.Errors()
+				if len(errs) != 2 || !hasIssue(errs, SeverityError, RuleReservedServiceIdentifier, "services."+id) ||
+					!hasIssue(errs, SeverityError, RuleReservedServiceIdentifier, "modules.pump.services."+id) {
+					t.Fatalf("新增服务的错误不符：%v", errs)
+				}
+			} else if len(first.Errors()) != 0 {
+				t.Fatalf("合法标识符被拒绝：%v", first.Errors())
+			}
+
+			// 采用旧规则允许持久化的台账，验证既有服务不受新规则约束。
+			b, err := first.Next.MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, err := UnmarshalLedger(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Services[0].Name = "新名称"
+			publish(t, ledger, m, previous, 0)
+		})
+	}
+}

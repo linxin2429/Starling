@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -305,18 +306,22 @@ func productToModel(p *biz.Product) (productModel, error) {
 		ID: p.ID, TenantID: p.TenantID, ProductKey: p.ProductKey, DisplayName: p.DisplayName,
 		Description: p.Description, CategoryID: uuidPtr(p.CategoryID), NodeType: string(p.NodeType),
 		DataFormat: string(p.DataFormat), State: string(p.State), AccessConfig: access, RuntimeConfig: runtime,
-		ThingModelVersion: p.ThingModelVersion, PublishTime: utcPtr(p.PublishTime), Revision: p.Revision,
+		ThingModelVersion: p.ThingModelVersion, ScriptVersion: p.ScriptVersion,
+		PublishTime: utcPtr(p.PublishTime), Revision: p.Revision,
 	}, nil
 }
 
 func productFromModel(row *productModel) (*biz.Product, error) {
 	access, err := decodeAccess(row.AccessConfig)
 	if err != nil {
-		return nil, fmt.Errorf("产品 %s 的接入配置: %w", row.ID, err)
+		return nil, biz.CorruptedProduct(row.ID, "产品接入配置无法解码").WithCause(err)
 	}
 	runtime, err := decodeRuntime(row.RuntimeConfig)
 	if err != nil {
-		return nil, fmt.Errorf("产品 %s 的运行配置: %w", row.ID, err)
+		return nil, biz.CorruptedProduct(row.ID, "产品运行配置无法解码").WithCause(err)
+	}
+	if !validProductEnums(row) {
+		return nil, biz.CorruptedProduct(row.ID, "产品枚举列取值无效")
 	}
 	return &biz.Product{
 		ID: row.ID, TenantID: row.TenantID, ProductKey: row.ProductKey,
@@ -325,10 +330,22 @@ func productFromModel(row *productModel) (*biz.Product, error) {
 		},
 		CategoryID: derefUUID(row.CategoryID), NodeType: biz.NodeType(row.NodeType),
 		DataFormat: biz.DataFormat(row.DataFormat), State: biz.ProductState(row.State),
-		ThingModelVersion: row.ThingModelVersion, PublishTime: utcPtr(row.PublishTime), Revision: row.Revision,
+		ThingModelVersion: row.ThingModelVersion, ScriptVersion: row.ScriptVersion,
+		PublishTime: utcPtr(row.PublishTime), Revision: row.Revision,
 		CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(), CreatedBy: row.CreatedBy,
 		UpdatedBy: row.UpdatedBy,
 	}, nil
+}
+
+// validProductEnums 防止未知的存储值被转为 UNSPECIFIED 后进入下游的配置缓存。
+func validProductEnums(row *productModel) bool {
+	return slices.Contains([]biz.NodeType{
+		biz.NodeDirect, biz.NodeGateway, biz.NodeSubDevice,
+		biz.NodeEdge, biz.NodeVideo,
+	},
+		biz.NodeType(row.NodeType)) &&
+		(row.DataFormat == string(biz.DataFormatAlinkJSON) || row.DataFormat == string(biz.DataFormatRaw)) &&
+		(row.State == string(biz.ProductDeveloping) || row.State == string(biz.ProductPublished))
 }
 
 // 配置的存储格式：AccessConfig / RuntimeConfig 的 protojson（第 5.2 节）。回读忽略未知字段，未设置的 Duration 记为

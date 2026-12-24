@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/scriptclient"
 	"github.com/linxin2429/Starling/services/product/conf"
 	"github.com/linxin2429/Starling/services/product/internal/data"
 )
@@ -39,8 +40,9 @@ type infra struct {
 	serviceKeys *authn.KeySet
 	// iam 为 iam 内部接口客户端（以 product 服务身份调用）。
 	iam *iamclient.Client
-	// device 与 iam 共用签名密钥，令牌受众不同。
+	// device 与 script 共用令牌源，二者与 iam 共用签名密钥，令牌受众不同。
 	device devicev1.InternalServiceClient
+	script *scriptclient.Client
 	// identity 为本实例标识（leader 选举）。
 	identity string
 }
@@ -101,21 +103,9 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 		return nil, fmt.Errorf("product: 连接 iam: %w", err)
 	}
 	a.OnStop("iam", in.iam.Close)
-	issuer, err := authn.NewPrincipalTokenIssuer(cfg.PrincipalToken.PrincipalTokenConfig, in.serviceKeys,
-		a.Clock(), idgen.V7{})
-	if err != nil {
-		return nil, fmt.Errorf("product: 创建内部令牌签发器: %w", err)
+	if err := in.openClients(ctx, a, cfg); err != nil {
+		return nil, err
 	}
-	deviceTokens, err := authn.NewServiceTokenSource(issuer, conf.Name, authn.DefaultServiceTokenRefreshBefore)
-	if err != nil {
-		return nil, fmt.Errorf("product: 创建 device 服务令牌源: %w", err)
-	}
-	conn, err := grpcx.Dial(cfg.Device, deviceTokens)
-	if err != nil {
-		return nil, fmt.Errorf("product: 连接 device: %w", err)
-	}
-	a.OnStop("device", func(context.Context) error { return conn.Close() })
-	in.device = devicev1.NewInternalServiceClient(conn)
 	in.identity = instanceID()
 	return in, nil
 }
@@ -166,4 +156,31 @@ func instanceID() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b) // crypto/rand.Read 不会失败
 	return host + "-" + hex.EncodeToString(b)
+}
+
+// openClients 使用同一个 iot-internal 令牌源。连接按需建立，脚本池不参与产品服务的就绪判定。
+func (in *infra) openClients(ctx context.Context, a *app.App, cfg *conf.Config) error {
+	issuer, err := authn.NewPrincipalTokenIssuer(cfg.PrincipalToken.PrincipalTokenConfig, in.serviceKeys,
+		a.Clock(), idgen.V7{})
+	if err != nil {
+		return fmt.Errorf("product: 创建内部令牌签发器: %w", err)
+	}
+	internalTokens, err := authn.NewServiceTokenSource(issuer, conf.Name, authn.DefaultServiceTokenRefreshBefore)
+	if err != nil {
+		return fmt.Errorf("product: 创建内部服务令牌源: %w", err)
+	}
+	conn, err := grpcx.Dial(cfg.Device, internalTokens)
+	if err != nil {
+		return fmt.Errorf("product: 连接 device: %w", err)
+	}
+	a.OnStop("device", func(context.Context) error { return conn.Close() })
+	in.device = devicev1.NewInternalServiceClient(conn)
+
+	in.script, err = scriptclient.NewWithContext(ctx, cfg.Script, internalTokens, a.Metrics(), a.Logger(),
+		scriptclient.WithClock(a.Clock()))
+	if err != nil {
+		return fmt.Errorf("product: 创建脚本池客户端: %w", err)
+	}
+	a.OnStop("script", in.script.Close)
+	return nil
 }

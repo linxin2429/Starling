@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,10 @@ import (
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/log"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
 // newTestTracing 返回记录已结束 span 的业务追踪。
@@ -141,4 +145,35 @@ func TestTracingSkipsOtherServices(t *testing.T) {
 	assert.Empty(t, rec.Ended())
 	assert.False(t, expectedFailure(errorx.CodeInternal))
 	assert.True(t, expectedFailure(errorx.CodeCanceled))
+}
+
+// TestScriptTraceSanitized 从真实的校验错误出发，确认脚本数据不会随请求转入日志与追踪。
+func TestScriptTraceSanitized(t *testing.T) {
+	t.Parallel()
+	id := idgen.New()
+	draft := &biz.ScriptDraft{ProductID: id, BaseVersion: 12, Source: "private-source"}
+	errCases := []error{
+		draft.VerifySource(),
+		biz.ErrProductScriptNotFound.WithMetadata("product_id", id.String(), "version", "12").WithCause(biz.ErrMissingScriptVersion),
+	}
+	for _, errCase := range errCases {
+		var buf bytes.Buffer
+		logger, _, err := log.New(log.Config{}, &buf)
+		require.NoError(t, err)
+		ctx := log.Into(t.Context(), logger)
+		tr, rec := newTestTracing()
+		info := &grpc.UnaryServerInfo{FullMethod: productv1.ScriptService_RunScriptDraft_FullMethodName}
+		req := &productv1.RunScriptDraftRequest{Name: biz.ScriptDraftResourceName(id), Data: []byte("private-input")}
+		_, err = tr.unary(ctx, req, info, func(context.Context, any) (any, error) {
+			return &productv1.RunScriptDraftResponse{Data: []byte("private-output")}, errCase
+		})
+		require.ErrorIs(t, err, errCase)
+		assert.Contains(t, buf.String(), id.String())
+		assert.Contains(t, buf.String(), `"version":"12"`)
+		assert.NotContains(t, buf.String(), "private-")
+		require.Len(t, rec.Ended(), 1)
+		sp := rec.Ended()[0]
+		assert.Equal(t, id.String(), spanAttrs(sp)["iot.product_id"].AsString())
+		assert.NotContains(t, fmt.Sprint(sp.Attributes(), sp.Events(), sp.Status()), "private-")
+	}
 }

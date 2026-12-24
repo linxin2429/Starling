@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -14,7 +15,9 @@ import (
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/log"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
 // tracerName 是 product 业务 span 的 instrumentation scope（取包路径）。
@@ -69,6 +72,11 @@ func (t *tracing) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo
 	code := errorx.CodeOf(err)
 	span.SetAttributes(attrStatusCode.Int(int(code)))
 	if err != nil {
+		if errors.Is(err, biz.ErrScriptDigestMismatch) || errors.Is(err, biz.ErrMissingScriptVersion) {
+			e := errorx.From(err)
+			meta := e.Metadata()
+			log.From(ctx).ErrorContext(ctx, e.Message(), "product_id", meta["product_id"], "version", meta["version"])
+		}
 		reason := errorx.ReasonOf(err)
 		span.SetAttributes(attrReason.String(reason))
 		if !expectedFailure(code) {

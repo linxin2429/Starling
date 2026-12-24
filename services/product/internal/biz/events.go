@@ -46,6 +46,7 @@ const (
 	ChangeTopicClassesChanged ProductChange = 5
 	ChangeSecretReset         ProductChange = 6
 	ChangeDeleted             ProductChange = 7
+	ChangeScriptPublished     ProductChange = 8
 )
 
 // ProductChanged 对应 dom.product.product.changed：下游可见配置已变化（缓存失效广播，ADR-0033）。

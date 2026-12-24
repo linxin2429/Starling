@@ -25,11 +25,12 @@ import (
 //go:embed *.sql
 var FS embed.FS
 
-// Go 迁移的版本号（T1 版本段）。
+// Go 迁移的版本号。
 const (
-	versionOutbox = 20261206010000
-	versionDEK    = 20261206010700
-	versionGrants = 20261206019000
+	versionOutbox       = 20261206010000
+	versionDEK          = 20261206010700
+	versionGrants       = 20261206019000
+	versionScriptGrants = 20261224155939
 )
 
 // Roles 是迁移中引用的部署角色名（PG-03）。
@@ -49,6 +50,7 @@ type Roles struct {
 //     UPDATE (deleted_at, updated_at, updated_by)，不能删除、不能修改 product_key 与 owner_tenant_id，第 8.3 节）；
 //     物模型版本只插入（撤销应用账号的 UPDATE、DELETE、TRUNCATE，版本不可变）；品类只软删除
 //     （撤销应用账号的 DELETE、TRUNCATE，编码含已删除行永不复用，第 8.2 节）。
+//   - 20261224155939：已发布的脚本版本只允许应用账号查询与插入。
 func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if r.App == "" || r.Platform == "" {
 		return nil, errors.New("migrations: 需要应用账号与平台账号的角色名")
@@ -79,6 +81,9 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 		goose.NewGoMigration(versionOutbox, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		dek,
 		goose.NewGoMigration(versionGrants, exec(grants), exec(revert)),
+		goose.NewGoMigration(versionScriptGrants,
+			exec("REVOKE UPDATE, DELETE, TRUNCATE ON product_script_version FROM "+r.App),
+			exec("GRANT UPDATE, DELETE ON product_script_version TO "+r.App)),
 	}, nil
 }
 

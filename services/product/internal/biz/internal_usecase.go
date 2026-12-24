@@ -35,6 +35,7 @@ type InternalDeps struct {
 	Products     ProductRepo
 	TopicClasses TopicClassRepo
 	ThingModels  ThingModelRepo
+	Scripts      ScriptRepo
 	Secrets      ProductSecrets
 	Metrics      InternalMetrics
 }
@@ -97,8 +98,7 @@ func (uc *InternalUsecase) getProduct(ctx context.Context, tenantID, productID u
 		return nil, err
 	}
 	if productKey != "" && p.ProductKey != productKey {
-		return nil, errorx.Internal(errorx.ReasonInternal, "产品的 productKey 与路由表不一致").
-			WithMetadata("product_id", productID.String())
+		return nil, CorruptedProduct(productID, "产品的 productKey 与路由表不一致")
 	}
 	return p, nil
 }
@@ -184,8 +184,8 @@ func (uc *InternalUsecase) ResolveStorageSchema(ctx context.Context, tenantID, p
 			return err
 		}
 		if l.Version() != p.ThingModelVersion {
-			return errorx.Internal(errorx.ReasonInternal, "发布台账版本与产品的物模型版本不一致").
-				WithMetadata("product_id", productID.String(), "ledger_version", strconv.FormatInt(l.Version(), 10),
+			return CorruptedProduct(productID, "发布台账版本与产品的物模型版本不一致").
+				WithMetadata("ledger_version", strconv.FormatInt(l.Version(), 10),
 					"thing_model_version", strconv.FormatInt(p.ThingModelVersion, 10))
 		}
 		out = l

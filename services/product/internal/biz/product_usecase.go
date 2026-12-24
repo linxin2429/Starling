@@ -352,6 +352,9 @@ func (uc *ProductUsecase) setState(ctx context.Context, tenantID, id uuid.UUID, 
 				return ErrProductNotPublishable.WithMetadata(
 					"product_id", id.String(), "rule", "thing_model_not_published")
 			}
+			if cur.DataFormat == DataFormatRaw && cur.ScriptVersion == 0 {
+				return ErrProductNotPublishable.WithMetadata("product_id", id.String(), "rule", "script_not_published")
+			}
 			now := uc.d.Clock.Now().UTC()
 			next.PublishTime, action = &now, "published"
 		}

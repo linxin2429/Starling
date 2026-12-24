@@ -12,7 +12,8 @@ import (
 // productColumns 是 product 读取与 RETURNING 的列：不含 secret_cipher / key_version（只有密钥方法读写密文）与 deleted_at。
 var productColumns = []string{
 	"id", "tenant_id", "product_key", "display_name", "description", "category_id", "node_type", "data_format",
-	"state", "access_config", "runtime_config", "thing_model_version", "publish_time", "revision", "created_at",
+	"state", "access_config", "runtime_config", "thing_model_version", "script_version",
+	"publish_time", "revision", "created_at",
 	"updated_at", "created_by", "updated_by",
 }
 
@@ -34,6 +35,7 @@ type productModel struct {
 	RuntimeConfig     string     `gorm:"column:runtime_config"`
 	SecretCipher      []byte     `gorm:"column:secret_cipher"`
 	KeyVersion        int32      `gorm:"column:key_version"`
+	ScriptVersion     int64      `gorm:"column:script_version"`
 	ThingModelVersion int64      `gorm:"column:thing_model_version"`
 	PublishTime       *time.Time `gorm:"column:publish_time"`
 	Revision          int64      `gorm:"column:revision"`

@@ -18,7 +18,7 @@ func registerInternal(w *wireCtx) ([]app.Component, error) {
 	uc := biz.NewInternalUsecase(biz.InternalDeps{
 		Tx: w.tx, Routes: data.NewRouteReader(w.data), Products: data.NewProductRepo(w.data),
 		TopicClasses: data.NewTopicClassRepo(w.data), ThingModels: data.NewThingModelRepo(w.data), Secrets: secrets,
-		Metrics: w.metrics,
+		Scripts: data.NewScriptRepo(w.data), Metrics: w.metrics,
 	})
 	productv1.RegisterInternalServiceServer(w.grpc.GRPC(), service.NewInternalService(uc))
 	return nil, nil

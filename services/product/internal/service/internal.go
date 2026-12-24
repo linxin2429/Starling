@@ -8,6 +8,7 @@ import (
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
+
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
 
@@ -120,7 +121,22 @@ func productConfigToProto(c *biz.ProductConfig) *productv1.ProductConfig {
 		TenantId: p.TenantID.String(), ProductId: p.ID.String(), ProductKey: p.ProductKey,
 		State: productStates[p.State], NodeType: enumKey(nodeTypes, p.NodeType),
 		DataFormat: enumKey(dataFormats, p.DataFormat), Access: accessToProto(p.Access),
-		Runtime: runtimeToProto(p.Runtime), TopicClasses: classes, ThingModelVersion: p.ThingModelVersion,
+		Runtime: runtimeToProto(p.Runtime), TopicClasses: classes,
+		ThingModelVersion: p.ThingModelVersion, ScriptVersion: p.ScriptVersion,
 		Revision: p.Revision,
 	}
+}
+
+// ResolveProductScript 将已发布版本的源码与摘要原样返回给 script-runner，不读取产品的接入与运行配置。
+func (s *InternalService) ResolveProductScript(ctx context.Context, req *productv1.ResolveProductScriptRequest,
+) (*productv1.ProductScript, error) {
+	tenantID, productID, err := productRef(req.GetProduct())
+	if err != nil {
+		return nil, err
+	}
+	v, err := s.uc.ResolveProductScript(ctx, tenantID, productID, req.GetVersion())
+	if err != nil {
+		return nil, err
+	}
+	return &productv1.ProductScript{Version: v.Version, Source: v.Source, SourceSha256: v.SourceSHA256}, nil
 }

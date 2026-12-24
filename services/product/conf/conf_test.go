@@ -16,12 +16,14 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
+	"github.com/linxin2429/Starling/pkg/grpcx"
 )
 
 // validConfig 返回能通过校验的开发配置。
 func validConfig(t *testing.T) Config {
 	t.Helper()
 	c := DefaultConfig()
+	c.Script.Pools = map[string]grpcx.ClientConfig{"p0": {Target: "dns:///script-p0:9000", MaxAttempts: 1}}
 	c.DB.DSN = "postgres://product_app@localhost/iot_product"
 	c.Migrate.DSN = "postgres://product_migrator@localhost/iot_product"
 	c.NATS.Servers = []string{"nats://localhost:4222"}
@@ -68,7 +70,11 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, []string{PermResolveProductConfig, PermVerifyProductSecret}, d.Internal.Callers["device"])
 	assert.Equal(t, []string{PermResolveProductConfig, PermResolveThingModel, PermResolveStorageSchema},
 		d.Internal.Callers["data"])
-	assert.Len(t, d.Internal.Callers, 5)
+	assert.Len(t, d.Internal.Callers, 6)
+	assert.Equal(t, []string{PermResolveProductScript}, d.Internal.Callers["script"])
+	assert.Equal(t, 500, d.Quota.ScriptVersionsPerProduct)
+	assert.Equal(t, d.RateLimit.TSLCompute, d.RateLimit.ScriptDraft)
+	assert.Equal(t, d.RateLimit.TSLPublish, d.RateLimit.ScriptPublish)
 	require.Error(t, d.Validate(), "默认配置缺少密钥与连接，不能通过校验")
 
 	c := validConfig(t)
@@ -105,6 +111,16 @@ func TestValidateErrors(t *testing.T) {
 		{"verify_secret_to_non_device", func(c *Config) {
 			c.Internal.Callers["data"] = []string{PermVerifyProductSecret}
 		}},
+		{"script_not_processor", func(c *Config) { c.Internal.Callers["processor"] = []string{PermResolveProductScript} }},
+		{"missing_pools", func(c *Config) { c.Script.Pools = nil }},
+		{"empty_pools", func(c *Config) { clear(c.Script.Pools) }},
+		{"script_attempts", func(c *Config) {
+			c.Script.Pools["p0"] = grpcx.ClientConfig{Target: "dns:///script-p0:9000", MaxAttempts: 2}
+		}},
+		{"bad_script_draft_limit", func(c *Config) { c.RateLimit.ScriptDraft.Rate = 0 }},
+		{"bad_script_publish_limit", func(c *Config) { c.RateLimit.ScriptPublish.Period = 0 }},
+		{"script_quota_too_small", func(c *Config) { c.Quota.ScriptVersionsPerProduct = 9 }},
+		{"script_quota_too_large", func(c *Config) { c.Quota.ScriptVersionsPerProduct = 10001 }},
 		{"empty_caller_name", func(c *Config) { c.Internal.Callers[""] = []string{PermResolveProductConfig} }},
 		{"text_threshold_too_small", func(c *Config) { c.TSL.TextExtThreshold = 63 }},
 		{"text_threshold_too_large", func(c *Config) { c.TSL.TextExtThreshold = 4097 }},
@@ -234,7 +250,10 @@ func composeEnviron(t *testing.T) map[string]string {
 	priv, err := k.MarshalPEM()
 	require.NoError(t, err)
 	files["SERVICE_TOKEN__KEYS__PRODUCTDEV1__PRIVATE_KEY"] = string(priv)
-	for _, kid := range []string{"APIGWDEV1", "DEVICEDEV1", "DATADEV1"} {
+	for _, kid := range []string{
+		"APIGWDEV1", "DEVICEDEV1", "DATADEV1",
+		"SCRIPTDEV1", "CONNECTORDEV1", "PROCESSORDEV1", "COMMANDDEV1",
+	} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(sk.Public().Key)
@@ -261,7 +280,19 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
 	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey)
-	require.Len(t, cfg.PrincipalToken.Keys, 3)
+	require.Len(t, cfg.PrincipalToken.Keys, 7)
+	for _, svc := range []string{"script", "connector", "processor", "command", "data", "device"} {
+		key := cfg.PrincipalToken.Keys[svc+"dev1"]
+		assert.Equal(t, svc, key.Service)
+		assert.Equal(t, []string{"service"}, key.PrincipalTypes)
+	}
+	require.Len(t, cfg.Script.Pools, 2)
+	for _, pool := range []string{"p0", "p1"} {
+		p := cfg.Script.Pools[pool]
+		assert.Equal(t, "dns:///script-"+pool+":9000", p.Target)
+		assert.Equal(t, 1, p.MaxAttempts)
+		assert.Equal(t, 2*time.Second, p.Timeout)
+	}
 	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
 	assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys["devicedev1"].PrincipalTypes)
 	assert.Equal(t, "product", cfg.NATS.User)

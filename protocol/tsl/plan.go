@@ -148,6 +148,9 @@ func (p *planner) compareElements() {
 		}
 		ne := p.next.elements[e.key]
 		if ne == nil {
+			if e.kind == kindService && strings.HasSuffix(e.ident, "_reply") {
+				p.structural.add(RuleReservedServiceIdentifier, e.display, "新增服务的标识符不能以 _reply 结尾")
+			}
 			ne = &element{Kind: e.kind, FirstVersion: p.version}
 			p.next.elements[e.key] = ne
 		}

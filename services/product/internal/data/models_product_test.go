@@ -42,6 +42,9 @@ func TestModelColumns(t *testing.T) {
 		{"product_tsl_version", versionModel{}, versionColumns, []string{"row_bytes_v2", "column_count_v2"}},
 		{"product_tsl_version", versionModel{}, versionInsertColumns, nil},
 		{"product_tsl_ledger", ledgerModel{}, ledgerColumns, nil},
+		{"product_script_draft", scriptDraftModel{}, scriptDraftColumns, nil},
+		{"product_script_version", scriptVersionModel{}, scriptVersionColumns, nil},
+		{"product_script_version", scriptVersionModel{}, scriptSummaryColumns, []string{"source"}},
 		{"product_topic_class", topicClassModel{}, topicClassColumns, nil},
 		{"product_tenant_usage", usageModel{}, usageColumns, nil},
 	}

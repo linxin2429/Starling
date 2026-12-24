@@ -93,7 +93,8 @@ func (r *TopicClassRepo) InsertTopicClass(ctx context.Context, c *biz.TopicClass
 	now, by := storedNow(r.d), biz.CreatedBy(ctx)
 	row := topicClassModel{
 		ID: c.ID, TenantID: c.TenantID, ProductID: c.ProductID, Path: c.Path, Access: string(c.Access),
-		Description: c.Description, Revision: 1, CreatedAt: now, UpdatedAt: now, CreatedBy: by, UpdatedBy: by,
+		Description: c.Description, IsScriptEnabled: c.ScriptEnabled, Revision: 1,
+		CreatedAt: now, UpdatedAt: now, CreatedBy: by, UpdatedBy: by,
 	}
 	err = tx.Select(topicClassColumns).Create(&row).Error
 	if db.IsUniqueViolation(err, constraintTopicClassPath) {
@@ -116,7 +117,8 @@ func (r *TopicClassRepo) UpdateTopicClass(ctx context.Context, c *biz.TopicClass
 		Where("tenant_id = ? AND product_id = ? AND id = ? AND revision = ?", c.TenantID, c.ProductID, c.ID,
 			c.Revision).
 		Updates(map[string]any{
-			"access": string(c.Access), "description": c.Description, "revision": gorm.Expr("revision + 1"),
+			"access": string(c.Access), "description": c.Description, "is_script_enabled": c.ScriptEnabled,
+			"revision":   gorm.Expr("revision + 1"),
 			"updated_at": storedNow(r.d), "updated_by": biz.CreatedBy(ctx),
 		})
 	if res.Error != nil {
@@ -153,7 +155,8 @@ func (r *TopicClassRepo) TouchProduct(ctx context.Context, tenantID, productID u
 func topicClassFromModel(row *topicClassModel) *biz.TopicClass {
 	return &biz.TopicClass{
 		ID: row.ID, TenantID: row.TenantID, ProductID: row.ProductID, Path: row.Path,
-		Access: biz.TopicAccess(row.Access), Description: row.Description, Revision: row.Revision,
+		Access: biz.TopicAccess(row.Access), Description: row.Description,
+		ScriptEnabled: row.IsScriptEnabled, Revision: row.Revision,
 		CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(), CreatedBy: row.CreatedBy,
 		UpdatedBy: row.UpdatedBy,
 	}

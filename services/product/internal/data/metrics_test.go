@@ -24,6 +24,7 @@ func TestMetrics(t *testing.T) {
 	// 预先输出的 0 值序列
 	assert.InDelta(t, 0, testutil.ToFloat64(m.tslPublishes.WithLabelValues(PublishBudgetExceeded)), 0)
 	assert.InDelta(t, 0, testutil.ToFloat64(m.quotaRejections.WithLabelValues(biz.QuotaTSLBytesPerTenant)), 0)
+	assert.Equal(t, 6, testutil.CollectAndCount(m.scriptPublishes))
 	assert.Equal(t, len(publishResults), testutil.CollectAndCount(m.tslPublishes))
 	assert.Equal(t, len(quotaNames), testutil.CollectAndCount(m.quotaRejections))
 	assert.Equal(t, len(signatureResults), testutil.CollectAndCount(m.signatureVerification))
@@ -32,6 +33,8 @@ func TestMetrics(t *testing.T) {
 	m.InitInternalCallDenial("device", "/iot.product.v1.InternalService/ResolveProductConfig")
 	m.InternalCall("device", "/iot.product.v1.InternalService/ResolveProductConfig", "allowed")
 	m.TSLPublished(PublishPublished)
+	m.ScriptPublished(biz.PublishResultUnavailable)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.scriptPublishes.WithLabelValues(biz.PublishResultUnavailable)), 0)
 	m.TSLPublishDuration(context.Background(), 30*time.Millisecond)
 	m.TSLRowBudget(0.5)
 	m.TenantTSLUsage(0.25)
@@ -48,6 +51,7 @@ func TestMetrics(t *testing.T) {
 	assert.InDelta(t, 1, testutil.ToFloat64(m.keyCollisions), 0)
 	assert.Equal(t, 1, testutil.CollectAndCount(m.tslPublishDuration))
 	names := []string{
+		"iot_product_script_publishes_total",
 		"iot_product_tsl_publishes_total", "iot_product_quota_rejections_total", "iot_product_tenant_tsl_usage_ratio",
 		"iot_product_tsl_publish_duration_seconds", "iot_product_tsl_row_budget_ratio",
 		"iot_product_internal_calls_total", "iot_product_signature_verifications_total",
@@ -68,6 +72,7 @@ func TestMetrics(t *testing.T) {
 	nilM.InitInternalCallDenial("x", "y")
 	nilM.InternalCall("x", "y", "denied")
 	nilM.TSLPublished(PublishPublished)
+	nilM.ScriptPublished(PublishPublished)
 	nilM.TSLPublishDuration(context.Background(), time.Second)
 	nilM.TSLRowBudget(1)
 	nilM.TenantTSLUsage(1)

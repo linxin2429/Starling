@@ -33,6 +33,7 @@ import (
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	scriptv1 "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -172,21 +173,24 @@ func (f *fakeDevice) CountProductDevices(ctx context.Context, req *devicev1.Coun
 
 // testEnv 是运行中的 product 实例。
 type testEnv struct {
-	cfg    *conf.Config
-	db     *testutil.DB
-	handle *Handle
-	iam    *fakeIAM
-	counts *fakeDevice
-	apigw  *testutil.Signer
-	device *testutil.Signer
-	data   *testutil.Signer
-	rogue  *testutil.Signer // kid 已登记、但不在 internal.callers 中
-	conn   *grpc.ClientConn
-	cancel context.CancelFunc
-	done   chan error
+	cfg          *conf.Config
+	db           *testutil.DB
+	handle       *Handle
+	iam          *fakeIAM
+	counts       *fakeDevice
+	runner       *fakeScript
+	script       *testutil.Signer
+	otherCallers []*testutil.Signer
+	apigw        *testutil.Signer
+	device       *testutil.Signer
+	data         *testutil.Signer
+	rogue        *testutil.Signer // kid 已登记、但不在 internal.callers 中
+	conn         *grpc.ClientConn
+	cancel       context.CancelFunc
+	done         chan error
 }
 
-// startBackends 启动两个替身，各自只接受对应受众的 product 服务令牌。
+// startBackends 启动 iam、device 与 script 替身，各自只接受对应受众的 product 服务令牌。
 func (e *testEnv) startBackends(t *testing.T, productPub string) string {
 	t.Helper()
 	keys, policies, err := authn.NewVerifierKeys(map[string]authn.VerifierKeyConfig{
@@ -202,12 +206,14 @@ func (e *testEnv) startBackends(t *testing.T, productPub string) string {
 		authn.WithKeyPolicies(policies))
 	require.NoError(t, err)
 	e.counts = &fakeDevice{verifier: dv}
+	e.runner = &fakeScript{verifier: dv}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	s := grpc.NewServer()
 	iamv1.RegisterInternalServiceServer(s, e.iam)
 	devicev1.RegisterInternalServiceServer(s, e.counts)
+	scriptv1.RegisterInternalServiceServer(s, e.runner)
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(s.Stop)
 	return ln.Addr().String()
@@ -231,6 +237,7 @@ func testConfig(t *testing.T, d *pkgtestutil.Database, iamAddr string, signers .
 	cfg.Leader.Bucket = fmt.Sprintf("product_it_%d", n)
 	cfg.KMS.Local = crypto.LocalKMSConfig{Primary: 1, Keys: crypto.FormatKeyringEntry(1, crypto.GenerateKey())}
 	cfg.IAM.Target = iamAddr
+	cfg.Script.Pools = map[string]grpcx.ClientConfig{"p0": {Target: iamAddr, MaxAttempts: 1}}
 	sk, err := authn.GenerateSigningKey()
 	require.NoError(t, err)
 	priv, err := sk.MarshalPEM()
@@ -258,12 +265,24 @@ func startServer(t *testing.T) *testEnv {
 		apigw:  testutil.NewSigner(t, "apigw", []string{"user", "app", "service"}, "iot-internal"),
 		device: testutil.NewSigner(t, "device", []string{"service"}, "iot-internal"),
 		data:   testutil.NewSigner(t, "data", []string{"service"}, "iot-internal"),
+		script: testutil.NewSigner(t, "script", []string{"service"}, "iot-internal"),
 		rogue:  testutil.NewSigner(t, "rogue", []string{"service"}, "iot-internal"),
 	}
 	// 先占一个地址给替身 iam：配置需要 iam 地址，而替身需要 product 的服务公钥
-	cfg, pub := testConfig(t, d.Database, "127.0.0.1:1", e.apigw, e.device, e.data, e.rogue)
+	signers := make([]*testutil.Signer, 0, 8)
+	signers = append(signers, e.apigw, e.device, e.data, e.rogue, e.script)
+	for _, svc := range []string{"connector", "processor", "command"} {
+		caller := testutil.NewSigner(t, svc, []string{"service"}, "iot-internal")
+		e.otherCallers = append(e.otherCallers, caller)
+		signers = append(signers, caller)
+	}
+	cfg, pub := testConfig(t, d.Database, "127.0.0.1:1", signers...)
 	addr := e.startBackends(t, pub)
 	cfg.IAM.Target, cfg.Device.Target = addr, addr
+	cfg.Script.Pools["p0"] = grpcx.ClientConfig{Target: addr, MaxAttempts: 1}
+	// 并发写入用例需要同时进入草稿检查，限流另有独立测试。
+	cfg.RateLimit.ScriptDraft.Burst = 100
+	cfg.RateLimit.ScriptPublish.Burst = 100
 	e.cfg = cfg
 	h, err := New(context.Background(), e.cfg)
 	require.NoError(t, err)
@@ -322,15 +341,6 @@ func (e *testEnv) call(t *testing.T, token, method string, req proto.Message) er
 	return errorx.CodeOf(grpcx.FromError(err))
 }
 
-// implemented 判断 method 是否已由子领域任务替换为真实实现。T2～T5 替换各自的桩时在这里追加本服务的前缀。
-func implemented(method string) bool {
-	return strings.HasPrefix(method, "/iot.product.v1.CategoryService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.ProductService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.ThingModelService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.TopicClassService/") ||
-		strings.HasPrefix(method, "/iot.product.v1.InternalService/")
-}
-
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；
 // 认证鉴权失败、UNIMPLEMENTED、INTERNAL、UNAVAILABLE 等都说明装配或实现有缺陷。
 var businessCodes = []errorx.Code{
@@ -338,21 +348,19 @@ var businessCodes = []errorx.Code{
 	errorx.CodeFailedPrecondition, errorx.CodeAborted, errorx.CodeResourceExhausted,
 }
 
-// assertPassed 断言调用通过了鉴权并到达处理逻辑：桩返回 UNIMPLEMENTED，已实现的方法返回 businessCodes 之一。
+// assertPassed 断言调用通过了鉴权并到达处理逻辑，没有被 UNIMPLEMENTED 等平台错误掩盖。
 func assertPassed(t *testing.T, method string, code errorx.Code, msg string) {
 	t.Helper()
-	if !implemented(method) {
-		assert.Equal(t, errorx.CodeUnimplemented, code, msg)
-		return
-	}
-	assert.Contains(t, businessCodes, code, msg)
+	assert.Contains(t, businessCodes, code, method+" "+msg)
 }
 
-// validRequests 返回五个服务全部方法的合法请求（通过 protovalidate，用于确认鉴权放行后到达桩或真实实现）。
+// validRequests 返回六个服务全部方法的合法请求（通过 protovalidate，用于确认鉴权放行后到达真实实现）。
 func validRequests() map[string]proto.Message {
 	id := idgen.New().String()
 	product := "products/" + id
 	draft := product + "/thingModelDraft"
+	scriptDraft := product + "/scriptDraft"
+	scriptVersion := product + "/scriptVersions/" + id
 	version := product + "/thingModelVersions/" + id
 	category := "categories/" + id
 	topic := product + "/topicClasses/" + id
@@ -408,6 +416,19 @@ func validRequests() map[string]proto.Message {
 		productv1.ThingModelService_ExportThingModelVersion_FullMethodName: &productv1.ExportThingModelVersionRequest{
 			Name: version,
 		},
+		productv1.ScriptService_GetScriptDraft_FullMethodName: &productv1.GetScriptDraftRequest{Name: scriptDraft},
+		productv1.ScriptService_UpdateScriptDraft_FullMethodName: &productv1.UpdateScriptDraftRequest{
+			ScriptDraft: &productv1.ScriptDraft{Name: scriptDraft, Source: "let sample = 1;"},
+		},
+		productv1.ScriptService_RunScriptDraft_FullMethodName: &productv1.RunScriptDraftRequest{
+			Name: scriptDraft, ScriptFunction: productv1.ScriptFunction_SCRIPT_FUNCTION_RAW_TO_PROTOCOL,
+		},
+		productv1.ScriptService_PublishScriptDraft_FullMethodName: &productv1.PublishScriptDraftRequest{Name: scriptDraft},
+		productv1.ScriptService_RevertScriptDraft_FullMethodName: &productv1.RevertScriptDraftRequest{
+			Name: scriptDraft, ScriptVersion: scriptVersion,
+		},
+		productv1.ScriptService_GetScriptVersion_FullMethodName:     &productv1.GetScriptVersionRequest{Name: scriptVersion},
+		productv1.ScriptService_ListScriptVersions_FullMethodName:   &productv1.ListScriptVersionsRequest{Parent: product},
 		productv1.TopicClassService_GetTopicClass_FullMethodName:    &productv1.GetTopicClassRequest{Name: topic},
 		productv1.TopicClassService_ListTopicClasses_FullMethodName: &productv1.ListTopicClassesRequest{Parent: product},
 		productv1.TopicClassService_CreateTopicClass_FullMethodName: &productv1.CreateTopicClassRequest{
@@ -434,13 +455,13 @@ func validRequests() map[string]proto.Message {
 	}
 }
 
-// allMethods 返回五个服务的全部方法全名。
+// allMethods 返回六个服务的全部方法全名。
 func allMethods() []string {
 	var out []string
 	for _, desc := range []grpc.ServiceDesc{
 		productv1.CategoryService_ServiceDesc, productv1.ProductService_ServiceDesc,
 		productv1.ThingModelService_ServiceDesc, productv1.TopicClassService_ServiceDesc,
-		productv1.InternalService_ServiceDesc,
+		productv1.InternalService_ServiceDesc, productv1.ScriptService_ServiceDesc,
 	} {
 		for _, m := range desc.Methods {
 			out = append(out, "/"+desc.ServiceName+"/"+m.MethodName)
@@ -458,11 +479,11 @@ var userOnly = map[string]bool{
 	productv1.CategoryService_DeleteCategory_FullMethodName:     true,
 }
 
-// internalCaller 是内部方法在默认白名单中的一个合法调用方；默认白名单还没有调用方时返回 nil。
+// internalCaller 是内部方法在默认白名单中的一个合法调用方。
 func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	switch method {
 	case productv1.InternalService_ResolveProductScript_FullMethodName:
-		return nil // PS-2 把 script 加入默认白名单（product 设计第 19.2 节）
+		return e.script
 	case productv1.InternalService_ResolveProductConfig_FullMethodName,
 		productv1.InternalService_VerifyProductSignature_FullMethodName:
 		return e.device
@@ -471,7 +492,7 @@ func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	}
 }
 
-// TestServeAllRPCsAuthorized 覆盖全部 RPC 的鉴权矩阵：放行的调用到达桩（UNIMPLEMENTED）或已实现的处理逻辑（业务结果），
+// TestServeAllRPCsAuthorized 覆盖全部 RPC 的鉴权矩阵：放行的调用到达处理逻辑（业务结果），
 // 其余调用被认证或鉴权拒绝。
 func TestServeAllRPCsAuthorized(t *testing.T) {
 	e := startServer(t)
@@ -503,13 +524,19 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 			internal := strings.HasPrefix(method, "/iot.product.v1.InternalService/")
 			assert.Equal(t, errorx.CodeUnauthenticated, e.call(t, "", method, req), "无令牌")
 			if internal {
-				if caller := e.internalCaller(method); caller != nil {
-					svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
-					assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
+				caller := e.internalCaller(method)
+				svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
+				assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
+				if method == productv1.InternalService_ResolveProductScript_FullMethodName {
+					for _, signer := range append([]*testutil.Signer{e.device, e.data}, e.otherCallers...) {
+						other := signer.Token(t, &principal.Principal{Type: principal.TypeService, ID: signer.Verifier.Service})
+						assert.Equal(t, errorx.CodePermissionDenied, e.call(t, other, method, req), signer.Verifier.Service)
+					}
 				} else {
-					svc := e.data.Token(t, &principal.Principal{Type: principal.TypeService, ID: "data"})
-					assert.Equal(t, errorx.CodePermissionDenied, e.call(t, svc, method, req), "已登记的服务也没有该权限")
+					script := e.script.Token(t, &principal.Principal{Type: principal.TypeService, ID: "script"})
+					assert.Equal(t, errorx.CodePermissionDenied, e.call(t, script, method, req), "脚本服务只可读取源码")
 				}
+				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, app, method, req), "应用主体")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
 				return

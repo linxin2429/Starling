@@ -128,3 +128,22 @@ func TestConcurrentCreateUniqueKeys(t *testing.T) {
 	assert.Equal(t, total, e.countRows(t, "product_key_route r JOIN product p ON p.id = r.product_id "+
 		"AND p.product_key = r.product_key AND p.tenant_id = r.owner_tenant_id"))
 }
+
+// TestRouteRollsBackWithProduct 验证键分配与产品写入共享事务。后者违反约束时路由不得残留。
+func TestRouteRollsBackWithProduct(t *testing.T) {
+	e := newRepoEnv(t)
+	tenant := idgen.New()
+	p := newProduct(tenant, "invalid")
+	err := e.tx.InTx(t.Context(), tenant, func(ctx context.Context) error {
+		key, err := e.routes.AllocateKey(ctx, tenant, p.ID)
+		require.NoError(t, err)
+		p.ProductKey = key
+		// 违反产品显示名约束；写入前路由已分配。
+		p.DisplayName = ""
+		_, err = e.products.InsertProduct(ctx, p, biz.SealedSecret{Cipher: []byte("c"), KeyVersion: 1})
+		return err
+	})
+	require.Error(t, err)
+	assert.NotEmpty(t, p.ProductKey)
+	assert.Zero(t, e.countRows(t, "product_key_route WHERE product_id = $1", p.ID))
+}
