@@ -52,6 +52,13 @@ func authTestLimits(rate int) AuthLimits {
 	return AuthLimits{LoginIP: l, LoginUser: l, Untrusted: l, Captcha: l, Refresh: l}
 }
 
+// withoutDegradation 放宽单次 Valkey 判定的上限。该上限按真实时间计算，机器繁忙时一次超时就会改由进程内计数，
+// 使核对键与计数的用例多放行一次。超时与降级由 TestAuthLimiterDegraded 和 TestAuthValkeyCallTimeout 覆盖。
+func (e *authLimitEnv) withoutDegradation() *authLimitEnv {
+	e.limiter.valkey.timeout = time.Minute
+	return e
+}
+
 func requireAuthRateLimited(t *testing.T, err error, msg string) {
 	t.Helper()
 	require.Error(t, err, msg)
@@ -61,7 +68,7 @@ func requireAuthRateLimited(t *testing.T, err error, msg string) {
 
 func TestAuthLimiterKeys(t *testing.T) {
 	t.Parallel()
-	e := newAuthLimitEnv(t, authTestLimits(10), 5)
+	e := newAuthLimitEnv(t, authTestLimits(10), 5).withoutDegradation()
 	ctx := t.Context()
 	ip := netip.MustParseAddr("192.0.2.10")
 	subject := biz.LoginSubject{TenantID: testTenant, TenantCode: "acme", Username: "alice"}
@@ -97,7 +104,7 @@ func TestAuthLimiterKeys(t *testing.T) {
 
 func TestAuthLimiterExceeded(t *testing.T) {
 	t.Parallel()
-	e := newAuthLimitEnv(t, authTestLimits(3), 5)
+	e := newAuthLimitEnv(t, authTestLimits(3), 5).withoutDegradation()
 	ctx := t.Context()
 	ip := netip.MustParseAddr("192.0.2.10")
 	subject := biz.LoginSubject{TenantID: testTenant, Username: "alice"}

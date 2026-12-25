@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -43,6 +44,7 @@ type AuthLimiter struct {
 	ls      *LoginState
 	limits  AuthLimits
 	limiter ratelimit.Limiter
+	valkey  *authTimeoutLimiter
 }
 
 var _ biz.AuthLimiter = (*AuthLimiter)(nil)
@@ -52,14 +54,17 @@ var _ biz.AuthLimiter = (*AuthLimiter)(nil)
 func NewAuthLimiter(client redis.UniversalClient, ls *LoginState, limits AuthLimits, divisor, capacity int,
 	clk clock.Clock, m *ratelimit.Metrics, onFallback func(),
 ) *AuthLimiter {
-	primary := authTimeoutLimiter{next: ratelimit.NewValkey(client, ratelimit.WithKeyPrefix(authLimitKeyPrefix))}
+	primary := &authTimeoutLimiter{
+		next:    ratelimit.NewValkey(client, ratelimit.WithKeyPrefix(authLimitKeyPrefix)),
+		timeout: authValkeyCallTimeout,
+	}
 	degraded := &authDegradedLimiter{next: ratelimit.NewLocal(capacity, ratelimit.WithClock(clk)), divisor: divisor}
 	l := ratelimit.Fallback(primary, degraded, func(context.Context, error) {
 		if onFallback != nil {
 			onFallback()
 		}
 	})
-	return &AuthLimiter{ls: ls, limits: limits, limiter: ratelimit.Instrument(l, m, authLimiterName)}
+	return &AuthLimiter{ls: ls, limits: limits, limiter: ratelimit.Instrument(l, m, authLimiterName), valkey: primary}
 }
 
 // allow 判定一次请求；超限返回 RATE_LIMITED（retry_after_ms）。
@@ -105,16 +110,17 @@ func (l *AuthLimiter) AllowRefresh(ctx context.Context, sessionID uuid.UUID) err
 	return l.allow(ctx, "refresh:session:"+idgen.Compact(sessionID), l.limits.Refresh)
 }
 
-// authTimeoutLimiter 给 Valkey 限流的单次判定加 authValkeyCallTimeout 上限；超时与其他后端错误一样由 Fallback 降级，
+// authTimeoutLimiter 给 Valkey 限流的单次判定加时间上限（authValkeyCallTimeout）；超时与其他后端错误一样由 Fallback 降级，
 // 降级后的进程内判定仍使用调用方原来的 context。
 type authTimeoutLimiter struct {
-	next ratelimit.Limiter
+	next    ratelimit.Limiter
+	timeout time.Duration
 }
 
 // AllowN 实现 ratelimit.Limiter。
-func (l authTimeoutLimiter) AllowN(ctx context.Context, key string, limit ratelimit.Limit, n int,
+func (l *authTimeoutLimiter) AllowN(ctx context.Context, key string, limit ratelimit.Limit, n int,
 ) (ratelimit.Result, error) {
-	ctx, cancel := withAuthValkeyTimeout(ctx)
+	ctx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
 	return l.next.AllowN(ctx, key, limit, n)
 }
