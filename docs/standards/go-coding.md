@@ -14,7 +14,7 @@
 - **GO-01 必须**：遵循 Uber Go Style Guide 与 Google Go Style Guide；二者冲突时以 Google 风格为准，本文另有规定时以本文为准。
 - **GO-02 必须**：代码用 gofumpt + goimports 格式化。执行 `make fmt`（逐模块调用 `golangci-lint fmt`），不要手工调整格式。
 - **GO-03 必须**：`make lint` 零告警。golangci-lint 配置是唯一事实来源，修改 `.golangci.yml` 必须在改动记录中写明理由（见文件头注释）。
-- **GO-04 必须**：在模块目录内执行 Go 命令。仓库根目录不是模块，禁止在根目录执行 `go test ./...`、`go build ./...` 等命令，统一用 Makefile 目标（它会逐模块执行）。
+- **GO-04 必须**：在模块目录内执行 Go 命令。仓库根目录不是模块，禁止在根目录执行 `go test ./...`、`go build ./...` 等命令，统一用 Makefile 目标（它会覆盖工作区全部模块）。
 
 格式化细节：
 

@@ -369,7 +369,7 @@ gantt
 `make docs-lint` 依次执行三步，任何一步失败都会中止：
 
 1. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
-2. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，用 mermaid-cli 12.0.1 逐个渲染。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到 `npx @mermaid-js/mermaid-cli@12.0.1`（需要本机能运行 Chromium）。失败时输出「文件:行号」与解析错误。
+2. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
 3. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
 
 markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.yaml`）：

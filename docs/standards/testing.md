@@ -149,7 +149,7 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 ## 11. 覆盖率门禁
 
 - **TEST-52 必须**：覆盖率门禁与 Makefile 保持一致：
-  - `make test` 逐模块运行单元测试，覆盖率文件输出到 `.cache/cover/<模块目录>.out`（目录中的 `/` 替换为 `_`，如 `services_device.out`），同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
+  - `make test` 一次运行工作区全部模块的单元测试，覆盖率输出到 `.cache/cover/workspace.out`，同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
   - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%；`services/*/internal/biz/` 与 `apps/*/internal/biz/` 按服务 / 应用分组，每组各自 ≥ 70%；
   - `make cover-diff BASE=<基线>` 用 diffcover 校验变更行覆盖率 ≥ 80%（`COVER_DIFF_MIN`），见 TEST-57。
 - **TEST-53 必须**：生成代码与测试辅助代码不计入统计：`*.pb.go`、`*.pb.gw.go`、`*.sql.go`、`mock_` 开头的文件，以及 `/gen/`、`/testutil/` 路径下的文件。
@@ -168,8 +168,8 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 ```bash
 make test          # 单元测试，生成 .cache/cover/*.out
 make cover-check   # 覆盖率门禁
-go tool cover -func=.cache/cover/services_device.out | tail -n 1   # 单个模块的总覆盖率
-go tool cover -html=.cache/cover/pkg.out                            # 在浏览器中查看未覆盖的代码
+go tool cover -func=.cache/cover/workspace.out | grep /services/device/   # 单个模块各函数的覆盖率
+go tool cover -html=.cache/cover/workspace.out                            # 在浏览器中查看未覆盖的代码
 ```
 
 ## 12. 示例

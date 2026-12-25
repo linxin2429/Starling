@@ -87,6 +87,7 @@
 
 ### Changed
 
+- `make ci` 并行执行互不依赖的检查；golangci-lint 与单元测试一次覆盖工作区全部模块，单元测试覆盖率输出到 `.cache/cover/workspace.out`；Mermaid 校验在同一浏览器页面内连续渲染，并拒绝空图与未闭合的围栏（0188）。
 - 提交信息规则：header 只用英文，正文必须用中文写明背景、改动与验证，脚注必须用 `Refs:` 引用改动记录；由 `scripts/check-commit-msg.sh` 在提交钩子和 CI 中校验（0186）。
 - `.golangci.yml`：biz 层 depguard 增加 `google.golang.org/protobuf` 与封装基础设施的 pkg 包（`pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn` 等），LAY-22 由评审保证改为工具强制（0028）。
 - `pkg/grpcx`：方法未声明 `principal_types` 时，internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP（API-121，此前允许 USER、APP、SERVICE）；`pkg/authz`：「仅本人」数据范围的 `ScopeFilter.CreatorID` 改为带类型前缀的 `created_by` 比较值（如 `user:<id>`，PG-15）（0026）。

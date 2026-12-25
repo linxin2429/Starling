@@ -169,9 +169,9 @@ configs/  docs/  scripts/
 | `make tidy` | 逐模块 tidy + `go work sync` |
 | `make generate` | 生成 proto / mock 代码 |
 | `make fmt` | gofumpt + goimports |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查（`lint-tidy`） |
+| `make lint` | golangci-lint（全部模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查（`lint-tidy`） |
 | `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
-| `make test` | 单元测试（-race -shuffle，逐模块）+ 覆盖率输出 |
+| `make test` | 单元测试（-race -shuffle，全部模块）+ 覆盖率输出 |
 | `make cover-diff` | 变更行覆盖率门禁（≥ 80%，相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） |
 | `make ci` | 本地等价于 CI 门禁，**提交前必跑** |

@@ -179,8 +179,8 @@ make e2e E2E_FLAGS='-p 1 -timeout 15m'
 | 命令 | 作用 |
 |---|---|
 | `make fmt` | gofumpt + goimports 格式化 |
-| `make lint` | golangci-lint（逐模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查 + [Squawk、Hadolint](docs/ops/deployment-lint.md) |
-| `make test` | 单元测试（`-race -shuffle=on`，逐模块）并输出覆盖率 |
+| `make lint` | golangci-lint（全部模块）+ buf lint + 模块架构检查 + actionlint + go.mod 整理检查 + [Squawk、Hadolint](docs/ops/deployment-lint.md) |
+| `make test` | 单元测试（`-race -shuffle=on`，全部模块）并输出覆盖率 |
 | `make test-integration` | 使用真实容器依赖验证数据库、队列及服务交互，输出集成覆盖率 |
 | `make lint-helm` | 校验[服务及迁移模板](deploy/helm/starling/README.md)与 Go 配置装配 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，biz ≥ 70% |

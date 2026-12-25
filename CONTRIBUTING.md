@@ -30,9 +30,9 @@ flowchart LR
 |---|---|---|
 | Go | 本机安装 ≥ 1.21 的任意版本 | 仓库固定 `go 1.27.5`（ADR-0024）。本机版本较低且 `GOTOOLCHAIN=auto`（默认值）时，go 命令会按 `go.work` 自动下载 go1.27.5；不要把 `GOTOOLCHAIN` 设为 `local` |
 | Docker | Docker Engine + Compose v2 | `make docs-lint` 用镜像 `minlag/mermaid-cli:12.0.1` 渲染 Mermaid；集成测试用 testcontainers；本地全栈用 `docker compose` |
-| Node.js | ≥ 20 | `npx` 运行 `markdownlint-cli2@0.24.0`；没有 Docker 时 Mermaid 校验回退到 `npx @mermaid-js/mermaid-cli@12.0.1` |
+| Node.js | ≥ 20 | `npx` 运行 `markdownlint-cli2@0.24.0`；没有 Docker 时 Mermaid 校验回退到 `npx @mermaid-js/mermaid-cli@12.0.0` |
 | git | 近期版本 | 提交钩子由 lefthook 管理 |
-| GNU make | ≥ 3.82 | Makefile 使用 `.SHELLFLAGS`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
+| GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
 
@@ -73,11 +73,11 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |
 | `make security` | `vuln` + `secrets` + `license-check`（CI security job 使用） | 可用 |
-| `make test` | 单元测试（`-race -shuffle=on`，逐模块，另含 tools 模块中自研工具的测试），覆盖率输出到 `.cache/cover` | 可用 |
+| `make test` | 单元测试（`-race -shuffle=on`，工作区全部模块，另含 tools 模块中自研工具的测试），覆盖率输出到 `.cache/cover` | 可用 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | lint + docs-lint + test + test-scripts + cover-check + cover-diff + secrets，**提交前必跑** | 可用 |
+| `make ci` | 并行执行 lint、docs-lint、test、test-scripts、secrets，通过后执行 cover-check、cover-diff，**提交前必跑** | 可用；各目标的输出在其结束时整体打印 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
@@ -93,7 +93,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make changelog` | git-cliff 生成 `[Unreleased]` 草稿到 `.cache/CHANGELOG.draft.md`（`TAG=vX.Y.Z` 时按该版本命名） | 可用 |
 | `make release-notes` | git-cliff 生成最新 tag 的发布说明（`release.yml` 使用） | 可用 |
 
-注意：仓库根目录不是 Go 模块，不要在根目录执行 `go test ./...` 或 `go mod tidy`，请使用上表中逐模块执行的 make 目标。
+注意：仓库根目录不是 Go 模块，不要在根目录执行 `go test ./...` 或 `go mod tidy`，请使用上表中的 make 目标。
 
 ## 5. 改动记录
 

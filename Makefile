@@ -19,8 +19,10 @@ COVER_IT_DIR := $(CACHE_DIR)/cover-integration
 BIN_DIR     := $(ROOT)/bin
 export PATH := $(TOOLS_BIN):$(PATH)
 
-# 工作区内全部模块的目录（绝对路径）
+# 工作区内全部模块的目录（绝对路径），以及匹配各模块全部包的模式。lint 与单元测试一次传入全部模式，
+# 由工具在所有包之间调度并只加载一次共同依赖
 MODULE_DIRS = $(shell $(GO) list -m -f '{{.Dir}}' 2>/dev/null)
+MODULE_PKGS = $(addsuffix /...,$(MODULE_DIRS))
 
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -224,9 +226,10 @@ lint-tidy: ## 检查各模块（含 tools）的 go.mod / go.sum 已整理（GOWO
 		(cd $$d && GOWORK=off $(GO) mod tidy -diff) || { echo "✗ $${d#$(ROOT)/} 的依赖未整理，请执行 make tidy"; exit 1; }; done
 
 .PHONY: lint-go
-lint-go: tools ## golangci-lint（逐模块，含 tools 模块中的自研工具）
-	@for d in $(MODULE_DIRS); do echo ">> golangci-lint $${d#$(ROOT)/}"; (cd $$d && golangci-lint run ./...); done
-	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run ./cmd/... ./internal/...
+lint-go: tools ## golangci-lint（全部模块，含 tools 模块中的自研工具）
+	@# 默认的全局文件锁会让其他 worktree 中同时执行的 lint 直接失败；缓存按内容寻址，可以并发使用
+	@echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS)
+	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
 
 .PHONY: lint-proto
 lint-proto: tools ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查
@@ -307,12 +310,10 @@ $(TEST_TMPDIR):
 	@mkdir -p $@
 
 .PHONY: test
-test: ## 单元测试（-race -shuffle，逐模块，输出覆盖率）
-	@mkdir -p $(COVER_DIR)
-	@for d in $(MODULE_DIRS); do \
-		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
-			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
+test: ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
+	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
+	@echo ">> test 工作区全部模块"; $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+		-coverprofile=$(COVER_DIR)/workspace.out $(MODULE_PKGS)
 	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
 
@@ -349,8 +350,12 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 	@cd test && IOT_SPIKE_CLUSTER=$${IOT_SPIKE_CLUSTER:-1} IOT_SPIKE_REPORT=$${IOT_SPIKE_REPORT:-$(ROOT)/tmp/spike-tdengine.txt} \
 		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
 
+# 互不依赖的检查并行执行，每个目标的输出在其结束时整体打印；覆盖率门禁读取 test 的结果，最后执行。
+# 耗时最长的 test 排在最前，最先开始
 .PHONY: ci
-ci: lint docs-lint test test-scripts cover-check cover-diff secrets ## 本地等价 CI 门禁（提交前必跑）
+ci: ## 本地等价 CI 门禁（提交前必跑）
+	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-scripts secrets
+	@$(MAKE) cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
 ci-e2e: ## GitHub 托管运行器上的 P1 全栈验收（本地复现见 docs/ops/p1-e2e.md）
