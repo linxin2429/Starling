@@ -1,5 +1,6 @@
 <!--
-PR 标题即 squash 提交的 header，必须符合 Conventional Commits：<type>(<scope>): <中文描述>
+PR 标题即 squash 提交的 header，只用英文：<type>(<scope>): <English description>
+squash 提交的正文写明背景、改动、影响与验证，并用 Refs: 引用改动记录。
 详见 docs/standards/git-workflow.md 第 4、8 节。
 -->
 

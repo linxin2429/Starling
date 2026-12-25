@@ -87,6 +87,7 @@
 
 ### Changed
 
+- 提交信息规则：header 只用英文，正文必须用中文写明背景、改动与验证，脚注必须用 `Refs:` 引用改动记录；由 `scripts/check-commit-msg.sh` 在提交钩子和 CI 中校验（0186）。
 - `.golangci.yml`：biz 层 depguard 增加 `google.golang.org/protobuf` 与封装基础设施的 pkg 包（`pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn` 等），LAY-22 由评审保证改为工具强制（0028）。
 - `pkg/grpcx`：方法未声明 `principal_types` 时，internal 方法只允许 SERVICE，其他方法只允许 USER 与 APP（API-121，此前允许 USER、APP、SERVICE）；`pkg/authz`：「仅本人」数据范围的 `ScopeFilter.CreatorID` 改为带类型前缀的 `created_by` 比较值（如 `user:<id>`，PG-15）（0026）。
 - P1 iam 设计收尾（改动记录 `docs/0025-iam-design-finalization.md`）：ADR-0025～0028 改为「已接受」，`docs/design/iam.md` 状态改为「已批准」，实现任务编号顺延为 0026～0034；Q3：PG-12 / PG-27 写明平台级表不含 `tenant_id`；Q8：API-121 规定 `principal_types` 为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP（`pkg/grpcx` 收紧在 P-A1）；Q9：P1 菜单目录集中在 iam；API-121 与 AGENTS.md §6 新增「本人自助方法」形态（关闭 0024 登记的偏差）；新增 API-113（资源消息零值校验）并修正 Device 模板；`api-design.md` 的 `buf.yaml` / `api-linter.yaml` 摘录与仓库文件一致、注解摘录补 `sensitivity`；PG-15 改为 `app:<应用 ID>`。

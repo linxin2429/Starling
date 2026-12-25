@@ -37,7 +37,7 @@
 | [configuration.md](configuration.md) | 12-Factor、加载顺序、环境变量命名、Secret 文件、启动校验、拒绝默认密钥 | CFG | 启动校验 |
 | [security.md](security.md) | 安全红线、信封加密、密码学、认证授权、多租户与 BOLA、输入、SSRF、脚本隔离、供应链、合规 | SEC | gitleaks、gosec、govulncheck、go-licenses |
 | [testing.md](testing.md) | 测试分层、单测、mock、集成、fuzz、e2e、互通、压测、混沌、覆盖率门禁 | TEST | `make test`、`make cover-check`、`make test-integration` |
-| [git-workflow.md](git-workflow.md) | 分支、Conventional Commits、改动记录与提交、钩子、Squash Merge、SemVer、只本地提交 | — | lefthook、commitlint、`check-change-record.sh` |
+| [git-workflow.md](git-workflow.md) | 分支、提交信息、改动记录与提交、钩子、Squash Merge、SemVer、只本地提交 | — | lefthook、`check-commit-msg.sh`、`check-change-record.sh` |
 | [code-review-checklist.md](code-review-checklist.md) | 代码评审清单 | — | 评审 |
 | [documentation.md](documentation.md) | 改动记录、ADR、设计文档、runbook、Mermaid、Markdown 书写、自动生成文档 | — | `make docs-lint` |
 | [dependency-management.md](dependency-management.md) | 新增依赖评审、许可证、多模块 replace、tools 模块、版本固定与升级 | DEP | `make tidy`、`make vuln`、`make license-check` |
@@ -48,7 +48,7 @@
 ```mermaid
 flowchart LR
   dev["编码"] --> hook["pre-commit<br/>gofumpt · buf format<br/>gitleaks · 改动记录检查"]
-  hook --> msg["commit-msg<br/>commitlint"]
+  hook --> msg["commit-msg<br/>提交信息检查"]
   dev --> ci["make ci<br/>lint（含 actionlint）· docs-lint · test<br/>cover-check · cover-diff · secrets"]
   ci --> commit["本地提交"]
   msg --> commit
@@ -57,7 +57,7 @@ flowchart LR
 
 | 时机 | 内容 | 命令 |
 |---|---|---|
-| 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、commitlint | `make hooks` 安装 lefthook |
+| 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、提交信息检查 | `make hooks` 安装 lefthook |
 | 提交前（必跑） | golangci-lint（含 biz 禁 panic、禁直接取系统时间、脚本引擎与出站请求的路径规则）、buf lint/format、api-linter、reason 唯一与错误码文档一致、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、markdownlint、Mermaid 渲染、单测（-race）、脚本自测、覆盖率（biz 按服务统计）、变更行覆盖率、密钥扫描 | `make ci` |
 | 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
 | CI（`.github/workflows/ci.yml`） | 以上全部，加 PR 改动记录检查、trivy 文件系统扫描（HIGH / CRITICAL 阻断）；发布时（`release.yml`）生成 SBOM 并 cosign 签名 | push main、PR 自动触发 |

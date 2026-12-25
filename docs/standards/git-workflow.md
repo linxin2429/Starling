@@ -1,6 +1,6 @@
 # Git 工作流与提交规范
 
-本规范定义分支模型、提交信息、改动记录与提交的关系、提交钩子，以及合并与发布约定。依据为 [AGENTS.md](../../AGENTS.md) §2（优先级最高）、[总体设计](../architecture/platform-design.md) §7.7、§7.8，以及配置文件 [.commitlint.yaml](../../.commitlint.yaml)、[lefthook.yml](../../lefthook.yml)、[cliff.toml](../../cliff.toml)、[CI 工作流](../../.github/workflows/ci.yml) 和脚本 [check-change-record.sh](../../scripts/check-change-record.sh)、[check-commits.sh](../../scripts/check-commits.sh)。
+本规范定义分支模型、提交信息、改动记录与提交的关系、提交钩子，以及合并与发布约定。依据为 [AGENTS.md](../../AGENTS.md) §2（优先级最高）、[总体设计](../architecture/platform-design.md) §7.7、§7.8，以及配置文件 [.commitlint.yaml](../../.commitlint.yaml)、[lefthook.yml](../../lefthook.yml)、[cliff.toml](../../cliff.toml)、[CI 工作流](../../.github/workflows/ci.yml) 和脚本 [check-change-record.sh](../../scripts/check-change-record.sh)、[check-commit-msg.sh](../../scripts/check-commit-msg.sh)、[check-commits.sh](../../scripts/check-commits.sh)。
 
 ## 1. 规则速览
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 每次修改新增一份改动记录 `docs/NNNN-*.md` | 必须 | pre-commit `change-record`；CI 用 `--range` 检查提交区间 |
 | 提交前本地通过 `make ci` | 必须 | 人工执行；CI 执行同等门禁 |
-| 提交信息遵循 Conventional Commits，描述用中文 | 必须 | commit-msg `commitlint`；CI 对 PR 中每个提交执行 `make lint-commits` |
+| 提交信息遵循 Conventional Commits：header 用英文，正文用中文详细说明改动（第 4 节） | 必须 | commit-msg `commit-message`；CI 对 PR 中每个提交执行 `make lint-commits` |
 | 不提交密钥、二进制和本地配置 | 必须 | pre-commit `gitleaks`、`.gitignore`、`make secrets` |
 | Go 文件用 gofumpt 格式化 | 必须 | pre-commit `gofumpt`、`make lint` |
 | proto 文件用 buf format 格式化 | 必须 | pre-commit `buf-format`、`make lint-proto` |
@@ -63,40 +63,47 @@ flowchart LR
 ### 4.1 格式
 
 ```text
-<type>(<scope>): <中文描述>
+<type>(<scope>): <English description>
 
-<正文：为什么改、改了什么、影响面（可选）>
+背景：<为什么改：问题现象与原因，或需求来源>
 
-<脚注：Refs、BREAKING CHANGE、Co-Authored-By 等（可选）>
+改动：
+- <模块或对象>：<具体改了什么>
+- <模块或对象>：<具体改了什么>
+
+影响：<接口、数据库、事件、配置、部署或兼容性的变化>
+
+验证：<执行的检查与结果，未验证的部分>
+
+Refs: docs/NNNN-<短名>.md
+Co-Authored-By: <姓名> <邮箱>
 ```
 
-header 与正文之间必须空一行，否则 commitlint 的解析器直接报错。
+- header 只用英文，正文用中文。
+- 正文必填，「背景」「改动」「验证」三节缺一不可；「影响」在有相应变化时必填，没有时省略。
+- header、正文各节、脚注之间各空一行，脚注之间不空行。
 
 ### 4.2 type
 
 | type | 用途 | 示例 |
 |---|---|---|
-| `feat` | 新功能 | `feat(device): 支持批量导入设备` |
-| `fix` | 缺陷修复 | `fix(connector): 修复跨节点踢线后会话 epoch 回退` |
-| `refactor` | 不改变外部行为的重构 | `refactor(mq): 拆分消费者重试逻辑` |
-| `perf` | 性能优化 | `perf(tdx): STMT2 批写按子表合并请求` |
-| `docs` | 只修改文档 | `docs(standards): 补充分页规范` |
-| `test` | 只修改测试 | `test(protocol): 为 alink 解析器补充 fuzz 测试` |
-| `build` | 构建系统、依赖、tools 模块、Makefile | `build(tools): 升级 golangci-lint 与 buf` |
-| `ci` | CI 工作流与质量门禁配置（工作流、lefthook、lint 配置） | `ci(repo): 新增 docs-lint 工作流` |
-| `chore` | 不属于以上类型的维护工作 | `chore(repo): 调整 .gitignore` |
+| `feat` | 新功能 | `feat(device): support bulk device import` |
+| `fix` | 缺陷修复 | `fix(connector): keep session epoch after cross-node kick` |
+| `refactor` | 不改变外部行为的重构 | `refactor(mq): split consumer retry logic` |
+| `perf` | 性能优化 | `perf(tdx): merge STMT2 batch writes by child table` |
+| `docs` | 只修改文档 | `docs(standards): add pagination rules` |
+| `test` | 只修改测试 | `test(protocol): add fuzz tests for the alink parser` |
+| `build` | 构建系统、依赖、tools 模块、Makefile | `build(tools): upgrade golangci-lint and buf` |
+| `ci` | CI 工作流与质量门禁配置（工作流、lefthook、lint 配置） | `ci(repo): add docs-lint job` |
+| `chore` | 不属于以上类型的维护工作 | `chore(repo): ignore local tool caches` |
+| `revert` | 撤销已有提交，「背景」写明被撤销提交的哈希与原因 | `revert(device): remove bulk device import` |
 
-以上 9 种是 AGENTS.md 规定的类型。`.commitlint.yaml` 的 `type-enum` 另外放行两种，约定如下：
-
-- `revert`：只用于撤销已有提交，header 写成 `revert: <被撤销提交的 header>`，正文写明被撤销提交的哈希和原因。
-- `style`：本项目不使用。纯格式调整归入 `chore`，或随相关修改一起提交。
-
-type 必须小写，commitlint 区分大小写，`Feat` 会被拒绝。
+type 必须小写。纯格式调整归入 `chore`，或随相关修改一起提交。
 
 ### 4.3 scope
 
-- **必填**：AGENTS.md 规定的格式是 `<type>(<scope>): <中文描述>`。commitlint 不校验 scope，由评审把关。
-- **只写一个**：改动跨多个范围时，选影响最大的一个，并在正文中列出其他范围。
+- **必填**，只使用小写字母、数字和连字符。
+- **只写一个**：改动跨多个范围时，选影响最大的一个，并在「改动」中列出其他范围。
 
 | 类别 | 取值 | 示例 |
 |---|---|---|
@@ -109,19 +116,29 @@ type 必须小写，commitlint 区分大小写，`Feat` 会被拒绝。
 
 ### 4.4 描述
 
-- 用中文写「做了什么」，采用动宾结构，例如「支持批量导入设备」；标识符、命令、协议名保留英文。
-- 不以句号结尾，不写「修改代码」「修复问题」这类没有信息量的描述。
-- header（含 type 与 scope）长度为 10–120 **字节**。commitlint 按字节计长，一个汉字占 3 字节：实测以 `feat(device):` 开头（连同其后的空格共 14 字节）时，描述最多容纳 35 个汉字，建议描述不超过 30 个汉字。
+- 用英文写「做了什么」，以动词原形开头、首字母小写，例如 `support bulk device import`；标识符和专有名词保留原有大小写。
+- 整个 header 只能包含 ASCII 可打印字符，中文、全角标点和 emoji 都会被拒绝。
+- 不以句号结尾，不写 `update code`、`fix bug` 这类没有信息量的描述。
+- header（含 type 与 scope）为 10–100 字节，建议不超过 72。
 
 ### 4.5 正文与脚注
 
-- 正文说明动机、方案要点和影响面。每行不超过 200 字节（约 66 个汉字），超出请换行。
-- 脚注每行同样不超过 200 字节。常用脚注如下，推荐用 `Refs:` 关联本次的改动记录。
+正文的目标是让读者不看 diff 也能知道为什么改、改了什么、是否验证过。方案取舍、文件清单等细节写在改动记录中。
+
+| 节 | 要求 |
+|---|---|
+| 背景 | 缺陷写现象与原因，功能写需求；撤销写被撤销提交的哈希与原因 |
+| 改动 | 以「- 」开头逐条列出，覆盖本次提交的全部改动。每条写明改动对象和改后的行为；接口、字段、配置项、默认值、错误原因写出具体名称与取值。生成代码等机械修改合并为一条 |
+| 影响 | 接口、数据库、事件契约、配置、部署、兼容性的变化，以及使用者需要采取的操作 |
+| 验证 | 执行的命令、关键用例与结果；没有验证的部分及原因 |
+
+- 每行不超过 200 字节（约 66 个汉字），超出时换行，列表的续行缩进两个空格。
+- 正文的行首不要写「英文单词 + 半角冒号 + 空格」，这种写法会被解析为脚注；列表项不受影响。
 
 | 脚注 | 用途 | 示例 |
 |---|---|---|
-| `Refs:` | 关联改动记录、ADR | `Refs: docs/0012-add-ota-jobs.md, ADR-0008` |
-| `BREAKING CHANGE:` | 说明破坏性变更与迁移方式 | `BREAKING CHANGE: Device.secret 字段已删除` |
+| `Refs:` | **必填**，关联本次的改动记录，可附带 ADR | `Refs: docs/0012-add-ota-jobs.md, ADR-0008` |
+| `BREAKING CHANGE:` | 破坏性变更必填，说明变更与迁移方式 | `BREAKING CHANGE: Device.secret 字段已删除` |
 | `Co-Authored-By:` | 结对作者或 AI 编码代理 | `Co-Authored-By: 姓名 <邮箱>` |
 
 ### 4.6 破坏性变更
@@ -130,41 +147,60 @@ type 必须小写，commitlint 区分大小写，`Feat` 会被拒绝。
 - **属于破坏性变更**：北向 REST / gRPC 契约的不兼容修改（`make lint-breaking` 报错）、事件契约或 subject 变化、设备协议不兼容、配置项改名或删除、需要人工介入的数据库迁移、命令行参数不兼容。
 - **必须同时做到**：在改动记录中写明迁移方案和回滚方式；涉及跨服务契约时写 ADR；v1.0.0 之后升级主版本号。
 
-```text
-feat(api)!: 删除设备详情中的密钥明文字段
-
-设备密钥只允许通过查看密钥接口获取并记审计，不再随设备详情返回。
-
-Refs: docs/0042-remove-device-secret-field.md
-BREAKING CHANGE: Device.secret 字段已删除，请改用 GetDeviceSecret 获取密钥。
-```
-
 ### 4.7 示例
 
 **正确示例**
 
 ```text
-feat(device): 支持批量导入设备
-fix(connector): 修复跨节点踢线后会话 epoch 回退
-perf(tdx): STMT2 批写按子表合并请求
-docs(adr): 新增 ADR 记录 mochi 延迟 PUBACK 的验证结论
-build(tools): 升级 golangci-lint 与 buf
-test(protocol): 为 alink 解析器补充 fuzz 测试
-revert: feat(device): 支持批量导入设备
+fix(api): take PATCH update masks only from the query
+
+背景：省略 updateMask 时，grpc-gateway 会从请求体推断掩码，请求体中的零值字段因此被写入，
+携带 etag 的请求返回 INVALID_ARGUMENT，与 API-31 不一致。
+
+改动：
+- api：protoc-gen-grpc-gateway 与 protoc-gen-openapiv2 设置 allow_patch_feature=false，重新生成代码，
+  接口文档为每个 PATCH 接口列出查询参数 updateMask
+- apigw：新增 TestPatchMaskOnlyFromQuery，逐个核对 PATCH 接口传给后端的掩码
+- standards：API-31 写明 REST 掩码只取自查询参数
+
+影响：省略 updateMask 时不再写入零值字段，清空字段须显式列出，例如 ?updateMask=description。
+
+验证：新增用例在修改前失败、修改后通过；make ci、make lint-breaking 通过。
+
+Refs: docs/0121-patch-update-mask.md
+```
+
+```text
+feat(api)!: remove plaintext secret from device detail
+
+背景：设备详情会返回密钥明文，持有只读权限的用户也能看到，且没有审计记录。
+
+改动：
+- api：删除 Device.secret，原字段号与字段名标记为 reserved
+- device：GetDevice 与 ListDevices 不再解密密钥
+
+影响：客户端须改用 GetDeviceSecret 获取密钥，每次调用都会记录审计。
+
+验证：make ci 与 device 集成测试通过；make lint-breaking 只报告预期的字段删除。
+
+Refs: docs/0042-remove-device-secret-field.md
+BREAKING CHANGE: Device.secret 字段已删除，请改用 GetDeviceSecret 获取密钥。
 ```
 
 **错误示例**
 
-| 提交信息 | 问题 |
-|---|---|
-| `update code` | 缺少 type 与 scope，描述没有信息量（commitlint 拒绝） |
-| `Feat(device): 支持批量导入设备` | type 大写（commitlint 拒绝） |
-| `fix: 修` | header 不足 10 字节（commitlint 拒绝） |
-| `feat: 新增功能` | 缺少 scope，描述笼统（commitlint 放行，但违反 AGENTS.md，评审打回） |
-| `fix(device): fix bug` | 描述没有用中文，也没有信息量 |
-| `feat(device,product): 批量导入` | 写了多个 scope |
-| `feat(device): 支持批量导入设备。` | 描述以句号结尾 |
-| `style(device): 调整格式` | 本项目不使用 `style` |
+| 提交信息 | 问题 | 检查方式 |
+|---|---|---|
+| `feat(device): 支持批量导入设备` | header 含中文 | 工具 |
+| `Feat(device): support bulk import` | type 大写 | 工具 |
+| `feat: support bulk import` | 缺少 scope | 工具 |
+| `feat(device,product): support bulk import` | 写了多个 scope | 工具 |
+| `feat(device): support bulk import.` | 描述以句号结尾 | 工具 |
+| 只有 header，或正文缺少必填的节 | 没有说明改动 | 工具 |
+| `fix(device): fix bug` | 描述没有信息量 | 评审 |
+| 「改动：- 优化若干逻辑」「改动：- 见改动记录」 | 没有写出具体改动 | 评审 |
+
+工具指 `scripts/check-commit-msg.sh`：通用格式由 commitlint 按 `.commitlint.yaml` 检查，header 字符范围、正文结构和脚注由脚本检查。合并提交与 `fixup!` 类提交不校验。
 
 ## 5. 改动记录与提交
 
@@ -213,8 +249,8 @@ flowchart TD
 
   只允许用于修正刚刚产生、且本身已包含新增改动记录的提交，并且推荐的做法是在功能分支上开发。
 - **分支上的多个提交**：同一修改在短期分支上分多次提交时，第一个提交新增改动记录，后续提交由钩子自动放行；合并回 `main` 时 squash 成一个提交，该提交会重新经过全部钩子。
-- **撤销提交**：执行 `git revert --no-commit <提交>`，新建一份改动记录说明撤销原因和影响，再以 `revert: <原 header>` 提交。
-- **Dependabot 的依赖升级 PR**：机器人无法编写改动记录，CI 的改动记录检查会失败。合并前由负责人检出该分支，追加一个只新增改动记录的提交（说明升级内容、许可证与兼容性评估），CI 通过后再 squash 合并；Dependabot 此后不再自动 rebase 该分支，需要时手工处理冲突。机器人生成的提交正文（升级明细与链接）常超过 commitlint 的行长限制，且无法靠追加提交修正，因此 `scripts/check-commits.sh` 对作者为 `dependabot[bot]` 的提交只校验 header；squash 合并时由负责人把提交信息改写为符合第 4 节的格式。
+- **撤销提交**：执行 `git revert --no-commit <提交>`，新建一份改动记录说明撤销原因和影响，再以 `revert(<scope>): <English description>` 提交，正文按第 4.5 节编写。
+- **Dependabot 的依赖升级 PR**：机器人无法编写改动记录，CI 的改动记录检查会失败。合并前由负责人检出该分支，追加一个只新增改动记录的提交（说明升级内容、许可证与兼容性评估），CI 通过后再 squash 合并；Dependabot 此后不再自动 rebase 该分支，需要时手工处理冲突。机器人生成的提交正文（升级明细与链接）不含第 4.5 节要求的内容，且无法靠追加提交修正，因此 `scripts/check-commits.sh` 对作者为 `dependabot[bot]` 的提交只校验 header；squash 合并时由负责人把提交信息改写为符合第 4 节的格式。
 
 ## 6. 提交钩子
 
@@ -226,7 +262,7 @@ flowchart TD
 | pre-commit | `buf-format` | 暂存了 `api/**/*.proto` | `buf format -d --exit-code` | 在 `api/` 目录执行 `buf format -w` 后重新暂存 |
 | pre-commit | `gitleaks` | 每次提交 | `gitleaks git --staged --no-banner --redact` 扫描暂存区 | 移除密钥；已经泄露的密钥立即轮换；确认是误报时登记到 `.gitleaksignore` 并在改动记录中说明 |
 | pre-commit | `change-record` | 每次提交 | `scripts/check-change-record.sh --staged` | 新增改动记录（见第 5 节） |
-| commit-msg | `commitlint` | 每次提交 | 按 `.commitlint.yaml` 校验提交信息 | 按第 4 节修改提交信息 |
+| commit-msg | `commit-message` | 每次提交 | `scripts/check-commit-msg.sh` 校验提交信息 | 按第 4 节修改提交信息 |
 
 ```mermaid
 sequenceDiagram
@@ -246,14 +282,14 @@ sequenceDiagram
   end
   LH-->>Git: 全部通过
   Git->>LH: commit-msg
-  LH->>LH: commitlint 校验提交信息
+  LH->>LH: 校验提交信息
   LH-->>Git: 通过
   Git-->>Dev: 提交完成
 ```
 
 - **禁止**使用 `git commit --no-verify` 绕过钩子。
 - 确需跳过单项检查时，用 `LEFTHOOK_EXCLUDE=<命令名>` 只跳过该项，并在改动记录中说明原因（第 5 节「直接在 `main` 上 amend」的场景除外）。
-- `gitleaks` 与 `commitlint` 在任何情况下都不得跳过。
+- `gitleaks` 与 `commit-message` 在任何情况下都不得跳过。
 
 ## 7. 提交前检查清单
 
@@ -271,7 +307,7 @@ sequenceDiagram
 **合并方式**
 
 - 只允许 Squash Merge：一个 PR（或一个短期分支）在 `main` 上只形成一个提交，`main` 保持线性历史；禁用 merge commit 和 rebase merge。
-- squash 提交的 header 就是 PR 标题，必须符合第 4 节；正文概括改动内容，并保留 `Refs:`、`BREAKING CHANGE:` 等脚注。
+- squash 提交的 header 就是 PR 标题；正文与脚注同样按第 4 节编写，「改动」覆盖分支上的全部改动。
 - 本地合并短期分支：
 
   ```bash
@@ -283,7 +319,7 @@ sequenceDiagram
 
 **PR 要求**（远端启用后生效）
 
-- 标题使用 Conventional Commits header。
+- 标题使用符合第 4 节的英文 header。
 - PR 模板（[.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md)）包含：
   - **变更说明**：做了什么、为什么做。
   - **关联**：改动记录 `docs/NNNN-*.md`、ADR、设计文档。
@@ -359,7 +395,7 @@ flowchart LR
   ```
 
   - git-cliff 由 `make tools` 安装（`scripts/install-git-cliff.sh`，固定版本并校验 SHA-256），配置见仓库根目录的 `cliff.toml`。
-  - 草稿只包含可由提交类型推断的条目；用户可感知的 `refactor`、`Deprecated`、`Removed` 等由人工补充，并与 `[Unreleased]` 中手工维护的条目合并去重。
+  - 草稿的条目取自英文 header，校对时改写为中文。草稿只包含可由提交类型推断的条目；用户可感知的 `refactor`、`Deprecated`、`Removed` 等由人工补充，并与 `[Unreleased]` 中手工维护的条目合并去重。
 - type 与小节的对应关系（`cliff.toml` 按此配置）。破坏性变更 `type!` 一律在条目前标注「破坏性变更」，所在小节按 type 决定：`feat!` 记入 `Added`，`fix!` 记入 `Fixed`（安全修复仍记入 `Security`），其余 type 的 `type!`（如 `perf!`、`refactor!`、`build!`）记入 `Changed`：
 
 | type | CHANGELOG 小节 |
@@ -413,8 +449,10 @@ flowchart LR
 |---|---|
 | 钩子报找不到 `.cache/tools/bin/…` 下的工具 | 执行 `make tools`，必要时重新执行 `make hooks` |
 | 提示「本次改动未新增改动记录」 | 执行 `make next-change-id`，新建 `docs/NNNN-xxx.md` 并 `git add` |
-| `header-max-length` 报错 | 缩短描述，header 不超过 120 字节（以 `feat(device):` 开头时描述不超过 35 个汉字） |
+| 提交信息未通过校验，需要修改后重试 | 刚才的内容保存在 `git rev-parse --git-path COMMIT_EDITMSG` 指向的文件中；复制到 `tmp/` 下修改，再执行 `git commit -F <文件>` |
+| `header-max-length` 报错 | 缩短描述，header 不超过 100 字节，细节写入正文 |
 | `at least one empty line required after header` | 在 header 与正文之间加一个空行 |
+| `at least one empty line required after body` | 在正文与脚注之间加一个空行；正文行首有「英文单词 + 半角冒号 + 空格」时改写该行 |
 | `type-enum` 报错 | type 用小写，并且在允许的列表内 |
 | 修正最后一个提交时被 `change-record` 拒绝 | 功能分支上会自动放行；检查当前分支是否基于 `main`，或用 `CHANGE_RECORD_BASE=<基线分支>` 指定基线；直接在没有上游的 `main` 上时执行 `LEFTHOOK_EXCLUDE=change-record git commit --amend`（见第 5 节） |
 | gitleaks 报警 | 移除并轮换密钥；确认是误报时登记到 `.gitleaksignore`，并在改动记录中说明 |

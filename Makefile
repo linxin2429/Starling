@@ -261,7 +261,7 @@ lint-helm: tools ## Helm 模板、迁移隔离及配置装载检查（需 helm�
 	@cd test && golangci-lint run --build-tags helm ./helm && $(GO) test -race -shuffle=on -tags helm -count=1 ./helm
 
 .PHONY: lint-commits
-lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交的提交信息（commitlint）
+lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交的提交信息
 	@./scripts/check-commits.sh '$(BASE)..HEAD'
 
 .PHONY: lint-arch

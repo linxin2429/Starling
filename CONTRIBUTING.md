@@ -12,7 +12,7 @@ flowchart LR
   B --> C["make ci"]
   C -->|失败| B
   C -->|通过| D["补写改动记录<br/>实际改动 · 偏差 · 验证结果"]
-  D --> E["git commit<br/>lefthook 钩子 + commitlint"]
+  D --> E["git commit<br/>lefthook 钩子"]
   E -->|钩子失败| B
   E -->|通过| F["本地提交完成<br/>不推送远端"]
 ```
@@ -21,7 +21,7 @@ flowchart LR
 2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按 [AGENTS.md](AGENTS.md) §3.1 的步骤登记。
 3. **自检**：执行 `make fmt` 和 `make ci`，全部通过后再进入下一步。改动了数据访问代码的，还要执行 `make test-integration`。
 4. **补写记录**：在改动记录的「二、实际改动」中写明变更文件清单（新增 / 修改 / 删除）、与计划的偏差及原因、实际执行的验证命令与结果摘要、遗留问题与后续事项，并把状态改为「已完成」。
-5. **提交**：按 Conventional Commits 编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
+5. **提交**：按本文第 7 节编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
 6. **不推送**：只做本地提交，不推送远端，除非仓库所有者明确要求。
 
 ## 2. 环境要求
@@ -114,11 +114,11 @@ make ci              # 跑一遍完整门禁，确认环境可用
 
 ## 7. 提交信息
 
-- 格式：`<type>(<scope>): <中文描述>`，遵循 Conventional Commits，由 commitlint 按 [.commitlint.yaml](.commitlint.yaml) 校验。
-- `type`：feat / fix / refactor / perf / docs / test / build / ci / chore。
-- `scope`：服务名、模块名或 pkg 名，例如 `feat(device): 支持批量导入`。
-- header 长度 10–120（按字节计，中文描述建议不超过 30 个字）；body 与 footer 每行不超过 200。
-- 完整规则、正反示例和 BREAKING CHANGE 写法见 [Git 工作流与提交规范](docs/standards/git-workflow.md)。
+- header：`<type>(<scope>): <English description>`，只用英文，例如 `feat(device): support bulk device import`；不超过 100 字节，建议不超过 72。
+- 正文：用中文写，「背景」「改动」「验证」必填，有接口、数据、配置等变化时写「影响」；「改动」逐条列出本次提交的全部改动。
+- 脚注：用 `Refs:` 引用本次的改动记录。
+- 由 [check-commit-msg.sh](scripts/check-commit-msg.sh) 校验。提交前可用 `./scripts/check-commit-msg.sh <提交信息文件>` 单独检查。
+- type、scope 的取值、示例和 BREAKING CHANGE 写法见 [Git 工作流与提交规范](docs/standards/git-workflow.md)第 4 节。
 
 ## 8. 规范入口
 

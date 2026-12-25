@@ -20,5 +20,5 @@ pre-commit:
 
 commit-msg:
   commands:
-    commitlint:
-      run: .cache/tools/bin/commitlint lint --message {1} < /dev/null
+    commit-message:
+      run: ./scripts/check-commit-msg.sh {1}

@@ -77,9 +77,27 @@
 
 - **提交时机**：**每完成一个任务（即一份改动记录对应的工作），就立即提交该任务的全部代码**。提交内容必须包含这份改动记录，并且记录的「实际改动」已经补全。不要把多个任务攒到一起提交，也不要把半成品混入提交。
 - **提交前**：必须本地通过 `make ci`，内容包括 lint、docs-lint、`-race` 单测和覆盖率门禁。
-- **提交信息**：遵循 Conventional Commits，格式为 `<type>(<scope>): <中文描述>`。
-  - `type`：feat / fix / refactor / perf / docs / test / build / ci / chore / revert。
-  - `scope`：**必填**，取服务名、模块名或 pkg 名，例如 `feat(device): 支持批量导入`。
+- **提交信息**：遵循 Conventional Commits，**header 只用英文，正文用中文详细说明改动**。完整规则与示例见 `docs/standards/git-workflow.md` 第 4 节，由 `scripts/check-commit-msg.sh` 在提交钩子和 CI 中校验。
+
+  ```text
+  feat(device): support bulk device import
+
+  背景：设备只能逐个创建，批量开通耗时过长。
+
+  改动：
+  - api：新增 ImportDevices，单次最多 1000 台
+  - device：按 100 台一批写入，失败时整批回滚
+
+  影响：新增权限码 device:device:import。
+
+  验证：make ci 与 device 集成测试通过。
+
+  Refs: docs/0012-add-device-import.md
+  ```
+
+  - **header**：`<type>(<scope>): <English description>`，只含 ASCII 字符，不超过 100 字节（建议 72），以动词原形开头，不以句号结尾。`type` 取 feat / fix / refactor / perf / docs / test / build / ci / chore / revert；`scope` **必填**，取服务名、模块名或 pkg 名。
+  - **正文**：「背景」「改动」「验证」必填，涉及接口、数据库、事件、配置、部署或兼容性时必须写「影响」。「改动」逐条覆盖本次提交的全部改动，写明对象和改后的行为，使读者不看 diff 也能知道改了什么。
+  - **脚注**：`Refs:` 必填，引用本次的改动记录；破坏性变更在 header 加 `!` 并写 `BREAKING CHANGE:`。
 - **分支**：主干为 `main`；功能分支命名为 `feat/xxx`、`fix/xxx` 等。
 - **推送**：**只做本地提交，不推送远端**，除非仓库所有者明确要求。
 - **禁止**：不得提交生成的二进制文件、密钥、证书私钥、`.env` 等本地配置。

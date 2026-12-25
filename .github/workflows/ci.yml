@@ -93,7 +93,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: ./scripts/check-change-record.sh --range "origin/${BASE_REF}...HEAD"
-      - name: 提交信息检查（逐个提交 commitlint；Dependabot 的提交只校验 header）
+      - name: 提交信息检查（逐个提交；Dependabot 的提交只校验 header）
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}

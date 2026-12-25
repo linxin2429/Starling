@@ -934,7 +934,7 @@ services/<svc>/
   - 功能分支前缀：`feat/`、`fix/`、`refactor/`、`docs/`、`chore/`、`perf/`、`test/`。
 - **合并**：PR + CODEOWNERS 评审，Squash Merge。
 - **版本**：热修复用 `release/x.y` 分支；版本号遵循 SemVer。
-- **提交**：Conventional Commits，scope 为服务名或 pkg 名。
+- **提交**：Conventional Commits，scope 为服务名或 pkg 名；header 用英文，正文用中文详细说明改动。
 - **lefthook 钩子**：gofumpt、buf format、gitleaks、改动记录检查、提交信息校验（golangci-lint 由 `make ci` 执行）。
 - **模板**：
   - PR 模板包含：变更说明、测试证据、风险与回滚、关联 ADR。
