@@ -214,6 +214,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 15m'
 | [安全策略](SECURITY.md) | 漏洞报告方式与安全实践 |
 | [变更日志](CHANGELOG.md) | Keep a Changelog 格式的版本变更 |
 | [服务设计](docs/design/) | 五个服务和消息总线的设计、时序、容量假设及后续工作 |
+| [RuleGo 调研](docs/design/rulego-research.md) | P3 规则编排、模板、时间条件、可靠动作与试跑的候选需求，附[复现实验](docs/design/rulego-experiments.md) |
 | [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
 | [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |
 | [运维手册](docs/ops/) | 本地环境、[iotctl](docs/ops/iotctl.md)、告警与处置 |
