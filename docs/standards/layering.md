@@ -266,10 +266,12 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) error {
 - **LAY-41 禁止**：访问其他服务的数据库、表、Valkey key 或 S3 前缀。数据单一归属：每张表、每类 key 只有一个写入方；Valkey 中其他服务的数据只能通过 `pkg/session`（会话注册表，读取方为 command、processor）、`pkg/latest`（设备最新值，读取方为 data-api 与 P3 的 rule）等只读封装访问。压测工具对 TDengine 的只读核对是受控例外，见 TD-54。
 - **LAY-42 必须**：调用其他服务的 gRPC 客户端放在 data 层，实现 biz 定义的接口（例如 command 的 biz 定义 `DeviceDirectory`，data 用 device 服务的 gRPC 客户端实现）。
 - **LAY-43 必须**：热路径（设备消息处理链路）不做同步跨服务调用，改用本地读模型 + 领域事件失效（架构原则 3）。受控例外只有以下两种：
-  - processor（P3 起含 rule、connector）调用 script-runner 的批量 decode / encode / transform，command 只调用 `EncodeRaw`（透传下行编码，包括请求路径的首次下发，以及 `command-status` / `command-timer` 补发时的重新编码）（已接受的 ADR-0012 约定 1：脚本只能在 script-runner 执行）。command 侧依赖不可用（平台侧故障、超时或按池熔断打开）时，同步调用置 FAILED 并返回 `UNAVAILABLE`，异步指令首次下发时保持 CREATED，由终结扫描重新投递；已在离线队列中的保持 QUEUED，由 `retry` 定时器重新投递，不得静默丢弃；按池与按租户的熔断由 command 侧的 `pkg/scriptclient` 承担；
+  - processor 调用 script-runner 的批量 decode / encode，P3 的 rule 使用专池 transform，command 只调用 `EncodeRaw`（透传下行编码，包括请求路径的首次下发，以及 `command-status` / `command-timer` 补发时的重新编码）（已接受的 ADR-0012 约定 1：脚本只能在 script-runner 执行）。command 侧依赖不可用（平台侧故障、超时或按池熔断打开）时，同步调用置 FAILED 并返回 `UNAVAILABLE`，异步指令首次下发时保持 CREATED，由终结扫描重新投递；已在离线队列中的保持 QUEUED，由 `retry` 定时器重新投递，不得静默丢弃；按池与按租户的熔断由 command 侧的 `pkg/scriptclient` 承担；
   - processor、command 调用 scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040：登记是 ack 上游消息之前的同步提交点）。
 
   例外调用必须同时满足：带 deadline（LAY-44）；按批调用（script-runner 1～256 条，scheduler 1～500 条）；按版本或内容幂等，可以安全重试（script-runner 的调用只调用一次，不经 `pkg/grpcx` 重试，以免把造成进程退出的请求发到同池其他副本，重试在消息层完成）；依赖不可用时的处理在服务设计中写明（退避、降级、暂停拉取或转存隔离重试），不得静默丢弃；script-runner 的调用（按池与按租户）与 processor 对 scheduler 的调用配熔断，超时（`DEADLINE_EXCEEDED`）与熔断打开按依赖不可用处理。新增例外必须写 ADR 并登记到本条。
+
+  P3 的 rule-eval 在 EVENTS 求值时按本地版本目录、已同步范围和预取值判断。不得逐条同步查询 IAM、设备范围、TDengine 或其他服务。脚本转换使用独立池，单次至多 16 项，草稿取单样例。定时意图、派发、回执和持久化后的命令重试由有界的后台任务复核，禁止占用设备输入处理槽或持有跨 RPC 的数据库事务。command 处理规则来源的上线与重试提示时，先保存或确认可恢复意图，再由派发任务在实际写出前取一次许可。见 [P3 接入设计](../design/p3-integration.md) §6～§7。
 - **LAY-44 必须**：跨服务调用设置 deadline；只有幂等调用才自动重试；非关键依赖配熔断（gobreaker）并定义降级行为。
 - **LAY-45 推荐**：多个服务需要的通用能力下沉到 `pkg`（基础设施）或 `protocol`（设备协议）；禁止在服务之间复制粘贴代码，也禁止把某个服务的业务逻辑放进 `pkg`。
 

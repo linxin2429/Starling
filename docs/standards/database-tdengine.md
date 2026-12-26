@@ -38,7 +38,7 @@
 | `iot_d30` / `iot_d90` / `iot_d365` / `iot_d1095` | 设备数据：属性、扩展属性、事件、状态、指令 / Job / OTA 流水；按租户套餐路由 | 30d / 90d / 365d / 1095d | `CACHEMODEL 'both'` |
 | `iot_trace` | 报文日志 `msg_log`、连接日志 `conn_log` | 15d | `DURATION 1d` |
 | `iot_ops` | 规则执行记录 `rule_exec`、计量 `usage` | 400d | — |
-| `iot_rollup` | 降采样数据 | 长期（可选） | — |
+| `iot_rollup` | P3 小时与日降采样 | 默认 KEEP 3650d | — |
 
 库清单（名称、档位、KEEP、DURATION）在 `pkg/tdx` 中以常量表定义一份，`iotctl` 建库、data 的过期过滤与查询范围校验都引用它。业务账号以 `SYSINFO 0` 创建，读不到库的 KEEP，不得依赖运行时查询。
 
@@ -65,6 +65,7 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | 超级表 | 所在库 | 子表前缀 | 子表粒度 | 主键 | 内容 |
 |---|---|---|---|---|---|
 | `prop_{pid}` | `iot_d*` | `p_` | 每设备 | `ts` | 每个产品一张，每个属性一列 |
+| `rprop_{pid}` | `iot_d*` | `rp_` | 每设备 | `(ts, mid)` | P3 合格数值镜像。原 PROPERTY 的 mid、receive_time、source_partition、source_seq 与稀疏数值列。沿用原路由与三标签 |
 | `prop_ext` | `iot_d*` | `px_` | 每设备 | `(ts, mid)` | 超长或数组属性：`prop_id`、`value` |
 | `event` | `iot_d*` | `ev_` | 每设备 | `(ts, mid)` | `event_id`、`event_type`、`params`（JSON 文本） |
 | `status_log` | `iot_d*` | `st_` | 每设备 | `(ts, mid)` | 上下线与状态变化 |
@@ -73,7 +74,9 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `ota_log` | `iot_d*` | `ota_` | 每设备 | `(ts, mid)` | OTA 流水 |
 | `msg_log` | `iot_trace` | `msg_` | 每设备 | `(ts, mid)` | 报文元数据；产品开启调试或出错时附 payload（不超过 16KB）；被丢弃数据点的 JSON 数组 `dropped VARCHAR(16000)`（规则见 `docs/design/data-plane.md` §10.2） |
 | `conn_log` | `iot_trace` | `conn_` | 每设备 | `(ts, mid)` | 连接日志 |
-| `rule_exec` | `iot_ops` | `rx_` | 每规则（建议） | `(ts, mid)`（建议） | 规则执行记录 |
+| `rule_exec` | `iot_ops` | `rx_` | 每规则 | `(ts, mid)` | 记录时间与记录 ID，标签 `tenant_id,rule_id`。不可变修订另存 `wire_digest` |
+| `rollup_1h` | `iot_rollup` | `rh_` | 每设备 | `(ts, mid)` | P3 小时窗口起点与批内确定 ID，设备三标签 |
+| `rollup_1d` | `iot_rollup` | `rd_` | 每设备 | `(ts, mid)` | P3 日窗口起点与批内确定 ID，设备三标签 |
 | `usage` | `iot_ops` | `u_` | 每租户 | `(ts, writer_id)` | 计量，`ts` 取整到分钟 |
 | `asset_metric_{typeId}` | 租户档位库（建议） | `am_` | 每资产 | `ts` | 资产计算指标 |
 
@@ -91,6 +94,12 @@ P2 写入的超级表与来源（[P2 数据面共享契约](../design/data-plane
 `raw`、`delivery` 事件与 `simulated = true` 的事件不落库；`job_log`、`ota_log`、`usage`（P4）与 `rule_exec`（P3）在 P2 不写入。
 
 P2 各固定超级表的列定义见 [data 设计](../design/data.md) 第 8.1 节。`msg_log`、`conn_log` 的主键为 `(ts, mid)`；`prop_ext.mid` 由事件 mid 与属性标识符派生，保留事件 mid 的时间前缀。
+
+P3 增量由 [ADR-0051](../adr/0051-p3-scheduling-and-analytics.md) 与[数据设计](../design/p3-data.md) §5、§7、§8 定义。
+
+- `data-writer-tdengine` 仅将可信且 `rule_eligible=true` 的数值镜像到 `rprop_{pid}`。原表保持稀疏覆盖。两侧写入并登记处理进度后才确认。周期规则禁止回退普通历史或汇总。按 [ADR-0053](../adr/0053-p3-ingest-evidence.md) 核查原上行代、窗口和前缀。不同代的可信时间范围严格隔离。完整性边界须包含上线、模型变化、路由剪枝、档位 KEEP 与写入缺口。
+- `data-rule-exec` 以同记录 ID 与原字节摘要写 `rule_exec`，更正分配新记录。不可变 `wire_digest VARCHAR(64)` 为原 protobuf 消息体的 SHA-256 小写十六进制。仅限 rule 发起内部批量核销。不得用授权过滤过的用户查询断言归档缺失。
+- 降采样由 data-api 组织计算，data-writer 按冻结批次写入，见 TD-56。设备删除、保留期调整和磁盘估算覆盖所有新增子表与未发布代。
 
 - **TD-14 必须**：子表名为「前缀 + 实体 ID 的 32 位十六进制」，如 `p_0190f3c25b7e7cc2a1f4d5e6f7a8b9c0`。子表只在首次写入时经 `USING … TAGS` 自动创建，禁止预建或手工建表。
 - **TD-15 必须**：TDengine 内的 ID（表名、标签值、`mid` 列）一律使用 32 位小写十六进制的紧凑形式；API、PostgreSQL、日志、消息头使用 RFC 9562 标准形式（36 个字符）。两种形式由 `pkg/idgen` 互转，禁止各处自行转换。
@@ -168,7 +177,7 @@ CREATE STABLE prop_x (ts TIMESTAMP, c_temperature DOUBLE)
 ## 6. Schema 管理
 
 - **TD-26 必须**：只有 data 服务的 schema 管理器（基于 `pkg/tdx` 的 schema 组件）可以执行 DDL。其他代码路径、其他服务、人工操作都不得执行 DDL；紧急情况下的人工 DDL 须事先写改动记录并留审计。
-- **TD-27 必须**：事件驱动建表与加列：product 发布物模型后发出领域事件 `dom.product.tsl.published` → data 的 schema 管理器（`data-dom-tsl` 消费者）执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE … ADD COLUMN`。固定超级表（`prop_ext`、`event`、`status_log`、`cmd_log`、`msg_log`、`conn_log`）由 schema 管理器在启动时幂等创建；库由 `iotctl` 创建（TD-09）。schema 管理器由选主键 `schema.data` 的 leader 执行全部 DDL（ADR-0005 约定 5）。写入补偿（TD-28）由 writer 写 PG 表 `schema_request` 转交 leader，等待结果后重试一次。DDL 仍须幂等（TD-29），用于吸收 leader 切换与重复请求。每次执行 DDL 之前先把目标结构提交到 PG 登记表 `super_table`，leader 定期用它核对实际结构（TD-55）。
+- **TD-27 必须**：事件驱动建表与加列：product 发布物模型后发出领域事件 `dom.product.tsl.published` → data 的 schema 管理器（`data-dom-tsl` 消费者）执行 `CREATE STABLE IF NOT EXISTS` 或 `ALTER STABLE … ADD COLUMN`。P3 的 `rprop_{pid}` 跟随数值模型演进。固定超级表（`prop_ext`、`event`、`status_log`、`cmd_log`、`msg_log`、`conn_log`，P3 增加 `rule_exec`、`rollup_1h`、`rollup_1d`）由 schema 管理器在启动时幂等创建；库由 `iotctl` 创建（TD-09）。schema 管理器由选主键 `schema.data` 的 leader 执行全部 DDL（ADR-0005 约定 5）。写入补偿（TD-28）由 writer 写 PG 表 `schema_request` 转交 leader，等待结果后重试一次。DDL 仍须幂等（TD-29），用于吸收 leader 切换与重复请求。每次执行 DDL 之前先把目标结构提交到 PG 登记表 `super_table`，leader 定期用它核对实际结构（TD-55）。
 - **TD-28 必须**：写入补偿：writer 写入遇到表结构落后于存储 schema（`pkg/tdx.ErrSchemaMismatch`：列、超级表或库不存在；或取值未超过存储 schema 声明的宽度而返回 `pkg/tdx.ErrValueTooLong`：列尚未加宽）时，按超级表用 singleflight 合并并发请求，经 PG 表 `schema_request` 请求 schema 管理器的 leader 补齐：leader 经 `ResolveStorageSchema` 强制回源（ADR-0033 约定 7），把表结构补到产品最新存储 schema。成功后重试一次；仍失败则 NAK 退避，不得 ack。属性未声明、取值类型不符或超过声明宽度由 writer 在组列时按存储 schema 判定：缓存版本不低于事件的物模型版本时重试不会成功，按永久错误转入 DLQ，不请求补偿。加列、加宽后缓存语句失效（0x061B）或列元数据过期的情况由 `pkg/tdx` 自动重新 prepare（每批最多刷新 2 次），通常不会返回给调用方（实测负载下加列零错误）；刷新 2 次后仍报 0x061B（刷新期间反复执行 DDL）时作为 `ErrSchemaMismatch` 返回，按本条处理。
 - **TD-29 必须**：DDL 全部幂等：建表用 `IF NOT EXISTS`；加列前用 `DESCRIBE` 比对现有结构，「列已存在」视为成功。
 - **TD-30 必须**：只加列，不改类型、不删列、不改名，与物模型「已发布的标识符禁止改变类型」的约束一致；`VARCHAR` 只允许加宽（`ALTER STABLE … MODIFY COLUMN`），且加宽前重新校验行长预算。
@@ -209,6 +218,7 @@ sequenceDiagram
 - **TD-33 必须**：业务数据只用 `ws/unified` 的 STMT2 参数绑定写入，禁止拼接 INSERT 语句。
 - **TD-34 必须**：按子表攒批，满足「行数达到上限（默认 1000）」或「等待时间达到上限（默认 100ms）」任一条件即提交；单批请求体小于 1MB。
 - **TD-35 必须**：同一批次内，同一设备同一 ts 的多条属性记录先合并为一行再写入（字段取并集，同名字段取后到者）。写入语句只列出实际上报的属性列，按「列集合」分批写入（每种列集合对应一条缓存的 STMT2 语句）；**禁止用 NULL 填充未上报的属性**，否则同 ts 已有的值会被覆盖为 NULL（TD-25）。写入列按固定顺序（字典序）列出，使同一列集合只对应一条语句。语句的键为（超级表、标签列、有序写入列），写会话按语句哈希固定，每条语句在每个副本只缓存一份；`max_stmts_per_conn` 按每会话分担的语句数设置：库内（产品 × 列集合）总数 ÷ `write_conns_per_db`，留 1 倍以上余量。taosAdapter 为每条缓存语句占用一个线程和约 350 KB 内存（实测，3.4.3.9），部署时按「副本数 × 语句数」设置线程上限与内存。同一条语句正在执行时，后到的分组合并到下一次执行，仍受每批 ≤ 1000 行与 1 MB 限制。也不得写入设备未上报的合成值（ADR-0019 约定 2）。
+  - 此处按 ts 合并适用于普通 `prop_{pid}`。P3 的 `rprop_{pid}` 仅合并同设备、同 ts、同 mid 的合格列，保留不同 mid。读取先按原分区上行截点过滤，再对同一毫秒各列独立选 `(receive_time,mid)` 最大的非空值。具体列预算、同毫秒跨页和跨库归并见[分析设计](../design/p3-data.md)。
 - **TD-36 必须**：一批全部写入成功后才 ack 对应的 JetStream 消息（ADR-0019 约定 4、5、11）。失败按类别处理：
   - 暂时性错误（连接中断、超时、taosAdapter 不可用、磁盘空间不足（`0x012E`，剩余空间低于 `minimalDataDirGB`），即 `ErrUnavailable` 与 ctx 超时）NAK 退避重试。这类失败**结果不确定（实测可能已生效）**，依赖覆盖写保证同一消息重投幂等；
   - schema 不一致按 TD-28 处理；
@@ -342,10 +352,11 @@ LIMIT 1000;
 
 ## 11. 降采样、备份与删除
 
-- **TD-56 必须**：降采样默认由 data 服务的应用层任务完成：scheduler 按 cron 触发，按租户、按产品计算小时与日聚合并写入 `iot_rollup`（表名建议 `rollup_1h_{pid}`、`rollup_1d_{pid}`，以 data 服务设计文档为准）。每次重算最近若干个窗口（如最近 3 小时、最近 2 天）以容纳迟到数据，相同 ts 覆盖写保证幂等。
+- **TD-56 必须**。P3 由 scheduler 的租户日历驱动 data 按产品计算，固定写 `iot_rollup.rollup_1h`、`iot_rollup.rollup_1d`。普通汇总读原始历史。按 UTC 半开窗口计算，最近 3 小时和 2 天重复覆盖。相同批次使用相同内容和 `(ts,mid)`，每次重新计算产生独立代。校验完整后由 PG 原子切换读指针，禁止以同 ts 最后写入的一行代表已发布的结果。清空积压后按影响窗口推进 `repair_seq`。查询不得把保留期不足或名册不完整解释成零值。
 - **TD-57 禁止**：未经单独验证就启用 TDengine 流计算；启用前须在压测环境验证稳定性并写 ADR。
 - **TD-58 必须**：备份采用 CSI 卷快照 + `taosdump` 逻辑备份（导出到 S3），频率与保留期在运维文档中定义，并定期做恢复演练。
 - **TD-59 必须**：Valkey 最新值（`iot:dp:*`）丢失时，从 TDengine 按设备子表用 `LAST(c), COLS(LAST(c), ts)` 逐列取最新值与它的采样时间回填（实测 10～20 列约 4～5 ms，每条语句 ≤ 100 列），限并发分批执行。`LAST(ts)` 是整张子表的最新时间，禁止当作各列的采样时间：各列最近一次上报的时间可能不同，写入错误的时间会使按采样时间比较的最新值不再更新。列与属性的对应关系由物模型按 `tsl.ColumnName` 正向生成，禁止由列名反推：列名全部小写，且 struct 属性的字段与模块的属性同形。回填须查询租户全部未过期时间段的库，时间上界取当前时间 + 6 分钟（采样时间可以超前接收时间 5 分钟，TD-39），并在触发回填的上报已写入 TDengine 之后执行。禁止用 `LAST_ROW` 回填：开启缓存后，同 ts 的部分列写入会让 `LAST_ROW` 对未写的列返回 NULL，与存储不一致；也不用带 tenant_id 等条件的超级表 `PARTITION BY tbname` 查询（实测不走缓存，200 设备约 150ms）。
+  - P3 的规则依赖另验同槽 `iot:dp-proof:*`。最新值、采样时间、模型和资格必须指向同一观测与写入代。普通历史回填不得推导或生成资格，旧客户端退出和代次切换见[运行时设计](../design/rule-runtime.md)。
 - **TD-60 必须**：数据删除由 saga 驱动并写审计：删除设备时，data 删除该设备在各库中的全部子表；注销租户时，按标签查出该租户的子表分批删除，专属库直接 `DROP DATABASE`；删除产品时，在其设备全部删除后执行 `DROP STABLE prop_{pid}`。
 
 ## 12. 监控

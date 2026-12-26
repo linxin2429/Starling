@@ -12,6 +12,8 @@
 | 关联改动记录 | [0103 P2 data 设计与契约](../0103-data-design.md)；实现见第 19 节 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§6「data」、§10 P2；[P2 数据面共享契约](data-plane.md)（下文简称「数据面契约」）；[TDengine 规范](../standards/database-tdengine.md)；[设备协议](../protocol/device-protocol-v1.md) §4、§5；[product 设计](product.md) §5.4；[device 设计](device.md) §6.11 |
 
+> **P3 增量设计。** 状态与切换分析、插值、导出、降采样、合格属性镜像与执行归档见 [P3 数据设计](p3-data.md)。新增的业务类 DLQ 只允许原服务按[处置矩阵](p3-contracts.md) §9 补偿。 [上行设计](p3-ingest.md)要求扩宽原 data-writer-tdengine 过滤并逐序号登记，另收 processor 凭证。PG 整体不可用时相关通道暂停确认，不能靠缓存路由宣布完整。
+
 ## 1. 背景
 
 - **业务场景**：设备上报的属性、事件、上下线、指令与报文追踪要长期保存并可查询。控制台需要最新值、历史曲线、窗口聚合与「一条消息去了哪里」；运维需要查看、重放或丢弃进入死信的消息。

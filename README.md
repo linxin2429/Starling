@@ -213,7 +213,8 @@ make e2e E2E_FLAGS='-p 1 -timeout 15m'
 | [贡献指南](CONTRIBUTING.md) | 环境要求、贡献流程、常用命令 |
 | [安全策略](SECURITY.md) | 漏洞报告方式与安全实践 |
 | [变更日志](CHANGELOG.md) | Keep a Changelog 格式的版本变更 |
-| [服务设计](docs/design/) | 五个服务和消息总线的设计、时序、容量假设及后续工作 |
+| [服务设计](docs/design/) | 各阶段服务和消息总线的设计、时序、容量假设及后续工作 |
+| [P3 详细设计](docs/design/p3.md) | [规则](docs/design/rule.md)、[告警](docs/design/alarm.md)、[通知](docs/design/notify.md)及配套能力，[跨服务契约](docs/design/p3-contracts.md)、[部署与容量](docs/design/p3-operations.md)、[验收设计](docs/design/p3-acceptance.md) |
 | [RuleGo 调研](docs/design/rulego-research.md) | P3 规则编排、模板、时间条件、可靠动作与试跑的候选需求，附[复现实验](docs/design/rulego-experiments.md) |
 | [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
 | [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |

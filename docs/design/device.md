@@ -12,6 +12,8 @@
 | 关联改动记录 | [0057 P1 device 设计与契约](../0057-device-design-and-contracts.md)；实现：0058～0069、0075，见第 19.1 节；[0118 device 的 P2 修订设计](../0118-device-p2-revision-design.md)，任务见第 19.2 节 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.1、§5.5、§5.6、§6「device」、§10 P1；[P2 数据面共享契约](data-plane.md)（下文称「共享契约」）§5.13、§6.4、§8.1、§11.1、§13、§16；[processor 设计](processor.md) §6.9；[script 设计](script.md) §7.1；[push 设计](push.md) §5、§9.3；[data 设计](data.md) §6.6、§6.8；[设备协议](../protocol/device-protocol-v1.md) §2、§4.5、§7.3、§11.1、§11.4、§11.7、§14.5；[product 设计](product.md) §6.3、§6.5、附录 A P-N-1、P-N-2、P-N-6、P-N-7、P-N-11、P-N-12；[iam 设计](iam.md) §8.4、§8.6、§9.2、§9.5、附录 A N-13；[apigw 设计](apigw.md) §8.2、D10 |
 
+> **P3 增量设计。** 分组、属性、设备范围与授权复核见 [P3 接入设计](p3-integration.md) §4。Q4、D-N-8、D-N-25、D-N-28 的交付范围见[需求追溯](p3.md#4-需求追溯)。
+
 ## 1. 背景
 
 - **业务场景**：设备是产品的实例。租户在某个产品下登记设备（`deviceName` 在产品内唯一），平台为每台设备生成 `deviceSecret`；设备用它签名连接平台（协议 §2.4）。用户在控制台按产品、标签、状态等条件检索设备，把设备组织成静态或动态分组，用于批量运维与 Job 目标；产线批量登记设备时用 CSV 导入，运营人员导出设备清单。device 管理这些注册信息、凭证、标签与分组，并把设备的认证上下文、在线状态与「条件 → 设备集合」提供给 connector、processor、data、command、ota（总体设计 §2、§6）。
@@ -60,7 +62,7 @@
 | 检索 DSL（同时用于动态分组和 Job 目标） | **P1 实现**；字段 `firmware_version` 的数据随 **P4** ota 提供 | 第 5.5 节；D-N-6 |
 | 静态 / 动态分组 | **P1 实现** | 第 5.6 节；资源授权 `device.iot/DeviceGroup` 随 iam P4（D-N-12） |
 | 拓扑（网关子设备） | **P4** | 协议第 9 章；P1 不建表（D-N-7） |
-| 影子（version 乐观锁、delta、上线补发） | **P4**；P3 规则动作「写影子期望值」的依赖见 Q4 | D-N-8 |
+| 影子（version 乐观锁、delta、上线补发） | **P4**，规则写影子动作随完整能力交付，见 Q4 | D-N-8 |
 | 远程配置、设备文件 | **P4** | D-N-9 |
 | 在线调试注入 | **P2 实现**（没有 processor 时注入没有效果） | 第 6.13 节；D-N-2 |
 | 动态注册（HTTPS 与 MQTT） | **P4**；P1 保存激活时间（6601 判定依据），product 已交付 `VerifyProductSignature` | D-N-10 |
@@ -2241,7 +2243,7 @@ flowchart LR
 | Q1 | MQ-19 新增第四项受控例外 `dom.device.device.changed`；认证上下文把明文 `deviceSecret` 交给 connector | 按 ADR-0035 采纳：connector 必须持有密钥才能校验 HMAC 与派生 PSK（协议 §2.4、§2.9），热路径不能同步调用 device；广播只用于失效，踢线走 durable | 已决定：采用 ADR-0035（2026-12-19 接受） | 仓库所有者 |
 | Q2 | 长任务框架 `pkg/lro`、平台通用的 `TaskStep` 与 `iot-exports` 的键布局 | 按 ADR-0036 采纳，iam 用户导入（P4）、data 的 DLQ 批量重放（P2）与异步导出（后续阶段）复用 | 已决定：采用 ADR-0036（2026-12-22 接受） | 仓库所有者 |
 | Q3 | `deviceSecret` 在创建响应中返回明文（`CreateDevice` 因此不可回放），与 product「创建不返回、只经查看获取」不同 | 建议采纳：协议 §2.1 与 SEC-25 要求创建时返回一次；产线自动化（APP 主体）需要在创建时拿到密钥；只有返回明文密钥或预签名 URL 的 8 个方法不可回放，资源本身不含密钥与 URL。代价是 `CreateDevice` 需要 api-linter 豁免 | 待评审 | 仓库所有者 |
-| Q4 | 总体设计 §6 的 P3 规则动作「写影子期望值」依赖 P4 的影子 | 二选一：P3 不交付该动作（推迟到 P4，规则引擎设计登记），或把影子的 desired 写入接口提前到 P3（device 的影子表与 `UpdateShadowDesired` 随 P3 交付）。建议前者，影子作为一个整体在 P4 设计 | 待所有者决定（P3 设计前） | 仓库所有者 |
+| Q4 | 规则写入影子期望值依赖 P4 的影子 | 采用完整影子随 P4 交付的方案。P3 目录标明阶段，发布拒绝该动作，不提前提供孤立的 desired 写接口。见 [P3 设计](p3.md) | P3 设计已选定，随设计评审 | device、rule |
 | Q5 | `deviceName` 删除后可复用，与 ADR-0034「业务键删除后不复用」的原则不同 | 建议采纳：`deviceName` 不用于定位租户（路由键是 `productKey`），凭证、令牌与证书都绑定 `deviceId`，旧设备的凭据不能冒充新设备（D2）；客户的常见操作是「删除后重建同名设备」 | 待评审 | device 设计者 |
 | Q6 | 只用 X.509 认证的产品下的设备是否生成 `deviceSecret` | 建议统一生成：PSK 由它派生，产品以后增加认证方式时不必补发 | 待评审 | device 设计者 |
 | Q7 | 设备证书指纹的归属与 pki 签发时的设备校验 | 已定：指纹由 pki 存储并绑定 `deviceId`（不在 device）；pki 签发前经 0057 冻结的 `ResolveDeviceIdentity` 核对设备并取得 `deviceId`（第 6.12 节），落地与验收见 D-N-19 | 已定（契约在 0057 冻结，pki 设计据此实现） | device 设计者、pki 设计者 |
@@ -2281,7 +2283,7 @@ flowchart LR
 | D-N-5 | 删除 saga：各服务消费 `device.deleted` 清理（data 删子表 TD-60、command 清离线队列、ota、影子等）并回执；各参与方执行不可逆清理前向 device 核实设备确已删除（以兼容新增的内部方法按 `device_id` 返回删除状态，核实不通过时转入 DLQ 并告警，同 `device-dom-product` 的做法）；**历史数据**：P4 saga 上线时扫描 `deleted_at` 非空、尚无清理回执的设备行，为 P1～P3 删除的设备补发清理（这些设备的 `device.deleted` 早已超过 DOMAIN 流 7 天的保留期）；设备行与软删除数据的物理清理；租户注销 saga 中清理该租户全部设备；产品删除 saga 等待「设备全部删除」的超时与挂起（P-N-11 的输入：`CountProductDevices` 只计未删除设备）。在此之前软删除行不物理删除（增长上界与监控见第 12 节；表膨胀明显时的临时处置写入 runbook：只能在确认下游没有该设备的数据后人工清理） | P4。验收：注销级联清理（含 TDengine 子表）；P4 上线前删除的设备，其 TDengine 子表与离线队列被清理；伪造的 `device.deleted`（设备仍存在）不触发清理；回执超时告警 |
 | D-N-6 | `firmware_version` 字段：ota 写入默认模块版本与 `fw_version_key`（`dsl.VersionKey`），建索引，DSL 去掉 `field_unavailable`；需要时扩展为按模块的字段 | P4（ota）。验收：第 5.5.7 节的版本序用例在 SQL 上成立 |
 | D-N-7 | 网关子设备：拓扑表、`topo/add`、`topo/delete`、`topo/get`、6205 / 6206、`topo/change` 下发、子设备动态注册、子设备生命周期通知；认证上下文增加拓扑信息供 `combine/login`；`combine/login` 与 `batch_login` 写子设备会话时比较吊销水位；子设备被吊销时只注销子设备会话、不断开网关，并按协议 §9.8 通知网关（ADR-0035 约定 4） | P4。验收：协议第 9 章的每条规则一个用例；子设备被禁用、重置密钥、删除后，子设备会话被注销、网关保持在线，漏收广播的副本拒绝用旧上下文登录 |
-| D-N-8 | 设备影子：文档上限、version 乐观锁、delta、上线后 5 秒补发（依赖 `pkg/downlink`、`pkg/session`）；Q4 的 P3 依赖 | P4（或按 Q4 的结论提前到 P3）。验收：协议第 6 章的用例 |
+| D-N-8 | 设备影子：文档上限、version 乐观锁、delta、上线后 5 秒补发（依赖 `pkg/downlink`、`pkg/session`）。规则写入沿用同一版本检查 | P4。验收覆盖协议第 6 章和规则动作。P3 验证拒绝提前发布 |
 | D-N-9 | 远程配置（`iot-files`、`config/get` 与 `config/push`，推送经 command Jobs）、设备文件上传（init / complete / abort）、MQTT 分片下载授权文件 | P4。验收：协议 §7.1、§7.5、§8.5 的用例 |
 | D-N-10 | 动态注册（HTTPS 与 MQTT）：格式校验、注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟）、`et` 窗口与 nonce 15 分钟去重（Valkey，新增 ACL 用户 `device` 与前缀 `iot:rl:device:*`、`iot:nonce:device:*`）在调用 `VerifyProductSignature` 之前完成；`valid=false` → 6603、`DISABLED` → 6600、已激活 → 6601（新增 reason `DEVICE_ALREADY_ACTIVATED`）；每次注册重新生成密钥；激活前重复注册的审计与告警（指标不按 `dn` 区分）；免预注册受产品设备数配额约束（P-N-12） | P4。验收：协议 §2.6 的每条规则一个用例。product 附录 A P-N-12 中「动态注册」由本条兑现，「JITP 运行链路」的 device 部分由 D-N-20 兑现 |
 | D-N-11 | 按套餐区分的设备数配额、免预注册的产品设备数配额、网关子设备数（1500）；替换部署级 `quota.*` | P4（配额体系）。验收：套餐变更后配额即时生效，超出返回 `QUOTA_EXCEEDED`；免预注册（动态注册、JITP）受产品设备数配额约束；子设备数上限的并发用例 |
@@ -2298,10 +2300,10 @@ flowchart LR
 | D-N-22 | 边缘（P8）与视频（P9）设备的登记规则：由 edge、video 服务登记（或以新的内部方法经 device 登记），P1 的设备接口拒绝这两类产品（`DEVICE_NODE_TYPE_UNSUPPORTED`） | P8 / P9。验收：在对应设计中确定登记入口后，device 的节点类型规则与之一致，存量没有这两类设备 |
 | D-N-23 | X.509 连接时的指纹核对（协议 §2.7.1「证书指纹已绑定到该设备」）：connector 按证书指纹从 pki 取得绑定的 `deviceId`（接口由 pki 提供；失效规则见 ADR-0039，缓存与时限由 connector 设计给出，缓存不新于失效信号时回源），与认证上下文的 `deviceId` 比较，不一致或没有绑定即拒绝（与签名错误相同的原因码）；ADR-0035 的确认方式同步列入 | P2（connector 前置任务，依赖 D-N-19）。验收：删除后重建同名设备，旧设备的证书连接被拒；新设备的证书正常连接；pki 吊销证书后，在失效信号送达时拒绝。P2 设计见 [connector 设计](connector.md) 第 6.2.2、6.4、6.5 节（0101），随 C4、C6 实现 |
 | D-N-24 | 设备发起的证书轮换（协议 §7.6，经 processor 转给 pki）：以上行消息中经认证的 `deviceId` 为准，pki 不得按 `(pk, dn)` 调用 `ResolveDeviceIdentity` 重新解析；轮换时核实设备仍存在所用的接口以兼容新增的方式提供（`InternalService` 新增按 `deviceId` 的核实方法，或并入 D-N-5 的删除核实方法），调用方白名单登记 pki | P4（证书轮换）。验收：删除后同名重建，旧设备用旧证书申请轮换被拒；新设备轮换成功且新证书绑定新 `deviceId` |
-| D-N-25 | 分组成员与设备属性变化的下游通知：持续型 Job（设备加入分组或标签变化后自动成为目标，P4）、以分组为目标的告警与按范围的数据转发（P3）需要在逐条事件的热路径上判断「设备是否属于某分组或条件」（LAY-43 禁止逐次同步调用）。默认方案：以兼容新增的方式发布 `dom.device.device.updated`（变化的标签键、部门）与 `dom.device.group.members_changed`（静态分组的成员增删、动态分组的条件变化），下游增量维护成员缓存，动态分组由订阅方按设备属性重算；备选方案是提供带缓存与失效广播的「设备所属分组 / 属性」内部查询。在 P3 rule、alarm 设计与 P4 command 设计时与 device 一起选定 | P3 / P4（落地方 device，对接 command、alarm、rule）。验收：持续型 Job 在设备加入分组或标签变化后 10 秒内纳入该设备；以分组为目标的告警在成员变化后 10 秒内生效；事件契约登记 messaging-nats.md 并有 TEST-37 样例 |
+| D-N-25 | 设备归属与组成员变化通过 `dom.device.device.updated` 和 `dom.device.group.members_changed` 广播失效。rule 按 `ListRuleScope`、`ListRuleScopeChanges`、`BatchGetRuleScope` 维护连续版本、成员段与强复核，动态范围在本地求值。alarm 通过托管规则使用这一结果。见[接入设计](p3-integration.md) §4 | P3 / P4（落地方 device，对接 command、alarm、rule）。验收：持续型 Job 在设备加入分组或标签变化后 10 秒内纳入该设备；以分组为目标的告警在成员变化后 10 秒内生效；事件契约登记 messaging-nats.md 并有 TEST-37 样例 |
 | D-N-26 | 生产对象存储 `iot-exports` 的生命周期：部署（基础设施代码或安装流程）为该 bucket 配置「对象 7 天过期」与「未完成分片上传 1 天后中止」两条规则（ADR-0013 约定 5）；device 的结果文件、未被引用的上传对象、排队中被取消的任务的源文件与未记入检查点的分片上传都依赖它们删除（第 8.5 节），第 12 节的单租户存储上界以此为前提；iam、data 复用 `iot-exports` 时同样依赖 | P5（生产部署）。验收：生产的 SeaweedFS 集群部署了 `weed admin` 与 `weed worker -jobType=s3_lifecycle`（ADR-0037 约定 3），在其上实测规则确实执行（不只是设置后读回）：过期对象被删除、未完成的分片上传被中止，结果写入 P5 的部署验证记录；`iot-exports` 的对象量或容量纳入存储监控并设置告警，规则失效时可以发现 |
 | D-N-27 | 设备表 `FORCE ROW LEVEL SECURITY` 下，jsonb 的 `@>`（`jsonb_contains`）与 `?`（`jsonb_exists`）不是 LEAKPROOF，应用账号不能以它们走 GIN 索引。已决定（ADR-0038）：平台不为内置函数加 LEAKPROOF，删除 `idx_device_tags`，DSL 的 `tags.<key>` 条件保持租户内过滤（受 3s 语句超时与按租户的并发约束，第 5.5.2、8.6 节） | 已完成（改动记录 0073）：迁移 `20261207020100_drop_device_tags_index.sql` 删除索引，数据层集成测试断言索引不存在，`TestDeviceQueryExplain` 输出大租户稀有标签的列表与计数计划（符合第 8.6 节）。P5 压测不满足时按 ADR-0038 的复审条件重新评估 |
-| D-N-28 | 新增的 EVENTS 消费者（rule、alarm、asset 等）对 `simulated = true` 的事件只 ack 并计数，不触发规则、告警与任何写入。P2 的消费者（data-writer、command）已在各自设计中跳过；`simulated` 是消息体字段，不能由 NATS 授权或 subject 过滤代替 | P3 起，由各消费者的设计写明并以反例测试验收：注入满足规则条件的模拟属性，规则不执行、告警不产生 |
+| D-N-28 | 新增的 EVENTS 消费者（rule、alarm、asset 等）对 `simulated = true` 的事件只 ack 并计数，不触发规则、告警与任何写入。P2 的消费者（data-writer、command）已在各自设计中跳过；`simulated` 是消息体字段，不能由 NATS 授权或 subject 过滤代替 | P3 由 rule 在求值前过滤，alarm 只收托管信号。注入满足条件的模拟属性，等待不变、无规则执行与告警，见[验收设计](p3-acceptance.md)。后续消费者仍须分别验收 |
 
 ## 附录 B 需同步修订的文档
 

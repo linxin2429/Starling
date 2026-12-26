@@ -12,6 +12,8 @@
 | 关联改动记录 | [0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)、[0116 按八份服务设计修订 P2 共享契约与规范](../0116-p2-contract-revision.md)；各服务设计从 0101 起 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5、§6、§10；[设备协议](../protocol/device-protocol-v1.md) §2～§5、§10、§11、§14；[NATS 规范](../standards/messaging-nats.md)；[TDengine 规范](../standards/database-tdengine.md)；[device 设计](device.md)、[product 设计](product.md)、[pki 设计](pki.md)、[iam 设计](iam.md)、[JetStream 容量](jetstream.md) |
 
+> **P3 增量设计。** [P3 共享契约](p3-contracts.md) §2、§4 与 §7 补充输入资格、因果链、RAW 接管及确认点。新旧写者切换、最新值证明和规则依赖见[接入设计](p3-integration.md) §4 与[运行时](rule-runtime.md)。 [上行重投与窗口完整性](p3-ingest.md)明确首次结果、处理凭证和 P3 启用条件。RAW 在 P3 同时由 rule 做业务消费、data 登记技术进度。先扩原写者的兴趣再放流。
+
 ## 1. 背景
 
 - **业务场景**：设备经 MQTT 接入平台，上报属性与事件、应答平台指令；用户在控制台查看最新值、历史与聚合，下发属性设置与服务调用，实时看到设备状态与指令结果。总体设计 §10 把这条链路放在 P2，涉及七个服务与 SDK、模拟器。

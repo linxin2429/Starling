@@ -7,6 +7,8 @@
 | 契约 | [iot.pki.v1](../../api/proto/iot/pki/v1)，[ADR-0039](../adr/0039-pki-device-certificate-binding.md)（已接受） |
 | 关联 | [0076](../0076-pki-design-and-contracts.md)、[0077](../0077-pki-service.md)、[0109](../0109-p2-dependent-adr-acceptance.md)、[总体设计](../architecture/platform-design.md) §2、§5.1、§6、§10，[设备协议](../protocol/device-protocol-v1.md) §2.7，[device](device.md) D-N-19、D-N-23、D-N-24 |
 
+> **P3 增量设计。** [P3 接入设计](p3-integration.md) §3 与[告警设计](alarm.md) 定义临期证书采样、覆盖与恢复条件。安全样本不携带证书正文、密钥或主体原文。
+
 ## 1. 背景
 
 平台以 `productKey.deviceName` 作为设备证书的 CN。设备名可以复用，证书和密钥却可能存续多年。名称本身无法说明发证时的设备与连接中的设备是否相同。P1 在设备注册之后完成签发和吊销，向 P2 提供可核对的绑定与吊销列表。

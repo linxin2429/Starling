@@ -2,6 +2,8 @@
 
 [MQ-10、MQ-73](../standards/messaging-nats.md) 的部署基线适用于 iam、apigw、product、device 与 pki（第 1 节），以及 P2 数据面的 connector、processor、data、command、scheduler（第 5 节）。流的 subject、保留策略、去重窗口和分区约定仍以 [pkg/mq](../../pkg/mq/stream.go) 为准。业务消息格式、消费者与租户边界不变。
 
+> **P3 增量设计。** [P3 共享契约](p3-contracts.md) §6～§9 增加流与实际消费登记。[运行设计](p3-operations.md) 重算开发、M1 与 M10 分副本预算。P2 的 10 GiB 业务流预算和 `12GB` 节点配置不适用于 P3 全栈。[上行设计](p3-ingest.md)单列条件存储、控制流和凭证配额。P3 扩宽原写入者过滤，必须在放流前与 rule 同时建立 Interest。
+
 ## 1. 单副本容量评估
 
 下表按流量假设 × 时间 × 1.5 估算并向上取整，合计 9.5 GiB。加上 P2 数据面流在本地默认环境的 480 MiB（第 5 节），业务流共 10,208 MiB，单副本业务流预算取 10 GiB，本地 NATS 的 `max_file_store` 取 12GB（对应 exporter 的 12,884,901,888 字节），余下 2 GiB 给选主 KV、存储开销和波动。现有部署文件为 `max_file_store` 10GB、预算 8 GiB、AUDIT 1 GiB，没有 UPLINK、TRACE、TIMERS、SCRIPT_RETRY，由 T2-17 改为本文取值。假设用于开发环境配置，生产上线前需用实际消息大小、突发流量和最长停机时间重新计算。

@@ -10,7 +10,7 @@
 ## 1. 总则
 
 - **API-01 必须**：契约先行。proto 是服务间接口与北向 API 的唯一事实来源；先评审 proto，再写实现。
-- **API-02 必须**：服务之间用 gRPC；北向 REST 只由 apigw 通过 grpc-gateway 转码对外提供，后端服务不直接暴露 HTTP 业务接口。唯一的例外是 push 的实时订阅端点（API-142）。
+- **API-02 必须**。服务间使用 gRPC。北向 REST 统一由 apigw 通过 grpc-gateway 转码。仅 API-142 登记的 push 实时通道与 P3 托管订阅 WSS 允许 Ingress 直达服务的流式连接入口。
 - **API-03 必须**：遵循 Google AIP 的资源化设计。本文对 AIP 的落地取舍见第 1.1 节，取舍之外的 AIP 规则一律遵守。
 - **API-04 必须**：proto 通过 buf lint（`STANDARD` + `COMMENTS` 规则集）、buf format、api-linter 和 buf breaking；每个元素（service、rpc、message、field、enum、enum value）都有中文注释（`COMMENTS` 规则集强制）。
 
@@ -432,6 +432,7 @@ message DisableDeviceRequest {
   | `error` | `google.rpc.Status`，失败时填写 |
 
 - **API-73 必须**：任务资源支持 Get、List；可取消的任务提供 `:cancel`；状态变化同时推送到 push 服务，客户端不必高频轮询。
+  - [ADR-0052](../adr/0052-p3-access-and-isolation.md) 的 P3 增量只对 `rulePublishTasks`、`ruleRecomputeTasks` 收紧 ADR-0036 约定 8、10。Get、List、取消、差异查询及任务提示均只面向直接发起的 USER 本人并校验相应权限，其他主体包括 ALL 不可借范围访问。内部托管发布无北向任务。其他任务沿用原可见性，导出文件签发另验权。
 
 ```mermaid
 stateDiagram-v2
@@ -456,6 +457,7 @@ stateDiagram-v2
   - 重复请求且请求内容一致：直接返回首次结果；
   - 重复请求但内容不同：`INVALID_ARGUMENT`（metadata `field.request_id`）；
   - 首次请求仍在处理：`ABORTED` / `CONFLICT`。
+  - P3 对可以输出 `SENSITIVITY_SECRET` 的方法（不计 `INPUT_ONLY`）先验当前权限，只记录主体、不可逆请求摘要、完成标志与必要的审计引用，禁止为幂等回放保存票据、正文、下载签名或派发密钥。确定成功后同键重试返回 `CONFLICT`，携带 `idempotency_state=completed_not_replayable`。与 API-82 一致。业务实体与必要的受保护交付事实仍按各自的保留策略管理。
 - **API-82 必须**：REST 客户端使用 `Idempotency-Key` 请求头表达幂等，语义同 API-81，由 **apigw 统一处理**（apigw 设计第 5.5、8.6 节），不转发给后端：
   - 只对已认证的非 GET 请求生效（匿名路由与 GET 忽略该头）；键为「租户 + 调用主体 + HTTP 方法与路由模板 + `Idempotency-Key`」，记录请求摘要与响应 24 小时；
   - 内容不同返回 `IDEMPOTENCY_KEY_REUSED`（400）；仍在处理返回 `CONFLICT`（409，metadata `idempotency_state = in_progress`）；回放带响应头 `Idempotent-Replayed: true`；
@@ -655,6 +657,8 @@ enum PrincipalType {
 - **API-140 必须**：HTTP 映射写在 proto 的 `google.api.http` 注解中，不使用外部 YAML 映射文件；路径统一以 `/api/v1` 开头。
 - **API-141 必须**：Create、Update 的 `body` 指向资源字段（`body: "device"`）；自定义方法用 `body: "*"`；GET、DELETE 不带 body，其余参数通过查询串传递。
 - **API-142 必须**：流式 RPC 不经 apigw 暴露；实时数据走 push 服务的 `GET /api/v1/realtime/ws`（WebSocket）与 `POST /api/v1/realtime/sse`（SSE），由 Ingress 按前缀 `/api/v1/realtime/` 直接转发。帧以 proto 消息定义（`iot.push.v1`）、按 protojson 编码，受 buf breaking 与 protovalidate 约束；两个端点不是 RPC，不进入聚合 OpenAPI，也没有 `auth` 注解，授权规则见 [push 设计](../design/push.md) §5.3、§5.4。
+  - P3 另按 [ADR-0052](../adr/0052-p3-access-and-isolation.md) 登记 `GET /ws/v1/ruleSubscriptions/{subscription_id}/groups/{group_id}`，Ingress 精确路由到 rule-eval 的 WSS 监听器。APP 先经 apigw 签名请求换取 30 秒单次票据。连接升级后 3 秒内只接受 `open` 首帧，拒绝 URL 凭据。连接最长 5 分钟，受不超过 5 秒的权限租约和密钥截止约束。逐操作复核权限，撤权停写。帧按 `iot.rule.v1` 的 protojson 定义，同受兼容和校验门禁。
+  - 只有握手和帧不进入 OpenAPI。签票、HTTP 拉取、续租和确认均走带权限注解的北向 RPC。推送客户端不共享消费位置。见[订阅设计](../design/rule-sink.md) §9 和[接入设计](../design/p3-integration.md) §5。
 - **API-143 必须**：网关只转发白名单内的请求头（`pkg/httpx.IncomingHeaderMatcher`），其余一律丢弃（例如伪造的 `Grpc-Metadata-X-Iot-Principal` 头）；apigw 另在出站 gRPC 拦截器中只保留白名单 metadata（`x-iot-principal`、`x-request-id`、`accept-language`、`if-match`、`x-iot-client-ip`、`x-iot-user-agent`），grpc-gateway 自行追加的 `authorization`、`x-forwarded-for`、`x-forwarded-host` 不出站（apigw 设计第 8.3 节）：
 
   | HTTP 头 | 处理 |

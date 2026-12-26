@@ -33,11 +33,14 @@
 - **PG-05 必须**：运行时连接经 PgBouncer（事务池模式）；迁移直连 PostgreSQL 主库（goose 使用会话级 advisory lock，见 PG-49）。两者使用不同的连接配置与凭据。
 - **PG-06 推荐**：可以容忍复制延迟的只读查询（列表、统计）走只读副本（CloudNativePG 的 `-ro` 服务）；写后立即读、带 etag 校验的读取必须走主库。
 - **PG-07 禁止**：在 PostgreSQL 中存储设备时序数据（属性、事件、上下线、指令流水走 TDengine，见 [TDengine 规范](database-tdengine.md)）；禁止存放大对象，超过 1MB 的文件、导出结果放 S3，表中只存 object key。
+  - P3 持久化影响业务结果的活动窗口、状态修订、定时意图、限时诊断和待核销的执行摘要，逐类规定数量、保留和清理上限。禁止据此复制全量遥测、建立另一套属性历史或长期存储导出正文。
 
 | 账号 | 属性 | 权限 | 使用方 |
 |---|---|---|---|
 | `<svc>_migrator` | 全部对象的 owner，`NOBYPASSRLS` | DDL | 仅 `<svc> migrate` 子命令（K8s Job / Helm hook） |
 | `<svc>_app` | 非 owner，`NOBYPASSRLS` | 业务表 `SELECT`、`INSERT`、`UPDATE`、`DELETE` | 服务运行时 |
+| `data_writer_app`（P3） | 独立 LOGIN，非 owner、`NOBYPASSRLS`，与 `data_app` 无相互角色成员关系 | 按列访问写入、合并进度与退役表，不授平台连接、导出或任意读取 | 仅 data-writer，PgBouncer 保留登录名。data-api 沿用 `data_app` 和已登记平台任务 |
+| `rule_sink_app` 与 `rule_sink_<组>`（P3） | 组角色 NOLOGIN，每组独立 LOGIN。全部非 owner、`NOBYPASSRLS` | 仅本组必要的投递、接管、尝试和结果列。RLS 同时检查租户和 `session_user`，禁止切换至其他组或 `rule_app` | 每个 rule-sink 分组，PgBouncer 后端保留登录名。组名禁用 app、confirmed，见[隔离设计](../design/rule-sink.md) §8.3 |
 | `<svc>_platform` | `BYPASSRLS` | 指定表的 DML | 设计文档登记过的跨租户平台任务：巡检、数据回填、计量汇总、租户注销清理 |
 | `pki_importer` | 非 owner，`NOBYPASSRLS` | `pki_ca` 列级导入与 `mq_outbox` 追加，不能写 CRL 编号 | [PKI 离线导入作业](../design/pki.md) `pki import-ca` |
 | `<svc>_ro`（可选） | 非 owner，`NOBYPASSRLS` | `SELECT` | 排障、报表；同样受 RLS 约束 |
@@ -89,9 +92,11 @@
 - **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 GIN 索引（优先 `GIN (col jsonb_path_ops)`；需要 `?` 键存在判断时用默认的 `jsonb_ops`，`jsonb_path_ops` 不支持该运算符）。例外：带 RLS 的表上 jsonb 的 `@>`、`?` 不是 LEAKPROOF，GIN 索引用不上，按 PG-77 不建，条件在租户内过滤（如设备标签，`docs/design/device.md` §8.2、ADR-0038）；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
   - 受控例外：需要按字节数设上限并原样归档、且库内不按其中的键查询的 JSON 文本可以用 `text` 加 `CHECK (octet_length(col) <= N)`，因为 `jsonb` 会改写空白、键序与数值。清单：command 的 `params_json`、`output_json`、`content_json`（与 `cmd_log` 的 `VARCHAR(16000)` 逐字节一致，[command 设计](../design/command.md) 第 8.2 节）。
 - **PG-18 禁止**：物理外键（`REFERENCES`）与级联（`ON DELETE CASCADE` 等）。引用关系用逻辑外键列 `<实体>_id uuid NOT NULL` 加索引表达；一致性由应用在同一事务内保证，并由 scheduler 驱动的巡检任务发现孤儿记录、输出指标并告警。
+  - P3 的 `orphan_check` 使用预置平台计划。UTC 每天 02:00、02:05、02:10、02:15 分别唤醒 rule、alarm、data、notify。scheduler 在本服务按分片巡检。按服务与计划日去重，漏日合并，记录未覆盖区间。权限不足和无法确认归属时只报告，不级联删除。详见[调度设计](../design/p3-scheduler.md)。
 - **PG-19 必须**：每张表、每个列都写中文 `COMMENT`，说明含义、单位、取值范围、可空原因；新增表或列与其 `COMMENT` 写在同一个迁移文件中。
 - **PG-20 禁止**：用触发器、存储过程、`RULE` 承载业务逻辑。
 - **PG-21 必须**：基础设施表例外清单固定为 `goose_db_version`（goose 维护）、`mq_outbox`、`mq_inbox`（`pkg/mq` 维护，见 [NATS 消息规范](messaging-nats.md)）。它们不受 PG-12、PG-22 约束，结构以对应组件为准；`mq_*` 表仍须写 COMMENT。新增例外须经 ADR。
+  - P3 在 `iot_rule` 库只为支持分组访问加固 `mq_inbox`，不改共享表字段与主键。按 [ADR-0052](../adr/0052-p3-access-and-isolation.md) 启用并强制 RLS，明确 `rule_app` 的正常写入与清理策略。sink 只获 `consumer,mid` 所需列的 INSERT 与 SELECT，读写均校验本组、原 dispatch 归属与允许的接管或外发确认阶段。禁止 DELETE、清理及其他消费者代写。
 
 ## 5. 多租户与 RLS
 
@@ -112,10 +117,13 @@ CREATE POLICY rls_device_tenant ON device
 - **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句（`Conn(ctx)` 在事务外返回连接池，`DB.Gorm()` 不设置租户上下文）。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。受控例外（ADR-0034）：「平台级路由表」（`<领域>_<键名>_route`，如 product 的 `product_key_route`）只保存全平台唯一的设备侧业务键、所属租户、资源 ID 与删除墓碑，由租户接口在创建 / 删除业务对象的同一租户事务内写入，只供服务自身的内部接口按业务键定位租户。路由表启用只约束写入的 RLS（读取 `USING (true)`；插入要求所属租户等于 `app.tenant_id`；更新只允许所属租户对尚无墓碑的行写墓碑，墓碑写入后不能清除或改写），应用账号只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。
+  - P3 在 `iot_data` 登记 `ingest_health`、`ingest_progress`、`ingest_bitmap`、`ingest_checkpoint`、`ingest_plan_gc`。只存无租户内容的健康、序号、位图、截点和关闭意图，禁止存上行原文或设备明细。仅 writer 内部平台组件经 `data_writer_app` 写入，api 按[数据设计](../design/p3-data.md)只读所需列。跨租户的业务扫描仍受 PG-28 限制。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
   - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：
     - scheduler 的分片任务（ADR-0040 约定 4），包括到期扫描与标记、只读列出超过保留期的已结束定时器（删除由应用账号在租户事务内执行）、分片内未到期定时器的只读计数，按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、投递条数、失败条数、清理条数）。Valkey 索引丢失后由到期扫描重新得到近端定时器，没有单独的重建任务。
     - command 的终结扫描、重新投递、广播收尾、定时器登记、幂等记录清理、离线队列核对与运行统计，按选主租约周期审计，即获得与释放租约时各写一条（执行实例、处理条数、失败条数）。跨租户只读取 ID、条数与时间，除定时器意图与幂等记录两张表外，写入都在租户事务内执行（[command 设计](../design/command.md) 第 8.4 节）。
+    - P3 的 [scheduler](../design/p3-scheduler.md) 周期候选、[rule](../design/rule.md) 目录、等待、派发与归档对账候选、[alarm](../design/alarm.md) 托管同步、升级与导出候选、[notify](../design/notify.md) 路由、发送与回证候选、[data](../design/p3-data.md) 降采样计划可按租约开始、结束或失去租约汇总。只允许各服务明确登记的列和任务。无租约的单次巡检、采样、清理仍逐次审计。
+  - P3 追加的跨租户扫描限本库候选租户、键、时间和必要的状态或计数。按表与列收紧 GRANT。既有服务的增量清单见[接入设计](../design/p3-integration.md) §9。切回应用池后逐租户重查、锁定和写入。禁止从平台连接读脚本、凭据、设备明细、联系方式、整条任务载荷或投递正文。iam 的普通账号只从平台级 tenant 表枚举租户，其余查询仍进租户事务。
 - **PG-29 必须**：每张租户表至少有一条集成测试验证隔离：以 `<svc>_app` 身份在租户 A 的上下文中读写不到租户 B 的数据；未设置租户时语句报错（见 [测试规范](testing.md)）。
 - **PG-30 必须**：对象级权限（BOLA）与数据范围（本部门、本人等）在 biz 层校验，RLS 不能替代它（见 [安全规范](security.md)）。
 
@@ -365,7 +373,7 @@ CREATE TABLE audit_log (
   - pgx 默认的语句缓存依赖命名预备语句（GORM 经 `database/sql` 使用 pgx 驱动，同样适用），PgBouncer 必须显式配置 `max_prepared_statements` 大于 0（不依赖版本默认值）；无法开启时，`pkg/db` 必须切换到不使用命名预备语句的查询执行模式。
 - **PG-68 必须**：连接数自下而上规划，并写入服务设计文档的容量评估：「实例数 × 每实例 `max_conns`」不超过 PgBouncer 的客户端上限；各 PgBouncer 连接池的 `default_pool_size` 之和不超过 PostgreSQL `max_connections` 的 80%。
 - **PG-69 必须**：生产使用 CloudNativePG，1 主 2 从，WAL 持续归档到 S3，支持 PITR；PgBouncer 用 CloudNativePG 的 Pooler 资源部署；每季度做一次恢复演练，结果写入运维文档。
-- **PG-70 推荐**：核心服务（iam、device、pki、scheduler）开启 quorum 同步复制（至少 1 个同步副本），用写延迟换取故障切换时零数据丢失。
+- **PG-70 推荐**。核心服务 iam、device、pki、scheduler 开启 quorum 同步复制，至少 1 个同步副本。P3 生产的 rule、alarm、notify 同样以此为基线，须验证切换后可从已确认的提交恢复工作。主库失效且无法证明提交点时暂停受影响的派发，禁止以异步落后的副本恢复投递。
 
 ```ini
 ; PgBouncer 关键参数（示意，实际值见部署配置）

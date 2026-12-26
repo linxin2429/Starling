@@ -70,8 +70,13 @@ flowchart LR
   BUS -->|UPLINK| PROC["processor"]
   PROC <-->|gRPC 批量| SCR["script-runner"]
   PROC -->|"EVENTS · TRACE"| BUS
-  BUS -->|"EVENTS · TRACE"| WR["data-writer"]
-  BUS -->|EVENTS| EVAL["rule-eval"]
+  BUS -->|"EVENTS · TRACE · RULE_EXEC"| WR["data-writer"]
+  BUS -->|"EVENTS · DOMAIN · TIMERS"| EVAL["rule-eval"]
+  UI -->|"WSS 托管订阅"| EVAL
+  EVAL -->|"RULE_EXEC · SUB · NOTIFY"| BUS
+  BUS -->|NOTIFY| NA["notify-api"]
+  NX["notify-egress"] -->|领取和报告| NA
+  NX --> EXT
   BUS -.->|core 实时订阅| PUSH
   WR --> TD[("TDengine")]
   WR --> VK[("Valkey 最新值")]
@@ -134,9 +139,9 @@ sequenceDiagram
 | `command` | 1 | 属性读写、服务调用（同步 RRPC / 异步）、自定义下行、广播、离线队列、**通用 Jobs 引擎** | PG、Valkey（指令流水经 `cmd` 事件由 data-writer 写入 TDengine） |
 | `scheduler` | 1 | 统一持久化定时器：延迟、超时、持续时长、cron（带时区）、取消；分片 + 租约；其他服务经内部 gRPC 按版本登记与取消，到期经 TIMERS 流投递给所属服务（ADR-0040） | Valkey、PG |
 | `script` | 按租户哈希分组 | script-runner：goja 沙箱加固、超时与大小限制、按租户分池、熔断隔离 | — |
-| `rule` | eval / sink | **eval**：统一评估运行时，覆盖场景、告警规则、转发过滤、TDengine SQL 周期聚合规则。**sink**：转发目的地工作池（egress），按租户×目标隔离；托管订阅队列 | PG、Valkey |
+| `rule` | eval / sink | **eval** 承担场景、托管告警、转发过滤、周期聚合、发布与托管订阅。**sink** 按分组隔离部署，按租户与目标独立投递 | PG、Valkey |
 | `alarm` | 1 | 告警配置/模板/设备级覆盖；实例生命周期；去重/升级/静默；拓扑抑制与风暴聚合；值班排班；统计 | PG（流水按月分区） |
-| `notify` | 1 | 渠道、模板、接收人、订阅、发送（重试/限流/合并/免打扰）、站内信、公告 | PG（记录按月分区） |
+| `notify` | api / egress | **api** 管理渠道、模板、接收人、订阅、发送策略、站内信、公告与回证。**egress** 隔离外部连接 | PG（记录按月分区） |
 | `ota` | 1 | 升级包（校验/签名/差分/模块）、验证；升级任务由 Jobs 执行；MQTT 分片下载 | PG、S3 |
 | `asset` | 1 | 资产类型与资产树、设备绑定、通用关系、子树统计、电子围栏、资产计算指标 | PG（资产指标经 data 服务读写 TDengine） |
 | `edge` | 1 | 边缘节点、驱动/点位、配置包同步、边缘规则、远程运维、安全隧道中继 | PG、S3 |
@@ -269,30 +274,37 @@ sequenceDiagram
 
 ### 5.4 消息总线（NATS）
 
+P3 的流、消息字段与探针见[共享契约](../design/p3-contracts.md) §4～§11。以下列出规划边界，P3 增量随对应阶段实施。
+
 | Stream | Subject（不含设备级 token） | 保留策略 | 生产者 → 消费者 |
 |---|---|---|---|
 | `UPLINK_{p}` | `iot.up.{p}`（p = hash(deviceId) % P，生产环境 P=8）；在线调试注入为 `iot.up.{p}.sim` | WorkQueue，MaxAge 24h + MaxBytes | connector / video / device 注入（只发布 `.sim`） / data-api 重放 → processor |
-| `EVENTS_{p}` | `iot.evt.{p}.{type}.{tenant}.{pid}`（type ∈ prop / event / status / reply / delivery / ota / job / shadow / topo / loc / raw / cmd / alarm / geofence / req.*） | Interest，MaxAge 24h + MaxBytes | processor / command（`cmd`，经 outbox）等 → data-writer（每个存储一个消费者）、rule、alarm、command、ota、device、asset、edge、video；push 走 core 订阅 |
-| `TRACE_{p}` | `iot.trace.{p}` | WorkQueue | connector / processor / rule → data-writer → TDengine `iot_trace` |
-| `TIMERS` | `timer.{svc}.{kind}`（`{svc}` 为登记定时器的服务） | WorkQueue，MaxAge 7d + MaxBytes | scheduler（到期）/ data-api 重放 → 所属服务的 durable（P2 为 processor、command；ADR-0040） |
+| `EVENTS_{p}` | `iot.evt.{p}.{type}.{tenant}.{pid}`（type ∈ prop / event / status / reply / delivery / ota / job / shadow / topo / loc / raw / cmd / alarm / geofence / req.*） | Interest，MaxAge 24h + MaxBytes | processor / command（`cmd`，经 outbox）等 → data-writer（每个存储一个消费者）、rule、command、ota、device、asset、edge、video；push 走 core 订阅 |
+| `TRACE_{p}` | `iot.trace.{p}` | WorkQueue | connector / processor → data-writer → TDengine `iot_trace` |
+| `RULE_EXEC` | `rule.exec.{tenant}` | WorkQueue，MaxAge 24h + MaxBytes | rule → data-writer → TDengine `iot_ops.rule_exec` |
+| `INGEST_RECEIPTS` | `ingest.receipt.{p}`、`ingest.receipt.script` | WorkQueue，MaxAge 24h + MaxBytes | processor → data-writer，登记上行与脚本实际完成位置 |
+| `PROC_PLAN_{p}` | `ingest.plan.<e>.<p>.block.>` | Limits，无自动过期，禁止覆盖 | processor 临时保存规范化输出，只回收已证位置 |
+| `PROC_GUARD` | `ingest.control.<e>.*.guard` 和 `ingest.control.<e>.*.verify.*` | Limits，独立 16 MiB | data-writer 维护关闭边界，processor 校验可用性 |
+| `TIMERS` | `timer.{svc}.{kind}`（`{svc}` 为登记定时器的服务） | WorkQueue，MaxAge 7d + MaxBytes | scheduler（到期）/ data-api 重放 → 所属服务的 durable（P2 为 processor、command，P3 增加 rule、alarm、data 和 notify 的巡检，见 ADR-0040、0051） |
 | `SCRIPT_RETRY` | `iot.scriptretry.{pool}`、`iot.scriptretry.{pool}.sim`（`{pool}` 为 script-runner 池名） | WorkQueue，MaxAge 24h + MaxBytes | processor（脚本池不可用或租户过载时转存上行信封）/ data-api 重放 → processor 的每池 durable，按池隔离重试（`docs/design/data-plane.md` §5.9） |
 | `DOMAIN` | `dom.{svc}.{entity}.{action}` | Limits 7d | outbox relay → 缓存失效、saga、联动 |
-| `TASKS` / `NOTIFY` / `AUDIT` | `task.{svc}.>` / `notify.>` / `audit.>` | WorkQueue | 内部任务 / 通知请求 / 业务审计（含变更前后值） |
+| `TASKS` / `NOTIFY` / `AUDIT` | `task.{svc}.>` / `notify.{tenant}.request` / `audit.>` | WorkQueue | 内部任务 / 通知请求 / 业务审计（含变更前后值） |
 | `SINK_{分组}` | `sink.{tenant}.{target}` | WorkQueue | rule-eval → rule-sink（按租户×目标隔离） |
 | `SUB` | `sub.{tenant}.{subscriptionId}` | Limits | 托管订阅队列，客户经 HTTP/WebSocket 拉取并 ack |
-| `DLQ` | `dlq.{svc}.>` | Limits 14d | 超过 MaxDeliver 后进入 → data-api 查看与重放 |
+| `DLQ` | `dlq.{svc}.>` | Limits 14d | 按 MQ-49、50 转入，data-api 受权查看与处置。P3 新增业务事件与外发仅由原服务补偿 |
 
 **消息格式**
 
 - 头部：CloudEvents 字段（`ce-id`=mid / `ce-type` / `ce-source` / `ce-time` / `ce-tenant`）+ `traceparent` + `Nats-Msg-Id`。
 - 消息体：protobuf。
+- 上述消息头约定覆盖业务消息和处理凭证。[ADR-0053](../adr/0053-p3-ingest-evidence.md) 的两类内部存储只做条件写，禁用去重 ID。[上行设计](../design/p3-ingest.md)给出代次、分区、凭证、确认点、满流和恢复。P3 在停发排清后先扩原写者过滤、建立规则兴趣及可信基线，再启用新输入。
 
 **core subject**
 
 - `iot.down.{node}`：下行请求-应答。回执取值：WRITTEN / NOT_SUBSCRIBED / NO_SESSION / RATE_LIMITED / EXPIRED / ERROR。
 - `iot.node.{node}.ctl`：节点控制。
 - `iot.rpc.reply.{mid}`：同步调用的应答，由 command 的 `command-reply` 消费者记录结果后发布给发起调用的副本。
-- `rt.{tenant}.{type}`：实时推送。processor 发布 `prop`、`status`，command 发布 `cmd`，`pkg/lro` 发布 `task`；push 只按有活动连接的租户订阅 `rt.{tenant}.>`，不消费 JetStream。
+- `rt.{tenant}.{type}`：实时推送。processor 发布 `prop`、`status`，command 发布 `cmd`，`pkg/lro` 发布 `task`，P3 由 alarm 和 notify 分别发布 `alarm`、`inbox`。push 只按有活动连接的租户订阅 `rt.{tenant}.>`，不消费 JetStream。
 
 **消费框架 `pkg/mq`**
 
@@ -325,21 +337,24 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
   | `iot_d30` / `iot_d90` / `iot_d365` / `iot_d1095` | 设备数据，按租户套餐路由；大客户可开专属库 | KEEP 对应天数 | `REPLICA 3`、`PRECISION 'ms'`、`CACHEMODEL 'both'`（最新值缓存，可用于重建 Valkey） |
   | `iot_trace` | 报文日志、连接日志 | KEEP 15d | — |
   | `iot_ops` | 规则执行记录、计量 | KEEP 400d | — |
-  | `iot_rollup` | 降采样数据 | 长期保留（可选） | — |
+  | `iot_rollup` | P3 小时与日降采样 | KEEP 默认 3650d | — |
 
 - **超级表**：
 
   | 超级表 | 列 | 说明 |
   |---|---|---|
   | `prop_{pid}`（每产品一张） | `ts` + 每个属性一列：数值类型原生映射；text 用 VARCHAR；date 用 BIGINT；struct 展开为 `c_{prop}__{field}`；模块属性为 `c_{mod}__{prop}` | 标签只放不可变 ID：`tenant_id`、`product_id`、`device_id`；时间戳相同则覆盖，保证幂等 |
+  | `rprop_{pid}`（P3） | 同档位 `(ts,mid)`、接收时刻、原分区与原序号、数值列 | 仅存合格点。周期规则先验原来源代和完整前缀，再逐列选同毫秒最新合格项。禁止从普通历史推断资格 |
   | `prop_ext` | `ts`、`mid` PK、`prop_id`、`value` VARCHAR | 超长或数组属性；共享表 |
   | `event` | `ts`、**`mid` 复合主键**、`event_id`、`event_type`、`params`（JSON 文本） | 共享表 |
   | `status_log` / `cmd_log` / `job_log` / `ota_log` | 均以 `(ts, mid)` 作复合主键 | 同一主键重写即更新状态 |
   | `msg_log` / `conn_log`（在 `iot_trace`） | 默认只存元数据：topic、类型、码、大小、时延、节点 | 产品开启调试或出错时才存 payload（≤16KB） |
-  | `rule_exec`、`usage`（在 `iot_ops`） | `usage` 每租户一张子表，以分钟为 `ts`，`writer_id` 作复合主键 | — |
+  | `rule_exec`（在 `iot_ops`，P3） | `(ts,mid)` 是记录时间与记录 ID | 每规则一张子表，执行修订独立保存，按消息体摘要核销 |
+  | `rollup_1h` / `rollup_1d`（在 `iot_rollup`，P3） | `(ts,mid)` 是窗口起点与批内派生 ID | 每设备分别一张子表，按 PG 已发布代读取 |
+  | `usage`（在 `iot_ops`） | 每租户一张子表，以分钟为 `ts`，`writer_id` 作复合主键 | — |
   | `asset_metric_{typeId}` | — | 资产计算指标 |
 
-- **子表**：命名为 `{前缀}_{deviceId 32 位十六进制}`，写入时自动建表（`USING … TAGS`）。
+- **设备子表**：命名为 `{前缀}_{deviceId 32 位十六进制}`，写入时自动建表（`USING … TAGS`）。
 
 - **schema 演进**：
   - 全部 DDL 由 data 的 schema 管理器在选主的 leader 上执行（ADR-0005 约定 5、TD-27，`docs/design/data.md` §6.5）：物模型发布触发领域事件后，执行 `CREATE STABLE IF NOT EXISTS`、`ALTER STABLE ADD COLUMN` 或加宽字符串列；固定超级表在当选后幂等创建。
@@ -357,7 +372,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 - **查询**（data-api）：
   - **原始数据**：按 ts 游标分页。
   - **聚合**：`INTERVAL` + `FILL`，多设备用 `PARTITION BY tbname`；日界按租户时区对齐，用 INTERVAL offset 实现。
-  - **状态分析**：`STATE_WINDOW`、`EVENT_WINDOW`、`COUNT_WINDOW`、`STATEDURATION`、`ELAPSED`，可算设备运行/停机时长。
+  - **状态分析**按有效会话代次与采样间隔算运行、停机和未知时长。`STATE_WINDOW`、`EVENT_WINDOW` 等算子的适用条件见 [P3 数据设计](../design/p3-data.md) §4。
   - **其他函数**：`INTERP`（插值）、`TWA`（时间加权平均）、`SPREAD` / `DIFF`。
   - **保护措施**：每个租户的查询有并发上限、超时和最大点数。
 
@@ -383,7 +398,8 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 | `iot:proc:*` | processor | 上行去重窗口（每设备按 5 分钟分桶，查询接收时间的前两个分桶到处理时刻所在分桶，最多到后两个），Valkey 不可用时放行并计数；脚本熔断的人工干预（各副本轮询） |
 | `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW，事件时间相等时覆盖（同一消息重投结果不变）；TTL 30 天，每次写入续期；保留字段 `@backfilled` 表示该键已与 TDengine 合并。丢失后由 data-writer 从 TDengine 逐列取 `LAST` 与它自己的采样时间回填（不用 `LAST_ROW`，见 ADR-0019），条件见 TD-59 |
 | `iot:cq:*` | command | 离线指令队列（只存指令 mid，报文在 command 的 PG）、数字 ID 的分配计数、队列丢失检测的代标记 |
-| `iot:rs:*` | rule | 规则状态 |
+| `iot:dp-proof:*` | data-writer | P3 逐属性来源证明，与最新值同槽原子维护。无证明的历史回填不参与控制 |
+| `iot:rs:*` | rule | P3 规则状态投影、托管订阅票据定位。生效与恢复依赖 PG 中的决定 |
 | `iot:sch:*` | scheduler | 近端到期索引（2 秒内到期的登记，PG 为事实来源）、副本名单，见 `docs/design/scheduler.md` §8.5 |
 | `iot:iam:*` | iam | 登录验证码答案（HMAC）、登录失败计数与锁定标记（键中登录名与 IP 只存 HMAC），见 `docs/design/iam.md` §8.5 |
 | `iot:apigw:*` | apigw | 会话吊销标记、用户授权版本下限、吊销表纪元、租户状态（封禁）表、幂等记录，见 `docs/design/apigw.md` §7.1 |
@@ -493,11 +509,13 @@ sequenceDiagram
 
 ### 5.9 规则与告警统一运行时（`pkg/ruleengine`，云端与边缘共用）
 
-- **事件匹配**：多级索引（租户 → 类型 → 产品/设备），不相关事件快速丢弃。
-- **条件表达式**：expr-lang，可调用函数：时间段、读取跨设备最新值、读取资产属性。
+P3 分工见[详细设计](../design/p3.md)、[运行时](../design/rule-runtime.md)和 [ADR-0049](../adr/0049-p3-rule-execution.md)。发布前类型检查、预编译和建立候选索引。以可信接收时间选发布版本，原地切换时保留旧决定所需的引用。边缘执行在 P8 落地。
+
+- **事件匹配**按租户、类型、产品、设备与字段缩小候选。模拟输入或确定无关的输入提前结束。无状态的纯谓词不命中可直接确认。
+- **条件表达式**使用受限 expr 与固定函数。宿主事先合并跨设备取值请求，按新鲜度、资格与模型校验。表达式求值不发 RPC。资产属性随 P7 接入。
 - **窗口状态**：
   - 支持持续时长、防抖/计数、变化检测。
-  - 状态存在 Valkey，用 Lua CAS 更新。
+  - 云端以 PG 事务登记有业务影响的状态、等待和动作。提交后用 Lua CAS 更新 Valkey 投影，投影可从 PG 恢复。
   - 以事件时间为准，允许一定乱序。
   - 定时交给 scheduler。
 - **运行保护**：hop 计数防止循环触发；每条规则有频率上限、冷却期和生效时段。
@@ -505,10 +523,10 @@ sequenceDiagram
   - 场景联动
   - 告警规则：由 alarm 注册为托管规则，动作为触发或解除告警
   - 数据转发
-  - **TDengine SQL 周期聚合规则**：用于聚合告警和资产计算指标，在 scheduler 的 cron 驱动下按租户执行
+  - **周期聚合规则**由 scheduler 的 cron 驱动。rule 按原计划时刻和租户窗口请求 `data.QueryRuleAggregate`。SQL 只由 data 构造。P3 用于设备聚合告警，资产计算指标随 P7 接入
 - **告警增强**：
   - 产品级模板 + 设备级阈值覆盖
-  - 拓扑抑制：网关离线时不报其子设备告警
+  - P3 按显式父对象抑制，P4 连接网关拓扑时接入自动父子关系
   - 风暴聚合
   - 升级与值班排班
 
@@ -574,6 +592,8 @@ sequenceDiagram
 ---
 
 ## 6. 功能清单（同时作为验收清单）
+
+本节覆盖全部阶段。P3 的范围、依赖和逐项验收见[需求追溯](../design/p3.md#4-需求追溯)。后续阶段的动作在 P3 发布时显式拒绝。
 
 **iam**
 
@@ -670,7 +690,7 @@ sequenceDiagram
   - 窗口聚合：avg / min / max / sum / count / first / last / twa / spread / diff
   - 插值、多设备对比、轨迹回放
 - **状态分析**：运行 / 停机 / 状态持续时长，基于状态窗口、事件窗口和计数窗口
-- 日志与流水：事件、指令、Job、OTA、告警流水、规则执行；报文、连接、上下线日志
+- 日志与流水：事件、指令、Job、OTA、规则执行、报文、连接与上下线。告警流水的权威查询及导出由 alarm 提供
 - 排查：按 mid 查全链路；原始报文重放与重算；DLQ 查看 / 重放 / 丢弃
 - 统计与计量：首页概览、产品统计、Top N；租户日用量与套餐使用率（金额使用 Decimal，落 PG）
 - 导出与汇总：异步导出（CSV / Excel → S3）、仪表盘配置存储、降采样汇总任务
@@ -726,9 +746,9 @@ sequenceDiagram
     - 延迟
     - 执行或启停场景
     - Webhook
-    - 写影子期望值
+    - 写影子期望值（P4，与设备影子一起交付）
     - 发布 Topic
-    - 写资产指标
+    - 写资产指标（P7）
   - 编排：if / else-if 分支；串行 / 并行
   - 运行控制：生效时段、冷却期、频率上限
   - 记录与调试：执行记录、调试与试运行
@@ -1113,7 +1133,7 @@ Starling/
 | **P0 工程基座 + 技术验证** | 仓库骨架；规范文档与 ADR（Mermaid）；工具链；lint/buf/errors 插件；pkg 基础库（app/conf/log/otelx/grpcx/errorx/db/tdx/cache/mq/outbox/inbox/leader/crypto/authn/authz/egress/idgen/clock）；compose 依赖与可观测栈；GitHub Actions（含 docs-lint）；iotctl 骨架。**四项技术验证**：①mochi 等 JetStream 确认后再回 PUBACK，并实现跨节点踢线；②go-coap v3 LwM2M 与 Leshan 互通；③sipgo + ZLMediaKit 完成 GB28181 点播；④TDengine STMT2（ws/unified）批写吞吐、自动建子表、在负载下 ADD COLUMN、复合主键幂等 | `make ci` 全绿；依赖全部 healthy；示例服务的指标、追踪、日志能在 Grafana 中互相关联跳转；四份验证报告写入 ADR |
 | **P1 身份与模型** | iam 核心；apigw；product；device 核心；pki 基础 | e2e：登录、RBAC、数据权限、BOLA、AK/SK、限流；物模型发布、兼容性与行长预算检查；导入任务；证书签发与吊销 |
 | **P2 核心数据链路** | connector-mqtt、processor、data（writer + api）、command 基础、scheduler、script-runner、push、Go SDK + simulator | **本机 10 万连接 + 1 万 msg/s 持续 30 分钟零丢失**；kill -9 后无幽灵在线；重投保持幂等；TDengine 宕机期间链路不阻塞，恢复后补写完整；脚本资源耗尽时被隔离 |
-| **P3 规则 / 告警 / 通知** | rule（eval + sink + egress + 托管订阅）、alarm、notify | sink 故障只影响对应租户；告警风暴演练通过；SSRF / DNS rebinding 被拦截；通知实际送达 |
+| **P3 规则 / 告警 / 通知** | [rule、alarm、notify](../design/p3.md) 及 data、scheduler、push、授权、指令与隔离接入。含 eval、sink、egress 和托管订阅 | sink 故障只影响对应租户；告警风暴演练通过；SSRF / DNS rebinding 被拦截；通知实际送达。见[验收证据](../design/p3-acceptance.md) |
 | **P4 设备运维能力** | 网关子设备、影子、远程配置、NTP、文件、证书轮换 / JITP / CA 注册、动态注册、Jobs、OTA、IAM 全量、配额、租户注销 saga | 越权矩阵、ZAP、OTA 失败率熔断演练、注销级联清理（含 TDengine 子表） |
 | **P5 生产化** | Helm 全量与依赖 values、HA 部署、备份恢复、升级回滚、看板 / 告警 / SLO / runbook、混沌测试、百万级压测方案与本机基线报告、安全评审 | 演练报告：故障注入零丢失、恢复时间达标；无高危漏洞；升级回滚通过 |
 | **P6 多协议扩展** | connector-http；connector-coap + LwM2M 全功能；connector-tcp；云云对接 | Leshan / Anjay 互通；各协议上下行；休眠态正确 |

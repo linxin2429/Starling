@@ -148,11 +148,12 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
 
 - **SEC-70 必须**：访问外部或租户提供的地址时使用 `pkg/egress` 的客户端，它负责：
   - 在 `Dialer.Control` 中按**实际连接的 IP** 校验（防 DNS rebinding），拒绝回环、私有网段、链路本地、云元数据地址（如 `169.254.169.254`）、组播、平台内部网段；
-  - 重定向逐跳校验，并限制重定向次数；
+  - 允许重定向时逐跳校验并设置次数上限。P3 的 rule-sink、notify-egress 禁止跟随重定向，禁止使用环境代理、明文降级、未审定的自动发现或 SDK 自建连接。服务端返回的第二个地址与重连都须由同一出口策略复核。
   - 连接、读写、总超时与响应大小上限；
-  - 出站请求带 HMAC 签名头和 `X-Iot-Message-Id`，便于接收方验签与去重；
+  - 自定义 HTTP 接收端必须使用 HMAC 签名头与 `X-Iot-Message-Id`。P3 的非 HTTP 转发按[适配器契约](../design/rule-sink.md)在协议属性、列、信封或对象元数据中携带等价的签名、稳定业务 ID 和摘要。消息不能只靠传输成功去重。
+  - 仅[固定厂商协议](../design/notify.md)允许采用协议原生认证和请求关联字段。记录本地尝试与厂商受理 ID 的映射，无法证明对端幂等时不得因响应超时自动重发。此项不放宽拨号、TLS、密钥和数据最小化限制。
   - 不传播内部的 baggage 与认证头。
-- **SEC-71 必须**：出站工作负载（rule-sink、notify 的 webhook、video 的外部拉流）单独部署，并通过 NetworkPolicy 限制可访问的网段。
+- **SEC-71 必须**。出站工作负载如 rule-sink、notify-egress、video 外部拉流独立部署，使用单独身份与 NetworkPolicy。P3 外部通知全部经 notify-egress，禁止为其配备 NATS、PG、KMS 或控制面通用凭据。rule-sink 每组隔离，按尝试获取短期材料。控制面不能连接租户地址。连接测试、回证查询和实际投递受同一限制，见 [ADR-0052](../adr/0052-p3-access-and-isolation.md)。
 - **SEC-72 必须**：`services/**` 的非测试代码禁止绕过 `pkg/egress` 直接建立出站连接，由 forbidigo 拦截（消息标签 `[SEC-02]`）：`http.Get`、`http.Head`、`http.Post`、`http.PostForm`、`http.DefaultClient`、`http.DefaultTransport`、`http.Client`、`http.Transport`、`net.Dial*`、`net.Dialer`、`tls.Dial`、`tls.DialWithDialer`、`tls.Dialer`。
   - `http.Client`、`http.Transport` 在 services 中**不允许书写类型名**（含复合字面量 `&http.Client{}`、`new(http.Client)`、字段与函数签名中的类型引用）：forbidigo 无法区分「构造」与「引用」，而自建客户端（隐式使用 `DefaultTransport`）是最常见的绕过方式。服务持有 `*egress.Client`，需要标准客户端的第三方 SDK 直接传入 `egressClient.HTTPClient()` 的返回值，不另存为 `*http.Client` 字段。
   - 受控例外：只访问平台自身固定地址（如集群内的 OIDC 发现、对象存储 SDK 的自定义 Transport）且确认不涉及租户输入时，逐行写 `//nolint:forbidigo // <理由>`（nolintlint 强制写理由并限定 linter），评审时逐条核对理由；禁止整文件或整包豁免。

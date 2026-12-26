@@ -12,6 +12,8 @@
 | 关联改动记录 | [0037 P1 apigw 设计与契约](../0037-apigw-design-and-contracts.md)；实现：[0038](../0038-pkg-apigw-prereq.md)（P-B）、[0039](../0039-apigw-skeleton-gateway-auth.md)（T1）、[0040](../0040-apigw-revocation-tenant-delegation.md)（T2）、[0041](../0041-apigw-aksk.md)（T3）、[0042](../0042-apigw-openapi-swagger-ui.md)（T5）、[0043](../0043-apigw-ratelimit-idempotency.md)（T4）、[0044](../0044-apigw-deploy-observability-e2e.md)（T6） |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§5.8、§5.10、§6「apigw / push」、§10 P1；[iam 设计](iam.md) §6.3、§6.4、§9.2、§9.3、附录 A N-7 / N-13 / N-14 |
 
+> **P3 增量设计。** [P3 接入设计](p3-integration.md) §3、§5 定义 APP 声明、签名 Webhook 和专用 WS 首帧。机密响应的重试行为按 [API-81、API-82](../standards/api-design.md) 处理。
+
 ## 1. 背景
 
 - **业务场景**：apigw 是平台的北向 HTTP 入口（API-02），唯一的例外是 push 的实时订阅端点（API-142）。控制台与开放平台应用经它访问全部业务服务：按 proto 的 `google.api.http` 把 REST 转码为 gRPC；校验用户访问令牌（JWT）与应用的 AK/SK 签名；检查会话吊销、用户授权版本与租户封禁；把调用主体签成 60 秒的内部主体令牌交给后端；还原客户端 IP；分层限流、幂等、统一错误与 i18n、CORS、访问日志，并聚合 OpenAPI 与提供 Swagger UI（总体设计 §2、§6）。

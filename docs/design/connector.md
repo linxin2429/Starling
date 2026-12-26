@@ -12,6 +12,8 @@
 | 关联改动记录 | [0101 P2 connector-mqtt 设计与契约](../0101-connector-mqtt-design.md) |
 | 上游设计 | [P2 数据面共享契约](data-plane.md)（下文称「共享契约」，跨服务契约以它为准）；[总体设计](../architecture/platform-design.md) §2、§5.1、§5.5～§5.8、§6「connector」；[设备协议](../protocol/device-protocol-v1.md) §2、§3、§4.7、§4.8、§10.1、§11、§14；[device 设计](device.md) §6.7、附录 A D-N-23；[pki 设计](pki.md) §5.3 |
 
+> **P3 增量设计。** [P3 接入设计](p3-integration.md) §3 规定按租户上报认证失败和连接抖动窗口。无法验证租户归属的事件只计入平台运维指标。
+
 ## 1. 背景
 
 - **业务场景**：设备用 MQTT 3.1.1 或 5.0 连接平台，用一机一密签名或 X.509 证书认证，上报属性、事件与透传数据，接收属性设置、服务调用与广播。connector 是设备数据进入平台的第一站：把协议报文归一为 `UplinkEnvelope` 写入 UPLINK，把 `DownlinkMessage` 写给设备，并维护「哪台设备在哪个节点上、以第几代会话在线」这一事实。
