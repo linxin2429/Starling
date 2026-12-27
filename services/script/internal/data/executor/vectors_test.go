@@ -247,9 +247,11 @@ func testCompileVectors(t *testing.T) {
 func testRecycleVectors(t *testing.T) {
 	p, m := vectorPool(t, 1)
 	const bCode = "function rawDataToProtocol(){let a=[];for(let i=0;i<100;i++)a.push(new ArrayBuffer(1048576));return [a.length]}"
+	// 新子进程的 VmData 约 80 MiB，第二个样例的常量约 66 MiB，合计超过 128 MiB 的更换阈值。
+	// 求值耗时与常量大小成正比，常量更大时，较慢的机器总是先触及 100 ms 编译时限。
 	for i, src := range []string{
 		"function rawDataToProtocol(){let a=[];while(a.length<80)a.push(new ArrayBuffer(1048576));while(true){}}",
-		"function unused(){return 1n<<1000000000n} function rawDataToProtocol(){return [1]}",
+		"function unused(){return 1n<<550000000n} function rawDataToProtocol(){return [1]}",
 		"function unused(){return 1n<<300000000n} function rawDataToProtocol(){return [1]}",
 	} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {

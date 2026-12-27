@@ -358,6 +358,8 @@ services:
       # 开启 taosKeeper，内部 6043 端口供 Prometheus 采集。
       TAOS_DISABLE_EXPLORER: "1"
       TAOS_DISABLE_TAOSX: "1"
+      # 默认上限为 CPU 核数 × 2 + 5，4 核机器只有 13，容不下 7 个业务库（各 2 个 vgroup）和监控库。
+      TAOS_SUPPORT_VNODES: "32"
       TZ: UTC
     volumes:
       - tdengine-data:/var/lib/taos

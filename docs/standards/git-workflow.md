@@ -335,8 +335,8 @@ sequenceDiagram
   | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
   | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
-  | integration | `make test-integration`，上传覆盖率产物 `coverage-integration` | — |
-  | cover-diff | 仅 PR：依赖 test 与 integration，下载两份覆盖率产物 | `make cover-diff BASE=origin/<目标分支>`（合并单元与集成测试覆盖率），报告写入 Step Summary |
+  | integration | 分三个 job 并行执行 `make test-integration SHARD=<序号>/3`，各自上传覆盖率产物 `coverage-integration-<序号>` | — |
+  | cover-diff | 仅 PR：依赖 test 与 integration，下载全部覆盖率产物 | `make cover-diff BASE=origin/<目标分支>`（合并单元与集成测试覆盖率），报告写入 Step Summary |
   | security | trivy 文件系统扫描（HIGH / CRITICAL 阻断）；`make security`（govulncheck、gitleaks、go-licenses） | — |
   | build | `make build` | — |
 

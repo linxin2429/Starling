@@ -5,7 +5,10 @@ package helm_test
 import (
 	"encoding/json/v2"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,12 +18,26 @@ import (
 
 func TestComposeMigrationAccess(t *testing.T) {
 	t.Parallel()
-	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
-	cmd := exec.CommandContext(t.Context(), "docker", "compose", "--env-file", ".env.example",
-		"--profile", "*", "config", "--no-env-resolution", "--format", "json")
-	cmd.Dir = "../../deploy/compose"
-	out, err := cmd.Output()
+	file, err := filepath.Abs("../../deploy/compose/docker-compose.yaml")
 	require.NoError(t, err)
+	source, err := os.ReadFile(file)
+	require.NoError(t, err)
+	// Compose 2.38 带 --no-env-resolution 时仍要求 env_file 存在。在临时项目目录中放置同名空文件，
+	// 检查不依赖 make env 的产物。
+	project := t.TempDir()
+	for _, name := range regexp.MustCompile(`\./data/secrets/[\w./-]+\.env\b`).FindAllString(string(source), -1) {
+		path := filepath.Join(project, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+	}
+	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
+	cmd := exec.CommandContext(t.Context(), "docker", "compose", "--file", file, "--project-directory", project,
+		"--env-file", filepath.Join(filepath.Dir(file), ".env.example"),
+		"--profile", "*", "config", "--no-env-resolution", "--format", "json")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, stderr.String())
 
 	type service struct {
 		Command     []string          `json:"command"`

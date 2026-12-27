@@ -358,11 +358,17 @@ cover-diff: $(TOOLS_BIN)/diffcover ## 变更行覆盖率门禁（相对 BASE 的
 	@diffcover -base '$(BASE)' -dir $(COVER_DIR) -dir $(COVER_IT_DIR) -module-root $(MODULE_ROOT) \
 		-min $(COVER_DIFF_MIN) $(if $(SUMMARY),-summary '$(SUMMARY)')
 
+# SHARD=<序号>/<总数> 只运行一个分片。模块按序号轮流分配，新增模块自动归入其中一个分片
+SHARD ?=
+IT_MODULE_DIRS = $(if $(SHARD),$(shell $(GO) list -m -f '{{.Dir}}' 2>/dev/null | \
+	awk -v shard='$(SHARD)' 'BEGIN { split(shard, s, "/") } (NR - 1) % s[2] == s[1] - 1'),$(MODULE_DIRS))
+
 # -coverpkg=./... 让集成测试的覆盖率记到被测的整个模块（例如 data 层仓储），供 cover-diff 合并
 .PHONY: test-integration
-test-integration: ## 集成测试（-tags integration，依赖 Docker；覆盖率输出到 .cache/cover-integration）
+test-integration: ## 集成测试（-tags integration，依赖 Docker；SHARD=1/3 只运行一个分片；覆盖率输出到 .cache/cover-integration）
+	@test -n "$(IT_MODULE_DIRS)" || { echo "✗ 没有可运行的模块，SHARD 的格式为 <序号>/<总数>，例如 1/3"; exit 1; }
 	@rm -rf $(COVER_IT_DIR) && mkdir -p $(COVER_IT_DIR)
-	@for d in $(MODULE_DIRS); do \
+	@for d in $(IT_MODULE_DIRS); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test-integration $${d#$(ROOT)/}"; \
 		(cd $$d && $(GO) test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... \
 			-coverprofile=$(COVER_IT_DIR)/$$name.out ./...); done

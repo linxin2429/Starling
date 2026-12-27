@@ -87,6 +87,8 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 		"TAOS_DISABLE_KEEPER":   "1",
 		"TAOS_DISABLE_EXPLORER": "1",
 		"TAOS_DISABLE_TAOSX":    "1",
+		// 默认上限为 CPU 核数 × 2 + 5，4 核机器只有 13，容不下 tdx.DatabaseSpecs 的 7 个库（各 2 个 vgroup）。
+		"TAOS_SUPPORT_VNODES": "32",
 	}}
 	for _, opt := range opts {
 		opt(o)
