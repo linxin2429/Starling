@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,21 @@ func newConnectivityEnv(t *testing.T) *connectivityEnv {
 	return &connectivityEnv{deviceEnv: e, conn: repo, uc: biz.NewConnectivityUsecase(biz.ConnectivityDeps{
 		Tx: e.tx, Repo: repo, Metrics: metrics,
 	})}
+}
+
+// apply 处理只有一条事件的批。
+func (e *connectivityEnv) apply(ctx context.Context, ev biz.StatusEvent) (string, error) {
+	got, err := e.uc.Apply(ctx, ev.TenantID, []biz.StatusEvent{ev})
+	if err != nil {
+		return "", err
+	}
+	return got[0], nil
+}
+
+// merge 在已有事务内写入一条连接状态，返回是否生效。
+func (e *connectivityEnv) merge(ctx context.Context, ev biz.StatusEvent) (bool, error) {
+	applied, err := e.conn.MergeConnectivity(ctx, ev.TenantID, []biz.StatusEvent{ev})
+	return len(applied) == 1, err
 }
 
 // connRow 是超级用户读取的连接状态行。
@@ -96,10 +112,10 @@ func TestConnectivityMergeMatrix(t *testing.T) {
 					var applied [2]bool
 					require.NoError(t, e.tx.InTx(t.Context(), tenant, func(ctx context.Context) error {
 						var err error
-						if applied[0], err = e.conn.MergeConnectivity(ctx, first); err != nil {
+						if applied[0], err = e.merge(ctx, first); err != nil {
 							return err
 						}
-						applied[1], err = e.conn.MergeConnectivity(ctx, next)
+						applied[1], err = e.merge(ctx, next)
 						return err
 					}))
 					assert.True(t, applied[0], "没有行时插入")
@@ -138,7 +154,7 @@ func TestConnectivityConcurrentOutOfOrder(t *testing.T) {
 		errs := make(chan error, len(events))
 		for _, ev := range events {
 			wg.Go(func() {
-				_, err := e.uc.Apply(context.Background(), ev)
+				_, err := e.apply(context.Background(), ev)
 				errs <- err
 			})
 		}
@@ -155,6 +171,53 @@ func TestConnectivityConcurrentOutOfOrder(t *testing.T) {
 		assert.True(t, testNow.Equal(*activate), "激活时间为最早的事件时间：%s", activate)
 		assert.Equal(t, int64(1), revision, "状态写入不改变 revision")
 	}
+}
+
+// TestConnectivityConcurrentBatches 覆盖多个大批次并发写入相同的一组设备：各批按不同顺序包含这些设备，不发生死锁，
+// 每台设备的最终状态与激活时间与逐条处理相同，不存在的设备不影响同批的其他设备。
+func TestConnectivityConcurrentBatches(t *testing.T) {
+	e := newConnectivityEnv(t)
+	tenant, product := idgen.New(), idgen.New()
+	devices := make([]*biz.Device, 20)
+	for i := range devices {
+		devices[i] = e.insert(t, newDevice(tenant, product, "a1B2c3D4e5F", fmt.Sprintf("batch-%04d", i)))[0]
+	}
+	missing := &biz.Device{TenantID: tenant, ID: idgen.New()}
+	var events []biz.StatusEvent
+	for i, d := range append(slices.Clone(devices), missing) {
+		for epoch := int64(1); epoch <= 4; epoch++ {
+			at := testNow.Add(time.Duration(epoch)*time.Minute + time.Duration(i)*time.Second)
+			events = append(events, statusOf(d, biz.ConnOnline, epoch, at), statusOf(d, biz.ConnOffline, epoch, at.Add(time.Second)))
+		}
+	}
+	events = append(events, events...) // 每条重投一次
+	rand.Shuffle(len(events), func(a, b int) { events[a], events[b] = events[b], events[a] })
+	var wg sync.WaitGroup
+	errs := make(chan error, len(events))
+	for batch := range slices.Chunk(events, 40) {
+		wg.Go(func() {
+			got, err := e.uc.Apply(context.Background(), tenant, batch)
+			for i, ev := range batch {
+				if err == nil && (ev.DeviceID == missing.ID) != (got[i] == biz.StatusIgnored) {
+					err = fmt.Errorf("设备 %s 的结果为 %s", ev.DeviceID, got[i])
+				}
+			}
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	for i, d := range devices {
+		assert.Equal(t, connRow{State: "offline", Epoch: 4, Reason: "offline-reason", Exists: true}, e.connRow(t, d.ID))
+		activate, revision, _ := e.deviceFacts(t, d.ID)
+		require.NotNil(t, activate)
+		assert.True(t, testNow.Add(time.Minute+time.Duration(i)*time.Second).Equal(*activate))
+		assert.Equal(t, int64(1), revision)
+	}
+	assert.False(t, e.connRow(t, missing.ID).Exists)
 }
 
 // TestActivateTimeDecoupled 覆盖激活时间与合并结果解耦（第 5.3 节）：同 epoch 的 OFFLINE 先到、ONLINE 后到时状态为离线、
@@ -175,7 +238,7 @@ func TestActivateTimeDecoupled(t *testing.T) {
 		{statusOf(d, biz.ConnOnline, 2, testNow.Add(time.Hour)), biz.StatusStale, "online", testNow.Add(-time.Minute)},
 	}
 	for i, s := range steps {
-		got, err := e.uc.Apply(t.Context(), s.ev)
+		got, err := e.apply(t.Context(), s.ev)
 		require.NoError(t, err)
 		assert.Equal(t, s.wantResult, got, "step %d", i)
 		assert.Equal(t, s.wantState, e.connRow(t, d.ID).State, "step %d", i)
@@ -191,7 +254,7 @@ func TestActivateTimeDecoupled(t *testing.T) {
 	require.NotNil(t, dev.Connectivity)
 	assert.Equal(t, "mqtt", dev.Connectivity.Protocol)
 
-	got, err := e.uc.Apply(t.Context(), statusOf(&biz.Device{TenantID: d.TenantID, ID: idgen.New()}, biz.ConnOnline, 1,
+	got, err := e.apply(t.Context(), statusOf(&biz.Device{TenantID: d.TenantID, ID: idgen.New()}, biz.ConnOnline, 1,
 		testNow))
 	require.NoError(t, err)
 	assert.Equal(t, biz.StatusIgnored, got, "设备不存在")
@@ -207,7 +270,7 @@ func TestStatusCrossTenant(t *testing.T) {
 
 	ev := statusOf(d, biz.ConnOnline, 1, testNow)
 	ev.TenantID = tenantB
-	got, err := e.uc.Apply(t.Context(), ev)
+	got, err := e.apply(t.Context(), ev)
 	require.NoError(t, err)
 	assert.Equal(t, biz.StatusIgnored, got)
 	assert.False(t, e.connRow(t, d.ID).Exists, "不给他租户的设备写连接状态行")
@@ -254,7 +317,7 @@ func TestStatusSerializesWithDelete(t *testing.T) {
 		<-locked
 		result := make(chan string, 1)
 		go func() {
-			got, err := e.uc.Apply(context.Background(), statusOf(d, biz.ConnOnline, 1, testNow))
+			got, err := e.apply(context.Background(), statusOf(d, biz.ConnOnline, 1, testNow))
 			if err != nil {
 				got = err.Error()
 			}
@@ -275,10 +338,10 @@ func TestStatusSerializesWithDelete(t *testing.T) {
 		applied := make(chan error, 1)
 		go func() {
 			applied <- e.tx.InTx(context.Background(), tenant, func(ctx context.Context) error {
-				if _, _, err := e.conn.LockDevice(ctx, tenant, d.ID); err != nil {
+				if _, err := e.conn.LockDevices(ctx, tenant, []uuid.UUID{d.ID}); err != nil {
 					return err
 				}
-				if _, err := e.conn.MergeConnectivity(ctx, statusOf(d, biz.ConnOnline, 1, testNow)); err != nil {
+				if _, err := e.merge(ctx, statusOf(d, biz.ConnOnline, 1, testNow)); err != nil {
 					return err
 				}
 				close(locked)

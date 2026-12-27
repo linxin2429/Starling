@@ -1107,3 +1107,55 @@ func (s *funcStep) Prepare(ctx context.Context, t *lro.Task) (any, error) { retu
 func (s *funcStep) Apply(ctx context.Context, tx *gorm.DB, t *lro.Task, prepared any, sc lro.StepContext) error {
 	return s.apply(ctx, tx, t, prepared, sc)
 }
+
+// TestProgressAfterCommit 用真实的 outbox、步骤执行者和订阅者核对推送与已提交的任务行。
+func TestProgressAfterCommit(t *testing.T) {
+	e := setup(t, mqtest.StartNATS(t), nil)
+	var err error
+	e.store, err = lro.NewStore(table, outbox.NewWriter(outbox.WriterOptions{Service: e.svc}), lro.StoreOptions{
+		Service: e.svc, OnTerminal: e.onTerminal, AfterTerminal: e.afterTerminal,
+		Publisher:   mq.NewPublisher(e.conn, mq.PublisherOptions{Service: e.svc}),
+		Collections: map[string]string{"import": "deviceImportTasks"},
+	})
+	require.NoError(t, err)
+	ch := make(chan *mq.Message, 8)
+	sub, err := e.conn.Subscribe(t.Context(), mq.RealtimeSubject(tenantA, "task"), mq.SubscribeOptions{},
+		func(_ context.Context, m *mq.Message) { ch <- m })
+	require.NoError(t, err)
+	require.NoError(t, e.conn.Flush(t.Context()))
+	step := &itemStep{last: 2}
+	e.failTerminal.Store(1)
+	stop := e.startRunner(lro.RunnerOptions{Steps: steps(step)})
+	task := &lro.Task{TenantID: tenantA, Kind: "import", CreatedBy: "user:" + tenantB.String()}
+	require.NoError(t, e.tx.InTx(t.Context(), tenantA, func(ctx context.Context, tx *gorm.DB) error {
+		return e.store.Create(ctx, tx, task)
+	}))
+	for _, percent := range []int32{33, 66, 100} {
+		select {
+		case m := <-ch:
+			var u eventv1.TaskUpdate
+			require.NoError(t, m.Unmarshal(&u))
+			assert.Equal(t, percent, u.GetProgressPercent())
+			assert.Equal(t, "deviceImportTasks/"+task.ID.String(), u.GetName())
+			assert.Equal(t, task.CreatedBy, u.GetCreatedBy())
+			row := e.get(tenantA, task.ID)
+			assert.GreaterOrEqual(t, row.ProgressPercent, int(percent))
+			if percent == 100 {
+				assert.Equal(t, lro.StateSucceeded, row.State)
+				assert.True(t, row.ProgressTime.Equal(u.GetUpdateTime().AsTime()))
+				assert.True(t, row.ProgressTime.Truncate(time.Millisecond).Equal(m.Time()))
+			}
+		case <-time.After(waitLong):
+			t.Fatalf("未收到 %d%% 的任务推送", percent)
+		}
+	}
+	stop()
+	require.NoError(t, sub.Drain())
+	select {
+	case <-sub.Closed():
+	case <-time.After(waitLong):
+		t.Fatal("排空订阅超时")
+	}
+	assert.Empty(t, ch, "终态事务回滚时不应推送")
+	assert.Equal(t, 2, step.appliesOf(2))
+}

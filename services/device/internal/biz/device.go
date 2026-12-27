@@ -58,6 +58,8 @@ type Location struct {
 type Connectivity struct {
 	// State 为连接状态。
 	State ConnState
+	// Epoch 为最近一次连接状态对应的会话序号，用于与实时推送比较新旧。
+	Epoch int64
 	// ChangeTime 为最近一次状态变化的事件时间。
 	ChangeTime time.Time
 	// Reason 为最近一次变化的原因。

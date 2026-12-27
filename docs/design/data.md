@@ -34,12 +34,12 @@
 | 编号 | 目标 | 指标 | 验证 |
 |---|---|---|---|
 | G1 | 写入零丢失 | 1 万 msg/s 持续 30 分钟，`prop_{pid}`、`event` 的行计数与发送侧按数据面契约 §12.7 的口径一致 | 压测 |
-| G2 | 写入时延 | 稳态下事件 PubAck 到 TDengine 写入成功 P99 < 1 s，到 Valkey 最新值 P99 < 300 ms | 压测，`iot_data_writer_end_to_end_seconds` |
+| G2 | 写入时延 | 稳态下事件 PubAck 到 TDengine 写入成功 P99 < 1 s，到 Valkey 最新值 P99 < 300 ms | 压测，`iot_data_writer_end_to_end_seconds`；指令日志的写入是否适用待确认，见 [0243](../0243-p2-merge-open-verification.md) A3 |
 | G3 | TDengine 停机可恢复 | 停止全部写入用 taosAdapter 30 分钟：最新值、状态、指令照常；恢复后 15 分钟内补写完成（第 12 节），设备库行数完整，data 的 DLQ 为空，任何消息的 NumDelivered 不随熔断开合增长 | 混沌测试（数据面契约 G4） |
 | G4 | 重投幂等 | 对 data 的每个 durable 注入重复投递与死信重放，行数不变；`cmd_log` 的 `revision` 与 command 的 PG 一致 | 集成测试 |
 | G5 | schema 演进不停写 | 1 万 msg/s 下首次建表、加列与加宽 `VARCHAR` 期间没有消息进入 DLQ；从 `tsl.published` 提交到 DDL 完成 P99 < 5 s | 压测 |
 | G6 | 查询时延 | 最新值 P99 < 100 ms；单设备 24 小时内一页原始数据 P99 < 500 ms；1 台设备 7 天按 1 小时聚合 P99 < 2 s | 压测（10 万设备、写入负载不停） |
-| G7 | 查询隔离 | 一个租户以最多的属性路径并发聚合、持续超时并占满自己的名额时，其他租户的查询 P99 增量 < 20%，没有 `UNAVAILABLE` | 压测 |
+| G7 | 查询隔离 | 一个租户以最多的属性路径并发聚合、持续超时并占满自己的名额时，其他租户的查询 P99 增量 < 20%，没有 `UNAVAILABLE` | 压测；尚未达标，见 [0243](../0243-p2-merge-open-verification.md) A1 |
 | G8 | 越权为零 | 他租户、数据范围外、无权限码、应用主体访问死信接口全部被拒 | 越权矩阵（TEST-49） |
 | G9 | 全链路可查 | 任一上行 mid 在处理完成 5 s 内能查到处理记录及其事件；指令 mid 能查到指令流水与设备应答报文 | e2e |
 | G10 | 死信处置可追溯 | 每次重放与丢弃都先有审计；1 万条死信批量重放在 5 分钟内完成；执行者被 kill -9 后没有遗漏，重复发布由去重窗口与消费者幂等吸收，存储结果不重复 | 集成测试 |
@@ -309,7 +309,7 @@ sequenceDiagram
 
 **处理时间预算**：攒批 100 ms + 2 ×（单批 10 s + 关闭连接约 2 s）+ 补偿等待 5 s ≈ 29.1 s ≤ HandlerTimeout 30 s；AckWait 60 s（TD-36）。
 
-**`data-writer-trace`** 的流程相同，写 `iot_trace` 的 `msg_log` 与 `conn_log`，与上面共用 TDengine 熔断；永久错误与超过投递次数的消息直接 Term 并计数，不进 DLQ。`MessageTrace.simulated = true` 照常写入 `msg_log`，并填写 `simulated` 列（数据面契约 D14）。`dropped` 序列化后超过 16000 字节时改写为 `{"truncated":true,"count":N,"items":[…]}`，保留放得下的前若干条。
+**`data-writer-trace`** 的流程相同，写 `iot_trace` 的 `msg_log` 与 `conn_log`，与上面共用 TDengine 熔断。一条 `MessageTraceBatch` 展开为多行，逐条校验租户、分区与字段：任一条需要重试或暂停时整条消息重投，全部无效才算永久错误，部分无效只丢弃该条并计数（ADR-0047）；永久错误与超过投递次数的消息直接 Term 并计数，不进 DLQ。`MessageTrace.simulated = true` 照常写入 `msg_log`，并填写 `simulated` 列（数据面契约 D14）。`dropped` 序列化后超过 16000 字节时改写为 `{"truncated":true,"count":N,"items":[…]}`，保留放得下的前若干条。
 
 ### 6.2 TDengine 熔断
 
@@ -348,9 +348,13 @@ sequenceDiagram
 
 ### 6.4 最新值与回填
 
-**写入**：`data-writer-latest` 先执行第 6.1 节处理规则第 1 条（解码与租户核对失败进 DLQ；`simulated = true` 直接 ack 并计数，不写入、不触发回填），其余 PROPERTY 事件调用 `pkg/latest.Writer.Apply`：由 Lua 按属性比较采样时间，大于或等于才覆盖，并把键 TTL 续为 30 天。逐条处理，每分区并发 16。
+**写入**：`data-writer-latest` 先执行第 6.1 节处理规则第 1 条（解码与租户核对失败进 DLQ；`simulated = true` 直接 ack 并计数，不写入、不触发回填），其余 PROPERTY 事件整批调用 `pkg/latest.Writer.Apply`：一次流水线提交，每条上报执行一次 Lua，按属性比较采样时间，大于或等于才覆盖，并把键 TTL 续为 30 天。每批最多 128 条或等待 20 ms，每分区并发 2 批。结果逐条返回：不可写的按 Valkey 熔断的规则退避或留在本地，单个键的错误只退避该条，其余照常确认。
 
-**回填标记**：哈希中的保留字段 `@backfilled` 表示该键已与 TDengine 合并过；`@` 不是合法的物模型标识符字符，不会与属性冲突。`Apply` 返回键是否已有该标记。
+**保留字段**：`@` 不是合法的物模型标识符字符，不会与属性冲突。
+
+- `@backfilled` 表示该键已与 TDengine 合并过，`Apply` 返回键是否已有该标记。
+- `@newest` 是全部属性中最大的采样时间，与属性在同一段 Lua 中更新，只增不减。上报中最早的采样时间不早于它时，每个属性都不早于已存的取值，直接一次写回；否则一次读出涉及的属性逐个比较，再一次写回需要覆盖的部分。键中没有该字段时先由已有属性求出。
+- 合并规则与此无关，结果始终等于逐个属性按采样时间比较。基准中（每条 14 个属性）单次约 4.8 微秒，逐属性读写约 19.6 微秒。
 
 ```mermaid
 sequenceDiagram
@@ -506,7 +510,7 @@ sequenceDiagram
   | `department_ids` | 令牌的 `orgs` 原值（至多 50 个）。「本部门及下级」由 device 展开，data-api 不调用 iam 的 `ExpandDepartments` |
   | `creator` | 只在「仅本人」时填写 `authz.CreatedBy(p)` |
 
-- **租户名额**（TD-47，适用于全部 TDengine 查询）：按同时执行的语句计，每副本每租户 8 个，不超过查询连接池的 1/4。一次请求先占 1 个，没有空余时返回 `RATE_LIMITED`；有多条语句时再尝试占用更多，合计不超过 4 个，占不到就以已有的名额依次执行，不等待。名额在语句真正结束后才释放（D8），因此一个租户的慢查询即使已向调用方返回超时，占用的连接也不超过 8 个。
+- **租户名额**（TD-47，适用于全部 TDengine 查询）：每副本每租户 8 个，不超过查询连接池的 1/4。读取一台设备的语句占 1 个；聚合语句按设备数折算，每 25 台设备占 1 个，100 台设备占 4 个。一次请求先占一条语句所需的名额，空余不足时返回 `RATE_LIMITED`；有多条语句时再尝试占用更多，合计不超过 4 个，占不到就以已有的名额依次执行，不等待。大范围聚合执行期间约占满 TDengine 的 1 个核，折算使一个租户在每个副本同时最多执行 2 条 100 台设备的聚合。名额在语句真正结束后才释放（D8），因此一个租户的慢查询即使已向调用方返回超时，占用的连接也不超过 8 个。
 - **普通属性**：`prop_{pid}` 每个采样时刻一行，未上报的属性为 NULL。查询附加 `(列1 IS NOT NULL OR 列2 IS NOT NULL …)`，列为本次请求涉及的全部列（struct 取其全部字段列），取 `page_size + 1` 行；不加这一条件，其他属性单独上报的行会占满整页。实测（3.4.3.9）从 30 天、每秒一行的子表中取出每天一次的属性约 43 ms。
 - **扩展属性**：`prop_ext` 每个（时刻, 属性）一行，设备重发时还有多个 mid。按 (ts, mid) 键集分批读取，每批 ≤ 256 行，直到得到 `page_size` 个完整时刻或数据读完；同一 (ts, 属性) 取 mid 最大的一行。读到下一个时刻的行或数据读完，前一个时刻才算完整。
 - **归并**：按 ts 合并两侧，只输出两侧都已完整读过的时刻，至多 `page_size` 个，合计到 2 MiB 时提前结束本页。任一侧累计读到 2 MiB 时也停止读取，但第一个时刻总要读完整，因此只要还有数据，每页至少返回一个时刻，翻页总能前进。
@@ -917,7 +921,7 @@ erDiagram
 
 | 键 | 字段 | TTL | 读写 |
 |---|---|---|---|
-| `iot:dp:<tenant32>:{<device32>}`（哈希） | `property_id` → `<采样毫秒>:<PropertyValue protobuf>`；`@backfilled` → 回填完成的毫秒时间 | 30 天，每次写入续期 | data-writer 读写；data-api 与 P3 rule 只读 |
+| `iot:dp:<tenant32>:{<device32>}`（哈希） | `property_id` → `<采样毫秒>:<PropertyValue protobuf>`；`@backfilled` → 回填完成的毫秒时间；`@newest` → 全部属性中最大的采样毫秒 | 30 天，每次写入续期 | data-writer 读写；data-api 与 P3 rule 只读 |
 | `iot:dp:probe:<tenant32>:{<device32>}`（字符串） | 熔断探测键（第 6.4 节），内容无意义 | 10 s | data-writer |
 
 ### 8.4 对象存储
@@ -988,13 +992,13 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 |---|---|---|---|---|---|---|---|
 | `data-writer-tdengine` | `EVENTS_{p}` | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>` | 60s / 30s | 8 | 6512 / 500 | 批量 1000 / 100 ms，并发 1 | TDengine 写入：(ts) 或 (ts, mid) 覆盖写 |
 | `data-writer-cmdlog` | `EVENTS_{p}` | `iot.evt.*.cmd.>` | 60s / 30s | 8 | 2912 / 100 | 批量 500 / 200 ms，并发 1，仅 leader | TDengine 写入：(ts, mid) 覆盖写，`revision` 只写更大者 |
-| `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 30s / 10s | 8 | 2000 / 256 | 逐条，并发 16 | Valkey 最新值：按采样时间 LWW |
-| `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 60s / 30s | 5，`DisableDLQ` | 6064 / 500 | 批量 1000 / 100 ms，并发 1 | TDengine 写入：(ts, mid) 覆盖写 |
+| `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 30s / 10s | 8 | 2560 / 256 | 批量 128 / 20 ms，并发 2 | Valkey 最新值：按采样时间 LWW |
+| `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 60s / 30s | 5，`DisableDLQ` | 576 / 64 | 批量 64 / 100 ms，并发 1（一条消息含一组追踪） | TDengine 写入：(ts, mid) 覆盖写 |
 | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 60s / 30s | 12 | 100 / 16 | 逐条，并发 1，仅 schema leader | 幂等 DDL（TD-29） |
 | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 30s / 10s | 8 | 100 / 16 | 逐条，并发 1 | 按状态 / 版本条件更新：`aggregate_version` 更大才写 |
 | `data-task-dlq-replay`（api） | `TASKS` | `task.data.dlq_replay` | 60s / 30s | 5 | 16 / 1 | 逐条，并发 1 | 按状态 / 版本条件更新：（`task_id`, `step`）；`Prepare` 可安全重做 |
 
-`data-writer-cmdlog` 的 MaxAckPending：4 ×（100 + 500）= 2400，余 512 条供 NAK（MQ-53）。全部消费者都不使用 inbox。
+`data-writer-cmdlog` 的 MaxAckPending：4 ×（100 + 500）= 2400，余 512 条供 NAK；`data-writer-latest`：4 ×（256 + 2 × 128）= 2048，余 512 条供 NAK（MQ-53）。全部消费者都不使用 inbox。
 
 **core 订阅**：writer 与 api 订阅 `dom.product.product.changed` 使产品缓存失效；api 另订阅 `dom.iam.permission.changed`。
 
@@ -1040,8 +1044,8 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `route.refresh_interval` | 30s | 两者 | 从 PG 刷新路由缓存 |
 | `route.reconcile_interval` / `activation_delay` | 10m / 2m | writer | 校验 `activation_delay` ≥ 3 × `refresh_interval` |
 | `query.timeout` | 4s | api | 小于 apigw 的 5s 请求超时，使调用方得到明确的错误 |
-| `query.concurrency_per_tenant` | 8 | api | 每副本每租户同时执行的语句数（第 6.6 节），校验不超过 `tdengine.max_open_conns` 的 1/4；最新值只读 Valkey 时不占名额 |
-| `query.request_parallelism` | 4 | api | 一次请求内同时执行的语句数，不大于上一项 |
+| `query.concurrency_per_tenant` | 8 | api | 每副本每租户的查询名额，按语句读取的设备数折算（第 6.6 节），校验不超过 `tdengine.max_open_conns` 的 1/4；最新值只读 Valkey 时不占名额 |
+| `query.request_parallelism` | 4 | api | 一次请求最多占用的名额，不大于上一项 |
 | `query.max_response_bytes` | 2 MiB | api | 分页接口提前结束本页；最新值与聚合接口返回 `DATA_RESPONSE_SIZE_EXCEEDED`。小于 apigw 的 4 MiB 接收上限 |
 | `query.breaker` | `failures` 5、`open_duration` 10s、`probe_timeout` 1s | api | 第 9.3 节 |
 | `dlq.replay_step_size` / `max_active_tasks` | 100 / 3 | api | 第 6.10 节 |
@@ -1308,7 +1312,7 @@ services/data/
 | `pkg/mq` | 批量消费、Pause / Resume、Hold；`ConsumerAckFloor`（回填条件）；`DLQStats`、`DLQGet`、`DLQNext`、`DLQDelete`（死信接口与批量重放）；重放消息计数 `iot_mq_replayed_messages_total{consumer}` | T2-1 |
 | `pkg/idgen` | `Derive`：关联上行报文与它拆出的事件（第 6.8 节） | T2-2 |
 | `pkg/productclient` | 编译物模型缓存，用于属性目录（第 5.4 节） | T2-6 |
-| `pkg/latest` | `Apply` 返回回填标记，不可写时返回 `ErrUnavailable`；`Probe` 探测可写；`Reader` 返回完整性 | T2-7 |
+| `pkg/latest` | `Apply` 成批写入，逐条返回回填标记或错误，不可写时为 `ErrUnavailable`；`Probe` 探测可写；`Reader` 返回完整性 | T2-7 |
 | `pkg/lro` | durable 默认名、实时推送 | T2-9 |
 | `pkg/tdx` | 写会话按语句哈希固定；磁盘空间不足归入 `ErrUnavailable`；`ErrValueTooLong`；库清单常量表；懒连接；只读句柄 `Reader`；ctx 到期立即返回的 `QueryRows`；使用独立连接的 `ServerStatus`；`LAST` + `COLS` 与 `SUM(CAST(c AS DOUBLE))` 表达式、`WhereIn` 与非空条件 `WhereAnyNotNull`；区分表、列、库不存在的查询错误；读取超级表实际列与库内超级表清单；首页即按 (ts, mid) 排序；语句缓存指标 | T2-10 |
 | `pkg/audit` | `Entry` 增加结果与失败原因，供第 10 节的失败记录使用 | T2-18 |

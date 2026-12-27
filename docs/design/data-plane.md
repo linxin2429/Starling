@@ -178,7 +178,7 @@ P1 服务在 P2 的角色：device 消费 `status` 事件落库（`device-status
 | D10 | 实时推送由事件的生产者发布 core `rt.{tenant}.{type}`：processor 发布 `prop`、`status`，command 发布 `cmd`，`pkg/lro` 发布 `task`；push 只按有活动连接的租户订阅，不建 EVENTS durable | EVENTS 是 Interest 流，push 的 durable 落后会占住缓冲并把背压传到设备；core 推送本就是至多一次（MQ-19） |
 | D11 | EVENTS 新增事件类型 `raw`（P2 产出，P3 rule 消费）、`delivery`、`cmd`；`PropertyReport` 携带校验所用的物模型版本 | MQ-21、MQ-71；物模型版本供 data-writer 判断 schema 缓存是否过旧（product Q8） |
 | D12 | 一条上行拆出多条消息时，派生 mid 由 `pkg/idgen.Derive(源 mid, 序号)` 生成（保留源 mid 的时间前缀，仍是合法 UUIDv7）；一对一沿用源 mid | MQ-28；订正 `DeviceEvent.mid` 注释中「追加序号后缀」的写法（与 ce-id 必须为 UUID 冲突） |
-| D13 | 追踪：processor 对每条 `PUBLISH` 信封发一条 `MessageTrace`（写 `msg_log`），connector 对已识别设备的连接事件发 `ConnectionTrace`（写 `conn_log`）；身份未知的失败只计指标 | 按 mid 查全链路需要逐条元数据；TDengine 子表按设备建，未知设备无处落库 |
+| D13 | 追踪：processor 对每条 `PUBLISH` 信封产生一条 `MessageTrace`（写 `msg_log`），同一处理批次内分区与租户都相同的合并为一条 `MessageTraceBatch` 发布（ADR-0047），connector 对已识别设备的连接事件发 `ConnectionTrace`（写 `conn_log`）；身份未知的失败只计指标 | 按 mid 查全链路需要逐条元数据；TDengine 子表按设备建，未知设备无处落库 |
 | D14 | 在线调试注入的模拟消息（`simulated=true`）照常校验与标准化，但不写设备时序库与最新值，只进 `msg_log` 与实时推送，不发系统应答 | D-N-2 验收要求不触发实时规则；模拟数据不能污染真实历史 |
 | D15 | processor 去重窗口存在 Valkey `iot:proc:dd:*`（每设备按 5 分钟分桶的哈希），只对带报文 `id` 的系统 Topic 请求与应答去重（第 9.1 节），Valkey 不可用时放行并计数 | 协议 §4.9 是尽力去重；存储层另有 (ts) / (ts, mid) 覆盖兜底（ADR-0020 约定 3） |
 | D16 | command、connector、data-api、push 经 device `ResolveDeviceTargets` 做设备对象级授权；`DeviceTarget` 增加 `device_name` | 设备的部门归属只在 device；command 组装下行 Topic 需要 `deviceName` |
@@ -384,7 +384,7 @@ sequenceDiagram
   else 未命中
     P->>P: 时间戳校验，物模型校验，标准化
     P->>E: DeviceEvent PROPERTY 或 EVENT（批量异步，等全部 PubAck）
-    P->>T: MessageTrace（失败只计指标）
+    P->>T: MessageTraceBatch（按批合并，失败只计指标）
     P->>V: 记录去重窗口（code）
     P-)P: core 发布 rt.tenant.prop
     P-)C: iot.down.node（SYSTEM_REPLY post_reply，sys.ack = 1 时）
@@ -689,7 +689,7 @@ sequenceDiagram
 - 产品未配置已发布脚本（`ProductConfig.script_version = 0`）或 script-runner 返回 `SCRIPT_NOT_FOUND` 时回 6800；脚本逐条 `EXCEPTION`、`OUTPUT_INVALID`、`OUTPUT_TOO_LARGE` 回 6801，`TIMEOUT` 回 6802。这些都是设备可见的应答，消息照常 ack，不进 DLQ。
 - 整批错误中属于该租户的（隔离该租户，ADR-0012 约定 4；`SCRIPT_TENANT_BUSY` 按下一条「租户过载」处理）：`SCRIPT_COMPILE_FAILED`、`SCRIPT_CIRCUIT_OPEN` 以及调用方侧熔断打开（第 8.3 节，只由该租户的单条隔离调用在途时被服务端中断的计数触发，整池不可用不会触发）都按逐条 6801 快速失败（应答编码阶段例外，见下文「应答编码」），消息照常 ack，不 NAK 回 UPLINK，也不进 DLQ；自定义 Topic 的 `RawMessage.script_code` 同样填 6801 并保留原文。
 - 租户过载：processor 在 200 ms 内等不到本租户的在途名额（第 8.3 节）因而没有发出的调用，以及得到 `SCRIPT_TENANT_BUSY` 的调用，脚本都没有执行，不是平台侧故障，也不按脚本失败处理：
-  - `processor-uplink` 把原信封转存 SCRIPT_RETRY（做法同下文的平台侧故障），并在 30 秒内不再为该租户调用脚本，期间该租户的脚本消息直接转存。它已经积压（一批开始处理时，批内首次投递的最早一条消息的 `receive_time` 距今超过 500 ms），而该租户未完成的调用多于在途名额时，同样如此。
+  - `processor-uplink` 把原信封转存 SCRIPT_RETRY（做法同下文的平台侧故障），并在 30 秒内不再为该租户调用脚本，期间该租户的脚本消息直接转存。它已经积压（一批开始处理时，批内首次投递的最早一条消息的 `receive_time` 距今超过 500 ms），而且积压没有明显缩短，它为该租户发出的未完成调用多于在途名额的状态已连续保持 1 s 时，同样如此（processor 设计第 6.8 节）。
   - 转存上限：该租户待补处理时间超过 15 分钟，或 SCRIPT_RETRY 已用一半时，不再转存，按逐条 6801 处理（processor 设计第 6.8 节）。平台侧故障的转存不受这两项限制。
   - `processor-script-{pool}` 遇到租户过载时退避重试，最后一次投递仍如此时按 6801 处理，不进 DLQ。
   - 应答编码阶段遇到租户过载时改用 JSON 应答，不转存。
@@ -779,7 +779,7 @@ sequenceDiagram
   P->>P: 按 subject 认定为模拟信封，照常校验与标准化，不查去重窗口，不发系统应答
   P->>E: DeviceEvent（simulated = true）
   P-)P: core 发布 rt.tenant.prop
-  P->>T: MessageTrace（simulated = true）
+  P->>T: MessageTraceBatch（simulated = true）
 ```
 
 - 注入使用独立 subject `iot.up.{p}.sim`（`mq.UplinkSimSubject`），只有 device 能发布（data-api 只为重放发布），connector 只能发布 `iot.up.{p}`。processor 按 subject 决定模拟语义，忽略信封里的取值：`.sim` 上的信封一律按 `simulated = true` 处理，只接受 `PUBLISH`；非 `.sim` subject 上出现 `simulated = true` 的信封同样丢弃。被丢弃的信封都计数，`PUBLISH` 另记 `MessageTrace(code = 403)`。因此 device 凭据泄露时只能注入模拟数据，不能伪造真实上行与连接事件。
@@ -928,7 +928,7 @@ sequenceDiagram
 | `iot.device.raw.reported.v1` | `iot.evt.{p}.raw.…` | `DeviceEvent`（RAW） | processor | P3 rule | 信封 mid | `receive_time` | 由 rule 设计确定（inbox） | 新增 |
 | `iot.device.command.delivered.v1` | `iot.evt.{p}.delivery.…` | `DeviceEvent`（DELIVERY） | processor | command | `DELIVERED` 信封 mid | 设备确认的接收时间 | 按（`tenant_id`, `device_id`, `command_mid`）定位指令记录后按状态条件更新（第 5.7 节） | 新增 |
 | `iot.command.command.state_changed.v1` | `iot.evt.{p}.cmd.…`、`rt.{tenant}.cmd` | `DeviceEvent`（COMMAND） | command | data-writer、push | outbox 记录 ID（`revision` 每次增加对应一条） | 状态变化时间 | `cmd_log` 按（创建时间, `command_mid`）整行重写，只写 `revision` 大于已存值的记录（第 10.2 节） | 新增 |
-| `iot.device.message.traced.v1` | `iot.trace.{p}` | `MessageTrace` | processor | data-writer | 被追踪信封的 mid | `receive_time` | `msg_log` 按 (ts, mid) 覆盖 | 新增 |
+| `iot.device.message.traced.v2` | `iot.trace.{p}` | `MessageTraceBatch` | processor | data-writer | 单条为被追踪信封的 mid，多条由全部 mid 派生（ADR-0047） | 第一条的 `receive_time` | `msg_log` 按 (ts, mid) 覆盖 | 新增 |
 | `iot.device.connection.traced.v1` | `iot.trace.{p}` | `ConnectionTrace` | connector | data-writer | 记录 ID（连接、断开时等于信封 mid） | 发生时间 | `conn_log` 按 (ts, id) 覆盖 | 新增 |
 | `iot.scheduler.timer.fired.v1` | `timer.{svc}.{kind}` | `TimerFired` | scheduler | processor、command | `fire_id`（登记该版本时生成） | 计划到期时间 | 消费者复核业务状态（epoch、指令状态） | 新增 |
 | `iot.connector.downlink.requested.v1` | `iot.down.{node}` | `DownlinkMessage` | processor、command | connector | 下行 mid（core，无 Nats-Msg-Id 去重） | 下行创建时间 | 设备按报文 `id` 在 10 分钟内去重（协议 §4.9） | 新增 |
@@ -949,14 +949,14 @@ sequenceDiagram
 |---|---|---|---|---|---|---|---|---|---|
 | processor | `processor-uplink` | `UPLINK_{p}` | `iot.up.>`（覆盖 `iot.up.{p}` 与 `iot.up.{p}.sim`） | 30s / 10s | 8 | 1024 / 64 | 批量：MaxBatch 64、MaxWait 20 ms、并发 2 批（4 × (64 + 2 × 64) = 768，余 256 条供 NAK） | 派生 mid 确定、去重窗口、存储覆盖（依据 ADR-0008 提交点第 2 条）；定时器登记按 (键, 版本) 幂等（ADR-0040）；MQ-32「下游幂等或确定 mid」类；脚本池平台侧故障或租户过载时转存 SCRIPT_RETRY 后 ack（第 5.9 节） | 已登记，过滤由 `iot.up.*` 放宽；系统应答至多一次；EVENTS 或 SCRIPT_RETRY 整体故障、processor 侧 product 熔断打开时暂停拉取 |
 | processor | `processor-script-{pool}`（每个池一个） | `SCRIPT_RETRY` | `iot.scriptretry.{pool}`、`iot.scriptretry.{pool}.sim` | 30s / 10s | 20（MQ-50 的偏差，见下文） | 4096 / 64 | 同 `processor-uplink`（在途 768，余 3328 条供 NAK） | 同 `processor-uplink`；`.sim` subject 上的信封按模拟信封处理 | 新增；该池的调用方熔断、EVENTS 整体故障或 processor 侧 product 熔断打开时暂停拉取，熔断关闭时单条平台侧故障按 MQ-49 指数退避 |
-| processor | `processor-timer` | `TIMERS` | `timer.processor.>` | 30s / 10s | 8 | 1000 / 64 | 逐条，并发 8 | 只读复核会话的 epoch 与上线时间（`ConnectTime`），按计划到期时刻判定（第 5.2 节）；OFFLINE 沿用断开 mid（MQ-32「下游幂等或确定 mid」类） | 新增；读会话时 Valkey 出错（经有限次重试仍失败）或 processor 侧 Valkey 熔断打开时降级为立即产出 OFFLINE(e)，不 NAK、不进 DLQ（第 5.2 节）；EVENTS 发生整体性故障（见下文）时，与 `processor-uplink` 共用 EVENTS 整体故障熔断并暂停拉取，已拉取与发布失败的消息留在本地续期、不 NAK，不消耗投递次数，积压留在 TIMERS（1 GiB、7 d）；MaxDeliver 只用来隔离单条消息的问题（毒消息） |
+| processor | `processor-timer` | `TIMERS` | `timer.processor.>` | 30s / 10s | 8 | 1600 / 64 | 批量：MaxBatch 64、MaxWait 20 ms，并发 4（4 × (64 + 4 × 64) = 1280，余 320 条供 NAK） | 只读复核会话的 epoch 与上线时间（`ConnectTime`），按计划到期时刻判定（第 5.2 节）；OFFLINE 沿用断开 mid（MQ-32「下游幂等或确定 mid」类） | 新增；读会话时 Valkey 出错（经有限次重试仍失败）或 processor 侧 Valkey 熔断打开时降级为立即产出 OFFLINE(e)，不 NAK、不进 DLQ（第 5.2 节）；EVENTS 发生整体性故障（见下文）时，与 `processor-uplink` 共用 EVENTS 整体故障熔断并暂停拉取，已拉取与发布失败的消息留在本地续期、不 NAK，不消耗投递次数，积压留在 TIMERS（1 GiB、7 d）；MaxDeliver 只用来隔离单条消息的问题（毒消息） |
 | data | `data-writer-tdengine` | `EVENTS_{p}` | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>` | 60s / 30s | 8 | 6512 / 500 | 批量：MaxBatch 1000、MaxWait 100 ms、并发 1 批（4 × (500 + 1 × 1000) = 6000，余 512 条供 NAK） | (ts) / (ts, mid) 覆盖写；熔断暂停拉取 | 已登记，过滤由 `iot.evt.*.>` 收窄为三类 |
 | data | `data-writer-cmdlog` | `EVENTS_{p}` | `iot.evt.*.cmd.>` | 60s / 30s | 8 | 2912 / 100 | 批量：MaxBatch 500、MaxWait 200 ms、并发 1 批，只在选主键 `cmdlog.data` 的 leader 上运行（4 × (100 + 1 × 500) = 2400，余 512 条供 NAK） | `revision` 只写更大者（TD-25）；熔断暂停拉取 | 新增 |
-| data | `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 30s / 10s | 8 | 2000 / 256 | 逐条，并发 16（4 × 272 = 1088） | 事件时间 LWW（Lua）；Valkey 熔断打开时暂停拉取 | 已登记 |
-| data | `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 60s / 30s | 5 | 6064 / 500 | 批量：MaxBatch 1000、MaxWait 100 ms、并发 1 批（4 × (500 + 1 × 1000) = 6000，余 64 条供 NAK） | (ts, mid) 覆盖；`DisableDLQ`（辅助数据，超限 Term） | 已登记；共用 TDengine 熔断，不可用期间不拉取 |
+| data | `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 30s / 10s | 8 | 2560 / 256 | 批量：MaxBatch 128、MaxWait 20 ms、并发 2 批（4 × (256 + 2 × 128) = 2048，余 512 条供 NAK） | 事件时间 LWW（Lua）；Valkey 熔断打开时暂停拉取 | 已登记 |
+| data | `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 60s / 30s | 5 | 576 / 64 | 批量：MaxBatch 64、MaxWait 100 ms、并发 1 批（4 × (64 + 1 × 64) = 512，余 64 条供 NAK）；一条消息含一组追踪，最多约 200 行 | (ts, mid) 覆盖；`DisableDLQ`（辅助数据，超限 Term） | 已登记；共用 TDengine 熔断，不可用期间不拉取 |
 | data | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 60s / 30s | 12（约 15 分钟，data 设计第 6.5 节） | 100 / 16 | 逐条，并发 1，只在选主键 `schema.data` 的 leader 上运行 | 幂等 DDL；与 writer 共用 TDengine 熔断，不可用期间不拉取 | 已登记；补 MaxDeliver |
 | data | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 30s / 10s | 8 | 100 / 16 | 逐条，并发 1 | 按 (tenant, aggregate_version) 取大；缺口经 `ListTenantStates` 全量对账 | 已登记 |
-| device | `device-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 30s / 10s | 20 | 512 / 100 | 逐条，并发见 device 设计第 6.6 节（按 2 核算：4 × (100 + 2) = 408，余 104 条供 NAK） | (epoch, 状态秩) 条件 UPSERT | 已登记，P2 调整 MaxAckPending |
+| device | `device-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 30s / 10s | 20 | 1500 / 100 | 批量：MaxBatch 100、MaxWait 100 ms，并发见 device 设计第 6.6 节（按 2 核算：4 × (100 + 2 × 100) = 1200，余 300 条供 NAK） | (epoch, 状态秩) 条件 UPSERT | 已登记，P2 调整 MaxAckPending |
 | command | `command-reply` | `EVENTS_{p}` | `iot.evt.*.reply.>` | 30s / 10s | 5 | 500 / 64 | 逐条，并发 8 | 按（`tenant_id`, `device_id`, `command_mid`）定位指令记录，与信封设备不符按不存在处理并 ack（第 5.7 节）；`simulated = true` 的事件直接 ack；状态条件更新，条件键 `command_mid` 加指令状态；胜出后发布 `iot.rpc.reply.{mid}` | 已登记 |
 | command | `command-delivery` | `EVENTS_{p}` | `iot.evt.*.delivery.>` | 30s / 10s | 5 | 500 / 64 | 逐条，并发 8 | 同 `command-reply` 的定位与模拟事件规则；状态条件更新，条件键 `command_mid` 加指令状态；没有对应单设备指令记录的 `command_mid` 计数后直接 ack | 新增 |
 | command | `command-status` | `EVENTS_{p}` | `iot.evt.*.status.>` | 30s / 10s | 5 | 1000 / 64 | 逐条，并发 8 | 只处理 ONLINE；只读离线队列，补发定时器按 (设备, epoch) 幂等，重复登记得到 `UNCHANGED`；scheduler 不可用、超时、熔断打开或 `QUOTA_EXCEEDED` 时按唯一键（设备, epoch）`ON CONFLICT DO NOTHING` 写 resend 登记意图后 ack，不 NAK（第 5.5 节）；登记结果 `CREATED`、`REPLACED`、`UNCHANGED` 表示生效，`SUPERSEDED` 直接 ack，都不写意图、不 NAK；不写其他 PG 状态（MQ-32「下游幂等或确定 mid」类，ADR-0041 第二类） | 新增 |
@@ -1139,6 +1139,7 @@ command 的契约测试覆盖：二进制 `CUSTOM` 下行、超过 16000 字节�
 
 | 消息（文件） | 用途 | 主要字段 |
 |---|---|---|
+| `MessageTraceBatch`（`trace.proto`） | 同一处理批次中分区与租户都相同的一组报文追踪（ADR-0047） | `traces`：1～1024 条 `MessageTrace`，按处理次序；编码后超过 64 KiB 时拆成多条消息 |
 | `MessageTrace`（`trace.proto`） | 每条 `PUBLISH` 信封的处理记录，写 `msg_log`；`node` 沿用信封，在线调试注入为空 | `mid`、租户 / 产品 / 设备 / 网关 ID、`receive_time`、`topic`、`method`、`device_message_id`、`code`、`reason`、`payload_size`、`payload`（产品开调试或出错时，≤ 16 KiB）、`event_count`、`process_latency`、`node`、`qos`、`protocol`、`simulated`、`duplicate`、`dropped`（宽松模式丢弃的数据点与 `get_reply` 未通过校验的标识符，不论是否有 PROPERTY 产出都写入；最多 500 条，超出的省略（只有未知标识符过多的 `get_reply` 会超出）；单条 ≤ 97 字节，标识符部分超过 64 字节、`{time}` 部分超过 32 字节时由 processor 截断；空字符串键写作 `(empty)`；应答的 `data.dropped` 与 `PropertyReport.dropped` 使用相同的规则）。透传信封解码后含多个元素时，`code` 取全部元素按次序第一个不是 200 的值（模拟信封丢弃了应答元素时固定为 403），`method` 与 `device_message_id` 取作为去重键的元素 |
 | `ConnectionTrace`（`trace.proto`） | 已识别设备的连接事件，写 `conn_log` | `id`、`kind`（CONNECTED / CONNECT_REJECTED / DISCONNECTED / PUBLISH_REJECTED / SUBSCRIBE_REJECTED）、租户 / 产品 / 设备 ID、`occur_time`、`node`、`epoch`、`remote_addr`、`protocol`、`mqtt_version`、`reason_code`、`reason`、`detail`、`count`（窗口内聚合次数）、`auth_method`、`keepalive` |
 | `TimerFired`（`timer.proto`） | 定时器到期 | `fire_id`、`tenant_id`、`owner`、`kind`、`key`、`version`、`fire_time`、`schedule_time`、`payload`（≤ 4 KiB，登记方自定义） |
@@ -1153,7 +1154,7 @@ command 的契约测试覆盖：二进制 `CUSTOM` 下行、超过 16000 字节�
 |---|---|
 | `api/proto/iot/event/v1/envelope.proto` | 新增：`UplinkKind.UPLINK_KIND_DELIVERED = 6`、`UplinkEnvelope.downlink_mid = 21`、`DeliveryAck.recipient_count = 5`。收紧校验（已有字段新增 `buf.validate` 规则）：`UplinkEnvelope` 的 `mid`、`tenant_id`、`product_id`、`device_id`、`gateway_id`（非空时）为 UUID，`kind`、`protocol` 为已定义且非 0 的枚举值，`product_key`、`device_name`、`node`（非空时）、`reason`（非空时，≤ 32 字节，小写字母、数字与下划线）按 pattern，`connection_id` ≤ 128 字节、`topic` ≤ 256 字节、`payload` ≤ 256 KiB、`remote_addr` ≤ 64 字节，`epoch` ≥ 0，`qos` 0～2，`receive_time` 必填，`properties` ≤ 32 对且键名按 pattern，message 级 CEL「只有 DELIVERED 填 `downlink_mid`」；`DownlinkMessage` 的 `mid`、`tenant_id`、`device_id`（非空时）、`gateway_id`（非空时）为 UUID，`kind` 为已定义且非 0，`product_key`、`device_name`（非空时）按 pattern，`connection_id` ≤ 128 字节，`topic` 1～256 字节，`payload` ≤ 256 KiB，`qos` 0～1，`expire_time` 必填，`properties` 同上，message 级 CEL「只有 CUSTOM 广播的 `device_id` 为空」；`DeliveryAck` 的 `mid` 为 UUID，`result` 为已定义且非 0，`detail`（非空时）与 `node` 按 pattern。补充注释：`properties` 键名、广播（不产生 DELIVERED）、系统应答与 NTP、在线调试注入使用 `iot.up.{p}.sim`、`qos0_or_downgraded` 与 `written_without_receipt` 不产生 DELIVERED、经网关下发的会话核对（第 7.3 节） |
 | `api/proto/iot/event/v1/device_event.proto` | 新增：`DeviceEventType` 的 RAW = 5、DELIVERY = 6、COMMAND = 7；`DeviceEvent.payload` 的 `raw = 24`、`delivery = 25`、`command = 26`；`PropertyReport.thing_model_version = 3`；消息 `RawMessage`、`CommandDelivery`、`CommandRecord`（字段注释写明第 7.4 节的内容规则）。收紧校验：`ConnectivityChange.reason`（非空时）增加 pattern `^[a-z][a-z0-9_]{0,31}$`。订正语义：`DeviceEvent.mid` 的派生规则由「追加序号后缀」改为 `idgen.Derive`（D12，原写法使 ce-id 不是 UUID），并写明跨数组元素全局编号。注释：`PropertyReport.dropped` 写明 `batch/post` 的归属（第 5.4 节）与 `get_reply` 派生 PROPERTY 的含义（第 5.6 节）；`DeviceEvent.event_time` 写明 `batch/post` 按时间组取值（第 5.4 节）；`CommandState` 的 QUEUED、FAILED、TIMEOUT、EXPIRED 写明第 5.6、5.7 节的全部来源；`CommandDelivery.connection_id` 与来源字段同为 ≤ 128 字节 |
-| `api/proto/iot/event/v1/trace.proto` | 新增 `MessageTrace`（在线调试注入的 `node` 为空；`dropped = 21` 记录被丢弃的数据点，≤ 500 条、单条 ≤ 97 字节）、`ConnectionTrace` |
+| `api/proto/iot/event/v1/trace.proto` | 新增 `MessageTraceBatch`（1～1024 条，编码后超过 64 KiB 时拆分）、`MessageTrace`（在线调试注入的 `node` 为空；`dropped = 21` 记录被丢弃的数据点，≤ 500 条、单条 ≤ 97 字节）、`ConnectionTrace` |
 | `api/proto/iot/event/v1/timer.proto` | 新增 `TimerFired` |
 | `api/proto/iot/event/v1/node_control.proto` | 新增 `NodeControl`、`NodeControlResult` |
 | `api/proto/iot/event/v1/task.proto` | 新增 `TaskUpdate`；`TaskStep` 注释写明 durable 名的连字符规则 |
@@ -1284,7 +1285,7 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
   - 其他错误都是平台侧故障，计入按池熔断，包括不带 `cause` 的 `INTERNAL`（服务端 panic 或未预期错误），以及 `PERMISSION_DENIED`、`UNAUTHENTICATED`、`UNIMPLEMENTED`（配置或版本错误）。
 - 只调用一次：`pkg/scriptclient` 为每个池调用 `grpcx.Dial` 时强制 `MaxAttempts = 1`，不生成 `retryPolicy`；池配置中 `max_attempts` 大于 1 时配置校验失败（做法同 `services/apigw/conf` 的 `Backend`）。依赖故障的 `UNAVAILABLE`、连接被拒绝、池内没有可用副本、在途中断都只调用一次，作为平台侧故障返回，`pkg/scriptclient` 不自行重试；gRPC 的重试按状态码判断、不看 reason，服务端进程在执行期间退出时客户端同样得到 `UNAVAILABLE`，透明重试会把造成退出的请求发到同池的另一个副本。gRPC 对服务端未处理的流（GOAWAY、REFUSED_STREAM）仍做透明重试，这时服务端没有执行脚本，不影响下文的上界。
 - 按池的调用方熔断：`pkg/scriptclient` 按池统计连接被拒绝、池内没有可用副本（没有 ready 的子连接）、连接建立失败、`UNAVAILABLE`、`DEADLINE_EXCEEDED` 与上文「整批错误」中归为平台侧故障的其他错误，连续失败达到阈值后打开该池的熔断，打开期间对该池的调用立即返回「池不可用」，不再等待超时。打开后由客户端在后台以 gRPC health 检查探测，不依赖业务调用，也不携带租户输入；失败时间隔翻倍到上限，连续多次成功后关闭。关闭后的观察期内，第一次平台侧故障就重新打开。各参数经客户端配置给出，默认值见第 16.8 节。它与下文按（租户, 产品, 版本）的熔断相互独立：池熔断表示平台侧故障，消息转存 SCRIPT_RETRY（第 5.9 节）；租户熔断表示租户侧故障，消息按 6801 ack。
-- 在途上限：每个调用方进程的 `pkg/scriptclient` 对每个租户最多保持 2 个在途调用，另可设每个池的上限（processor 32）。先取租户名额，再取池名额，两者共用一个等待时限（processor 200 ms，command 1 s）。等不到名额，或剩余时间容不下执行预算（第 16.8 节）时不发出请求，返回「没有发出」错误（带池名），不计入按池熔断与租户熔断：等不到租户名额的为租户过载（`ErrTenantOverloaded`），等不到池名额或剩余时间不足的按平台侧故障处理。script-runner 返回 `SCRIPT_TENANT_BUSY` 时脚本同样没有执行，`pkg/scriptclient` 返回与等不到本租户名额相同的 `ErrTenantOverloaded`，也不计入任何熔断。processor 的处理见第 5.9 节，command 按平台侧故障处理。`RunDraft` 不受此限制（服务端按每租户 1 个草稿限制）。
+- 在途上限：每个调用方进程的 `pkg/scriptclient` 对每个租户最多保持 2 个在途调用，另可设每个池的上限（processor 32）。先取租户名额，再取池名额，两者共用一个等待时限（processor 200 ms，command 1 s）。租户名额占满时，等待中的同一脚本版本、同一方法的调用在得到名额时合并为一次请求，合计不超过第 16.8 节的单次上限；不为凑批而主动等待，不同租户、产品、版本或方法不合并，疑似版本不合并。等不到名额，或剩余时间容不下执行预算（第 16.8 节）时不发出请求，返回「没有发出」错误（带池名），不计入按池熔断与租户熔断：等不到租户名额的为租户过载（`ErrTenantOverloaded`），等不到池名额或剩余时间不足的按平台侧故障处理。script-runner 返回 `SCRIPT_TENANT_BUSY` 时脚本同样没有执行，`pkg/scriptclient` 返回与等不到本租户名额相同的 `ErrTenantOverloaded`，也不计入任何熔断。processor 的处理见第 5.9 节，command 按平台侧故障处理。`RunDraft` 不受此限制（服务端按每租户 1 个草稿限制）。
 - 隔离：部署按租户哈希分为若干池（大客户可专属池），`pkg/scriptclient` 按 `fnv1a32(tenant_id) % 共享池数` 与专属表路由（规则见第 16.8 节）；每个副本按租户限制并发执行数（按正常负载留余量，触发即计数并告警）；超时、连续失败按「租户 × 产品 × 脚本版本」熔断（gobreaker）并告警。goja 没有内存上限，`Interrupt` 也不能中断原生函数：script-runner 在受限的执行子进程中运行脚本（[ADR-0042](../adr/0042-script-execution-subprocess.md)），达到内存上限或到时限不返回时只终止该子进程，对应条目返回 `EXCEPTION` 或 `TIMEOUT` 并计入服务端熔断，服务进程不退出，同批其余条目与其他租户不受影响。服务进程自身崩溃或容器内存耗尽时，影响限于该池（ADR-0012 约定 4）；进程重启后服务端的熔断状态丢失，因此由调用方侧补充按租户的熔断：
   - 疑似：`pkg/scriptclient` 按（租户, 产品, 脚本版本）跟踪「本租户请求已发出、在途时连接被服务端中断」（即服务端进程在执行期间退出，判断方法见上文「在途中断」）。普通批中出现这种中断时只把该键标为「疑似」，不计数；被中断的请求按平台侧故障处理（转存 SCRIPT_RETRY 或 NAK），不以 6801 ack。连接被拒绝、池内没有可用副本、连接建立失败、`UNAVAILABLE`、`DEADLINE_EXCEEDED` 都不涉及任何租户，计入按池熔断，按第 5.9 节的平台侧故障处理。
   - 隔离调用与计数：本调用方副本对疑似键的调用改为单条串行发出，每次只发一条输入；本副本的全部疑似键共用一个串行通道，同一时刻只有一个隔离调用在途，不与本副本其他疑似键的请求同时在途。只有隔离调用再次被中断才计 1 次；隔离调用成功则计数清零，该键退出疑似状态，恢复普通批。连续 3 次计数后打开该键的调用方侧熔断：该租户该产品该版本的消息按逐条 6801 快速失败（ack，不进 DLQ），不在 UPLINK 或 SCRIPT_RETRY 积压；同一租户其他产品的脚本不受影响。
@@ -1340,7 +1341,7 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
 | `iot:rl:connector:*` | connector | — | GCRA（`pkg/ratelimit`）：单设备连接频率、来源 IP 与租户的连接速率（0x9F）；`ban:` 为超限后的封禁标记。认证之后的键带租户段。不含租户在线连接数配额（P4，第 3.2 节） | 按限流周期 | 峰值约 8 MB |
 | `iot:proc:dd:<tenant32>:{<device32>}:<bucket>` | processor | — | 哈希：`SHA-256(method ‖ 0x00 ‖ id ‖ 0x00 ‖ 原始报文字节)` 的前 8 字节 → 首次应答 code（十进制）后接首次信封 mid 的末 2 字节；`<bucket>` = 接收时间秒 ÷ 300 | 15 分钟 | 约 170 MB |
 | `iot:proc:scriptctl` | processor | processor 各副本（每 5 s 轮询） | 哈希：`<tenant32>:<product32>` → 脚本熔断的最近一次人工干预（processor 设计第 8 节）；键中不带租户段，属 SEC-55 的受控例外：租户在字段名中，按该租户应用 | 无（写入时清理 7 天前的重置记录，最多 1000 条） | < 200 KB |
-| `iot:dp:<tenant32>:{<device32>}` | data-writer | data-api（`pkg/latest`）、P3 rule | 哈希：`property_id` → `<采样时间毫秒>:<PropertyValue protobuf>`；保留字段 `@backfilled` → 已与 TDengine 合并的毫秒时间（`@` 不是合法的标识符字符，不与属性冲突） | 30 天，每次写入续期 | 约 50 MB |
+| `iot:dp:<tenant32>:{<device32>}` | data-writer | data-api（`pkg/latest`）、P3 rule | 哈希：`property_id` → `<采样时间毫秒>:<PropertyValue protobuf>`；保留字段 `@backfilled` → 已与 TDengine 合并的毫秒时间，`@newest` → 全部属性中最大的采样时间毫秒（`@` 不是合法的标识符字符，不与属性冲突） | 30 天，每次写入续期 | 约 50 MB |
 | `iot:dp:probe:<tenant32>:{<device32>}` | data-writer | — | 字符串，最新值熔断的可写探测键（data 设计第 6.4 节） | 10 s | 可忽略 |
 | `iot:cq:<tenant32>:{<device32>}`；同 slot 的 `:nid`；`iot:cq:gen:{<slottag>}` | command | — | 离线队列（有序集合，成员为指令 mid，按创建时间排序，报文在 command 的 PG）；最近分配的数字 ID，只用于分配；每个 hash slot 一个代标记，用于检测队列丢失并触发从 PG 重建（第 12.5 节，command 设计第 8.3 节） | 队列为成员中最晚的有效期 + 1 小时；数字 ID 计数 24 小时；代标记不过期 | 1% 设备各 5 条约 0.5 MB，代标记约 1.5 MB |
 | `iot:rl:command:*` | command | — | GCRA：每产品广播每秒 1 次 | 按限流周期 | 可忽略 |
@@ -1921,7 +1922,7 @@ const (
     CETypeRawReported          = "iot.device.raw.reported.v1"
     CETypeCommandDelivered     = "iot.device.command.delivered.v1"
     CETypeCommandStateChanged  = "iot.command.command.state_changed.v1"
-    CETypeMessageTraced        = "iot.device.message.traced.v1"
+    CETypeMessageTraced        = "iot.device.message.traced.v2"
     CETypeConnectionTraced     = "iot.device.connection.traced.v1"
     CETypeTimerFired           = "iot.scheduler.timer.fired.v1"
     CETypeDownlinkRequested    = "iot.connector.downlink.requested.v1"
@@ -2085,8 +2086,20 @@ type Writer struct{ /* 只供 data-writer */ }
 // CLUSTERDOWN、NOREPLICAS 与认证、授权失败的应答。其他应答（如 WRONGTYPE）只影响单个键，原样返回。
 var ErrUnavailable = errorx.Unavailable("LATEST_UNAVAILABLE", "最新值存储暂不可写")
 
-// Apply 以 Lua 按属性比较采样时间，大于或等于才覆盖，并把键 TTL 续为 30 天；backfilled 表示该键已与 TDengine 合并过。
-func (w *Writer) Apply(ctx context.Context, tenantID, deviceID uuid.UUID, points []*eventv1.PropertyPoint) (backfilled bool, err error)
+// Update 是一台设备待合并的一次上报。
+type Update struct {
+    TenantID, DeviceID uuid.UUID
+    Points             []*eventv1.PropertyPoint
+}
+
+// Result 是一次上报的合并结果；Complete 表示该键已与 TDengine 合并过。
+type Result struct {
+    Complete bool
+    Err      error
+}
+
+// Apply 用一次流水线提交整批上报，结果与输入一一对应；每条以 Lua 按属性比较采样时间，大于或等于才覆盖，并把键 TTL 续为 30 天。
+func (w *Writer) Apply(ctx context.Context, updates []Update) []Result
 
 // Probe 在 deviceID 所在 slot 写入 10 秒过期的 iot:dp:probe:<tenant32>:{<device32>}，确认该分片可写。
 func (w *Writer) Probe(ctx context.Context, tenantID, deviceID uuid.UUID) error
@@ -2121,7 +2134,7 @@ P3 的 rule 使用 `Reader` 时按 `Complete` 判断是否可用。
 - **只调用一次**：每个池的 `grpcx.Dial` 强制 `MaxAttempts = 1`，不生成 `retryPolicy`，配置中 `max_attempts` 大于 1 时校验失败；每次调用只发往一个副本，`pkg/scriptclient` 不自行重试。`Dial` 传入 `grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(17 << 20))`，覆盖 16 MiB 的整批输出与元数据（gRPC 默认只接收 4 MiB）。
 - **租户侧结果**：逐条状态与租户侧整批错误都映射为逐条结果，带设备码与来源。按 reason（而不是 gRPC code）区分整批错误：`SCRIPT_NOT_FOUND` 为 6800，`SCRIPT_COMPILE_FAILED` 与 `SCRIPT_CIRCUIT_OPEN` 为 6801，不重投；调用方侧租户熔断打开时不发出请求，同样为 6801。`SCRIPT_TENANT_BUSY` 不在其中，它与等不到本租户名额返回相同的「租户过载」错误。
 - **其他错误**：按第 8.3 节的来源归类，以不同的错误类型返回，都带池名：平台侧故障（含在途中断与按池熔断打开）、没有发出、租户过载、源码摘要或版本不符（`ErrScriptCorrupted`）、`INVALID_ARGUMENT`。
-- **按池熔断**（第 8.3 节）：打开后由客户端在后台以 gRPC health 检查探测，失败时间隔翻倍到上限，连续 `CloseSuccesses` 次成功后关闭。关闭后的 `WatchPeriod` 内，第一次平台侧故障就重新打开，探测间隔接着上次继续翻倍；平稳度过后恢复原阈值与初始间隔。
+- **按池熔断**（第 8.3 节）：打开后由客户端在后台以 gRPC health 检查探测，失败时间隔翻倍到上限；首次成功后按初始间隔确认，连续 `CloseSuccesses` 次成功后关闭，因此恢复耗时不超过间隔上限加两个初始间隔（默认 34 s）。关闭后的 `WatchPeriod` 内，第一次平台侧故障就重新打开，探测间隔接着上次继续翻倍；平稳度过后恢复原阈值与初始间隔。
 - **调用方侧租户熔断**（第 8.3 节）：按（租户, 产品, 脚本版本）计数，可手动重置，也可手动打开（不做半开探测，直到重置），供调用方服务的管理入口使用。
 - **指标与日志**：注册 `iot_scriptclient_*` 指标（`pool_circuit_open`、`suspect_total`、`tenant_circuit_open_total`，子系统 `scriptclient`，OBS 第 2.3 节「`pkg/scriptclient` 指标」），Registerer 为 nil 时不注册，做法同 `pkg/productclient`。键被标为疑似、调用方侧租户熔断打开与关闭时各写一条 WARN / INFO 日志，带 `tenant_id`、`product_id`、`script_version`、`pool`；指标不带租户与产品（OBS-11），运维从日志取得干预对象。
 

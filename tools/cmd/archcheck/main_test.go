@@ -134,3 +134,49 @@ func TestReadErrors(t *testing.T) {
 		t.Error("go.mod 语法错误应报错")
 	}
 }
+
+func TestMochiFork(t *testing.T) {
+	const valid = "\nreplace " + mochiModule + " => ../" + mochiDir + "\n"
+	for _, tt := range []struct {
+		name, replace, want string
+	}{
+		{"使用本地替换", valid, ""},
+		{"缺少替换", "", "缺少指向"},
+		{"相对路径错误", "\nreplace " + mochiModule + " => ./third_party/mochi-mqtt\n", "相对路径"},
+		{"指向远程模块", "\nreplace " + mochiModule + " => github.com/example/server/v2 v2.7.9\n", "相对路径"},
+		{"版本限定可能在工作区失效", "\nreplace " + mochiModule + " v2.7.9 => ../" + mochiDir + "\n", "无版本限定"},
+		{"额外替换绕过", valid + "replace " + mochiModule + " v2.7.9 => ../elsewhere\n", "无版本限定"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := workspace(t, map[string]string{
+				"test": modFile("test") + "\nrequire " + mochiModule + " v2.7.9\n" + tt.replace,
+				"services/connector": modFile("services/connector") + "\nrequire " + mochiModule +
+					" v2.7.9\nreplace " + mochiModule + " => ../../" + mochiDir + "\n",
+			})
+			violations, err := check(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" && len(violations) == 0 {
+				return
+			}
+			if tt.want == "" || len(violations) != 1 || !strings.Contains(violations[0], tt.want) ||
+				!strings.HasPrefix(violations[0], "test:") {
+				t.Fatalf("期望 test 的 %q，实际 %v", tt.want, violations)
+			}
+		})
+	}
+}
+
+func TestMochiOutsideWorkspace(t *testing.T) {
+	root := workspace(t, map[string]string{"test": modFile("test")})
+	writeFile(t, root, "go.work", header+"\nuse ./test\nuse ./"+mochiDir+"\nreplace "+mochiModule+" => ./other\n")
+	violations, err := check(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(violations, "\n")
+	if !strings.Contains(all, "不得覆盖 mochi fork") || !strings.Contains(all, "第三方 fork，不得加入 go.work") {
+		t.Fatalf("违例不完整：%v", violations)
+	}
+}

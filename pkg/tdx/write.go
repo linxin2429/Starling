@@ -85,8 +85,8 @@ type InvalidRow struct {
 //   - 非法行不会导致整批失败，记录在 WriteResult.Invalid 中，其余行照常写入（客户端按列元数据逐行校验；
 //     标签个数不符或标签为空时整张子表记为 Row=-1）；
 //   - 返回 ErrSchemaMismatch 时，调用方补执行幂等 DDL 后重试一次（TD-28）；
-//   - 返回 ErrUnavailable 表示瞬时错误重试耗尽，调用方 NAK 退避；
-//   - 返回 ErrInvalidData 表示服务端拒绝了整批（客户端校验未能发现的非法数据），调用方可二分定位；
+//   - 返回 ErrUnavailable 表示瞬时错误重试耗尽，调用方按 TD-36 判断是否暂停拉取；
+//   - 返回 ErrInvalidData 表示服务端拒绝了整批（客户端校验未能发现的非法数据），调用方按 TD-36 处理；
 //   - 返回 ErrExpired 表示整批被以早于 KEEP 为由拒绝（应通过 NotBefore 避免）。
 //
 // ctx 在等待会话、重试退避与执行请求时都生效：执行中 ctx 到期会关闭该写连接以中断请求，此时写入结果不确定
@@ -232,11 +232,12 @@ const maxRefreshes = 2
 
 // batchWriter 执行一批写入，包含语句刷新与瞬时错误重试。
 type batchWriter struct {
-	c      *Client
-	b      *Batch
-	pool   *writePool
-	sql    string
-	tables []TableRows
+	c         *Client
+	b         *Batch
+	pool      *writePool
+	sql       string
+	tables    []TableRows
+	retryExec bool // 本批上次执行失败后已丢弃语句，重试时重新 prepare 计为 refresh。
 }
 
 func (w *batchWriter) run(ctx context.Context) (WriteResult, error) {
@@ -257,8 +258,7 @@ func (w *batchWriter) run(ctx context.Context) (WriteResult, error) {
 			w.countError(class)
 			return res, toDomain(err, class)
 		case refreshes < maxRefreshes && (isSchemaOld(err) || (!fresh && class != classTransient)):
-			// 缓存的语句可能基于旧结构（加列、加宽后实测返回 0x061B 或误报超长）。下一次尝试无论取到哪个会话，
-			// 都强制重新 prepare，因此不会因池中其他会话仍缓存旧语句而反复失败。
+			// 缓存的语句可能基于旧结构。重试时即使同一槽在两次尝试间已被使用，也强制重新 prepare。
 			refreshes++
 			refresh = true
 			continue
@@ -286,22 +286,34 @@ func isSchemaOld(err error) bool {
 	return ok && code == codeSchemaOld
 }
 
-// errValueTooLong 是「值超过列宽」类非法行的原因。只有这类非法行可能由缓存语句的列元数据过期（列已加宽）导致。
-var errValueTooLong = errors.New("tdx: 值超过列宽")
+// statement 记录实际缓存查找与 prepare 尝试。强制刷新不重复计为查找未命中。
+func (w *batchWriter) statement(s *session, refresh bool) (*cachedStmt, bool, error) {
+	if refresh {
+		s.drop(w.sql)
+	}
+	cs, fresh, err := s.stmt(w.sql)
+	switch {
+	case refresh || (fresh && w.retryExec):
+		w.c.metrics.stmtPrepare.WithLabelValues(w.b.DB, "refresh").Inc()
+	case fresh:
+		w.c.metrics.stmtCache.WithLabelValues(w.b.DB, "miss").Inc()
+		w.c.metrics.stmtPrepare.WithLabelValues(w.b.DB, "miss").Inc()
+	default:
+		w.c.metrics.stmtCache.WithLabelValues(w.b.DB, "hit").Inc()
+	}
+	return cs, fresh, err
+}
 
 // attempt 执行一次写入。refresh 为 true 时先丢弃会话中缓存的语句；返回的 fresh 表示使用的语句是本次新 prepare 的。
 func (w *batchWriter) attempt(ctx context.Context, refresh bool) (res WriteResult, fresh bool, err error) {
-	s, err := w.pool.acquire(ctx)
+	s, err := w.pool.acquire(ctx, w.sql)
 	if err != nil {
 		return res, true, err
 	}
 	broken := false
 	defer func() { w.pool.release(s, broken) }()
 
-	if refresh {
-		s.drop(w.sql)
-	}
-	cs, fresh, err := s.stmt(w.sql)
+	cs, fresh, err := w.statement(s, refresh)
 	if err != nil {
 		broken = !s.conn.alive()
 		return res, fresh, err
@@ -310,8 +322,7 @@ func (w *batchWriter) attempt(ctx context.Context, refresh bool) (res WriteResul
 	if tooLong && !fresh {
 		// 超长可能源于缓存语句的列元数据早于加宽 DDL：只在当前会话上重新 prepare 一次，按最新列元数据复核，
 		// 复核结果即为最终结果（不换会话重试）。类型错误等其他非法行与列宽无关，不触发复核，语句缓存保持不变。
-		s.drop(w.sql)
-		if cs, fresh, err = s.stmt(w.sql); err != nil {
+		if cs, fresh, err = w.statement(s, true); err != nil {
 			broken = !s.conn.alive()
 			return WriteResult{}, fresh, err
 		}
@@ -322,6 +333,7 @@ func (w *batchWriter) attempt(ctx context.Context, refresh bool) (res WriteResul
 	}
 	n, err := execWithContext(ctx, s, cs, data)
 	if err != nil {
+		w.retryExec = true
 		s.drop(w.sql)
 		broken = !s.conn.alive()
 		return WriteResult{Expired: res.Expired, Invalid: res.Invalid}, fresh, err
@@ -392,7 +404,7 @@ func bindData(tables []TableRows, tagCount int, fields []*commonstmt.StmtField, 
 			switch {
 			case err != nil:
 				res.Invalid = append(res.Invalid, InvalidRow{Table: t.Name, Row: ri, Err: err})
-				tooLong = tooLong || errors.Is(err, errValueTooLong)
+				tooLong = tooLong || errors.Is(err, ErrValueTooLong)
 				continue
 			case expired:
 				res.Expired++
@@ -471,8 +483,9 @@ func convertValue(v any, f *commonstmt.StmtField) (driver.Value, error) {
 			WithMetadata("column", f.Name, "go_type", typeName(v))
 	}
 	if n, varLen := byteLen(out); varLen && n > int(f.Bytes)-varLenHeader {
-		return nil, ErrInvalidData.WithMessagef("列 %s 的值长度 %d 超过列宽 %d 字节", f.Name, n, int(f.Bytes)-varLenHeader).
-			WithMetadata("column", f.Name).WithCause(errValueTooLong)
+		width := int(f.Bytes) - varLenHeader
+		return nil, ErrValueTooLong.WithMessagef("列 %s 的值长度 %d 超过列宽 %d 字节", f.Name, n, width).
+			WithMetadata("column", f.Name, "length", strconv.Itoa(n), "width", strconv.Itoa(width))
 	}
 	return out, nil
 }

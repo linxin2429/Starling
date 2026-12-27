@@ -222,6 +222,10 @@ type AuditLogWriter interface {
 	// 发生时间不在任何已建分区内、违反 CHECK 约束（SQLSTATE 23514）或数据异常（SQLSTATE 22 类，如 jsonb 中的 \u0000）
 	// 时返回包装了 ErrAuditRejected 的错误；其他数据库错误原样包装返回（按暂时性错误重试）。
 	InsertAuditLog(ctx context.Context, r *AuditRecord) (inserted bool, err error)
+	// InsertAuditLogs 以一条多行 INSERT … ON CONFLICT (id, created_at) DO NOTHING 写入同一租户的多行，返回新插入的行数。
+	// 行数小于 len(rs) 时不指明哪些行冲突，由调用方回滚后逐条写入判定。错误分类同 InsertAuditLog，
+	// 任何一行被拒绝时整条语句失败。
+	InsertAuditLogs(ctx context.Context, rs []*AuditRecord) (inserted int, err error)
 	// AuditLogExists 判断主键 (id, createdAt) 的行在租户 tenantID 内是否存在（同时带 tenant_id 条件与 RLS）。
 	AuditLogExists(ctx context.Context, tenantID, id uuid.UUID, createdAt time.Time) (bool, error)
 }

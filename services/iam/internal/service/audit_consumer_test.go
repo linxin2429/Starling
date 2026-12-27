@@ -77,6 +77,14 @@ func newConsumerUnderTest(t *testing.T) (*AuditConsumer, *mock.MockAuditLogWrite
 	return NewAuditConsumer(ingest), logs, metrics
 }
 
+// handleOne 处理只有一条消息的批次。
+func handleOne(t *testing.T, c *AuditConsumer, d *mq.Delivery) error {
+	t.Helper()
+	errs := c.HandleBatch(t.Context(), []*mq.Delivery{d})
+	require.Len(t, errs, 1)
+	return errs[0]
+}
+
 func TestAuditConsumerConverts(t *testing.T) {
 	t.Parallel()
 	c, logs, metrics := newConsumerUnderTest(t)
@@ -89,7 +97,7 @@ func TestAuditConsumerConverts(t *testing.T) {
 		})
 	metrics.EXPECT().AuditRecord(biz.AuditIngestInserted)
 
-	require.NoError(t, c.Handle(t.Context(), consumerDelivery(t, pb)))
+	require.NoError(t, handleOne(t, c, consumerDelivery(t, pb)))
 	require.NotNil(t, got)
 	assert.Equal(t, pb.GetId(), got.ID.String())
 	assert.Equal(t, consumerTenant, got.TenantID)
@@ -201,7 +209,7 @@ func TestAuditConsumerRejects(t *testing.T) {
 			}
 			metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
 
-			err := c.Handle(t.Context(), d)
+			err := handleOne(t, c, d)
 			assert.True(t, mq.IsPermanent(err), "进 DLQ：%v", err)
 			require.ErrorIs(t, err, biz.ErrAuditRejected)
 			assert.Contains(t, err.Error(), tt.want)
@@ -216,14 +224,14 @@ func TestAuditConsumerSkipsAndRetries(t *testing.T) {
 		c, _, _ := newConsumerUnderTest(t)
 		d := consumerDelivery(t, consumerRecord())
 		d.Header.Set(mq.HeaderType, "iot.iam.user.created.v1")
-		require.ErrorIs(t, c.Handle(t.Context(), d), mq.ErrSkip)
+		require.ErrorIs(t, handleOne(t, c, d), mq.ErrSkip)
 	})
 	t.Run("暂时性错误原样返回（退避重投）", func(t *testing.T) {
 		t.Parallel()
 		c, logs, _ := newConsumerUnderTest(t)
 		boom := errors.New("boom")
 		logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(false, boom)
-		err := c.Handle(t.Context(), consumerDelivery(t, consumerRecord()))
+		err := handleOne(t, c, consumerDelivery(t, consumerRecord()))
 		require.ErrorIs(t, err, boom)
 		assert.False(t, mq.IsPermanent(err))
 	})
@@ -233,7 +241,29 @@ func TestAuditConsumerSkipsAndRetries(t *testing.T) {
 		logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).
 			Return(false, errors.Join(biz.ErrAuditRejected, errors.New("23514")))
 		metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
-		err := c.Handle(t.Context(), consumerDelivery(t, consumerRecord()))
+		err := handleOne(t, c, consumerDelivery(t, consumerRecord()))
 		assert.True(t, mq.IsPermanent(err))
 	})
+}
+
+// TestAuditConsumerBatch 断言一批中跳过与解码失败的消息不影响其余消息，结果与投递等长同序。
+func TestAuditConsumerBatch(t *testing.T) {
+	t.Parallel()
+	c, logs, metrics := newConsumerUnderTest(t)
+	skipped := consumerDelivery(t, consumerRecord())
+	skipped.Header.Set(mq.HeaderType, "iot.iam.user.created.v1")
+	broken := consumerDelivery(t, consumerRecord())
+	broken.Data = []byte{0xff, 0xff}
+	logs.EXPECT().InsertAuditLogs(gomock.Any(), gomock.Len(2)).Return(2, nil)
+	metrics.EXPECT().AuditRecord(biz.AuditIngestInserted).Times(2)
+	metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
+
+	errs := c.HandleBatch(t.Context(), []*mq.Delivery{
+		consumerDelivery(t, consumerRecord()), skipped, broken, consumerDelivery(t, consumerRecord()),
+	})
+	require.Len(t, errs, 4)
+	require.NoError(t, errs[0])
+	require.ErrorIs(t, errs[1], mq.ErrSkip)
+	assert.True(t, mq.IsPermanent(errs[2]))
+	require.NoError(t, errs[3])
 }

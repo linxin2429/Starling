@@ -678,7 +678,7 @@ func TestExportUnderSlowQueries(t *testing.T) {
 	var limited atomic.Int64
 	for _, tenant := range noisy {
 		ctx := e.user(t, tenant, "", principal.ScopeAll)
-		for range 3 {
+		for range slowWorkers {
 			load.Go(func() {
 				_, err := e.devices.ListDevices(ctx, &devicev1.ListDevicesRequest{Filter: slowFilter})
 				if _, reason, md := errInfo(err); reason == errorx.ReasonRateLimited {

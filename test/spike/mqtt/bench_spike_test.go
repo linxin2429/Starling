@@ -17,8 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/test/chaos/natscluster"
 )
 
 // 基准开关与时长：-race 会严重扭曲吞吐数据，因此基准只在 IOT_SPIKE_MQTT_BENCH=1 时运行（make spike-mqtt 单独以非 -race 运行）。
@@ -44,7 +48,7 @@ type benchResult struct {
 	asyncErrs int64
 }
 
-// TestSpikeBenchmark 量化提交方式对吞吐与延迟的影响（单节点 JetStream、单副本、文件存储，本机回环网络）。
+// TestSpikeBenchmark 量化提交方式对吞吐与延迟的影响（JetStream 单副本或三副本、文件存储，本机回环网络）。
 // 客户端为原始 MQTT 3.1.1 客户端：按窗口连续发送 QoS1 PUBLISH，延迟为 PUBLISH 写出到收到 PUBACK。
 func TestSpikeBenchmark(t *testing.T) {
 	if os.Getenv(benchEnv) != "1" {
@@ -70,13 +74,25 @@ func TestSpikeBenchmark(t *testing.T) {
 			cells = append(cells, benchCell{mode: m, clients: clients, payload: 256, window: 1})
 		}
 	}
+	e := newSpikeEnv(t)
+	switch os.Getenv("IOT_SPIKE_MQTT_REPLICAS") {
+	case "", "1":
+		e.replicas = 1
+	case "3":
+		// 使用独立三节点集群，绝不在压测环境或日常环境删除流。
+		cluster := natscluster.Start(t)
+		e.natsURL, e.js, e.replicas = cluster.URLs()[0], cluster.JS, 3
+		e.clientOption = mq.WithNATSOptions(nats.UserInfo("iotctl", cluster.Password("iotctl")), nats.IgnoreDiscoveredServers())
+	default:
+		t.Fatal("IOT_SPIKE_MQTT_REPLICAS 仅支持 1 或 3")
+	}
 	lines := []string{
+		fmt.Sprintf("JetStream 副本数 %d。", e.replicas),
 		fmt.Sprintf("每格运行 %s。窗口为每个客户端不等 PUBACK 连续发送的条数；延迟为 PUBLISH 写出到收到 PUBACK。", dur),
 		"",
 		"| 客户端 | payload（B） | 窗口 | 提交方式 | 吞吐（条/秒） | p50（ms） | p99（ms） | 已确认 | 写入 UPLINK | 异步发布失败 |",
 		"|---|---|---|---|---|---|---|---|---|---|",
 	}
-	e := newSpikeEnv(t)
 	for _, c := range cells {
 		name := fmt.Sprintf("c%d-p%d-w%d-%s", c.clients, c.payload, c.window, c.mode)
 		t.Run(name, func(t *testing.T) {
@@ -128,6 +144,10 @@ func runBenchCell(t *testing.T, e *env, c benchCell, dur time.Duration) benchRes
 		pollUntil(func() bool { return e.uplinkCount(t) >= uint64(res.acked)-uint64(res.asyncErrs) }, 30*time.Second)
 	}
 	res.persisted = e.uplinkCount(t)
+	if e.replicas == 3 && (c.mode == CommitPipelined || c.mode == CommitSync) {
+		require.Positive(t, res.acked)
+		require.Equal(t, uint64(res.acked), res.persisted, "肯定确认和三副本写入数量不符")
+	}
 	return res
 }
 

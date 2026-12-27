@@ -151,7 +151,12 @@ func newBroadcastEnv(t *testing.T) *broadcastEnv {
 		_, _, akPurges := e.ak.snapshot()
 		return permPurges == 1 && akPurges == 1
 	}, 5*time.Second, 10*time.Millisecond)
-	assert.Zero(t, e.resetSeries(t), "订阅确认后的重置不计入 resets")
+	assert.Equal(t, 4, e.resetSeries(t), "两个 subject 各预置两个重置原因")
+	for _, subject := range []string{SubjectPermissionChanged, SubjectAppChanged} {
+		for _, reason := range []string{broadcast.ResetReconnected, broadcast.ResetSlowConsumer} {
+			assert.Zero(t, e.resets(subject, reason), "订阅确认后的重置不计入 resets")
+		}
+	}
 	return e
 }
 
@@ -401,7 +406,7 @@ func TestBroadcastMetricContract(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		metricMessages: "iam 缓存失效广播的处理次数，result 为 applied / ignored / invalid。",
-		metricResets:   "因 NATS 重连或 slow consumer 重置本地缓存的次数，reason 为 reconnected / slow_consumer。",
+		metricResets:   "因 NATS 重连或 slow consumer 通知处理器的次数，reason 为 reconnected / slow_consumer。",
 	}, help)
 }
 

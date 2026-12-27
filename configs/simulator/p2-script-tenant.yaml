@@ -1,0 +1,46 @@
+version: 1
+name: p2-script-tenant
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, d]
+groups:
+  - name: a
+    profile: raw4
+    count: 2000
+    tenant: a
+    mix: {property: 100}
+  - {name: d, profile: json4, count: 18000, tenant: d}
+connect: {rate: 1000}
+load:
+  rate: 10000
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: steady, duration: 5m, measure: true}
+  - {name: backlog, duration: 10m, measure: true}
+  - {name: rolling, duration: 5m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: steady
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 1.2ms
+    encode_cost: 1.2ms
+  - at: backlog
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 10m
+    fault: busy
+    decode_cost: 1.2ms
+    encode_cost: 1.2ms
+  - at: rolling
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 1.2ms
+    encode_cost: 1.2ms

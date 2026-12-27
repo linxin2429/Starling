@@ -2,6 +2,7 @@ package migrations
 
 import (
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestGoMigrations(t *testing.T) {
 		versions = append(versions, m.Version)
 		assert.NotNil(t, m.UpFnContext, m.Version)
 	}
-	assert.Equal(t, []int64{versionOutbox, versionDEK, versionGrants}, versions)
+	assert.Equal(t, []int64{versionOutbox, versionDEK, versionGrants, versionScriptGrants}, versions)
 }
 
 func TestGoMigrationsInvalidRoles(t *testing.T) {
@@ -47,15 +48,19 @@ func TestVersionSegment(t *testing.T) {
 	t.Parallel()
 	files, err := fs.Glob(FS, "*.sql")
 	require.NoError(t, err)
-	const expandCounts = "20261216182603_expand_product_counts.sql"
-	require.Contains(t, files, expandCounts)
+	later := []string{
+		"20261216182603_expand_product_counts.sql",
+		"20261224155937_create_product_scripts.sql",
+		"20261224155938_validate_product_scripts.sql",
+	}
+	require.Subset(t, files, later)
 	for _, f := range files {
 		version, _, ok := strings.Cut(f, "_")
 		require.True(t, ok, f)
 		_, err := time.Parse("20060102150405", version)
 		require.NoError(t, err, f)
 		initial := version >= "20261206010000" && version < "20261206060000"
-		assert.True(t, initial || f == expandCounts, f)
+		assert.True(t, initial || slices.Contains(later, f), f)
 	}
 	for _, v := range []int64{versionOutbox, versionDEK, versionGrants} {
 		assert.True(t, v >= 20261206010000 && v <= 20261206019999, v)

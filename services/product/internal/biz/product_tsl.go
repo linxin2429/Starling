@@ -56,8 +56,7 @@ var budgetRules = map[string]bool{
 // PlanError 把发布规划的错误级问题映射为错误原因（第 5.4 节）：按 PRODUCT_TSL_INVALID → PRODUCT_TSL_INCOMPATIBLE →
 // PRODUCT_TSL_BUDGET_EXCEEDED 的优先级取 reason，metadata 为该类首个问题的 rule、path 与错误级问题总数 issue_count；
 // 不兼容另给 base_version，预算超限另按 rule 给出当前值与上限。没有错误级问题时返回 nil。
-// 结构问题：Validate 不通过（Next 为 nil）时的全部问题，以及 Plan 发现的 value_size_exceeded；列名与台账冲突等其余规则
-// 为不兼容。
+// 结构问题：Validate 不通过（Next 为 nil）时的全部问题，以及 Plan 发现的取值过大和新增服务保留后缀。
 func PlanError(p *tsl.Plan, baseVersion int64) error {
 	errs := p.Errors()
 	if len(errs) == 0 {
@@ -66,7 +65,7 @@ func PlanError(p *tsl.Plan, baseVersion int64) error {
 	var invalid, incompatible, budget []tsl.Issue
 	for _, is := range errs {
 		switch {
-		case p.Next == nil || is.Rule == tsl.RuleValueSizeExceeded:
+		case p.Next == nil || is.Rule == tsl.RuleValueSizeExceeded || is.Rule == tsl.RuleReservedServiceIdentifier:
 			invalid = append(invalid, is)
 		case budgetRules[is.Rule]:
 			budget = append(budget, is)

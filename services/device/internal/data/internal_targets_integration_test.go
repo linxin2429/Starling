@@ -192,7 +192,10 @@ VALUES ($1, $2, $3, 'KEY1aaaa', 'gone-02', 's', 's', now())`, gone, e.f.tenant, 
 	}
 	got := byIDs(all, s1.ID, s2.ID, gone, otherTenant.ID, idgen.New())
 	assert.Len(t, got, 2, "剔除已删除、他租户与不存在的设备")
-	assert.Equal(t, biz.DeviceTarget{DeviceID: s1.ID, ProductID: e.f.p1, CreatedAt: got[s1.ID].CreatedAt}, got[s1.ID])
+	assert.Equal(t, biz.DeviceTarget{
+		DeviceID: s1.ID, ProductID: e.f.p1, DeviceName: s1.Name,
+		CreatedAt: got[s1.ID].CreatedAt,
+	}, got[s1.ID])
 	assert.False(t, got[s1.ID].CreatedAt.IsZero())
 	assert.Equal(t, []uuid.UUID{s1.ID}, mapKeys(byIDs(orgA, s1.ID, s2.ID)), "剔除不在范围内的设备")
 
@@ -210,6 +213,7 @@ VALUES ($1, $2, $3, 'KEY1aaaa', 'gone-02', 's', 's', now())`, gone, e.f.tenant, 
 	assert.ElementsMatch(t, []string{"sensor-01", "sensor-02"}, mapKeys(names),
 		"剔除已删除、他租户、其他产品下与不存在的设备名")
 	assert.Equal(t, s2.ID, names["sensor-02"].DeviceID)
+	assert.Equal(t, s2.Name, names["sensor-02"].DeviceName)
 	assert.Equal(t, []string{"sensor-01"}, mapKeys(byNames(orgA, e.f.p1, "sensor-01", "sensor-02")))
 	creator := authz.ScopeFilter{TenantID: e.f.tenant.String(), CreatorID: s2.CreatedBy}
 	assert.Equal(t, []string{"sensor-02"}, mapKeys(byNames(creator, e.f.p1, "sensor-01", "sensor-02")), "本人范围")

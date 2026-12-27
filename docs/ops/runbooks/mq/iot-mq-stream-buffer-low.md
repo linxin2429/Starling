@@ -7,13 +7,13 @@
 | 值班组 | 平台值班 |
 | 看板 | [IoT 平台 / 基础设施](http://127.0.0.1:3000/d/iot-infra)，UID `iot-infra` |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-17，promtool 触发与恢复测试，未进行生产故障演练 |
+| 最后验证 | 2026-12-25，promtool 触发与恢复测试，未进行生产故障演练 |
 
 ## 1. 告警定义
 
 ```yaml
 - alert: IotMqStreamBufferLow
-  expr: iot_mq_stream_buffer_seconds < 86400
+  expr: iot_mq_stream_buffer_seconds{stream=~"DOMAIN|AUDIT|TASKS|DLQ"} < 86400
   for: 2m
   labels:
     severity: warning
@@ -26,11 +26,11 @@
 
 ## 2. 含义
 
-在消费者停止的假设下，剩余容量按最近 5 分钟的预计入流计算，不足 24 小时且持续 2 分钟。该窗口按总体设计中的 TDengine 维护时长设置。
+在消费者停止的假设下，剩余容量按最近 5 分钟的预计入流计算，不足 24 小时且持续 2 分钟。该窗口仅适用于 DOMAIN、AUDIT、TASKS 和 DLQ。EVENTS 由 [IotDataEventsBufferLow](../data/iot-data-events-buffer-low.md) 单独告警。
 
 ## 3. 影响
 
-DOMAIN、DLQ 满时会淘汰最旧记录。AUDIT、TASKS、EVENTS 满时拒绝新消息，可能使审计、异步任务、状态事件或 outbox 堆积。MaxAge 到期也可能先于容量耗尽。
+DOMAIN、DLQ 满时会淘汰最旧记录。AUDIT、TASKS 满时拒绝新消息，可能使审计、异步任务或 outbox 堆积。MaxAge 到期也可能先于容量耗尽。
 
 ## 4. 严重级别与响应时限
 
@@ -48,8 +48,8 @@ topk(10, stream_consumer:iot_mq_backlog_messages:max)
 ```
 
 ```bash
-nats stream info EVENTS_0
-nats consumer report EVENTS_0
+nats stream info AUDIT
+nats consumer report AUDIT
 nats stream report
 ```
 
@@ -58,7 +58,7 @@ nats stream report
 ## 6. 处置
 
 1. 暂缓停机维护或批量导入，必要时限制异常来源。写满或即将淘汰未处理记录时直接升级。
-2. AUDIT、TASKS、EVENTS 优先恢复消费。DOMAIN 和 DLQ 的确认不会释放 Limits 记录，优先保护历史记录和扩容。
+2. AUDIT、TASKS 优先恢复消费。DOMAIN 和 DLQ 的确认不会释放 Limits 记录，优先保护历史记录和扩容。
 3. 确认磁盘、副本和账户配额后提高单流上限及预算，按升级手册执行初始化与校验。禁止通过缩短 MaxAge 或清空数据排障。
 
 回退服务或配置前遵循[变更与回滚](README.md#变更与回滚)，保留消息和消费位置。

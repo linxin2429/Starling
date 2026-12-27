@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -136,6 +137,7 @@ type idemEnv struct {
 	uc      *fakeIdempotency
 	logs    *bytes.Buffer
 	server  *grpc.Server
+	conn    *grpc.ClientConn
 }
 
 func newIdemEnv(t *testing.T, timeout time.Duration) *idemEnv {
@@ -181,7 +183,8 @@ func newIdemEnvWith(t *testing.T, timeout time.Duration, uc IdempotencyUseCase) 
 	users, err := biz.NewAuthenticator(fakeVerifier{}, passGuard{})
 	require.NoError(t, err)
 	mux, err := NewGatewayMux(GatewayConfig{
-		Routes: idemRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
+		BackendTimeouts: map[string]time.Duration{"t": timeout},
+		Routes:          idemRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
 		After: []runtime.Middleware{mw.Middleware}, ErrorWriter: ew, Metrics: &fakeMetrics{}, Clock: clock.Real(),
 	})
 	require.NoError(t, err)
@@ -192,10 +195,22 @@ func newIdemEnvWith(t *testing.T, timeout time.Duration, uc IdempotencyUseCase) 
 		grpc.WithChainUnaryInterceptor(OutboundMetadata), grpc.WithStatsHandler(ProbeHandler{}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
+	e.conn = conn
 	require.NoError(t, testingv1.RegisterEchoServiceHandler(context.Background(), mux, conn))
-	e.handler = httpx.Chain(mux, httpx.RequestID(), httpx.AccessLog(logger, slog.LevelInfo), ClientIP(nil),
+	e.handler = httpx.Chain(mux, httpx.RequestID(), httpx.AccessLog(logger, slog.LevelInfo), httpx.ClientIP(nil),
 		httpx.BodyLimit(1<<10), Deadline(timeout))
 	return e
+}
+
+// connect 等待与后端的连接就绪，使短时限只用于请求本身，不含建连。
+func (e *idemEnv) connect(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	e.conn.Connect()
+	for s := e.conn.GetState(); s != connectivity.Ready; s = e.conn.GetState() {
+		require.True(t, e.conn.WaitForStateChange(ctx, s), "等待后端连接就绪")
+	}
 }
 
 // post 以已认证用户发送 POST /api/v1/testing/echo（带 Idempotency-Key k1）。
@@ -299,6 +314,9 @@ func TestIdempotencyOutcomes(t *testing.T) {
 				timeout = 5 * time.Second
 			}
 			e := newIdemEnv(t, timeout)
+			if c.timeout > 0 {
+				e.connect(t)
+			}
 			c.setup(e)
 			res := e.post(t, `{"message":"hi"}`, nil)
 			assert.Equal(t, c.status, res.status, res.raw)

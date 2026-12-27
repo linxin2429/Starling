@@ -88,7 +88,7 @@ P2 写入的超级表与来源（[P2 数据面共享契约](../design/data-plane
 | `event` | `DeviceEvent` EVENT（`iot.evt.{p}.event.…`） | 同上 | — |
 | `status_log` | `DeviceEvent` STATUS（`iot.evt.{p}.status.…`） | 同上 | — |
 | `cmd_log` | `DeviceEvent` COMMAND（`iot.evt.{p}.cmd.…`，`CommandRecord`） | `data-writer-cmdlog` | ts = 指令创建时间，mid = `command_mid`，`revision` 列只写更大者（TD-25） |
-| `msg_log` | `MessageTrace`（`iot.trace.{p}`） | `data-writer-trace` | — |
+| `msg_log` | `MessageTraceBatch` 中的 `MessageTrace`（`iot.trace.{p}`） | `data-writer-trace` | — |
 | `conn_log` | `ConnectionTrace`（`iot.trace.{p}`） | 同上 | mid 列为记录 ID |
 
 `raw`、`delivery` 事件与 `simulated = true` 的事件不落库；`job_log`、`ota_log`、`usage`（P4）与 `rule_exec`（P3）在 P2 不写入。
@@ -241,11 +241,12 @@ INSERT INTO ? USING event TAGS (?, ?, ?) VALUES (?, ?, ?, ?, ?)
 
 ## 8. 查询
 
-- **TD-40 必须**：每条查询同时具备三要素：时间范围（`ts >= ? AND ts < ?`）、`tenant_id` 条件、`LIMIT`（按分组查询时再加 `SLIMIT`）。`pkg/tdx` 的查询构造器缺少任一要素时拒绝生成语句。
+- **TD-40 必须**：每条查询同时具备三要素：时间范围（`ts >= ? AND ts < ?`）、`tenant_id` 条件、`LIMIT`（使用 `PARTITION BY` 时再加 `SLIMIT`）。`pkg/tdx` 的查询构造器缺少任一要素时拒绝生成语句。
 - **TD-41 禁止**：`SELECT *`；使用客户端传入的表名或列名；拼接未经转义的用户输入。表名与列名只能由 data 服务根据已校验归属的 ID 和物模型生成。
 - **TD-42 必须**：查询超级表并用标签过滤（`tenant_id` 必带）。单设备的高频查询可以直接查子表，但子表名必须由已经过对象级权限（BOLA）校验的 deviceId 生成。
 - **TD-43 必须**：原始数据用 ts 游标分页（`ts < 游标 ORDER BY ts DESC LIMIT n`），复合主键表用 `(ts, mid)` 作游标（`ORDER BY ts DESC, mid DESC`）；禁止用 OFFSET 深翻页。只按 ts 翻页时查询必须恰好限定一个设备（多个设备同一 ts 都有数据时，一页截断在该 ts 中间会漏掉剩余行），`pkg/tdx` 的查询构造器对此强制校验；多设备翻页只能用于复合主键表，否则按设备分别查询。
 - **TD-44 必须**：聚合用 `INTERVAL` + `FILL`；多设备查询用 `PARTITION BY tbname`，并用 `SLIMIT` 限制分组数、`LIMIT` 限制每组点数。
+  - `PARTITION BY tbname` 逐张子表扫描，用时随子表数量增长，与时间范围无关。实测（3.4.3.9）12500 张子表、每张几行时要 71 秒。统计大量子表时改用 `GROUP BY tbname, TIMETRUNCATE(ts, 1m)`，按文件顺序扫描一次，同样的数据用时 0.7 秒；这种写法的 `LIMIT` 限制总行数，结果无序，不填充空窗口。
   - 属性超级表按列集合写入（TD-35），未上报的列为 NULL。查询属性时必须排除这些行：原始数据附加「所选列任一非空」，否则其他属性单独上报的行会占满整页；聚合为每个属性单独一条语句，并附加该列 `IS NOT NULL`。实测（3.4.3.9）聚合不加这一条件时，`TWA` 把没有数据的窗口算成 0，`FILL(NONE)` 返回空窗口。
   - 属性聚合使用 `FILL(NONE)`，空窗口由 data-api 填充。实测（3.4.3.9）`FILL(PREV)`、`FILL(NEXT)` 把相邻窗口的 `COUNT` 与 `SUM` 一并复制到空窗口，`FILL(LINEAR)` 对 `COUNT` 也插值，都无法与真实数据区分；租户换过档时，某个库的空窗口又取不到另一个库中相邻窗口的取值。
   - 对整数列求和使用 `SUM(CAST(c AS DOUBLE))`：直接对 `BIGINT` 求和溢出时不报错而返回错误的值（实测，3.4.3.9）。
@@ -256,7 +257,7 @@ INSERT INTO ? USING event TAGS (?, ?, ?) VALUES (?, ?, ?, ?, ?)
 
 | 保护项 | 默认值 |
 |---|---|
-| 单租户同时执行的语句数 | 每副本 8，且不超过查询连接池的 1/4 |
+| 单租户的查询名额 | 每副本 8，且不超过查询连接池的 1/4；读取一台设备的语句占 1 个，聚合语句每 25 台设备占 1 个 |
 | 交互查询超时 | 4s（小于 apigw 的 5s 请求超时，使调用方得到明确的错误） |
 | 导出单批超时 | 60s |
 | 单序列最大点数 | 10 000 |

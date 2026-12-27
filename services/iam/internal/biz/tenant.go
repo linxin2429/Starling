@@ -444,17 +444,11 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 			out = uc.view(cur)
 			return nil
 		}
-		now := uc.d.Clock.Now()
-		var updated *Tenant
-		if disable {
-			updated, err = uc.d.Repo.MarkTenantDisabled(ctx, id, now)
-		} else {
-			updated, err = uc.d.Repo.MarkTenantEnabled(ctx, id)
-		}
+		updated, change, err := uc.writeTenantState(ctx, id, disable)
 		if err != nil {
 			return err
 		}
-		ev := tenantEvent(updated, TenantStateChanged{Disabled: disable, ChangeTime: now})
+		ev := tenantEvent(updated, change)
 		if err := uc.d.Events.Publish(ctx, ev); err != nil {
 			return err
 		}
@@ -467,6 +461,24 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 		return nil, err
 	}
 	return out, nil
+}
+
+// writeTenantState 写入状态并构造事件。数据库时间精度可能低于时钟，停用水位应取仓储返回值。
+func (uc *TenantUsecase) writeTenantState(ctx context.Context, id uuid.UUID, disable bool,
+) (*Tenant, TenantStateChanged, error) {
+	now := uc.d.Clock.Now()
+	if !disable {
+		updated, err := uc.d.Repo.MarkTenantEnabled(ctx, id)
+		return updated, TenantStateChanged{ChangeTime: now}, err
+	}
+	updated, err := uc.d.Repo.MarkTenantDisabled(ctx, id, now)
+	if err != nil {
+		return nil, TenantStateChanged{}, err
+	}
+	if updated.SessionsNotBefore == nil {
+		return nil, TenantStateChanged{}, errorx.Internal(errorx.ReasonInternal, "停用租户后缺少会话下限时间")
+	}
+	return updated, TenantStateChanged{Disabled: true, ChangeTime: *updated.SessionsNotBefore}, nil
 }
 
 // ListStates 按 ID 升序返回 ID 大于 after 的至多 limit 个租户的状态（ListTenantStates）。调用方为服务主体，

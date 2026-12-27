@@ -20,6 +20,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/httpx"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
@@ -113,7 +114,10 @@ func (e *akEnv) signed(t *testing.T, ak, secret, ip string, headers map[string]s
 		r.Header.Set(k, v)
 	}
 	if ip != "" {
-		r = r.WithContext(context.WithValue(r.Context(), clientAddrKey{}, netip.MustParseAddr(ip)))
+		r.RemoteAddr = ip
+		httpx.ClientIP(nil)(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			r = req
+		})).ServeHTTP(httptest.NewRecorder(), r)
 	}
 	return r
 }

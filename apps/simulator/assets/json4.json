@@ -1,0 +1,17 @@
+{
+  "schema": "starling.tsl/v1",
+  "properties": [
+    {"identifier": "seq", "name": "序号", "dataType": {"type": "long"}, "accessMode": "r"},
+    {"identifier": "v1", "name": "测量值1", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v2", "name": "测量值2", "dataType": {"type": "double"}, "accessMode": "rw"},
+    {"identifier": "v3", "name": "测量值3", "dataType": {"type": "double"}, "accessMode": "rw"}
+  ],
+  "events": [
+    {"identifier": "sample", "name": "采样", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]}
+  ],
+  "services": [
+    {"identifier": "echo", "name": "回显", "callType": "sync", "inputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "slow", "name": "延时", "callType": "async", "inputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "count", "name": "执行次数", "callType": "sync", "inputs": [], "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]}
+  ]
+}

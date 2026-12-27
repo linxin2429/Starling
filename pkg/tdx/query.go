@@ -3,7 +3,9 @@ package tdx
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,6 +122,23 @@ func Agg(fn AggFunc, col string) Expr {
 	return Expr{sql: string(fn) + "(" + quoteIdent(col) + ")", agg: true, err: ValidateIdent(col)}
 }
 
+// LastWithTime 选择列的最后一个非空值与该值的采样时间，timeAlias 是采样时间的别名（TD-59）。
+// 每列独立取时，避免多列分别上报时误用整表的最新时间。
+func LastWithTime(col, timeAlias string) []Expr {
+	last := Agg(AggLast, col)
+	alias := Col(TSColumn).As(timeAlias)
+	return []Expr{last, {
+		sql: "COLS(" + last.sql + ", " + alias.sql + ")",
+		agg: true,
+		err: errors.Join(last.err, alias.err),
+	}}
+}
+
+// SumDouble 按双精度累加列值，避免 BIGINT 直接求和溢出且无报错。超过 2^53 时整数和可能失去精度。
+func SumDouble(col string) Expr {
+	return Expr{sql: "SUM(CAST(" + quoteIdent(col) + " AS DOUBLE))", agg: true, err: ValidateIdent(col)}
+}
+
 // Elapsed 返回 ELAPSED(ts, unit)，用于计算状态持续时长（TD-46）。
 func Elapsed(unit time.Duration) Expr {
 	if unit < time.Millisecond {
@@ -144,6 +163,18 @@ func IRowTS() Expr { return Expr{sql: "_irowts"} }
 
 // TbName 返回子表名伪列 tbname。
 func TbName() Expr { return Expr{sql: "tbname"} }
+
+// TimeBucket 返回截断到 every 的 ts，与 GroupByTbname 配合使用。
+func TimeBucket(every time.Duration) Expr {
+	unit, ok := buckets[every]
+	if !ok {
+		return Expr{err: ErrInvalidQuery.WithMessage("时间截断只支持秒、分钟与小时")}
+	}
+	return Expr{sql: "TIMETRUNCATE(" + quoteIdent(TSColumn) + ", " + unit + ")"}
+}
+
+// 天的边界取决于时区，按日统计使用 Interval 的 offset（TD-45）。
+var buckets = map[time.Duration]string{time.Second: "1s", time.Minute: "1m", time.Hour: "1h"}
 
 // As 为表达式设置别名。
 func (e Expr) As(alias string) Expr {
@@ -174,6 +205,11 @@ type filter struct {
 	val any
 }
 
+type inFilter struct {
+	col    string
+	values []string
+}
+
 type window struct {
 	every, offset time.Duration
 	fill          Fill
@@ -188,7 +224,11 @@ type Query struct {
 	devices   []string
 	from, to  time.Time
 	filters   []filter
+	inFilters []inFilter
+	notNull   [][]string
+	orderKey  *string
 	partition bool
+	bucket    *Expr
 	interval  *window
 	stateCol  string
 	interp    *window
@@ -233,9 +273,28 @@ func (q *Query) Where(col string, op Op, val any) *Query {
 	return q
 }
 
+// WhereIn 要求字符串列为给定取值之一。空集合拒绝生成 SQL，避免意外放宽查询范围。
+func (q *Query) WhereIn(col string, values ...string) *Query {
+	q.inFilters = append(q.inFilters, inFilter{col: col, values: slices.Clone(values)})
+	return q
+}
+
+// WhereAnyNotNull 要求给定的列中至少一列有值。多次调用时各组之间以 AND 连接。
+func (q *Query) WhereAnyNotNull(cols ...string) *Query {
+	q.notNull = append(q.notNull, slices.Clone(cols))
+	return q
+}
+
 // PartitionByTbname 按子表分组（多设备查询，TD-44），需同时设置 SLimit。
 func (q *Query) PartitionByTbname() *Query {
 	q.partition = true
+	return q
+}
+
+// GroupByTbname 按子表与 TimeBucket(every) 分组，按文件顺序扫描一次，用于统计大量子表（TD-44）。
+// 结果无序且不含空窗口，Limit 限制总行数。
+func (q *Query) GroupByTbname(every time.Duration) *Query {
+	q.bucket = new(TimeBucket(every))
 	return q
 }
 
@@ -271,6 +330,12 @@ func (q *Query) OrderBy(o Order) *Query {
 	return q
 }
 
+// OrderByKey 从第一页开始按 (ts, keyColumn) 排序；后续页的游标必须使用相同的主键列。
+func (q *Query) OrderByKey(o Order, keyColumn string) *Query {
+	q.order, q.orderKey = o, new(keyColumn)
+	return q
+}
+
 // Limit 设置返回行数（分组查询时为每组行数），必填。
 func (q *Query) Limit(n int) *Query {
 	q.limit = n
@@ -290,7 +355,7 @@ func (q *Query) Kind() QueryKind {
 		return QueryInterp
 	case q.stateCol != "":
 		return QueryState
-	case q.interval != nil:
+	case q.interval != nil, q.bucket != nil:
 		return QueryAgg
 	}
 	for _, e := range q.selects {
@@ -326,9 +391,8 @@ func (q *Query) Build() (string, error) {
 	q.writeWindow(&sb)
 	if q.Kind() == QueryRaw {
 		sb.WriteString(" ORDER BY " + quoteIdent(TSColumn) + " " + q.direction())
-		if q.cursor != nil && q.cursor.KeyColumn != "" {
-			// 复合主键游标显式按 (ts, 主键) 排序，与游标条件一致（多设备超级表查询时同一 ts 可能有多行）。
-			sb.WriteString(", " + quoteIdent(q.cursor.KeyColumn) + " " + q.direction())
+		if key := q.keyColumn(); key != "" {
+			sb.WriteString(", " + quoteIdent(key) + " " + q.direction())
 		}
 	}
 	if q.slimit > 0 {
@@ -339,6 +403,16 @@ func (q *Query) Build() (string, error) {
 		return "", ErrInvalidQuery.WithMessage("SQL 超过 1MB")
 	}
 	return sb.String(), nil
+}
+
+func (q *Query) keyColumn() string {
+	if q.orderKey != nil {
+		return *q.orderKey
+	}
+	if q.cursor != nil {
+		return q.cursor.KeyColumn
+	}
+	return ""
 }
 
 func (q *Query) direction() string {
@@ -361,6 +435,9 @@ func (q *Query) validate() error {
 	for _, e := range q.selects {
 		if e.err != nil {
 			return e.err
+		}
+		if e.sql == "" {
+			return ErrInvalidQuery.WithMessage("查询列不能为空")
 		}
 	}
 	if err := q.validateScope(); err != nil {
@@ -403,7 +480,7 @@ func (q *Query) validateScope() error {
 // windows 返回已设置的窗口子句个数。
 func (q *Query) windows() int {
 	n := 0
-	for _, set := range []bool{q.interval != nil, q.stateCol != "", q.interp != nil} {
+	for _, set := range []bool{q.interval != nil, q.stateCol != "", q.interp != nil, q.bucket != nil} {
 		if set {
 			n++
 		}
@@ -413,7 +490,15 @@ func (q *Query) windows() int {
 
 func (q *Query) validateWindow() error {
 	if q.windows() > 1 {
-		return ErrInvalidQuery.WithMessage("INTERVAL、STATE_WINDOW 与插值只能三选一")
+		return ErrInvalidQuery.WithMessage("INTERVAL、STATE_WINDOW、插值与 GROUP BY 只能四选一")
+	}
+	if b := q.bucket; b != nil {
+		if b.err != nil {
+			return b.err
+		}
+		if q.partition {
+			return ErrInvalidQuery.WithMessage("GROUP BY 不能与 PARTITION BY 同时使用")
+		}
 	}
 	if w := q.interval; w != nil &&
 		(w.every < time.Millisecond || w.offset < 0 || w.offset >= w.every || !fills[w.fill]) {
@@ -431,11 +516,25 @@ func (q *Query) validateWindow() error {
 }
 
 func (q *Query) validateCursor() error {
-	if q.cursor == nil {
+	if q.order != OrderDesc && q.order != OrderAsc {
+		return ErrInvalidQuery.WithMessage("非法排序方向")
+	}
+	if q.cursor == nil && q.orderKey == nil {
 		return nil
 	}
-	if q.windows() > 0 || q.partition {
+	if q.Kind() != QueryRaw || q.partition {
 		return ErrInvalidQuery.WithMessage("游标只用于原始数据查询")
+	}
+	if q.orderKey != nil {
+		if err := ValidateIdent(*q.orderKey); err != nil {
+			return err
+		}
+		if q.cursor != nil && *q.orderKey != q.cursor.KeyColumn {
+			return ErrInvalidQuery.WithMessage("游标主键列须与排序列一致")
+		}
+	}
+	if q.cursor == nil {
+		return nil
 	}
 	if q.cursor.TS.IsZero() {
 		return ErrInvalidQuery.WithMessage("游标缺少 ts")
@@ -474,6 +573,11 @@ func (q *Query) whereClause() (string, error) {
 		}
 		conds = append(conds, quoteIdent(f.col)+" "+string(f.op)+" "+lit)
 	}
+	groups, err := q.groupConditions()
+	if err != nil {
+		return "", err
+	}
+	conds = append(conds, groups...)
 	if c := q.cursor; c != nil {
 		cmp := "<"
 		if q.order == OrderAsc {
@@ -490,8 +594,41 @@ func (q *Query) whereClause() (string, error) {
 	return strings.Join(conds, " AND "), nil
 }
 
+func (q *Query) groupConditions() ([]string, error) {
+	conds := make([]string, 0, len(q.inFilters)+len(q.notNull))
+	for _, f := range q.inFilters {
+		if err := ValidateIdent(f.col); err != nil {
+			return nil, err
+		}
+		if len(f.values) == 0 {
+			return nil, ErrInvalidQuery.WithMessage("IN 的取值集合不能为空")
+		}
+		lits := make([]string, len(f.values))
+		for i, v := range f.values {
+			lits[i] = quoteString(v)
+		}
+		conds = append(conds, quoteIdent(f.col)+" IN ("+strings.Join(lits, ", ")+")")
+	}
+	for _, group := range q.notNull {
+		if len(group) == 0 {
+			return nil, ErrInvalidQuery.WithMessage("非空条件至少需要一列")
+		}
+		tests := make([]string, len(group))
+		for i, col := range group {
+			if err := ValidateIdent(col); err != nil {
+				return nil, err
+			}
+			tests[i] = quoteIdent(col) + " IS NOT NULL"
+		}
+		conds = append(conds, "("+strings.Join(tests, " OR ")+")")
+	}
+	return conds, nil
+}
+
 func (q *Query) writeWindow(sb *strings.Builder) {
 	switch {
+	case q.bucket != nil:
+		sb.WriteString(" GROUP BY tbname, " + q.bucket.sql)
 	case q.interval != nil:
 		w := q.interval
 		sb.WriteString(" INTERVAL(" + durationLiteral(w.every))
@@ -557,7 +694,7 @@ func (c *Client) Query(ctx context.Context, q *Query, scan func(*sql.Rows) error
 }
 
 // queryRows 执行查询并调用 scan 读取结果。
-func (c *Client) queryRows(ctx context.Context, kind QueryKind, stmt string, scan func(*sql.Rows) error) error {
+func (c *queryEngine) queryRows(ctx context.Context, kind QueryKind, stmt string, scan func(*sql.Rows) error) error {
 	ctx, span := c.tracer.Start(ctx, "tdx.Query", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("db.system.name", "tdengine"),
 			attribute.String("tdx.query_kind", string(kind))))
@@ -573,24 +710,24 @@ func (c *Client) queryRows(ctx context.Context, kind QueryKind, stmt string, sca
 	return nil
 }
 
-func (c *Client) doQuery(ctx context.Context, stmt string, scan func(*sql.Rows) error) (err error) {
+func (c *queryEngine) doQuery(ctx context.Context, stmt string, scan func(*sql.Rows) error) (err error) {
 	rows, err := c.db.QueryContext(ctx, stmt)
 	if err != nil {
-		return wrapDomain("查询", err)
+		return wrapQueryError("查询", err)
 	}
 	defer func() {
 		if cerr := rows.Close(); cerr != nil && err == nil {
-			err = wrapDomain("关闭结果集", cerr)
+			err = wrapQueryError("关闭结果集", cerr)
 		}
 	}()
 	if err := scan(rows); err != nil {
 		if _, ok := ServerCode(err); ok {
-			return wrapDomain("读取结果", err)
+			return wrapQueryError("读取结果", err)
 		}
 		return fmt.Errorf("tdx: 读取结果: %w", err)
 	}
 	if err := rows.Err(); err != nil {
-		return wrapDomain("读取结果", err)
+		return wrapQueryError("读取结果", err)
 	}
 	return nil
 }

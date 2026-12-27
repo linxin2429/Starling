@@ -38,8 +38,8 @@ var statusProtocols = map[eventv1.Protocol]string{
 }
 
 // StatusConsumer 是 device-status 的消息处理器（传输层，MQ-02，设计第 6.6 节）：校验并解码 EVENTS 流上的状态事件，交给
-// biz.ConnectivityUsecase 落库，并把结果映射为 pkg/mq 的确认语义。逐条处理，span 由 pkg/mq 按消息建立；高频路径不逐条
-// 打日志（LOG-60），失败由 pkg/mq 在重投与转入 DLQ 时记录。
+// biz.ConnectivityUsecase 落库，并把结果映射为 pkg/mq 的确认语义。按批处理，span 由 pkg/mq 按批建立并关联各条消息；
+// 高频路径不逐条打日志（LOG-60），失败由 pkg/mq 在重投与转入 DLQ 时记录。
 type StatusConsumer struct {
 	uc *biz.ConnectivityUsecase
 }
@@ -47,21 +47,54 @@ type StatusConsumer struct {
 // NewStatusConsumer 创建状态事件处理器。
 func NewStatusConsumer(uc *biz.ConnectivityUsecase) *StatusConsumer { return &StatusConsumer{uc: uc} }
 
-// Handle 实现 mq.Handler：ce-type 不是状态事件时跳过（MQ-51，Ack 并计为 skipped）；格式非法、租户不一致与字段非法以
-// mq.Permanent 返回（计为 invalid，进 dlq.device.device-status）；其他错误原样返回，由 pkg/mq 退避重投。
-func (c *StatusConsumer) Handle(ctx context.Context, d *mq.Delivery) error {
+// HandleBatch 实现 mq.BatchHandler：非状态事件与模拟事件跳过（MQ-51，Ack 并计为 skipped）；格式非法、租户不一致与字段
+// 非法以 mq.Permanent 返回（计为 invalid，进 dlq.device.device-status）。其余事件按租户分组，每个租户一个事务，数据库
+// 错误只作用于该租户的事件，由 pkg/mq 退避重投。
+func (c *StatusConsumer) HandleBatch(ctx context.Context, ds []*mq.Delivery) []error {
+	errs := make([]error, len(ds))
+	evs := make([]biz.StatusEvent, len(ds))
+	var tenants []uuid.UUID
+	groups := make(map[uuid.UUID][]int)
+	for i, d := range ds {
+		if evs[i], errs[i] = c.decode(d); errs[i] != nil {
+			continue
+		}
+		tenant := evs[i].TenantID
+		if _, ok := groups[tenant]; !ok {
+			tenants = append(tenants, tenant)
+		}
+		groups[tenant] = append(groups[tenant], i)
+	}
+	for _, tenant := range tenants {
+		indexes := groups[tenant]
+		batch := make([]biz.StatusEvent, len(indexes))
+		for j, i := range indexes {
+			batch[j] = evs[i]
+		}
+		if _, err := c.uc.Apply(systemContext(ctx, tenant), tenant, batch); err != nil {
+			for _, i := range indexes {
+				errs[i] = err
+			}
+		}
+	}
+	return errs
+}
+
+func (c *StatusConsumer) decode(d *mq.Delivery) (biz.StatusEvent, error) {
 	if d.Type() != StatusEventType {
-		return mq.ErrSkip
+		return biz.StatusEvent{}, mq.ErrSkip
 	}
 	ev, err := decodeStatus(&d.Message)
-	if err != nil {
-		return mq.Permanent(c.uc.Reject(err))
+	switch {
+	case errors.Is(err, mq.ErrSkip):
+		return ev, err
+	case err != nil:
+		return ev, mq.Permanent(c.uc.Reject(err))
 	}
-	_, err = c.uc.Apply(systemContext(ctx, ev.TenantID), ev)
-	if errors.Is(err, biz.ErrStatusInvalid) {
-		return mq.Permanent(err)
+	if err = c.uc.Check(ev); err != nil {
+		return ev, mq.Permanent(err)
 	}
-	return err
+	return ev, nil
 }
 
 // decodeStatus 校验 subject（iot.evt.{p}.status.{tenant}.{pid}）、ce-tenant 与消息体（DeviceEvent STATUS）的租户一致，
@@ -88,6 +121,14 @@ func decodeStatus(m *mq.Message) (biz.StatusEvent, error) {
 	if pb.GetTenantId() != tenant.String() {
 		return biz.StatusEvent{}, errors.New("消息体 tenant_id 与 ce-tenant 不一致")
 	}
+	// 模拟上行不会生成状态事件。即使上游误发，也不能激活设备或改变真实在线状态。
+	if pb.GetSimulated() {
+		return biz.StatusEvent{}, mq.ErrSkip
+	}
+	return statusFromProto(tenant, &pb)
+}
+
+func statusFromProto(tenant uuid.UUID, pb *eventv1.DeviceEvent) (biz.StatusEvent, error) {
 	deviceID, err := uuid.Parse(pb.GetDeviceId())
 	if err != nil {
 		return biz.StatusEvent{}, fmt.Errorf("device_id 非法: %w", err)

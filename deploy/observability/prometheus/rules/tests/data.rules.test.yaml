@@ -1,0 +1,549 @@
+# 在 rules 目录执行 promtool test rules tests/data.rules.test.yaml。
+# 断言 firing 状态、服务归属、级别及安全路由，聚合后仍检查告警个数。
+rule_files:
+  - ../data.rules.yaml
+evaluation_interval: 15s
+
+tests:
+  # 同一 outbox 的副本样本按最大值处理，延迟越界不足五分钟或恰好等于阈值不告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_outbox_lag_seconds{svc="data"}'
+        values: '60x4 70x24 30x8'
+      - series: 'iot_mq_outbox_dead_records{svc="data"}'
+        values: '0x4 2x24 0x8'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataOutboxLagHigh|IotDataOutboxQuarantined"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataOutboxLagHigh|IotDataOutboxQuarantined"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotDataOutboxQuarantined", severity="warning", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataOutboxLagHigh|IotDataOutboxQuarantined"})'
+        eval_time: 6m15s
+        exp_samples:
+          - labels: '{alertname="IotDataOutboxLagHigh", severity="warning", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataOutboxQuarantined", severity="warning", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataOutboxLagHigh|IotDataOutboxQuarantined"})'
+        eval_time: 8m
+        exp_samples: []
+
+  # 磁盘不可写时打开与恢复中交替，持续未关闭仍需告警。仅熔断关闭且 schema 请求超过一分钟才判断卡住。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_tdengine_circuit_state'
+        values: '2x8 1x8 2x8 0x24'
+      - series: 'iot_data_schema_request_age_seconds'
+        values: '61x28 1x20'
+      - series: 'iot_data_product_circuit_open'
+        values: '0x4 1x28 0x16'
+      - series: 'iot_data_schema_request_circuit_open'
+        values: '0x32 1x12 0x4'
+      - series: 'iot_data_valkey_circuit_open'
+        values: '0x4 1x28 0x16'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotDataLatestCircuitOpen", severity="critical", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotDataLatestCircuitOpen", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataWriterCircuitOpen", severity="warning", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotDataLatestCircuitOpen", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataWriterCircuitOpen", severity="warning", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="IotDataLatestCircuitOpen", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataWriterDependencyCircuitOpen", severity="warning", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataSchemaRequestStuck", severity="critical", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterCircuitOpen|IotDataWriterDependencyCircuitOpen|IotDataSchemaRequestStuck|IotDataLatestCircuitOpen"})'
+        eval_time: 12m
+        exp_samples: []
+
+  # 分区 pending 先去副本重复再求和，全部暂停时即使越界也不产生新的积压告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_consumer_paused{consumer="data-writer-tdengine"}'
+        values: '1x24 0x36'
+      - series: 'iot_mq_consumer_pending_messages{consumer="data-writer-tdengine",stream="EVENTS_0",instance="a"}'
+        values: '50001x60'
+      - series: 'iot_mq_consumer_pending_messages{consumer="data-writer-tdengine",stream="EVENTS_1",instance="a"}'
+        values: '50000x60'
+      - series: 'iot_mq_consumer_pending_messages{consumer="data-writer-tdengine",stream="EVENTS_1",instance="b"}'
+        values: '50000x60'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterLagHigh"})'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterLagHigh"})'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterLagHigh"})'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotDataWriterLagHigh", severity="warning", service="data"}'
+            value: 1
+
+  # 普通死信、物模型死信和不可修复的 schema 错误。pending 和 succeeded 不算冲突。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_dlq_messages_total{svc="data",consumer="data-writer-latest",reason="invalid"}'
+        values: '0x4 1x50'
+      - series: 'iot_mq_dlq_messages_total{svc="data",consumer="data-dom-tsl",reason="invalid"}'
+        values: '0x28 1x24'
+      - series: 'iot_data_schema_requests_total{source="startup",result="pending"}'
+        values: '0+1x52'
+      - series: 'iot_data_schema_requests_total{source="tsl_published",result="succeeded"}'
+        values: '0+2x52'
+      - series: 'iot_data_schema_requests_total{source="write_compensation",result="SCHEMA_CONFLICT"}'
+        values: '0x28 1x24'
+      - series: 'iot_data_route_unknown_tenant_total'
+        values: '0+1x52'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterDlq|IotDataTslDeadLetter|IotDataSchemaConflict|IotDataRouteUnknownTenant"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterDlq|IotDataTslDeadLetter|IotDataSchemaConflict|IotDataRouteUnknownTenant"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotDataWriterDlq", severity="warning", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterDlq|IotDataTslDeadLetter|IotDataSchemaConflict|IotDataRouteUnknownTenant"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="IotDataRouteUnknownTenant", severity="critical", service="data"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriterDlq|IotDataTslDeadLetter|IotDataSchemaConflict|IotDataRouteUnknownTenant"})'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{alertname="IotDataWriterDlq", severity="warning", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataTslDeadLetter", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataSchemaConflict", severity="warning", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataRouteUnknownTenant", severity="critical", service="data"}'
+            value: 1
+
+  # 批错误按批次计算，过期行不影响结果。批次错误和 P99 连续超标后分别告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_tdx_write_errors_total{kind="expired"}'
+        values: '0+200x80'
+      - series: 'iot_tdx_write_errors_total{kind="transient"}'
+        values: '0x32 20+20x48'
+      - series: 'iot_tdx_write_duration_seconds_count'
+        values: '0+100x80'
+      - series: 'iot_tdx_write_duration_seconds_bucket{le="1.0"}'
+        values: '0+100x32 3200+25x48'
+      - series: 'iot_tdx_write_duration_seconds_bucket{le="2.0"}'
+        values: '0+100x80'
+      - series: 'iot_tdx_write_duration_seconds_bucket{le="+Inf"}'
+        values: '0+100x80'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriteErrors|IotDataWriteLatencyHigh"})'
+        eval_time: 8m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriteErrors|IotDataWriteLatencyHigh"})'
+        eval_time: 12m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriteErrors|IotDataWriteLatencyHigh"})'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotDataWriteErrors", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataWriteLatencyHigh", severity="warning", service="data"}'
+            value: 1
+
+  # invalid 按行计，恰好 1% 不告警，超过阈值并持续五分钟告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_tdx_write_errors_total{kind="invalid"}'
+        values: '0+1x32 34+2x48'
+      - series: 'iot_tdx_write_rows_total{db="db"}'
+        values: '0+99x80'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriteErrors"})'
+        eval_time: 8m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataWriteErrors"})'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotDataWriteErrors", severity="critical", service="data"}'
+            value: 1
+
+  # 仅首次出现的 CSV 计数也能触发。四种结构差异分别识别，通知安全值班。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_schema_drifts{kind="stable"}'
+        values: '0x8 1x16 0x40'
+      - series: 'iot_data_schema_drifts{kind="column"}'
+        values: '0x8 1x16 0x40'
+      - series: 'iot_data_schema_drifts{kind="tag"}'
+        values: '0x8 1x16 0x40'
+      - series: 'iot_data_schema_drifts{kind="width"}'
+        values: '0x8 1x16 0x40'
+      - series: 'iot_data_reader_adapter_writes_total{operation="insert"}'
+        values: '_x8 1 stale'
+      - series: 'iot_data_reader_adapter_writes_total{operation="stmt"}'
+        values: '_x8 1 stale'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReaderAdapterWrite|IotDataSchemaDrift"})'
+        eval_time: 1m45s
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReaderAdapterWrite|IotDataSchemaDrift"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotDataReaderAdapterWrite", severity="critical", service="data", team="security"}'
+            value: 2
+          - labels: '{alertname="IotDataSchemaDrift", severity="critical", service="data", team="security"}'
+            value: 4
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReaderAdapterWrite|IotDataSchemaDrift"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotDataReaderAdapterWrite", severity="critical", service="data", team="security"}'
+            value: 2
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReaderAdapterWrite|IotDataSchemaDrift"})'
+        eval_time: 14m
+        exp_samples: []
+
+  # 核对序列消失满十分钟触发缺失，回来后立即恢复。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_schema_check_timestamp_seconds'
+        values: '_x42 540x12'
+    promql_expr_test:
+      - expr: 'count by (cause, severity) (ALERTS{alertname="IotDataSchemaCheckStale",alertstate="firing"})'
+        eval_time: 9m
+        exp_samples: []
+      - expr: 'count by (cause, severity) (ALERTS{alertname="IotDataSchemaCheckStale",alertstate="firing"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{cause="missing", severity="warning"}'
+            value: 1
+      - expr: 'count by (cause, severity) (ALERTS{alertname="IotDataSchemaCheckStale",alertstate="firing"})'
+        eval_time: 12m
+        exp_samples: []
+
+  # 核对超过三小时未完成，时间戳仍有样本。
+  - interval: 1m
+    input_series:
+      - series: 'iot_data_schema_check_timestamp_seconds'
+        values: '0x184'
+    promql_expr_test:
+      - expr: 'count by (cause) (ALERTS{alertname="IotDataSchemaCheckStale",alertstate="firing"})'
+        eval_time: 3h
+        exp_samples: []
+      - expr: 'count by (cause) (ALERTS{alertname="IotDataSchemaCheckStale",alertstate="firing"})'
+        eval_time: 181m
+        exp_samples:
+          - labels: '{cause="stale"}'
+            value: 1
+
+  # 启动时预置零。首次属性重放只发送一条，但为每个实际消费者分别增加预期上界。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="data-writer-tdengine"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_replay_published_total{consumer="data-writer-latest"}'
+        values: '0x4 1x52'
+      - series: 'iot_mq_replayed_messages_total{consumer="data-writer-tdengine"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="data-writer-latest"}'
+        values: '0x8 1x48'
+      - series: 'iot_data_dlq_operations_total{operation="replay",result="succeeded"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_operations_total{operation="discard",result="succeeded"}'
+        values: '0+20x56'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotDataDlqReplayed", severity="info", service="data", team="security"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'sum(consumer:iot_mq_replayed_messages:increase15m)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  # 启动时预置零。首次状态重放只发送一条，但为每个实际消费者分别增加预期上界。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="data-writer-tdengine"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_replay_published_total{consumer="device-status"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_replay_published_total{consumer="command-status"}'
+        values: '0x4 1x52'
+      - series: 'iot_mq_replayed_messages_total{consumer="data-writer-tdengine"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="device-status"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="command-status"}'
+        values: '0x8 1x48'
+      - series: 'iot_data_dlq_operations_total{operation="replay",result="succeeded"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_operations_total{operation="discard",result="succeeded"}'
+        values: '0+20x56'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotDataDlqReplayed", severity="info", service="data", team="security"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataDlqReplayed|IotDataReplayUnaccounted"})'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'sum(consumer:iot_mq_replayed_messages:increase15m)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+
+  # 透传上行重放后转存 SCRIPT_RETRY。脚本消费者归入不含池名的统一发布键。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-uplink"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-script"}'
+        values: '0x4 1x52'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-uplink"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-script-p1"}'
+        values: '0x8 1x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'sum by (consumer) (consumer:iot_mq_replayed_messages:increase15m)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{consumer="processor-uplink"}'
+            value: 1
+          - labels: '{consumer="processor-script"}'
+            value: 1
+
+  # SCRIPT_RETRY 批量重放，两个脚本池合并后的 100 条与发布计数相符。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-script"}'
+        values: '0x4 100x52'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-script-p0"}'
+        values: '0x8 40x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-script-p1"}'
+        values: '0x8 60x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'sum(consumer:iot_mq_replayed_messages:increase15m)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 100
+
+  # 熔断后延迟 45 分钟消费，超过消费计数的 15 分钟窗口。发布窗口覆盖积压等待。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="data-writer-tdengine"}'
+        values: '0x4 1x224'
+      - series: 'iot_mq_replayed_messages_total{consumer="data-writer-tdengine"}'
+        values: '0x184 1x44'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 50m
+        exp_samples: []
+      - expr: 'round(sum(consumer:iot_mq_replayed_messages:increase15m))'
+        eval_time: 50m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # 发布后 PubAck 超时可以产生预期但无实际消费，不触发未登记重放。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-uplink"}'
+        values: '0x4 1x52'
+      - series: 'iot_data_dlq_operations_total{operation="replay",result="failed"}'
+        values: '0x4 1x52'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted|IotDataDlqReplayed"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # 绕过 data-api 发送上行、脚本池和未登记消费者的重放，均按消费者告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-uplink"}'
+        values: '0x56'
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-script"}'
+        values: '0x56'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-uplink"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-script-p1"}'
+        values: '0x8 1x48'
+      - series: 'iot_mq_replayed_messages_total{consumer="unknown"}'
+        values: '0x8 1x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, consumer) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, consumer) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotDataReplayUnaccounted", severity="critical", service="data", team="security", consumer="processor-uplink"}'
+            value: 1
+          - labels: '{alertname="IotDataReplayUnaccounted", severity="critical", service="data", team="security", consumer="processor-script"}'
+            value: 1
+          - labels: '{alertname="IotDataReplayUnaccounted", severity="critical", service="data", team="security", consumer="unknown"}'
+            value: 1
+
+  # 相对外推余量为 5%，刚好 105 条不超过阈值。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_dlq_replay_published_total{consumer="processor-script"}'
+        values: '0x4 100x52'
+      - series: 'iot_mq_replayed_messages_total{consumer="processor-script-p1"}'
+        values: '0x8 105x12 106x36'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotDataReplayUnaccounted"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotDataReplayUnaccounted", severity="critical", service="data", team="security"}'
+            value: 1
+
+  # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.data.v1.DataService",grpc_code="Internal"}'
+        values: '0+2x40'
+      - series: 'iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}'
+        values: '0+10x40'
+      - series: 'iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le="1.0"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="latest"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="raw"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="aggregate"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="aggregate", le="2"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, query) (ALERTS{alertstate="firing", alertname=~"IotDataQueryAvailabilityBudgetBurn|IotDataQueryLatencyHigh|IotDataWriteLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotDataQueryAvailabilityBudgetBurn", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryAvailabilityBudgetBurn", severity="warning", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="critical", service="data", query="latest"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="warning", service="data", query="latest"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="critical", service="data", query="raw"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="warning", service="data", query="raw"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="critical", service="data", query="aggregate"}'
+            value: 1
+          - labels: '{alertname="IotDataQueryLatencyHigh", severity="warning", service="data", query="aggregate"}'
+            value: 1
+          - labels: '{alertname="IotDataWriteLatencyBudgetBurn", severity="critical", service="data"}'
+            value: 1
+          - labels: '{alertname="IotDataWriteLatencyBudgetBurn", severity="warning", service="data"}'
+            value: 1
+
+  # 健康流量、未产生错误序列或服务明确排除的调用不占用预算。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.data.v1.DataService",grpc_code="InvalidArgument"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_count{query="message_trace"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="message_trace", le="0.5"}'
+        values: '0+0x40'
+      - series: 'iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}'
+        values: '0+10x40'
+      - series: 'iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le="1.0"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_count{query="latest"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_count{query="raw"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_count{query="aggregate"}'
+        values: '0+10x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="aggregate", le="2"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, query) (ALERTS{alertstate="firing", alertname=~"IotDataQueryAvailabilityBudgetBurn|IotDataQueryLatencyHigh|IotDataWriteLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # 无流量的分母不会触发燃烧率告警。
+  - interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, query) (ALERTS{alertstate="firing", alertname=~"IotDataQueryAvailabilityBudgetBurn|IotDataQueryLatencyHigh|IotDataWriteLatencyBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # OBS-71 直接校验告警文本中的实测值、定位标签和手册入口。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_reader_adapter_writes_total{operation="insert"}'
+        values: '_ _ 1'
+    alert_rule_test:
+      - alertname: IotDataReaderAdapterWrite
+        eval_time: 30s
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              service: "data"
+              team: "security"
+              operation: "insert"
+            exp_annotations:
+              summary: "专用只读适配器出现写入尝试"
+              description: "读实例的 insert 记录计数近 10 分钟最高为 1。立即按 ADR-0046 隔离核查。"
+              runbook_url: "docs/ops/runbooks/data/iot-data-reader-adapter-write.md"

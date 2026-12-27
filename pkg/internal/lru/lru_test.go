@@ -98,3 +98,30 @@ func TestConcurrent(t *testing.T) {
 	wg.Wait()
 	assert.LessOrEqual(t, c.Len(), 16)
 }
+
+func TestPeekAndEviction(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC))
+	c := New[string, int](2, time.Minute, clk)
+	_, removed := c.AddWithEviction("a", 1)
+	assert.False(t, removed)
+	c.Add("b", 2)
+	_, removed = c.AddWithEviction("b", 22)
+	assert.False(t, removed, "覆盖不计淘汰")
+	value, found := c.Peek("a")
+	assert.True(t, found)
+	assert.Equal(t, 1, value)
+	evicted, removed := c.AddWithEviction("c", 3)
+	assert.True(t, removed)
+	assert.Equal(t, 1, evicted, "Peek 不改变顺序")
+	_, found = c.Peek("a")
+	assert.False(t, found)
+	var entries []int
+	c.Range(func(_ string, v int) { entries = append(entries, v) })
+	assert.Equal(t, []int{3, 22}, entries)
+	clk.Advance(time.Minute)
+	_, found = c.Peek("c")
+	assert.False(t, found)
+	assert.Equal(t, 2, c.Len(), "只读操作不清理过期条目")
+	c.Range(func(string, int) { t.Error("不应返回过期条目") })
+}

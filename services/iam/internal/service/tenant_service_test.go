@@ -214,6 +214,7 @@ func TestTenantServiceDisableEnable(t *testing.T) {
 	cur := tenantSvcRow(userTestTenant, "acme")
 	disabled := cur.Clone()
 	disabled.State, disabled.Revision = biz.TenantDisabled, 4
+	disabled.DisabledAt, disabled.SessionsNotBefore = &tenantTestNow, &tenantTestNow
 	e.repo.EXPECT().LockTenantRow(gomock.Any(), userTestTenant).Return(cur, nil)
 	e.repo.EXPECT().MarkTenantDisabled(gomock.Any(), userTestTenant, tenantTestNow).Return(disabled, nil)
 	got, err := e.svc.DisableTenant(e.ctx, &iamv1.DisableTenantRequest{Name: name, Etag: `"3"`})

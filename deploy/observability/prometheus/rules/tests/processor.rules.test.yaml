@@ -1,0 +1,246 @@
+# 在 rules 目录执行 promtool test rules tests/processor.rules.test.yaml。
+# 断言 firing 状态、服务归属、级别及安全路由，聚合后仍检查告警个数。
+rule_files:
+  - ../processor.rules.yaml
+evaluation_interval: 15s
+
+tests:
+  # 按调用方和池隔离。短时打开和四次疑似不触发，达到五次与单次租户熔断分别按池通知。
+  - interval: 15s
+    input_series:
+      - series: 'iot_scriptclient_pool_circuit_open{job="processor",pool="p0"}'
+        values: '0x4 1x12 0x32'
+      - series: 'iot_scriptclient_suspect_total{job="processor",pool="p0"}'
+        values: '0x4 4x12 5x32'
+      - series: 'iot_scriptclient_tenant_circuit_open_total{job="processor",pool="p1"}'
+        values: '0x20 1x28'
+      - series: 'iot_scriptclient_pool_circuit_open{job="command",pool="p0"}'
+        values: '1x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, job, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotScriptCircuitOpen"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, job, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotScriptCircuitOpen"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotScriptRunnerUnavailable", severity="warning", service="processor", job="processor", pool="p0"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, job, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotScriptCircuitOpen"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="IotScriptCircuitOpen", severity="warning", service="processor", job="processor", pool="p0"}'
+            value: 1
+          - labels: '{alertname="IotScriptCircuitOpen", severity="warning", service="processor", job="processor", pool="p1"}'
+            value: 1
+
+  # 单分区超过阈值才告警。同一分区由多个实例观测，按最大值去重。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_consumer_pending_messages{consumer="processor-uplink",stream="UPLINK_00",instance="a"}'
+        values: '60000x44 100001x48'
+      - series: 'iot_mq_consumer_pending_messages{consumer="processor-uplink",stream="UPLINK_00",instance="b"}'
+        values: '70000x92'
+      - series: 'iot_mq_consumer_pending_messages{consumer="processor-uplink",stream="UPLINK_01"}'
+        values: '100000x92'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, stream) (ALERTS{alertstate="firing", alertname=~"IotProcessorConsumerLagHigh"})'
+        eval_time: 11m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, stream) (ALERTS{alertstate="firing", alertname=~"IotProcessorConsumerLagHigh"})'
+        eval_time: 22m
+        exp_samples:
+          - labels: '{alertname="IotProcessorConsumerLagHigh", severity="warning", service="processor", stream="UPLINK_00"}'
+            value: 1
+
+  # 调度和产品熔断独立。非上行消费者须同时命中同实例的 EVENTS 熔断，隔离脚本池自身暂停。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_consumer_paused{consumer="processor-script-p1",instance="a"}'
+        values: '1x40'
+      - series: 'iot_processor_circuit_open{dependency="events",instance="a"}'
+        values: '0x8 1x8 0x24'
+      - series: 'iot_processor_circuit_open{dependency="events",instance="b"}'
+        values: '1x40'
+      - series: 'iot_processor_circuit_open{dependency="scheduler"}'
+        values: '1x16 0x24'
+      - series: 'iot_processor_product_circuit_open'
+        values: '0x8 1x8 0x24'
+      - series: 'iot_mq_consumer_paused{consumer="processor-uplink"}'
+        values: '0x24 1x16'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorUplinkPaused|IotProcessorSchedulerCircuitOpen|IotProcessorProductCircuitOpen"})'
+        eval_time: 45s
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorUplinkPaused|IotProcessorSchedulerCircuitOpen|IotProcessorProductCircuitOpen"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotProcessorSchedulerCircuitOpen", severity="warning", service="processor"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorUplinkPaused|IotProcessorSchedulerCircuitOpen|IotProcessorProductCircuitOpen"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotProcessorUplinkPaused", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorSchedulerCircuitOpen", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorProductCircuitOpen", severity="warning", service="processor"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorUplinkPaused|IotProcessorSchedulerCircuitOpen|IotProcessorProductCircuitOpen"})'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorUplinkPaused|IotProcessorSchedulerCircuitOpen|IotProcessorProductCircuitOpen"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotProcessorUplinkPaused", severity="warning", service="processor"}'
+            value: 1
+
+  # 会话读取与其他防抖降级分别通知，持续错误、首次审计缺口各有自己的时间窗。
+  - interval: 15s
+    input_series:
+      - series: 'iot_processor_debounce_degraded_total{cause="session_read"}'
+        values: '0+1x40'
+      - series: 'iot_processor_debounce_degraded_total{cause="scheduler"}'
+        values: '0x16 1x24'
+      - series: 'iot_processor_dedup_errors_total'
+        values: '0+1x40'
+      - series: 'iot_processor_script_override_sync_failures_total'
+        values: '0+1x40'
+      - series: 'iot_processor_audit_result_failures_total'
+        values: '0x28 1x12'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorTimerSessionDegraded|IotProcessorDebounceDegraded|IotProcessorDedupUnavailable|IotProcessorScriptOverrideStale|IotProcessorAuditResultFailing"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorTimerSessionDegraded|IotProcessorDebounceDegraded|IotProcessorDedupUnavailable|IotProcessorScriptOverrideStale|IotProcessorAuditResultFailing"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotProcessorTimerSessionDegraded", severity="warning", service="processor"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorTimerSessionDegraded|IotProcessorDebounceDegraded|IotProcessorDedupUnavailable|IotProcessorScriptOverrideStale|IotProcessorAuditResultFailing"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotProcessorTimerSessionDegraded", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorDedupUnavailable", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorScriptOverrideStale", severity="warning", service="processor"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorTimerSessionDegraded|IotProcessorDebounceDegraded|IotProcessorDedupUnavailable|IotProcessorScriptOverrideStale|IotProcessorAuditResultFailing"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotProcessorTimerSessionDegraded", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorDebounceDegraded", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorDedupUnavailable", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorScriptOverrideStale", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorAuditResultFailing", severity="warning", service="processor"}'
+            value: 1
+
+  # 低时长与低容量必须同时成立，容量恰好 45% 不触发。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_stream_buffer_seconds{stream="SCRIPT_RETRY"}'
+        values: '599x8 600x8 200x16'
+      - series: 'stream:iot_mq_remaining_bytes:min{stream_name="SCRIPT_RETRY"}'
+        values: '45x8 40x24'
+      - series: 'stream:iot_mq_limit_bytes:max{stream_name="SCRIPT_RETRY"}'
+        values: '100x32'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorScriptRetryBufferLow"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorScriptRetryBufferLow"})'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorScriptRetryBufferLow"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotProcessorScriptRetryBufferLow", severity="critical", service="processor"}'
+            value: 1
+
+  # 平台侧转存和租户过载分开统计，池未熔断时仍可发现容量不足。
+  - interval: 15s
+    input_series:
+      - series: 'iot_processor_script_retry_total{job="processor",pool="p0",reason="platform"}'
+        values: '0x48 1+1x32'
+      - series: 'iot_processor_script_retry_total{job="processor",pool="p1",reason="tenant_overload"}'
+        values: '0+1x80'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotProcessorScriptTenantOverloaded"})'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotProcessorScriptTenantOverloaded"})'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotProcessorScriptTenantOverloaded", severity="warning", service="processor", pool="p1"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, pool) (ALERTS{alertstate="firing", alertname=~"IotScriptRunnerUnavailable|IotProcessorScriptTenantOverloaded"})'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="IotScriptRunnerUnavailable", severity="warning", service="processor", pool="p0"}'
+            value: 1
+          - labels: '{alertname="IotProcessorScriptTenantOverloaded", severity="warning", service="processor", pool="p1"}'
+            value: 1
+
+  # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService",grpc_code="Unavailable"}'
+        values: '0+1x40'
+      - series: 'iot_processor_process_duration_seconds_count{source="script_retry"}'
+        values: '0+10x40'
+      - series: 'iot_processor_process_duration_seconds_bucket{source="script_retry", le="1.0"}'
+        values: '0+0x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorLatencyBudgetBurn|IotProcessorApiAvailabilityBudgetBurn"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotProcessorLatencyBudgetBurn", severity="critical", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorLatencyBudgetBurn", severity="warning", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorApiAvailabilityBudgetBurn", severity="critical", service="processor"}'
+            value: 1
+          - labels: '{alertname="IotProcessorApiAvailabilityBudgetBurn", severity="warning", service="processor"}'
+            value: 1
+
+  # 健康流量、未产生错误序列或服务明确排除的调用不占用预算。
+  - interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.processor.v1.ProcessorScriptCircuitService",grpc_code="PermissionDenied"}'
+        values: '0+1x40'
+      - series: 'iot_processor_process_duration_seconds_count{source="uplink"}'
+        values: '0+10x40'
+      - series: 'iot_processor_process_duration_seconds_bucket{source="uplink", le="1"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorLatencyBudgetBurn|IotProcessorApiAvailabilityBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # 无流量的分母不会触发燃烧率告警。
+  - interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotProcessorLatencyBudgetBurn|IotProcessorApiAvailabilityBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # OBS-71 直接校验告警文本中的实测值、定位标签和手册入口。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_consumer_paused{consumer="processor-uplink"}'
+        values: '1x4'
+    alert_rule_test:
+      - alertname: IotProcessorUplinkPaused
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              service: "processor"
+            exp_annotations:
+              summary: "上行或受 EVENTS 影响的消费者暂停拉取"
+              description: "消费者暂停标志为 1，已持续至少 1 分钟。检查流剩余容量和 product 熔断。"
+              runbook_url: "docs/ops/runbooks/processor/iot-processor-uplink-paused.md"

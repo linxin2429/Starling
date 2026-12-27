@@ -1,0 +1,48 @@
+# script 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/script.rules.yaml。
+version: "prometheus/v1"
+service: "script"
+labels:
+  team: platform
+slos:
+  - name: "availability"
+    objective: 99.9
+    description: "全部内部方法未返回服务端错误的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotScriptAvailabilityBudgetBurn
+      labels:
+        service: script
+      annotations:
+        runbook_url: "docs/ops/runbooks/script/iot-script-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "latency"
+    objective: 99
+    description: "三个批量方法在 250 ms 内完成的比例，排除草稿执行"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[{{.window}}])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[{{.window}}]))
+    alerting:
+      name: IotScriptLatencyBudgetBurn
+      labels:
+        service: script
+      annotations:
+        runbook_url: "docs/ops/runbooks/script/iot-script-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

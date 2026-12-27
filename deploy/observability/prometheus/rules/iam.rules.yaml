@@ -540,3 +540,18 @@ groups:
           summary: "iam outbox 有被隔离的记录"
           description: "有 {{ $value }} 条 outbox 记录因无法发布被隔离（dead_at），对应事件不会自动送达"
           runbook_url: "docs/ops/runbooks/iam/iot-iam-outbox-quarantined.md"
+
+      - alert: IotIamAccessKeyResolveBurst
+        expr: |
+          sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m])) > 6000
+            and sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m]))
+              > 10 * (sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[1h] offset 10m)) / 6
+                or sum(increase(iot_iam_access_key_resolves_total{result=~"found|not_found"}[10m])) * 0)
+        labels:
+          severity: info
+          service: iam
+          team: security
+        annotations:
+          summary: "访问密钥解析突增"
+          description: "近 10 分钟解析 {{ $value | humanize }} 次，超过基线 10 倍，请核对 apigw 的来源与密钥标识"
+          runbook_url: "docs/ops/runbooks/iam/iot-iam-access-key-resolve-burst.md"

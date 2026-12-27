@@ -35,7 +35,7 @@ func (a *app) outboxCommand() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&r.Service, "service", "", "服务名（iam、product、device、pki）")
+	f.StringVar(&r.Service, "service", "", "服务名（iam、product、device、pki、command、scheduler、data）")
 	f.StringVar(&r.TenantID, "tenant-id", "", "只选该租户的记录（UUIDv7）")
 	f.BoolVar(&r.Platform, "platform", false, "只选 tenant_id 为空的事件，不跨租户")
 	f.StringArrayVar(&r.IDs, "id", nil, "事件 ID（UUIDv7），多个 ID 请重复使用 --id")

@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
+	"github.com/linxin2429/Starling/pkg/scriptclient"
 )
 
 // Name 是服务名。
@@ -32,12 +33,14 @@ const (
 	PermResolveProductConfig = "product:productConfig:resolve"
 	PermResolveThingModel    = "product:thingModel:resolve"
 	PermResolveStorageSchema = "product:storageSchema:resolve"
+	PermResolveProductScript = "product:productScript:resolve"
 	PermVerifyProductSecret  = "product:productSecret:verify"
 )
 
 // internalPermissions 是全部内部权限码。
 var internalPermissions = []string{
-	PermResolveProductConfig, PermResolveThingModel, PermResolveStorageSchema, PermVerifyProductSecret,
+	PermResolveProductConfig, PermResolveThingModel, PermResolveStorageSchema,
+	PermVerifyProductSecret, PermResolveProductScript,
 }
 
 // 字节单位。
@@ -77,6 +80,8 @@ type Config struct {
 	IAM grpcx.ClientConfig `koanf:"iam"`
 	// Device 为删除产品前核实设备数的客户端配置，单次调用最多 1s，不重试。
 	Device grpcx.ClientConfig `koanf:"device"`
+	// Script 为草稿检查与调试使用的脚本池，池名与专属表须与 processor、command 一致。
+	Script scriptclient.Config `koanf:"script"`
 	// Internal 为内部接口的调用方白名单。
 	Internal InternalConfig `koanf:"internal"`
 	// Pagination 为 page_token 签名密钥。
@@ -85,7 +90,7 @@ type Config struct {
 	TSL TSLConfig `koanf:"tsl"`
 	// Quota 为部署级配额（D14）。
 	Quota QuotaConfig `koanf:"quota"`
-	// RateLimit 为物模型计算类操作与发布的按租户限流（每副本，D14）。
+	// RateLimit 为物模型与解析脚本的按租户限流（每副本，D14）。
 	RateLimit RateLimitConfig `koanf:"ratelimit"`
 	// Broadcast 为 iam 权限变更广播订阅参数。
 	Broadcast BroadcastConfig `koanf:"broadcast"`
@@ -138,7 +143,7 @@ type ServiceTokenConfig struct {
 
 // InternalConfig 是内部接口的调用方白名单。
 type InternalConfig struct {
-	// Callers 为服务名 → 允许的内部权限码；product:productSecret:verify 只能授予 device（配置校验强制）。
+	// Callers 为服务名 → 允许的内部权限码；签名校验只授予 device，脚本读取只授予 script（配置校验强制）。
 	Callers map[string][]string `koanf:"callers"`
 }
 
@@ -160,15 +165,21 @@ type TSLConfig struct {
 type QuotaConfig struct {
 	// ProductsPerTenant 为每租户未删除的产品数上限（1～100000，默认 1000）。
 	ProductsPerTenant int `koanf:"products_per_tenant"`
-	// TSLBytesPerTenant 为每租户物模型存储计费字节上限（64 MiB～64 GiB，默认 1 GiB）：草稿与版本文档、
+	// TSLBytesPerTenant 为每租户物模型和脚本存储计费字节上限（64 MiB～64 GiB，默认 1 GiB）：草稿与版本文档、
 	// 发布事件的存储 schema、每产品固定 4 KiB（含软删除且未清理的产品）。
 	TSLBytesPerTenant int64 `koanf:"tsl_bytes_per_tenant"`
+	// ScriptVersionsPerProduct 为每产品脚本版本数上限（10～10000，默认 500）。
+	ScriptVersionsPerProduct int `koanf:"script_versions_per_product"`
 	// ThingModelVersionsPerProduct 为每产品已发布物模型版本数上限（10～10000，默认 500）。
 	ThingModelVersionsPerProduct int `koanf:"thing_model_versions_per_product"`
 }
 
-// RateLimitConfig 是物模型计算类操作与发布的按租户限流（每副本）。
+// RateLimitConfig 是物模型与解析脚本的按租户限流（每副本）。
 type RateLimitConfig struct {
+	// ScriptDraft 为脚本编辑、回溯、调试与发布的限额，默认每秒 2 次、突发 10。
+	ScriptDraft ratelimit.Limit `koanf:"script_draft"`
+	// ScriptPublish 为脚本发布的额外限额，默认每分钟 10 次。
+	ScriptPublish ratelimit.Limit `koanf:"script_publish"`
 	// TSLCompute 为草稿的更新、导入、回溯，试算与发布的限额，默认每秒 2 次、突发 10。
 	TSLCompute ratelimit.Limit `koanf:"tsl_compute"`
 	// TSLPublish 为发布物模型的限额（在 TSLCompute 之外另计），默认每分钟 10 次。
@@ -201,6 +212,7 @@ func DefaultConfig() Config {
 		IAM:    iamClientConfig(),
 		Device: deviceClientConfig(),
 		Internal: InternalConfig{Callers: map[string][]string{
+			"script":    {PermResolveProductScript},
 			"connector": {PermResolveProductConfig},
 			"processor": {PermResolveProductConfig, PermResolveThingModel},
 			"device":    {PermResolveProductConfig, PermVerifyProductSecret},
@@ -210,10 +222,13 @@ func DefaultConfig() Config {
 		TSL: TSLConfig{TextExtThreshold: 1024},
 		Quota: QuotaConfig{
 			ProductsPerTenant: 1000, TSLBytesPerTenant: gib, ThingModelVersionsPerProduct: 500,
+			ScriptVersionsPerProduct: 500,
 		},
 		RateLimit: RateLimitConfig{
-			TSLCompute: ratelimit.Limit{Rate: 2, Burst: 10, Period: time.Second},
-			TSLPublish: ratelimit.PerMinute(10),
+			TSLCompute:    ratelimit.Limit{Rate: 2, Burst: 10, Period: time.Second},
+			TSLPublish:    ratelimit.PerMinute(10),
+			ScriptDraft:   ratelimit.Limit{Rate: 2, Burst: 10, Period: time.Second},
+			ScriptPublish: ratelimit.PerMinute(10),
 		},
 		Broadcast: BroadcastConfig{MaxVersionJump: 1000},
 	}
@@ -243,6 +258,9 @@ func (c Config) Validate() error {
 	errs := []error{
 		c.App.Validate(), c.DB.Validate(), c.Migrate.Validate(), c.NATS.Validate(), c.Outbox.Validate(),
 		c.KMS.Validate(prod), c.validateTokens(), c.validateInternal(), c.validateLimits(),
+	}
+	if err := c.Script.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("script.pools: %w", err))
 	}
 	if c.DB.AllowPlatform {
 		errs = append(errs, errors.New("db 不能启用平台模式（product 在 P1 没有平台任务）"))
@@ -291,7 +309,7 @@ func (c Config) validateTokens() error {
 	return errors.Join(errs...)
 }
 
-// validateInternal 校验调用方白名单：只能出现内部权限码，product:productSecret:verify 只能授予 device。
+// validateInternal 校验调用方白名单：只能出现内部权限码，签名校验只授予 device，脚本读取只授予 script。
 func (c Config) validateInternal() error {
 	var errs []error
 	for svc, perms := range c.Internal.Callers {
@@ -301,6 +319,9 @@ func (c Config) validateInternal() error {
 		for _, p := range perms {
 			if !slices.Contains(internalPermissions, p) {
 				errs = append(errs, fmt.Errorf("internal.callers.%s 含非内部权限码 %s", svc, p))
+			}
+			if p == PermResolveProductScript && svc != "script" {
+				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 script）", svc, p))
 			}
 			if p == PermVerifyProductSecret && svc != "device" {
 				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 device）", svc, p))
@@ -326,7 +347,11 @@ func (c Config) validateLimits() error {
 	if q.ThingModelVersionsPerProduct < 10 || q.ThingModelVersionsPerProduct > 10000 {
 		errs = append(errs, errors.New("quota.thing_model_versions_per_product 须在 10～10000 之间"))
 	}
+	if q.ScriptVersionsPerProduct < 10 || q.ScriptVersionsPerProduct > 10000 {
+		errs = append(errs, errors.New("quota.script_versions_per_product 须在 10～10000 之间"))
+	}
 	for name, l := range map[string]ratelimit.Limit{
+		"ratelimit.script_draft": c.RateLimit.ScriptDraft, "ratelimit.script_publish": c.RateLimit.ScriptPublish,
 		"ratelimit.tsl_compute": c.RateLimit.TSLCompute, "ratelimit.tsl_publish": c.RateLimit.TSLPublish,
 	} {
 		if err := l.Validate(); err != nil {

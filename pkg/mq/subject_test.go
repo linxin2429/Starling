@@ -27,6 +27,12 @@ func TestSubjectBuilders(t *testing.T) {
 		want string
 	}{
 		{"uplink", UplinkSubject(3), "iot.up.3"},
+		{"sim", UplinkSimSubject(1), "iot.up.1.sim"},
+		{"timer", TimerSubject("processor", "offline"), "timer.processor.offline"},
+		{"script", ScriptRetrySubject("pool1", false), "iot.scriptretry.pool1"},
+		{"script sim", ScriptRetrySubject("pool2", true), "iot.scriptretry.pool2.sim"},
+		{"realtime filter", RealtimeFilter(tenantA), "rt." + tenantHex + ".>"},
+		{"task type", TaskUpdatedType("data", "dlq_replay"), "iot.data.dlq_replay.task_updated.v1"},
 		{
 			"event", EventSubject(3, EventTypeProp, tenantA, productA),
 			"iot.evt.3.prop." + tenantHex + "." + productHex,
@@ -59,7 +65,7 @@ func TestSubjectBuilders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, tt.got)
-			if tt.name != "event filter" {
+			if tt.name != "event filter" && tt.name != "realtime filter" {
 				assert.NoError(t, ValidateSubject(tt.got))
 			}
 		})
@@ -106,7 +112,7 @@ func TestValidateSubjectAndFilter(t *testing.T) {
 func TestValidEventType(t *testing.T) {
 	t.Parallel()
 	for typ, ok := range map[string]bool{
-		"prop": true, "geofence": true, "req.ntp": true, "req.": false, "req.A": false, "unknown": false, "": false,
+		"delivery": true, "prop": true, "geofence": true, "req.ntp": true, "req.": false, "req.A": false, "unknown": false, "": false,
 	} {
 		assert.Equal(t, ok, ValidEventType(typ), typ)
 	}
@@ -139,6 +145,7 @@ func TestPartition(t *testing.T) {
 func TestStreamFamily(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]string{
+		"timer.svc.kind": "TIMERS", "iot.scriptretry.foo": "SCRIPT_RETRY",
 		"iot.up.1": "UPLINK", "iot.evt.1.prop.a.b": "EVENTS", "iot.trace.0": "TRACE",
 		"dom.a.b.c": "DOMAIN", "task.a.b": "TASKS", "notify.a.b": "NOTIFY", "audit.a.b.c": "AUDIT",
 		"sink.a.b": "SINK", "sub.a.b": "SUB", "dlq.a.b": "DLQ", "iot.down.n": "core",

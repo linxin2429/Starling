@@ -16,51 +16,79 @@ groups:
   - name: iot-apigw
     rules:
       # ---- SLI 错误比例（OBS-90 记录规则；供燃烧率告警与看板使用） ----
-      # 可用性：北向请求返回 5xx 的比例（含 Valkey 故障时 fail closed 的 503 与后端超时的 504）。
+      # 可用性：北向 5xx 比例。两条等待设备应答的路由只从分子排除 504，分母保留全部请求。
       - record: service:apigw_api_errors:ratio_rate5m
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[5m]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[5m])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[5m])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[5m]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate30m
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[30m]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[30m])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[30m])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[30m]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate1h
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1h]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1h])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[1h])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[1h]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate2h
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[2h]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[2h])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[2h])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[2h]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate6h
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[6h]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[6h])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[6h])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[6h]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate1d
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1d]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[1d])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[1d])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[1d]))
         labels:
           service: apigw
       - record: service:apigw_api_errors:ratio_rate3d
         expr: |
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[3d]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[3d])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[3d])
+          )
             / sum(rate(iot_http_requests_total{service="apigw", server="api"}[3d]))
         labels:
           service: apigw
 
-      # 延迟：北向请求耗时超过 1 秒（le="1"，北向专用桶保留了 1 秒桶）的比例，含登录的 argon2id。
+      # 延迟：北向请求耗时超过 1 秒（le="1"，北向专用桶保留了 1 秒桶）的比例，含登录的 argon2id。网关不记录两条等待设备的路由的时延。
       - record: service:apigw_api_slow:ratio_rate5m
         expr: |
           1 - sum(rate(iot_http_request_duration_seconds_bucket{service="apigw", server="api", le="1"}[5m]))

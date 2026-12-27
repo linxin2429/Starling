@@ -50,19 +50,26 @@ func New(ctx context.Context, cfg *conf.Config, opts ...app.Option) (_ *Handle, 
 // Register 在 a 上装配 pki 服务：建立连接、完成公共装配与方法注册，并把 gRPC 与后台组件加入 a。
 // 监听端口在此建立（端口冲突时立即失败），由组件运行时接管。pki 没有业务 HTTP 端口（管理端口由 app 提供）。
 func Register(ctx context.Context, a *app.App, cfg *conf.Config) (_ *Handle, err error) {
-	h := &Handle{app: a}
 	in, err := openInfra(ctx, a, cfg)
 	if err != nil {
 		return nil, err
 	}
+	return register(ctx, a, cfg, in)
+}
+
+func register(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*Handle, error) {
+	h := &Handle{app: a}
 	w, err := wire(a, cfg, in)
 	if err != nil {
 		return nil, err
 	}
-	// 共享环境需要在监听前核对已导入的签发材料，防止复用开发库或旧备份。
+	// 共享环境在监听前核对公开签发链与平台账号。KMS 暂不可用时允许重启和扩容。
 	if cfg.App.StrictSecrets() {
-		if err := w.store.Ready(ctx); err != nil {
-			return nil, fmt.Errorf("pki: 启动时签发材料检查失败: %w", err)
+		if err := w.store.ChainReady(ctx); err != nil {
+			return nil, fmt.Errorf("pki: 启动时签发链检查失败: %w", err)
+		}
+		if err := in.platform.Ping(ctx); err != nil {
+			return nil, fmt.Errorf("pki: 启动时平台连接池检查失败: %w", err)
 		}
 	}
 	comps, err := w.components(ctx)

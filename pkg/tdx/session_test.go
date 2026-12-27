@@ -44,14 +44,14 @@ func TestWritePoolClose(t *testing.T) {
 	t.Parallel()
 	w := &fakeWriter{}
 	p := newWritePool("iot_d90", 1, 4, w.dial)
-	s, err := p.acquire(t.Context())
+	s, err := p.acquire(t.Context(), "stmt")
 	require.NoError(t, err)
 	p.close()
 	p.close() // 幂等
-	_, err = p.acquire(t.Context())
+	_, err = p.acquire(t.Context(), "stmt")
 	require.ErrorIs(t, err, ErrClosed)
 	p.release(s, false) // 关闭后归还：连接被关闭
 	assert.False(t, s.conn.alive())
-	_, err = p.acquire(t.Context())
+	_, err = p.acquire(t.Context(), "stmt")
 	require.ErrorIs(t, err, ErrClosed)
 }

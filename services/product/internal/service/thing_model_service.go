@@ -217,14 +217,9 @@ func (s *ThingModelService) versionRef(ctx context.Context, name string) (uuid.U
 	return caller.TenantID, pid, vid, nil
 }
 
-// ListThingModelVersions 实现 ThingModelService：按版本号降序，不支持自定义排序与 skip，结果不含物模型内容。
-func (s *ThingModelService) ListThingModelVersions(ctx context.Context, req *productv1.ListThingModelVersionsRequest,
-) (*productv1.ListThingModelVersionsResponse, error) {
-	tenantID, productID, err := target(ctx, req.GetParent())
-	if err != nil {
-		return nil, err
-	}
-	filter, err := listing.ParseFilter(req.GetFilter(), versionFilterFields)
+// versionFilter 限制物模型与脚本版本列表的过滤运算符。
+func versionFilter(raw string) ([]listing.FilterCondition, error) {
+	filter, err := listing.ParseFilter(raw, versionFilterFields)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +227,20 @@ func (s *ThingModelService) ListThingModelVersions(ctx context.Context, req *pro
 		if c.Op != listing.OpEq && c.Op != listing.OpGe && c.Op != listing.OpLe {
 			return nil, biz.InvalidField("filter", "version 只支持 =、>=、<=")
 		}
+	}
+	return filter, nil
+}
+
+// ListThingModelVersions 实现 ThingModelService：按版本号降序，不支持自定义排序与 skip，结果不含物模型内容。
+func (s *ThingModelService) ListThingModelVersions(ctx context.Context, req *productv1.ListThingModelVersionsRequest,
+) (*productv1.ListThingModelVersionsResponse, error) {
+	tenantID, productID, err := target(ctx, req.GetParent())
+	if err != nil {
+		return nil, err
+	}
+	filter, err := versionFilter(req.GetFilter())
+	if err != nil {
+		return nil, err
 	}
 	page, err := s.pager.Resolve(pagination.Request{PageSize: req.GetPageSize(), PageToken: req.GetPageToken()},
 		versionCollection, tenantID.String(), req.GetParent(), req.GetFilter())

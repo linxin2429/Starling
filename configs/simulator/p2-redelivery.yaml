@@ -1,0 +1,30 @@
+version: 1
+name: p2-redelivery
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [load_a, load_b]
+groups:
+  - {name: json4, profile: json4, count: 5000}
+  - {name: raw4, profile: raw4, count: 500}
+connect: {rate: 1000}
+load:
+  rate: 550
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+downlink:
+  rate: 10
+  mix: {property_set: 60, service_async: 20, service_sync: 20}
+phases:
+  - {name: warmup, duration: 3m, load_ratio: 0.2}
+  - {name: steady, duration: 10m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: steady
+    type: resend
+    select: {group: json4, ratio: 0.2}
+    duration: 10m
+  - at: steady+1m
+    type: disconnect
+    select: {group: json4, ratio: 0.05}
+    mode: reset
+    hold: 20s
+    over: 10s

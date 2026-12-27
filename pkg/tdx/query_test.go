@@ -75,6 +75,16 @@ func TestQueryBuild(t *testing.T) {
 			kind: QueryAgg,
 		},
 		{
+			name: "group_by_tbname",
+			q: NewQuery("iot_d90", "event").Select(TbName(), TimeBucket(time.Minute), Agg(AggCount, "")).
+				Tenant(tid).TimeRange(t0, t1).Where("product_id", OpEq, dev1).GroupByTbname(time.Minute).Limit(62505),
+			want: "SELECT tbname, TIMETRUNCATE(`ts`, 1m), COUNT(*) FROM `iot_d90`.`event`" +
+				" WHERE `tenant_id` = '" + tid + "' AND `ts` >= '2026-11-08T00:00:00.000Z'" +
+				" AND `ts` < '2026-11-09T00:00:00.000Z' AND `product_id` = '" + dev1 + "'" +
+				" GROUP BY tbname, TIMETRUNCATE(`ts`, 1m) LIMIT 62505",
+			kind: QueryAgg,
+		},
+		{
 			name: "interval_offset_utc8",
 			q: NewQuery("iot_d90", "prop_x").Select(WStart(), Agg(AggSum, "c_energy")).Tenant(tid).
 				TimeRange(t0, t1).Interval(24*time.Hour, 16*time.Hour, FillNone).Limit(400),
@@ -150,6 +160,11 @@ func TestQueryBuildRejects(t *testing.T) {
 		{"partition_without_slimit", base().PartitionByTbname(), ErrInvalidQuery},
 		{"slimit_without_partition", base().SLimit(10), ErrInvalidQuery},
 		{"two_windows", base().Interval(time.Hour, 0, FillNone).StateWindow("c"), ErrInvalidQuery},
+		{"group_with_window", base().GroupByTbname(time.Minute).Interval(time.Hour, 0, FillNone), ErrInvalidQuery},
+		{"group_with_partition", base().GroupByTbname(time.Minute).PartitionByTbname().SLimit(1), ErrInvalidQuery},
+		{"group_with_cursor", base().GroupByTbname(time.Minute).After(Cursor{TS: t0}), ErrInvalidQuery},
+		{"bad_bucket", base().GroupByTbname(24 * time.Hour), ErrInvalidQuery},
+		{"bad_bucket_column", base().Select(TimeBucket(time.Millisecond)), ErrInvalidQuery},
 		{"bad_interval", base().Interval(time.Hour, time.Hour, FillNone), ErrInvalidQuery},
 		{"bad_fill", base().Interval(time.Hour, 0, "VALUE"), ErrInvalidQuery},
 		{"bad_state_col", base().StateWindow("C"), ErrInvalidIdentifier},
@@ -223,7 +238,8 @@ func FuzzQueryBuild(f *testing.F) {
 	f.Add(dev1, "\x00'", "'); DROP DATABASE iot_d90; --")
 	f.Fuzz(func(t *testing.T, tenant, val, key string) {
 		q := NewQuery("iot_d90", "event").Select(Col("ts")).Tenant(tenant).TimeRange(t0, t1).
-			Where("c_label", OpEq, val).After(Cursor{TS: t0.Add(time.Hour), KeyColumn: "mid", Key: key}).Limit(10)
+			Where("c_label", OpEq, val).WhereIn("event_id", val, key).
+			After(Cursor{TS: t0.Add(time.Hour), KeyColumn: "mid", Key: key}).Limit(10)
 		sqlText, err := q.Build()
 		if err != nil {
 			if ValidateCompactID(tenant) == nil {
@@ -262,4 +278,60 @@ func stripLiterals(t *testing.T, s string) string {
 		t.Fatalf("字面量未闭合: %q", s)
 	}
 	return out.String()
+}
+
+func TestQueryPropertyAndPagingExpressions(t *testing.T) {
+	t.Parallel()
+	q := selectLabel().WhereIn("event_id", "a", "b'").
+		WhereAnyNotNull("c_1", "c_2").WhereAnyNotNull("c_3").OrderByKey(OrderAsc, "mid")
+	text, err := q.Build()
+	require.NoError(t, err)
+	require.Contains(t, text, "AND `event_id` IN ('a', 'b\\'')")
+	require.Contains(t, text, "AND (`c_1` IS NOT NULL OR `c_2` IS NOT NULL) AND (`c_3` IS NOT NULL)")
+	require.Contains(t, text, "ORDER BY `ts` ASC, `mid` ASC LIMIT 5")
+	text, err = q.After(Cursor{TS: t0, KeyColumn: "mid", Key: "m1"}).Build()
+	require.NoError(t, err)
+	require.Contains(t, text, "AND `mid` > 'm1')) ORDER BY `ts` ASC, `mid` ASC")
+	text, err = NewQuery("db", "prop").Select(LastWithTime("c_x", "t1")...).Select(SumDouble("c_n")).
+		Tenant(tid).TimeRange(t0, t1).Limit(1).Build()
+	require.NoError(t, err)
+	require.Contains(t, text, "SELECT LAST(`c_x`), COLS(LAST(`c_x`), `ts` AS `t1`), SUM(CAST(`c_n` AS DOUBLE))")
+	require.NotContains(t, text, "ORDER BY")
+	for _, q := range []*Query{
+		selectLabel().WhereIn("event_id"),
+		selectLabel().WhereIn("a;drop", "ok"),
+		selectLabel().WhereAnyNotNull(),
+		selectLabel().WhereAnyNotNull("a", "1=1"),
+		selectLabel().Select(LastWithTime("a", "bad`")...),
+		selectLabel().Select(LastWithTime("unknown()", "a")...),
+		selectLabel().Select(SumDouble("a; drop")),
+		selectLabel().OrderByKey(OrderAsc, ""),
+		selectLabel().OrderByKey(Order(2), "mid"),
+		selectLabel().OrderByKey(OrderAsc, "mid").After(Cursor{TS: t0, KeyColumn: "other"}),
+		selectLabel().OrderByKey(OrderAsc, "mid").Select(SumDouble("a")),
+	} {
+		_, err := q.Build()
+		require.Error(t, err)
+	}
+}
+
+func TestDatabaseSpecs(t *testing.T) {
+	t.Parallel()
+	specs := DatabaseSpecs()
+	require.Len(t, specs, 7)
+	for _, s := range specs {
+		got, ok := LookupDatabase(s.Name)
+		require.True(t, ok)
+		require.Equal(t, s, got)
+		device, ok := DatabaseForTier(s.Tier)
+		require.Equal(t, s.Tier != "", ok)
+		if ok {
+			require.Equal(t, s, device)
+		}
+	}
+	specs[0].Name = "edited"
+	_, ok := LookupDatabase("edited")
+	require.False(t, ok)
+	_, ok = DatabaseForTier("d7")
+	require.False(t, ok)
 }

@@ -3,13 +3,21 @@ go 1.27.5
 use (
 	./api
 	./apps/iotctl
+	./apps/simulator
 	./pkg
 	./protocol
 	./sdk/device-go
 	./services/apigw
+	./services/command
+	./services/connector
+	./services/data
 	./services/device
 	./services/iam
 	./services/pki
+	./services/processor
 	./services/product
+	./services/push
+	./services/scheduler
+	./services/script
 	./test
 )

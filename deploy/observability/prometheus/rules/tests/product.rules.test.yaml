@@ -234,3 +234,33 @@ tests:
             value: 1
           - labels: '{severity="warning"}'
             value: 1
+
+  - name: 脚本调试独立限流，发布检查持续不可用，ScriptService 纳入北向 SLO
+    interval: 15s
+    input_series:
+      - series: 'iot_product_script_publishes_total{result="unavailable"}'
+        values: '0+1x60 60x44'
+      - series: 'iot_ratelimit_requests_total{limiter="product_script_draft",result="limited"}'
+        values: '0+3x60 180x44'
+      - series: 'iot_ratelimit_requests_total{limiter="product_script_publish",result="allowed"}'
+        values: '0+30x104'
+      - series: 'grpc_server_handled_total{grpc_service="iot.product.v1.ScriptService",grpc_code="Unavailable"}'
+        values: '0+1x104'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",alertname="IotProductScriptCheckUnavailable"}
+        eval_time: 10m
+        exp_samples: []
+      - expr: count by (alertname, severity) (ALERTS{alertstate="firing",alertname=~"IotProduct(ScriptCheckUnavailable|TslRateLimited|ApiAvailabilityBudgetBurn)"})
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotProductScriptCheckUnavailable",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotProductTslRateLimited",severity="info"}'
+            value: 1
+          - labels: '{alertname="IotProductApiAvailabilityBudgetBurn",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotProductApiAvailabilityBudgetBurn",severity="critical"}'
+            value: 1
+      - expr: ALERTS{alertname=~"IotProduct(ScriptCheckUnavailable|TslRateLimited)"}
+        eval_time: 26m
+        exp_samples: []

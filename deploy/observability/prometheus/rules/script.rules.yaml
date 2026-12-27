@@ -1,0 +1,255 @@
+# script 设计 §15。与 slo/script.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-script
+    rules:
+      # availability 目标 99.9%，全部内部方法未返回服务端错误的比例。
+      - record: service:script_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[5m])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[30m])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[1h])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[2h])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[6h])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[1d])) > 0)
+        labels:
+          service: script
+      - record: service:script_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.script.v1.InternalService"}[3d])) > 0)
+        labels:
+          service: script
+      # latency 目标 99%，三个批量方法在 250 ms 内完成的比例，排除草稿执行。
+      - record: service:script_latency:ratio_rate5m
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[5m])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[5m])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[5m])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate30m
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[30m])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[30m])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[30m])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate1h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[1h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[1h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[1h])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate2h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[2h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[2h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[2h])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate6h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[6h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[6h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[6h])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate1d
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[1d])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[1d])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[1d])) > 0)
+        labels:
+          service: script
+      - record: service:script_latency:ratio_rate3d
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[3d])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload", le="0.25"}[3d])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.script.v1.InternalService", grpc_method=~"DecodeRaw|EncodeRaw|TransformPayload"}[3d])) > 0)
+        labels:
+          service: script
+
+      - alert: IotScriptAvailabilityBudgetBurn
+        expr: |
+          (service:script_availability:ratio_rate1h > (14.4 * 0.001)
+            and service:script_availability:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:script_availability:ratio_rate6h > (6 * 0.001)
+            and service:script_availability:ratio_rate30m > (6 * 0.001))
+        labels:
+          severity: critical
+          service: script
+        annotations:
+          summary: "脚本内部接口的可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-availability-budget-burn.md"
+
+      - alert: IotScriptAvailabilityBudgetBurn
+        expr: |
+          (service:script_availability:ratio_rate1d > (3 * 0.001)
+            and service:script_availability:ratio_rate2h > (3 * 0.001))
+          or
+          (service:script_availability:ratio_rate3d > (1 * 0.001)
+            and service:script_availability:ratio_rate6h > (1 * 0.001))
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本内部接口的可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-availability-budget-burn.md"
+
+      - alert: IotScriptLatencyBudgetBurn
+        expr: |
+          (service:script_latency:ratio_rate1h > (14.4 * 0.01)
+            and service:script_latency:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:script_latency:ratio_rate6h > (6 * 0.01)
+            and service:script_latency:ratio_rate30m > (6 * 0.01))
+        labels:
+          severity: critical
+          service: script
+        annotations:
+          summary: "批量脚本调用 250 毫秒时延预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-latency-budget-burn.md"
+
+      - alert: IotScriptLatencyBudgetBurn
+        expr: |
+          (service:script_latency:ratio_rate1d > (3 * 0.01)
+            and service:script_latency:ratio_rate2h > (3 * 0.01))
+          or
+          (service:script_latency:ratio_rate3d > (1 * 0.01)
+            and service:script_latency:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "批量脚本调用 250 毫秒时延预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-latency-budget-burn.md"
+
+      - alert: IotScriptCircuitOpen
+        expr: |
+          sum by (pool) (increase(iot_script_circuit_open_total[10m])) > 0
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本服务端熔断打开"
+          description: "池 {{ $labels.pool }} 在 10 分钟内新增 {{ $value | humanize }} 次熔断，包含探测失败重新打开。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-circuit-open.md"
+
+      - alert: IotScriptTenantBusy
+        expr: |
+          sum by (pool) (increase(iot_script_rejections_total{reason="tenant_busy"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "单租户脚本并发或排队超出配额"
+          description: "池 {{ $labels.pool }} 近 10 分钟出现 {{ $value | humanize }} 次 tenant_busy，增长信号已持续 5 分钟。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-tenant-busy.md"
+
+      - alert: IotScriptOverloaded
+        expr: |
+          sum by (pool) (rate(iot_script_rejections_total{reason="overloaded"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本执行池连续过载"
+          description: "池 {{ $labels.pool }} 的拒绝速率持续 2 分钟高于零，近 5 分钟每秒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-overloaded.md"
+
+      - alert: IotScriptSourceUnavailable
+        expr: |
+          sum by (pool) (rate(iot_script_source_loads_total{result="error"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本源码回源连续失败"
+          description: "池 {{ $labels.pool }} 回源错误已持续 5 分钟，近 5 分钟每秒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-source-unavailable.md"
+
+      - alert: IotScriptSourceMismatch
+        expr: |
+          sum by (pool) (increase(iot_script_source_loads_total{result="mismatch"}[10m])) > 0
+        labels:
+          severity: critical
+          service: script
+        annotations:
+          summary: "脚本源码与版本或摘要不一致"
+          description: "池 {{ $labels.pool }} 10 分钟内发生 {{ $value | humanize }} 次不一致，立即核查死信容量。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-source-mismatch.md"
+
+      - alert: IotScriptWorkerCrash
+        expr: |
+          sum by (pool) (increase(iot_script_worker_exits_total{reason="crash"}[10m])) > 0
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本执行子进程异常退出"
+          description: "池 {{ $labels.pool }} 近 10 分钟异常退出 {{ $value | humanize }} 次，已排除内存限制、超时和轮换。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-worker-crash.md"
+
+      - alert: IotScriptWorkerStartFailing
+        expr: |
+          sum by (pool) (increase(iot_script_worker_start_failures_total[2m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本执行子进程持续启动失败"
+          description: "池 {{ $labels.pool }} 近 2 分钟启动失败 {{ $value | humanize }} 次，失败信号已持续 5 分钟。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-worker-start-failing.md"
+
+      - alert: IotScriptPodRestarting
+        expr: |
+          changes(process_start_time_seconds{job="script"}[30m]) > 1
+        labels:
+          severity: critical
+          service: script
+        annotations:
+          summary: "脚本副本半小时内至少重启两次"
+          description: "{{ $labels.instance }} 的进程启动时间 30 分钟内变化 {{ $value }} 次。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-pod-restarting.md"
+
+      - alert: IotScriptInternalCallsDenied
+        expr: |
+          sum by (caller, method) (increase(iot_script_internal_calls_total{result="denied"}[10m])) > 0
+        labels:
+          severity: warning
+          service: script
+        annotations:
+          summary: "脚本内部服务出现调用拒绝"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 近 10 分钟被拒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/script/iot-script-internal-calls-denied.md"

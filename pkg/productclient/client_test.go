@@ -62,7 +62,13 @@ func (f *fakeProduct) last() seen {
 func (f *fakeProduct) ResolveProductConfig(ctx context.Context, req *productv1.ResolveProductConfigRequest,
 ) (*productv1.ProductConfig, error) {
 	f.record(ctx, req)
-	if req.GetProductKey() == "missing0001" {
+	switch req.GetProductKey() {
+	case "damaged0001":
+		return nil, errorx.Internal(errorx.ReasonInternal, "数据损坏").
+			WithMetadata("cause", "data_corrupted", "product_id", productA.String())
+	case "outage00001":
+		return nil, errorx.Internal(errorx.ReasonInternal, "数据库故障")
+	case "missing0001":
 		return nil, errorx.NotFound(reasonProductNotFound, "产品不存在")
 	}
 	return &productv1.ProductConfig{ProductKey: req.GetProductKey(), Revision: 3}, nil
@@ -78,6 +84,15 @@ func (f *fakeProduct) ResolveStorageSchema(ctx context.Context, req *productv1.R
 ) (*productv1.StorageSchema, error) {
 	f.record(ctx, req)
 	return &productv1.StorageSchema{Version: 2}, nil
+}
+
+func (f *fakeProduct) ResolveProductScript(ctx context.Context, req *productv1.ResolveProductScriptRequest,
+) (*productv1.ProductScript, error) {
+	f.record(ctx, req)
+	if req.GetVersion() == 42 {
+		return nil, errorx.NotFound("PRODUCT_SCRIPT_NOT_FOUND", "脚本不存在")
+	}
+	return &productv1.ProductScript{Version: req.GetVersion(), Source: "function transformPayload() {}"}, nil
 }
 
 func (f *fakeProduct) VerifyProductSignature(ctx context.Context, req *productv1.VerifyProductSignatureRequest,
@@ -99,7 +114,7 @@ type clientEnv struct {
 
 // newClientEnv 启动按 product 方式校验内部令牌的 gRPC 服务端（受众 iot-internal，kid 与服务名绑定），
 // 客户端以 device 的服务身份连接。
-func newClientEnv(t *testing.T) clientEnv {
+func newClientEnv(t *testing.T, opts ...grpc.DialOption) clientEnv {
 	t.Helper()
 	clk := clock.Real()
 	svcKey, err := authn.GenerateSigningKey()
@@ -136,8 +151,10 @@ func newClientEnv(t *testing.T) clientEnv {
 	require.NoError(t, err)
 	tokens, err := authn.NewServiceTokenSource(issuer, "device", authn.DefaultServiceTokenRefreshBefore)
 	require.NoError(t, err)
-	client, err := Dial(grpcx.DefaultClientConfig("passthrough:///bufnet"), tokens,
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return ln.DialContext(ctx) }))
+	opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return ln.DialContext(ctx)
+	}))
+	client, err := Dial(grpcx.DefaultClientConfig("passthrough:///bufnet"), tokens, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close(context.Background())) })
 
@@ -152,7 +169,15 @@ func newClientEnv(t *testing.T) clientEnv {
 
 func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 	t.Parallel()
-	e := newClientEnv(t)
+	// 顺序执行各方法，在进入 gRPC 时读取原始截止时间，避开连接建立和服务端调度耗时。
+	var entered, deadline time.Time
+	e := newClientEnv(t, grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any,
+		cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption,
+	) error {
+		entered = time.Now()
+		deadline, _ = ctx.Deadline()
+		return invoke(ctx, method, req, reply, cc, opts...)
+	}))
 	// 处于用户请求链路中：ctx 带着 grpcx 透传的上游用户令牌。
 	upstream := principal.WithToken(context.Background(), e.userToken)
 	ref := &productv1.ProductRef{TenantId: tenantA.String(), ProductId: productA.String()}
@@ -193,6 +218,11 @@ func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 			want: &productv1.ResolveStorageSchemaRequest{Product: ref},
 		},
 		{
+			name: "读取解析脚本", timeout: resolveTimeout,
+			call: func() (proto.Message, error) { return e.client.ResolveProductScript(upstream, tenantA, productA, 3) },
+			want: &productv1.ResolveProductScriptRequest{Product: ref, Version: 3},
+		},
+		{
 			name: "校验签名", timeout: resolveTimeout,
 			call: func() (proto.Message, error) { return e.client.VerifyProductSignature(upstream, verifyReq) },
 			want: verifyReq,
@@ -200,14 +230,18 @@ func TestClientCallsAsServiceWithTimeouts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
 			_, err := tt.call()
+			elapsed := time.Since(start)
 			require.NoError(t, err)
+			assert.WithinRange(t, deadline, start.Add(tt.timeout), entered.Add(tt.timeout), "按方法设置超时")
 			got := e.fake.last()
 			assert.Equal(t, principal.TypeService, got.caller.Type, "清除上游令牌后以服务身份调用")
 			assert.Equal(t, "device", got.caller.ID)
 			assert.True(t, proto.Equal(tt.want, got.req), "请求 %v", got.req)
+			assert.Positive(t, got.deadline, "服务端接收请求时仍有剩余预算")
+			assert.GreaterOrEqual(t, got.deadline, tt.timeout-elapsed, "预算减少量不超过整次调用耗时")
 			assert.LessOrEqual(t, got.deadline, tt.timeout)
-			assert.Greater(t, got.deadline, tt.timeout-time.Second/2, "按方法设置超时")
 		})
 	}
 
@@ -262,3 +296,35 @@ func TestDialAndClose(t *testing.T) {
 type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
+
+func TestClientProductScript(t *testing.T) {
+	t.Parallel()
+	e := newClientEnv(t)
+	ctx := t.Context()
+	for _, id := range []Key{ByID(uuid.Nil, productA), ByID(tenantA, uuid.Nil)} {
+		_, err := e.client.ResolveProductScript(ctx, id.TenantID, id.ProductID, 1)
+		require.Error(t, err)
+	}
+	_, err := e.client.ResolveProductScript(ctx, tenantA, productA, 0)
+	require.Error(t, err)
+	require.Empty(t, e.fake.calls, "无效键与版本不回源")
+	m, err := e.client.ResolveProductScript(ctx, tenantA, productA, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), m.GetVersion())
+	assert.Equal(t, "function transformPayload() {}", m.GetSource())
+	_, err = e.client.ResolveProductScript(ctx, tenantA, productA, 42)
+	assert.Equal(t, "PRODUCT_SCRIPT_NOT_FOUND", errorx.ReasonOf(err))
+}
+
+func TestClientCorruptionClassification(t *testing.T) {
+	t.Parallel()
+	e := newClientEnv(t)
+	_, err := e.client.ResolveProductConfig(t.Context(), ByProductKey("damaged0001"))
+	require.ErrorIs(t, err, ErrDataCorrupted)
+	assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(err))
+	assert.Equal(t, productA.String(), errorx.From(err).Metadata()["product_id"])
+	_, err = e.client.ResolveProductConfig(t.Context(), ByProductKey("outage00001"))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrDataCorrupted, "没有明确原因的 INTERNAL 属于整体故障")
+	assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(err))
+}

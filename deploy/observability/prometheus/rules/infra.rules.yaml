@@ -89,3 +89,41 @@ groups:
           summary: "OTel Collector 导出持续失败"
           description: "导出器 {{ $labels.exporter }} 最近 10 分钟持续导出失败，速率 {{ $value }}/s"
           runbook_url: "docs/ops/runbooks/infra/iot-infra-otel-export-failing.md"
+
+  # TDengine 3.4.3.9，taosKeeper /metrics（TD-63）
+      - alert: IotInfraTdengineDnodeDown
+        expr: |
+          taos_cluster_info_dnodes_alive < taos_cluster_info_dnodes_total
+        for: 2m
+        labels:
+          severity: critical
+          service: infra
+        annotations:
+          summary: "TDengine 存活数据节点少于集群登记数"
+          description: "集群 {{ $labels.cluster_id }} 当前只有 {{ $value }} 个 dnode 存活，已持续 2 分钟。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-tdengine-dnode-down.md"
+
+      - alert: IotInfraTdengineDiskHigh
+        expr: |
+          taos_dnodes_info_disk_used / (taos_dnodes_info_disk_total > 0) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "TDengine 数据节点磁盘使用率超过 80%"
+          description: "{{ $labels.dnode_ep }} 使用 {{ $value | humanizePercentage }}，已持续 10 分钟。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-tdengine-disk-high.md"
+
+      # 按当前表数设置一万张的规模下限。总数为可下降的快照，直接与前一天比较。
+      - alert: IotInfraTdengineSubtablesSurge
+        expr: |
+          taos_cluster_info_tbs_total > 10000
+            and taos_cluster_info_tbs_total > 1.2 * (taos_cluster_info_tbs_total offset 24h)
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "TDengine 子表超过一万张且一天增长超过 20%"
+          description: "集群 {{ $labels.cluster_id }} 当前 {{ $value | humanize }} 张，核对设备接入与建表来源。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-tdengine-subtables-surge.md"

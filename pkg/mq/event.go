@@ -47,6 +47,28 @@ const (
 	TimeLayout = "2006-01-02T15:04:05.000Z07:00"
 )
 
+// 数据面消息的 ce-type（MQ-29、共享契约第 6.3 节）。
+const (
+	CETypeUplinkReceived       = "iot.connector.uplink.received.v1"
+	CETypePropertyReported     = "iot.device.property.reported.v1"
+	CETypeEventReported        = "iot.device.event.reported.v1"
+	CETypeStatusChanged        = "iot.device.status.changed.v1"
+	CETypeServiceReplied       = "iot.device.service.replied.v1"
+	CETypeRawReported          = "iot.device.raw.reported.v1"
+	CETypeCommandDelivered     = "iot.device.command.delivered.v1"
+	CETypeCommandStateChanged  = "iot.command.command.state_changed.v1"
+	CETypeMessageTraced        = "iot.device.message.traced.v2"
+	CETypeConnectionTraced     = "iot.device.connection.traced.v1"
+	CETypeTimerFired           = "iot.scheduler.timer.fired.v1"
+	CETypeDownlinkRequested    = "iot.connector.downlink.requested.v1"
+	CETypeDownlinkAcknowledged = "iot.connector.downlink.acknowledged.v1"
+	CETypeNodeControlRequested = "iot.connector.node.control_requested.v1"
+	CETypeNodeControlCompleted = "iot.connector.node.control_completed.v1"
+)
+
+// TaskUpdatedType 返回任务状态或进度变化的 ce-type。
+func TaskUpdatedType(svc, kind string) string { return "iot." + svc + "." + kind + ".task_updated.v1" }
+
 // ceTypePattern 是 ce-type 命名规则 iot.<domain>.<entity>.<action>.v<N>（MQ-29）。
 var ceTypePattern = regexp.MustCompile(`^iot(\.[a-z0-9_]+){3,}\.v[1-9]\d*$`)
 
@@ -213,10 +235,14 @@ func (m *Message) Type() string { return m.header(HeaderType) }
 // Source 返回 ce-source。
 func (m *Message) Source() string { return m.header(HeaderSource) }
 
-// Tenant 返回 ce-tenant；平台级事件或格式非法时返回 uuid.Nil。
+// Tenant 返回唯一且为标准格式的 ce-tenant。平台级事件、重复头和非法值均返回 uuid.Nil。
 func (m *Message) Tenant() uuid.UUID {
-	id, err := uuid.Parse(m.header(HeaderTenant))
-	if err != nil {
+	values := m.Header[HeaderTenant]
+	if len(values) != 1 {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(values[0])
+	if err != nil || id.String() != values[0] {
 		return uuid.Nil
 	}
 	return id

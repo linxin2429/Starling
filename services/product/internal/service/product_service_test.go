@@ -272,6 +272,12 @@ func TestProductServiceLifecycle(t *testing.T) {
 	cur := e.stored()
 	cur.State = biz.ProductDeveloping
 
+	// 透传产品须先发布脚本，即使物模型已经发布。
+	e.expectGet(cur, biz.LockUpdate)
+	_, err := e.svc.PublishProduct(e.ctx, &productv1.PublishProductRequest{Name: ProductName(cur.ID)})
+	require.ErrorIs(t, err, biz.ErrProductNotPublishable)
+	assert.Equal(t, "script_not_published", errorx.From(err).Metadata()["rule"])
+	cur.ScriptVersion = 1
 	// 发布与撤销发布
 	e.expectGet(cur, biz.LockUpdate)
 	e.expectUpdate(func(p *biz.Product) { assert.Equal(t, biz.ProductPublished, p.State) })

@@ -1,0 +1,282 @@
+# 在 rules 目录执行 promtool test rules tests/connector.rules.test.yaml。
+# 断言 firing 状态、服务归属、级别及安全路由，聚合后仍检查告警个数。
+rule_files:
+  - ../connector.rules.yaml
+evaluation_interval: 15s
+
+tests:
+  # 只接收设备和租户吊销 DLQ。水位纠偏和版本跳变路由安全值班，invalid 区别于设备自身 malformed。
+  - interval: 15s
+    input_series:
+      - series: 'iot_mq_dlq_messages_total{consumer="connector-dom-tenant",reason="invalid"}'
+        values: '0x8 1x56'
+      - series: 'iot_connector_uplink_results_total{result="invalid",qos="1"}'
+        values: '0x8 1x56'
+      - series: 'iot_connector_revocation_watermark_regressions_total'
+        values: '0x8 1x56'
+      - series: 'iot_connector_tenant_state_events_total{result="rejected_jump"}'
+        values: '0x8 1x56'
+      - series: 'iot_connector_config_reloads_total{result="failed",kind="tls"}'
+        values: '0x8 1x56'
+      - series: 'iot_mq_dlq_messages_total{consumer="connector-dom-pki"}'
+        values: '0+1x64'
+      - series: 'iot_connector_uplink_results_total{result="malformed"}'
+        values: '0+1x64'
+      - series: 'iot_connector_config_reloads_total{result="success",kind="blocklist"}'
+        values: '0+1x64'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorRevocationDeadLetter|IotConnectorUplinkInvalid|IotConnectorWatermarkRegression|IotConnectorTenantStateVersionJump|IotConnectorConfigReloadFailed"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorRevocationDeadLetter|IotConnectorUplinkInvalid|IotConnectorWatermarkRegression|IotConnectorTenantStateVersionJump|IotConnectorConfigReloadFailed"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotConnectorRevocationDeadLetter", severity="critical", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkInvalid", severity="critical", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorWatermarkRegression", severity="warning", service="connector", team="security"}'
+            value: 1
+          - labels: '{alertname="IotConnectorTenantStateVersionJump", severity="critical", service="connector", team="security"}'
+            value: 1
+          - labels: '{alertname="IotConnectorConfigReloadFailed", severity="warning", service="connector"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorRevocationDeadLetter|IotConnectorUplinkInvalid|IotConnectorWatermarkRegression|IotConnectorTenantStateVersionJump|IotConnectorConfigReloadFailed"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotConnectorUplinkInvalid", severity="critical", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorWatermarkRegression", severity="warning", service="connector", team="security"}'
+            value: 1
+          - labels: '{alertname="IotConnectorTenantStateVersionJump", severity="critical", service="connector", team="security"}'
+            value: 1
+          - labels: '{alertname="IotConnectorConfigReloadFailed", severity="warning", service="connector"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorRevocationDeadLetter|IotConnectorUplinkInvalid|IotConnectorWatermarkRegression|IotConnectorTenantStateVersionJump|IotConnectorConfigReloadFailed"})'
+        eval_time: 14m
+        exp_samples: []
+
+  # 对账 90 秒、租户和 CRL 900 秒为严格大于。编号倒退立即触发，过期节点等待两分钟。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_reconcile_age_seconds'
+        values: '90x4 91x20'
+      - series: 'iot_connector_tenant_sync_age_seconds'
+        values: '900x4 901x20'
+      - series: 'iot_connector_crl_age_seconds'
+        values: '900x4 901x20'
+      - series: 'iot_connector_crl_regressed_issuers'
+        values: '0x4 1x8 0x12'
+      - series: 'iot_connector_expired_nodes'
+        values: '0x4 1x20'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorReconcileStale|IotConnectorTenantSyncStale|IotConnectorCrlStale|IotConnectorCrlRegressed|IotConnectorReaperBacklog"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorReconcileStale|IotConnectorTenantSyncStale|IotConnectorCrlStale|IotConnectorCrlRegressed|IotConnectorReaperBacklog"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotConnectorCrlRegressed", severity="critical", service="connector"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorReconcileStale|IotConnectorTenantSyncStale|IotConnectorCrlStale|IotConnectorCrlRegressed|IotConnectorReaperBacklog"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotConnectorReconcileStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorTenantSyncStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorCrlStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorCrlRegressed", severity="critical", service="connector"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorReconcileStale|IotConnectorTenantSyncStale|IotConnectorCrlStale|IotConnectorCrlRegressed|IotConnectorReaperBacklog"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotConnectorReconcileStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorTenantSyncStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorCrlStale", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorReaperBacklog", severity="warning", service="connector"}'
+            value: 1
+
+  # 准入拒绝当即触发，分区和队列分别等待 1、2 分钟，保留实例标识。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connects_total{instance="a",result="uplink_unavailable"}'
+        values: '0x4 1x32'
+      - series: 'iot_connector_uplink_partition_stalled{instance="b",partition="0"}'
+        values: '0x4 1x32'
+      - series: 'iot_connector_conn_events_pending{instance="c"}'
+        values: '4000x4 4001x32'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorUplinkAdmissionRejected"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorUplinkAdmissionRejected"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="a"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorUplinkAdmissionRejected"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="a"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="b"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorUplinkAdmissionRejected"})'
+        eval_time: 3m15s
+        exp_samples:
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="a"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="b"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="c"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorUplinkAdmissionRejected"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="b"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkAdmissionRejected", severity="warning", service="connector", instance="c"}'
+            value: 1
+
+  # 节点续约和登记失败独立触发，其他节点有大流量不会稀释失败比例，刚好 5% 不告警。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_lease_age_seconds{instance="a"}'
+        values: '15x4 16x20'
+      - series: 'iot_connector_connects_total{instance="b",result="registry_unavailable"}'
+        values: '0+6x24'
+      - series: 'iot_connector_connects_total{instance="b",result="ok"}'
+        values: '0+94x24'
+      - series: 'iot_connector_connects_total{instance="c",result="registry_unavailable"}'
+        values: '0+50x24'
+      - series: 'iot_connector_connects_total{instance="c",result="ok"}'
+        values: '0+950x24'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorRegistryUnavailable"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorRegistryUnavailable"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotConnectorRegistryUnavailable", severity="critical", service="connector", instance="a"}'
+            value: 1
+          - labels: '{alertname="IotConnectorRegistryUnavailable", severity="critical", service="connector", instance="b"}'
+            value: 1
+
+  # 单节点上限来自配置，不同上限的节点独立判断。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connections{instance="a"}'
+        values: '42500x64'
+      - series: 'iot_connector_connection_limit{instance="a"}'
+        values: '50000x64'
+      - series: 'iot_connector_connections{instance="b"}'
+        values: '9000x64'
+      - series: 'iot_connector_connection_limit{instance="b"}'
+        values: '10000x64'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorConnectionsNearLimit"})'
+        eval_time: 9m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, instance) (ALERTS{alertstate="firing", alertname=~"IotConnectorConnectionsNearLimit"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotConnectorConnectionsNearLimit", severity="warning", service="connector", instance="b"}'
+            value: 1
+
+  # 认证失败比较前一小时，稳定高基线与少量突增不产生通知。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connects_total{result="auth_failed"}'
+        values: '0+150x240 38000+2000x40'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorAuthFailureBurst"})'
+        eval_time: 60m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorAuthFailureBurst"})'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{alertname="IotConnectorAuthFailureBurst", severity="warning", service="connector", team="security"}'
+            value: 1
+
+  # 缺失历史时仍设置绝对门槛。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connects_total{result="auth_failed"}'
+        values: '0+150x48'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorAuthFailureBurst"})'
+        eval_time: 8m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorAuthFailureBurst"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotConnectorAuthFailureBurst", severity="warning", service="connector", team="security"}'
+            value: 1
+
+  # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connects_total{result="dependency_unavailable"}'
+        values: '0+1x32'
+      - series: 'iot_connector_uplink_results_total{result="unavailable",qos="2"}'
+        values: '0+1x32'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorConnectBudgetBurn|IotConnectorUplinkBudgetBurn"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotConnectorConnectBudgetBurn", severity="critical", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorConnectBudgetBurn", severity="warning", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkBudgetBurn", severity="critical", service="connector"}'
+            value: 1
+          - labels: '{alertname="IotConnectorUplinkBudgetBurn", severity="warning", service="connector"}'
+            value: 1
+
+  # 健康流量、未产生错误序列或服务明确排除的调用不占用预算。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_connects_total{result="auth_failed"}'
+        values: '0+10x32'
+      - series: 'iot_connector_uplink_results_total{result="unavailable",qos="0"}'
+        values: '0+50x32'
+      - series: 'iot_connector_uplink_results_total{result="invalid",qos="1"}'
+        values: '0+10x32'
+      - series: 'iot_connector_uplink_results_total{result="committed",qos="2"}'
+        values: '0+1x32'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorConnectBudgetBurn|IotConnectorUplinkBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # 无流量的分母不会触发燃烧率告警。
+  - interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotConnectorConnectBudgetBurn|IotConnectorUplinkBudgetBurn"})'
+        eval_time: 5m
+        exp_samples: []
+
+  # OBS-71 直接校验告警文本中的实测值、定位标签和手册入口。
+  - interval: 15s
+    input_series:
+      - series: 'iot_connector_config_reloads_total{instance="node-1",kind="tls",result="failed"}'
+        values: '0+1x4'
+    alert_rule_test:
+      - alertname: IotConnectorConfigReloadFailed
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              service: "connector"
+              instance: "node-1"
+              kind: "tls"
+            exp_annotations:
+              summary: "接入节点热更新失败"
+              description: "node-1 的 tls 在 10 分钟内更新失败 4 次，旧配置仍在使用。"
+              runbook_url: "docs/ops/runbooks/connector/iot-connector-config-reload-failed.md"

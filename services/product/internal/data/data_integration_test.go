@@ -71,6 +71,11 @@ VALUES (@id, @tenant, @id, 1, '{}', '` + sha + `', 8, 4, 2, 's', 's')`,
 created_by, updated_by) VALUES (@id, @tenant, @id, '{"format":1}', 8, 4, 's', 's')`,
 	"product_topic_class": `INSERT INTO product_topic_class (id, tenant_id, product_id, path, access, created_by,
 updated_by) VALUES (@id, @tenant, @id, 't' || substr(@compact, 1, 8), 'pub', 's', 's')`,
+	"product_script_draft": `INSERT INTO product_script_draft (id, tenant_id, product_id, source, source_sha256,
+revision, created_by, updated_by) VALUES (@id, @tenant, @id, '', '` + sha + `', 2, 's', 's')`,
+	"product_script_version": `INSERT INTO product_script_version (id, tenant_id, product_id, version, source,
+source_sha256, has_raw_to_protocol, has_protocol_to_raw, has_transform_payload, created_by, updated_by)
+VALUES (@id, @tenant, @id, 1, 's', '` + sha + `', true, false, false, 's', 's')`,
 	"product_tenant_usage": `INSERT INTO product_tenant_usage (id, tenant_id, created_by, updated_by)
 VALUES (@id, @tenant, 's', 's')`,
 	"tenant_data_key": `INSERT INTO tenant_data_key (id, tenant_id, version, wrapped, kek_version, created_by, updated_by)
@@ -154,13 +159,15 @@ WHERE schemaname = 'public' ORDER BY 1`)
 		"product:rls_product_tenant:ALL", "product_tsl_draft:rls_product_tsl_draft_tenant:ALL",
 		"product_tsl_version:rls_product_tsl_version_tenant:ALL", "product_tsl_ledger:rls_product_tsl_ledger_tenant:ALL",
 		"product_topic_class:rls_product_topic_class_tenant:ALL",
+		"product_script_draft:rls_product_script_draft_tenant:ALL",
+		"product_script_version:rls_product_script_version_tenant:ALL",
 		"product_tenant_usage:rls_product_tenant_usage_tenant:ALL",
 		"tenant_data_key:rls_tenant_data_key_tenant:ALL", "tenant_data_key:rls_tenant_data_key_platform:ALL",
 		"product_key_route:rls_product_key_route_read:SELECT",
 		"product_key_route:rls_product_key_route_insert:INSERT",
 		"product_key_route:rls_product_key_route_update:UPDATE",
 	})
-	assert.Len(t, policies, 11)
+	assert.Len(t, policies, 13)
 }
 
 func TestSeedCategories(t *testing.T) {

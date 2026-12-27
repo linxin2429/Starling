@@ -1,6 +1,6 @@
 // Package natsinit 初始化与校验服务启动所依赖的 NATS JetStream 资源（MQ-11）：
 //
-//   - stream：DOMAIN、AUDIT、DLQ、TASKS 与 EVENTS 各分区，定义唯一来源为 pkg/mq；
+//   - stream：DOMAIN、AUDIT、DLQ、TASKS、TIMERS、SCRIPT_RETRY 与 UPLINK、EVENTS、TRACE 各分区，定义唯一来源为 pkg/mq；
 //   - KV bucket：选主租约 bucket，名称与参数唯一来源为 pkg/leader 默认配置（leader.EnsureBucket）。
 //
 // 部署时按环境指定副本数、分区数与业务流容量；subject、保留策略、Discard、存储、MaxAge、去重窗口保持 pkg/mq 的标准值，
@@ -35,6 +35,9 @@ type Result struct {
 	Kind string
 	// Name 为 stream 或 bucket 名称。
 	Name string
+	// Subjects 与 MaxBytes 在 status 校验通过后给出已经核实的流配置。
+	Subjects []string
+	MaxBytes int64
 	// Err 为失败原因；nil 表示已就绪。
 	Err error
 }
@@ -47,15 +50,19 @@ func ValidateReplicas(replicas int) error {
 	return nil
 }
 
-// Plan 是业务流的分区和容量计划。预算按单份副本计算，EVENTS 按每个分区配置。
+// Plan 是业务流的分区和容量计划。预算按单份副本计算，UPLINK、EVENTS、TRACE 按每个分区配置。
 type Plan struct {
-	Partitions     int
-	BudgetBytes    int64
-	DomainMaxBytes int64
-	AuditMaxBytes  int64
-	DLQMaxBytes    int64
-	TasksMaxBytes  int64
-	EventsMaxBytes int64
+	Partitions          int
+	BudgetBytes         int64
+	DomainMaxBytes      int64
+	AuditMaxBytes       int64
+	DLQMaxBytes         int64
+	TasksMaxBytes       int64
+	EventsMaxBytes      int64
+	UplinkMaxBytes      int64
+	TraceMaxBytes       int64
+	TimersMaxBytes      int64
+	ScriptRetryMaxBytes int64
 }
 
 // Validate 校验分区和容量，防止漏建状态流、误设无限容量或超额分配。
@@ -76,6 +83,10 @@ func (p Plan) Validate() error {
 		{"dlq_max_bytes", p.DLQMaxBytes, 1},
 		{"tasks_max_bytes", p.TasksMaxBytes, 1},
 		{"events_max_bytes", p.EventsMaxBytes, int64(p.Partitions)},
+		{"uplink_max_bytes", p.UplinkMaxBytes, int64(p.Partitions)},
+		{"trace_max_bytes", p.TraceMaxBytes, int64(p.Partitions)},
+		{"timers_max_bytes", p.TimersMaxBytes, 1},
+		{"script_retry_max_bytes", p.ScriptRetryMaxBytes, 1},
 	} {
 		if limit.bytes <= 0 {
 			return fmt.Errorf("natsinit: %s 必须为正", limit.key)
@@ -94,13 +105,15 @@ func Streams(replicas int, plan Plan) []jetstream.StreamConfig {
 	options := func(limit int64) mq.StreamOptions {
 		return mq.StreamOptions{Replicas: replicas, MaxBytes: limit}
 	}
-	streams := make([]jetstream.StreamConfig, 0, 4+plan.Partitions)
+	streams := make([]jetstream.StreamConfig, 0, 6+3*plan.Partitions)
 	streams = append(streams,
 		mq.DomainStream(options(plan.DomainMaxBytes)), mq.AuditStream(options(plan.AuditMaxBytes)),
 		mq.DLQStream(options(plan.DLQMaxBytes)), mq.TasksStream(options(plan.TasksMaxBytes)),
+		mq.TimerStream(options(plan.TimersMaxBytes)), mq.ScriptRetryStream(options(plan.ScriptRetryMaxBytes)),
 	)
 	for p := range plan.Partitions {
-		streams = append(streams, mq.EventsStream(p, options(plan.EventsMaxBytes)))
+		streams = append(streams, mq.UplinkStream(p, options(plan.UplinkMaxBytes)),
+			mq.EventsStream(p, options(plan.EventsMaxBytes)), mq.TraceStream(p, options(plan.TraceMaxBytes)))
 	}
 	return streams
 }
@@ -150,9 +163,12 @@ func Status(ctx context.Context, js jetstream.JetStream, plan Plan) ([]Result, e
 	streams := Streams(1, plan)
 	results := make([]Result, 0, len(streams)+1)
 	for i := range streams {
-		results = append(results, Result{
-			Kind: KindStream, Name: streams[i].Name, Err: verifyStream(ctx, js, &streams[i]),
-		})
+		stream := &streams[i]
+		res := Result{Kind: KindStream, Name: stream.Name, Err: verifyStream(ctx, js, stream)}
+		if res.Err == nil {
+			res.Subjects, res.MaxBytes = stream.Subjects, stream.MaxBytes
+		}
+		results = append(results, res)
 	}
 	b := Bucket(1)
 	_, err := leader.VerifyBucket(ctx, js, b)

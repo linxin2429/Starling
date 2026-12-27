@@ -646,6 +646,12 @@ func TestConsumerRunErrors(t *testing.T) {
 	c, err = NewConsumer(env.conn, baseSpec(ok))
 	require.NoError(t, err)
 	_, stopped, result := runConsumer(t, c)
+	// 创建 durable 的响应仍在返回途中就删除它，属于启动阶段失败，确保逻辑会重试。
+	// 等服务端看到首次拉取，保证这里覆盖的是运行期间删除。
+	require.Eventually(t, func() bool {
+		durable, err := env.conn.js.Consumer(t.Context(), StreamTasks, c.spec.Durable)
+		return err == nil && durable.CachedInfo().NumWaiting > 0
+	}, 5*time.Second, 5*time.Millisecond)
 	require.NoError(t, env.conn.js.DeleteConsumer(t.Context(), StreamTasks, c.spec.Durable))
 	select {
 	case <-stopped:
@@ -723,7 +729,7 @@ func TestConsumerFetchErrors(t *testing.T) {
 			// fetchLoop：不可恢复的错误立即返回；暂时性错误等待后重试，ctx 取消时正常退出。
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			q := newMsgQueue()
+			q := newMsgQueue(1)
 			done := make(chan error, 1)
 			go func() { done <- c.fetchLoop(ctx, cons, q) }()
 			<-cons.fetches
@@ -747,28 +753,27 @@ type queueMsg struct {
 	id int
 }
 
-// TestMsgQueuePopAfterCancel 是回归测试：ctx 取消后，即使唤醒队列的 AfterFunc 尚未执行（队列未关闭），
-// pop 也必须同步感知取消、不再弹出排队消息，剩余消息全部由 drain 交还。
+// TestMsgQueuePopAfterCancel 是回归测试：ctx 取消后，即使队列尚未关闭，
+// pop 也必须同步感知取消、不再弹出排队消息，剩余消息全部由 close 交还。
 func TestMsgQueuePopAfterCancel(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
-	q := newMsgQueue()
+	q := newMsgQueue(1)
 	for i := range 3 {
 		require.True(t, q.push(queueMsg{id: i}))
 	}
-	m, ok := q.pop(ctx)
-	require.True(t, ok)
-	assert.Equal(t, 0, m.(queueMsg).id)
+	items := q.pop(ctx, nil, 0)
+	require.Len(t, items, 1)
+	assert.Equal(t, 0, items[0].msg.(queueMsg).id)
 
 	cancel()
-	_, ok = q.pop(ctx)
-	assert.False(t, ok, "ctx 已取消：不再弹出排队消息")
+	assert.Nil(t, q.pop(ctx, nil, 0), "ctx 已取消：不再弹出排队消息")
 	assert.Len(t, q.waiting(), 2)
 
 	// 阻塞在空队列上的 pop 由 close 唤醒。
-	q2 := newMsgQueue()
+	q2 := newMsgQueue(1)
 	done := make(chan bool, 1)
-	go func() { _, ok := q2.pop(t.Context()); done <- ok }()
+	go func() { done <- q2.pop(t.Context(), nil, 0) != nil }()
 	q2.close()
 	select {
 	case ok := <-done:
@@ -778,11 +783,10 @@ func TestMsgQueuePopAfterCancel(t *testing.T) {
 	}
 	assert.False(t, q2.push(queueMsg{}), "关闭后不再接收消息")
 
-	q.close()
-	rest := q.drain()
+	rest := q.close()
 	require.Len(t, rest, 2)
-	assert.Equal(t, 1, rest[0].(queueMsg).id)
-	assert.Equal(t, 2, rest[1].(queueMsg).id)
+	assert.Equal(t, 1, rest[0].msg.(queueMsg).id)
+	assert.Equal(t, 2, rest[1].msg.(queueMsg).id)
 }
 
 // scriptedDeduper 按顺序返回预设的 Acquire 结果，并记录 Complete / Release。

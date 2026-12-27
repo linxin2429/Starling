@@ -132,6 +132,21 @@ func TestDeviceRepoLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, created[0], got, "写入后直接返回的设备与读出的相同")
 	assert.Nil(t, got.Connectivity)
+	// 分页与导出按固定列序批量扫描。与逐条读取逐字段对照，覆盖可空的设备和连接列。
+	e.connect(t, full, "online", testNow)
+	connected, err := e.get(t, tenant, full.ID)
+	require.NoError(t, err)
+	require.NotNil(t, connected.Connectivity)
+	require.NoError(t, e.tx.InSnapshot(t.Context(), tenant, func(ctx context.Context) error {
+		page, err := e.query.ListDevices(ctx, tenant, biz.DeviceQuery{
+			Scope: authz.ScopeFilter{TenantID: tenant.String(), Unrestricted: true}, Limit: 2,
+		})
+		if err != nil {
+			return err
+		}
+		assert.ElementsMatch(t, []*biz.Device{connected, created[1]}, page)
+		return nil
+	}))
 	_, err = e.get(t, idgen.New(), full.ID)
 	assert.Equal(t, "DEVICE_NOT_FOUND", errorx.ReasonOf(err), "他租户不可见")
 
@@ -679,4 +694,40 @@ func TestCountProductDevices(t *testing.T) {
 	assert.Zero(t, count(tenant, idgen.New()), "产品不存在为 0")
 	_, err := counter.CountProductDevices(t.Context(), tenant, product)
 	require.Error(t, err, "事务外调用")
+}
+
+// TestOnlineCountSnapshot 在读出一页和计数之间由独立事务提交离线事件，两次读取应在同一快照内。
+func TestOnlineCountSnapshot(t *testing.T) {
+	e := newDeviceEnv(t)
+	tenant := idgen.New()
+	dev := newDevice(tenant, idgen.New(), "a1B2c3D4e5F", "dev-snapshot")
+	e.insert(t, dev)
+	e.connect(t, dev, "online", testNow)
+	scope := authz.ScopeFilter{TenantID: tenant.String(), Unrestricted: true}
+	src := "state=STATE_ONLINE"
+	parsed, err := biz.ParseDeviceFilter(src)
+	require.NoError(t, err)
+	tx := data.NewQueryTransactor(e.data, 3*time.Second)
+	require.NoError(t, tx.InSnapshot(t.Context(), tenant, func(ctx context.Context) error {
+		filter, err := biz.ResolveDeviceFilter(ctx, e.refs, tenant, parsed)
+		if err != nil {
+			return err
+		}
+		list, err := e.query.ListDevices(ctx, tenant, biz.DeviceQuery{Filter: filter, Scope: scope, Limit: 10})
+		if err != nil {
+			return err
+		}
+		assert.Len(t, list, 1)
+		_, err = e.admin.Exec(ctx, "UPDATE device_connectivity SET state = 'offline' WHERE tenant_id = $1 AND device_id = $2",
+			tenant, dev.ID)
+		if err != nil {
+			return err
+		}
+		n, err := e.query.CountDevices(ctx, tenant, filter, scope, biz.MaxCountedDevices)
+		assert.Equal(t, int64(len(list)), n)
+		return err
+	}))
+	after, err := e.list(t, tenant, src, scope)
+	require.NoError(t, err)
+	assert.Empty(t, after, "新快照已能看到离线结果")
 }

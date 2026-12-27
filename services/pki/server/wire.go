@@ -49,7 +49,7 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wireCtx, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.Health().Register(health.Func("pki-issuer", w.store.Ready))
+	a.Health().Register(health.Func("pki-issuer", w.store.ChainReady))
 	uc := biz.New(biz.Dependencies{
 		Tx: w.store, Repo: w.store, Journal: w.store, CA: w.store, Clock: a.Clock(), IDs: idgen.V7{},
 		Pager: pager.Codec(), DefaultValidity: cfg.DefaultValidity,

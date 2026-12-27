@@ -114,7 +114,7 @@ CREATE POLICY rls_device_tenant ON device
 
 - **PG-23 必须**：策略使用不带 `missing_ok` 参数的 `current_setting('app.tenant_id')`。未设置租户时查询直接报错，空串转换为 uuid 时同样报错，即 fail closed。禁止写成 `current_setting('app.tenant_id', true)` 或对空值放行的条件。
 - **PG-24 必须**：租户上下文只由 `pkg/db` 在事务内设置，语句为 `SELECT set_config('app.tenant_id', $1, true)`（第三个参数 `true` 等价于 `SET LOCAL`，且可以绑定参数；`SET` 语句不能绑定参数，禁止拼接）。租户取自 context 中的认证主体，禁止取自请求参数。服务主体令牌不带租户，因此内部方法（`internal: true`、只接受 SERVICE 主体、调用方白名单由配置强制）的租户由请求参数给出：调用方服务按上游消息的 ce-tenant 或已认证主体填写，被调方以 `db.WithTenant` 进入该租户的事务，只用它做 RLS 作用域与配额，授权仍按调用方服务身份与白名单（如 product、device 的内部方法与 scheduler 的 `ScheduleTimers`）。
-- **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句（`Conn(ctx)` 在事务外返回连接池，`DB.Gorm()` 不设置租户上下文）。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。
+- **PG-25 必须**：租户表的所有读写（包括只读查询）都在 `pkg/db` 提供的事务入口内执行；禁止绕过事务直接用连接池对租户表执行语句（`Conn(ctx)` 在事务外返回连接池，`DB.Gorm()` 不设置租户上下文）。biz 只通过自己定义的 `Transactor` 接口声明事务边界（见 [分层规范](layering.md)）。每个请求或每条消息都要执行、且语句全部按主键或唯一键定位的短事务，用 `DB.InPipeline` 与 `DB.ReadRow` 合并网络往返；它们在事务内固定使用通用计划，不得用于范围查询与列表。写入排队后没有影响行数，需要判断时先用 `QueryRow` 锁定目标行，唯一性冲突由约束报告。
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。受控例外（ADR-0034）：「平台级路由表」（`<领域>_<键名>_route`，如 product 的 `product_key_route`）只保存全平台唯一的设备侧业务键、所属租户、资源 ID 与删除墓碑，由租户接口在创建 / 删除业务对象的同一租户事务内写入，只供服务自身的内部接口按业务键定位租户。路由表启用只约束写入的 RLS（读取 `USING (true)`；插入要求所属租户等于 `app.tenant_id`；更新只允许所属租户对尚无墓碑的行写墓碑，墓碑写入后不能清除或改写），应用账号只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。
   - P3 在 `iot_data` 登记 `ingest_health`、`ingest_progress`、`ingest_bitmap`、`ingest_checkpoint`、`ingest_plan_gc`。只存无租户内容的健康、序号、位图、截点和关闭意图，禁止存上行原文或设备明细。仅 writer 内部平台组件经 `data_writer_app` 写入，api 按[数据设计](../design/p3-data.md)只读所需列。跨租户的业务扫描仍受 PG-28 限制。
@@ -374,6 +374,7 @@ CREATE TABLE audit_log (
 - **PG-68 必须**：连接数自下而上规划，并写入服务设计文档的容量评估：「实例数 × 每实例 `max_conns`」不超过 PgBouncer 的客户端上限；各 PgBouncer 连接池的 `default_pool_size` 之和不超过 PostgreSQL `max_connections` 的 80%。
 - **PG-69 必须**：生产使用 CloudNativePG，1 主 2 从，WAL 持续归档到 S3，支持 PITR；PgBouncer 用 CloudNativePG 的 Pooler 资源部署；每季度做一次恢复演练，结果写入运维文档。
 - **PG-70 推荐**。核心服务 iam、device、pki、scheduler 开启 quorum 同步复制，至少 1 个同步副本。P3 生产的 rule、alarm、notify 同样以此为基线，须验证切换后可从已确认的提交恢复工作。主库失效且无法证明提交点时暂停受影响的派发，禁止以异步落后的副本恢复投递。
+- **PG-78 必须**：检查点在峰值写入下仍由 `checkpoint_timeout` 触发，不由 WAL 用量触发。`max_wal_size` 至少取峰值 WAL 速率乘以 `checkpoint_timeout` 的 2 倍，开启 `wal_compression`，并确认日志中没有 `checkpoints are occurring too frequently`。每次检查点之后，页面的首次修改都要写入整页镜像；检查点过于频繁会成倍放大 WAL，并使提交停顿数百毫秒。`fsync`、`synchronous_commit`、`full_page_writes` 保持开启。
 
 ```ini
 ; PgBouncer 关键参数（示意，实际值见部署配置）
@@ -540,6 +541,8 @@ WHERE n.nspname = 'public'
 |---|---|
 | `DB.Conn(ctx) *gorm.DB` | 仓储的唯一入口：已绑定 ctx，ctx 中有本库事务时自动加入该事务 |
 | `DB.InTx(ctx, fn, opts…)` | 事务入口：设置 `app.tenant_id`（PG-24）、嵌套加入外层事务、`40001` / `40P01` 重试（PG-44）；隔离级别为 `sql.IsolationLevel` |
+| `DB.InPipeline(ctx, fn)` | 合并网络往返的事务入口（PG-25）：`Pipeline.QueryRow` 与 `Pipeline.Query` 锁定并读取，`Pipeline.Writes(ctx)` 的写入排队到下一次查询或 COMMIT 一起发送，`Pipeline.Keep` 在失败时只丢弃一组排队的写入；租户规则同 `InTx`，不嵌套、不自动重试；提交结果未知用 `db.IsCommitUnknown` 判断 |
+| `DB.ReadRow(ctx, scan, sql, args…)` | 一次往返内以只读事务读取一行 |
 | `DB.Tx(ctx) (*gorm.DB, bool)` | 取出 ctx 中本库的事务，供 outbox、inbox、审计与业务数据同事务写入（PG-43） |
 | `DB.Gorm() *gorm.DB` | 根句柄，不绑定 ctx、不加入事务、不设置租户上下文；只供自行管理事务的基础组件（如 outbox Relay），业务代码禁止使用 |
 | `db.Array(切片)` | 把切片包装为单个数组参数（PG-74） |

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,8 @@ type RunnerOptions struct {
 	// 为空时取消与 Finish 直接进入终态。
 	Finalizer Step
 	// Consumer 为 durable 配置（ADR-0036 约定 2）：Service 默认取 Store 的服务名（必须一致），Durable 默认
-	// <svc>-task-<kind>，Streams 默认 TASKS，FilterSubjects 固定为 task.<svc>.<kind>，Handler 由 Runner 提供（必须为空）。
+	// <svc>-task-<kind>，kind 中的下划线换成连字符（MQ-45）。Streams 默认 TASKS，FilterSubjects 固定为
+	// task.<svc>.<kind>，Handler 由 Runner 提供（必须为空）。
 	// 最后一次投递按 NumDelivered ≥ MaxDeliver 判定；MaxDeliver、AckWait、HandlerTimeout 的默认值同 pkg/mq。
 	Consumer mq.ConsumerSpec
 }
@@ -85,7 +87,7 @@ func newRunner(store *Store, tx Transactor, opts RunnerOptions) (*Runner, mq.Con
 	case spec.Service != "" && spec.Service != store.svc:
 		return nil, spec, fmt.Errorf("lro: Consumer.Service %q 与 Store 的服务名 %q 不一致", spec.Service, store.svc)
 	}
-	if err := validKind(opts.Kind); err != nil {
+	if err := store.checkKind(opts.Kind); err != nil {
 		return nil, spec, err
 	}
 	subject := mq.TaskSubject(store.svc, opts.Kind)
@@ -106,7 +108,7 @@ func newRunner(store *Store, tx Transactor, opts RunnerOptions) (*Runner, mq.Con
 func consumerDefaults(spec mq.ConsumerSpec, svc, kind string) mq.ConsumerSpec {
 	spec.Service, spec.FilterSubjects = svc, []string{mq.TaskSubject(svc, kind)}
 	if spec.Durable == "" {
-		spec.Durable = svc + "-task-" + kind
+		spec.Durable = svc + "-task-" + strings.ReplaceAll(kind, "_", "-")
 	}
 	if len(spec.Streams) == 0 {
 		spec.Streams = []string{mq.StreamTasks}
@@ -204,6 +206,8 @@ func (r *Runner) run(ctx context.Context, msg stepMsg, delivered uint64) (string
 	case snap.State.Terminal() || snap.Step != msg.step:
 		return resultSkipped, nil
 	}
+	// 锁内会再次核对步骤号，同一步期间的取消标记不改变运行状态和进度。
+	state, progress := snap.State, snap.ProgressPercent
 	var (
 		step     Step
 		prepared any
@@ -234,7 +238,11 @@ func (r *Runner) run(ctx context.Context, msg stepMsg, delivered uint64) (string
 	case err != nil:
 		return r.fail(ctx, msg, delivered, err)
 	}
-	r.committed(ctx, t)
+	if t.ended != nil {
+		r.committed(ctx, t)
+	} else if t.State != state || t.ProgressPercent != progress {
+		r.store.publishUpdate(ctx, t)
+	}
 	return result, nil
 }
 

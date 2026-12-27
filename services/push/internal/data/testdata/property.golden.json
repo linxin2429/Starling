@@ -1,0 +1,15 @@
+{
+  "property": {
+    "device": "devices/00000000-0000-7000-8000-000000000001",
+    "mid": "0190f3c2-7a4b-7c3d-8e5f-0123456789ad",
+    "samples": [
+      {
+        "propertyId": "temperature",
+        "value": {
+          "doubleValue": 23.5
+        },
+        "ts": "1794211200000"
+      }
+    ]
+  }
+}

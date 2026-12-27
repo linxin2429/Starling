@@ -1,9 +1,11 @@
 package biz
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,49 +103,116 @@ func NewConnectivityUsecase(d ConnectivityDeps) *ConnectivityUsecase {
 
 // Reject 记录一条非法的状态事件（格式错误、租户不一致），返回包装 ErrStatusInvalid 的错误（消费者转入 DLQ）。
 func (uc *ConnectivityUsecase) Reject(err error) error {
-	uc.d.Metrics.StatusEvent(StatusInvalid)
+	uc.d.Metrics.StatusEvent(StatusInvalid, ConnNone)
 	if errors.Is(err, ErrStatusInvalid) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrStatusInvalid, err)
 }
 
-// Apply 处理一条状态事件（第 6.6 节），返回处理结果（StatusApplied / StatusStale / StatusIgnored）。事务内先对设备行
-// FOR KEY SHARE（与删除设备的 FOR UPDATE 串行化，设备已删除时得到 0 行，不留下连接状态行），再按合并规则 UPSERT；
-// 激活时间为空或晚于事件时间时写入激活时间，与 UPSERT 是否生效无关。字段非法时返回 ErrStatusInvalid（经 Reject 计数）；
-// 数据库错误原样返回（消费者退避重投），结果只在提交后计数。
-func (uc *ConnectivityUsecase) Apply(ctx context.Context, ev StatusEvent) (string, error) {
+// Check 校验一条已解码的事件。字段非法时计数并返回包装 ErrStatusInvalid 的错误。
+func (uc *ConnectivityUsecase) Check(ev StatusEvent) error {
 	if err := ev.Validate(); err != nil {
-		return StatusInvalid, uc.Reject(err)
+		return uc.Reject(err)
 	}
-	// 与 pgx 写入 timestamptz 的精度一致（微秒截断），避免对已写入的同一时间重复发出无效的 UPDATE
-	ev.EventTime = ev.EventTime.UTC().Truncate(time.Microsecond)
-	var result string
-	err := uc.d.Tx.InTx(ctx, ev.TenantID, func(ctx context.Context) error {
-		activated, found, err := uc.d.Repo.LockDevice(ctx, ev.TenantID, ev.DeviceID)
-		if err != nil {
+	return nil
+}
+
+// statusMerge 是一批状态事件按设备合并后的写入内容。
+type statusMerge struct {
+	ids    []uuid.UUID // 升序，决定加锁顺序。
+	latest map[uuid.UUID]StatusEvent
+	first  map[uuid.UUID]time.Time
+	// leading 标记按到达顺序能取代同批前面事件的事件，它们与该设备最终写入的结果相同，其余必然过期。
+	leading []bool
+}
+
+func mergeStatus(evs []StatusEvent) statusMerge {
+	m := statusMerge{
+		latest: make(map[uuid.UUID]StatusEvent, len(evs)), first: make(map[uuid.UUID]time.Time, len(evs)),
+		leading: make([]bool, len(evs)),
+	}
+	for i, ev := range evs {
+		// 与 pgx 写入 timestamptz 的精度一致（微秒截断），避免对已写入的同一时间重复发出无效的 UPDATE
+		ev.EventTime = ev.EventTime.UTC().Truncate(time.Microsecond)
+		cur, seen := m.latest[ev.DeviceID]
+		if !seen {
+			m.ids = append(m.ids, ev.DeviceID)
+		}
+		if !seen || StatusSupersedes(cur.Epoch, cur.State, ev.Epoch, ev.State) {
+			m.latest[ev.DeviceID], m.leading[i] = ev, true
+		}
+		if t, ok := m.first[ev.DeviceID]; !ok || ev.EventTime.Before(t) {
+			m.first[ev.DeviceID] = ev.EventTime
+		}
+	}
+	slices.SortFunc(m.ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return m
+}
+
+// pending 返回存在的设备待写入的连接状态，以及激活时间为空或更晚、需要写入激活时间的设备。
+func (m *statusMerge) pending(found map[uuid.UUID]*time.Time) ([]StatusEvent, []Activation) {
+	rows := make([]StatusEvent, 0, len(found))
+	var activations []Activation
+	for _, id := range m.ids {
+		activated, ok := found[id]
+		if !ok {
+			continue
+		}
+		rows = append(rows, m.latest[id])
+		if activated == nil || activated.After(m.first[id]) {
+			activations = append(activations, Activation{DeviceID: id, Time: m.first[id]})
+		}
+	}
+	return rows, activations
+}
+
+// Apply 在一个事务内处理同一租户的一批已校验的状态事件（第 6.6 节），按输入顺序返回每条的处理结果（StatusApplied /
+// StatusStale / StatusIgnored）。事务内先对设备行 FOR KEY SHARE（与删除设备的 FOR UPDATE 串行化，已删除的设备得不到行，
+// 不留下连接状态行），再按合并规则 UPSERT；激活时间为空或晚于事件时间时写入激活时间，与 UPSERT 是否生效无关。
+// 最终状态与逐条处理相同。数据库错误原样返回（消费者整批退避重投），结果只在提交后计数。
+func (uc *ConnectivityUsecase) Apply(ctx context.Context, tenantID uuid.UUID, evs []StatusEvent) ([]string, error) {
+	m := mergeStatus(evs)
+	var (
+		found   map[uuid.UUID]*time.Time
+		applied []uuid.UUID
+	)
+	err := uc.d.Tx.InTx(ctx, tenantID, func(ctx context.Context) error {
+		var err error
+		if found, err = uc.d.Repo.LockDevices(ctx, tenantID, m.ids); err != nil {
 			return err
 		}
-		if !found {
-			result = StatusIgnored
+		rows, activations := m.pending(found)
+		if len(rows) == 0 {
 			return nil
 		}
-		applied, err := uc.d.Repo.MergeConnectivity(ctx, ev)
-		if err != nil {
+		if applied, err = uc.d.Repo.MergeConnectivity(ctx, tenantID, rows); err != nil {
 			return err
 		}
-		result = StatusStale
-		if applied {
-			result = StatusApplied
+		if len(activations) == 0 {
+			return nil
 		}
-		if activated == nil || activated.After(ev.EventTime) {
-			return uc.d.Repo.SetActivateTime(ctx, ev.TenantID, ev.DeviceID, ev.EventTime)
-		}
-		return nil
+		return uc.d.Repo.SetActivateTimes(ctx, tenantID, activations)
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	uc.d.Metrics.StatusEvent(result)
-	return result, nil
+	written := make(map[uuid.UUID]bool, len(applied))
+	for _, id := range applied {
+		written[id] = true
+	}
+	results := make([]string, len(evs))
+	for i, ev := range evs {
+		_, exists := found[ev.DeviceID]
+		switch {
+		case !exists:
+			results[i] = StatusIgnored
+		case m.leading[i] && written[ev.DeviceID]:
+			results[i] = StatusApplied
+		default:
+			results[i] = StatusStale
+		}
+		uc.d.Metrics.StatusEvent(results[i], ev.State)
+	}
+	return results, nil
 }

@@ -57,11 +57,16 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, authn.AudienceInternalIAM, d.PrincipalToken.Audience)
 	assert.Equal(t, int32(4), d.DBDEK.MaxConns)
 	assert.True(t, d.DBPlatform.AllowPlatform)
-	assert.Equal(t, []string{PermResolveAccessKey, PermListTenantStates}, d.Internal.Callers["apigw"],
-		"apigw 不做授权判定，只解析 AK 与读取租户状态（G-N-7）")
-	assert.Equal(t, []string{PermResolveRolePermissions}, d.Internal.Callers["product"],
-		"product 不受数据范围约束，不调用 ExpandDepartments（product 设计第 9.4 节）")
-	assert.Equal(t, []string{PermResolveRolePermissions, PermExpandDepartments}, d.Internal.Callers["device"])
+	assert.Equal(t, map[string][]string{
+		"apigw":     {PermResolveAccessKey, PermListTenantStates},
+		"product":   {PermResolveRolePermissions},
+		"device":    {PermResolveRolePermissions, PermExpandDepartments},
+		"pki":       {PermResolveRolePermissions, PermExpandDepartments},
+		"connector": {PermListTenantStates, PermResolveRolePermissions},
+		"command":   {PermResolveRolePermissions},
+		"data":      {PermListTenantStates, PermResolveRolePermissions},
+		"push":      {PermResolveRolePermissions},
+	}, d.Internal.Callers)
 	require.Error(t, d.Validate(), "默认配置缺少密钥与连接，不能通过校验")
 
 	c := validConfig(t)
@@ -201,7 +206,7 @@ func composeEnviron(t *testing.T) map[string]string {
 	priv, err := k.MarshalPEM()
 	require.NoError(t, err)
 	files["JWT__KEYS__IAMDEV1__PRIVATE_KEY"] = string(priv)
-	for _, kid := range []string{"APIGWDEV1", "PRODUCTDEV1", "DEVICEDEV1", "PKIDEV1", "DATADEV1"} {
+	for _, kid := range []string{"APIGWDEV1", "PRODUCTDEV1", "DEVICEDEV1", "PKIDEV1", "CONNECTORDEV1", "COMMANDDEV1", "DATADEV1", "PUSHDEV1"} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(sk.Public().Key)
@@ -229,10 +234,15 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.JWT.Keys[cfg.JWT.Active].PrivateKey)
 	assert.Contains(t, cfg.Refresh.Keys, cfg.Refresh.Active)
-	require.Len(t, cfg.PrincipalToken.Keys, 5)
-	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
-	assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys["datadev1"].PrincipalTypes)
-	assert.NotEmpty(t, cfg.PrincipalToken.Keys["datadev1"].PublicKey)
+	require.Len(t, cfg.PrincipalToken.Keys, len(cfg.Internal.Callers))
+	for caller := range cfg.Internal.Callers {
+		key := cfg.PrincipalToken.Keys[caller+"dev1"]
+		assert.Equal(t, caller, key.Service)
+		assert.NotEmpty(t, key.PublicKey, caller)
+		if caller != "apigw" {
+			assert.Equal(t, []string{"service"}, key.PrincipalTypes, caller)
+		}
+	}
 
 	// 生产环境由 conf.Load 执行同样的检查：.env.example 的开发值全部被拒绝。KEK 没有开发前缀，只能由指纹拦截
 	err = pkgconf.CheckSecrets(cfg, SecretPolicy())

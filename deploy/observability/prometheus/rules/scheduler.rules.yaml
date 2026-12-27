@@ -1,0 +1,329 @@
+# scheduler 设计 §15。与 slo/scheduler.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-scheduler
+    rules:
+      # internal-availability 目标 99.95%，登记和取消方法未返回服务端错误的比例。
+      - record: service:scheduler_internal_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[5m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[30m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[1h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[2h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[6h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[1d])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[3d])) > 0)
+        labels:
+          service: scheduler
+      # internal-latency 目标 99%，登记和取消调用在 100 ms 内完成的比例。
+      - record: service:scheduler_internal_latency:ratio_rate5m
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[5m])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[5m])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[5m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate30m
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[30m])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[30m])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[30m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate1h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[1h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[1h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[1h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate2h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[2h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[2h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[2h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate6h
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[6h])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[6h])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[6h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate1d
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[1d])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[1d])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[1d])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_internal_latency:ratio_rate3d
+        expr: |
+          (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[3d])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[3d])))
+            / (sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[3d])) > 0)
+        labels:
+          service: scheduler
+      # fire-delay 目标 99%，到期定时器在 1 秒内取得发布确认的比例。
+      - record: service:scheduler_fire_delay:ratio_rate5m
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[5m])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[5m])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[5m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate30m
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[30m])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[30m])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[30m])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate1h
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[1h])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[1h])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[1h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate2h
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[2h])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[2h])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[2h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate6h
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[6h])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[6h])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[6h])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate1d
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[1d])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[1d])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[1d])) > 0)
+        labels:
+          service: scheduler
+      - record: service:scheduler_fire_delay:ratio_rate3d
+        expr: |
+          (sum(rate(iot_scheduler_fire_delay_seconds_count[3d])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[3d])))
+            / (sum(rate(iot_scheduler_fire_delay_seconds_count[3d])) > 0)
+        labels:
+          service: scheduler
+
+      - alert: IotSchedulerInternalAvailabilityBudgetBurn
+        expr: |
+          (service:scheduler_internal_availability:ratio_rate1h > (14.4 * 0.0005)
+            and service:scheduler_internal_availability:ratio_rate5m > (14.4 * 0.0005))
+          or
+          (service:scheduler_internal_availability:ratio_rate6h > (6 * 0.0005)
+            and service:scheduler_internal_availability:ratio_rate30m > (6 * 0.0005))
+        labels:
+          severity: critical
+          service: scheduler
+        annotations:
+          summary: "定时器登记和取消的可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-availability-budget-burn.md"
+
+      - alert: IotSchedulerInternalAvailabilityBudgetBurn
+        expr: |
+          (service:scheduler_internal_availability:ratio_rate1d > (3 * 0.0005)
+            and service:scheduler_internal_availability:ratio_rate2h > (3 * 0.0005))
+          or
+          (service:scheduler_internal_availability:ratio_rate3d > (1 * 0.0005)
+            and service:scheduler_internal_availability:ratio_rate6h > (1 * 0.0005))
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "定时器登记和取消的可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-availability-budget-burn.md"
+
+      - alert: IotSchedulerInternalLatencyBudgetBurn
+        expr: |
+          (service:scheduler_internal_latency:ratio_rate1h > (14.4 * 0.01)
+            and service:scheduler_internal_latency:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:scheduler_internal_latency:ratio_rate6h > (6 * 0.01)
+            and service:scheduler_internal_latency:ratio_rate30m > (6 * 0.01))
+          or
+          (service:scheduler_internal_latency:ratio_rate1d > (3 * 0.01)
+            and service:scheduler_internal_latency:ratio_rate2h > (3 * 0.01))
+          or
+          (service:scheduler_internal_latency:ratio_rate3d > (1 * 0.01)
+            and service:scheduler_internal_latency:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "登记与取消超过 100 毫秒的比例持续超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍或 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-latency-budget-burn.md"
+
+      - alert: IotSchedulerFireDelayHigh
+        expr: |
+          (service:scheduler_fire_delay:ratio_rate1h > (14.4 * 0.01)
+            and service:scheduler_fire_delay:ratio_rate5m > (14.4 * 0.01))
+          or
+          (service:scheduler_fire_delay:ratio_rate6h > (6 * 0.01)
+            and service:scheduler_fire_delay:ratio_rate30m > (6 * 0.01))
+          or
+          (service:scheduler_fire_delay:ratio_rate1d > (3 * 0.01)
+            and service:scheduler_fire_delay:ratio_rate2h > (3 * 0.01))
+          or
+          (service:scheduler_fire_delay:ratio_rate3d > (1 * 0.01)
+            and service:scheduler_fire_delay:ratio_rate6h > (1 * 0.01))
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "定时器到期至发布确认的时延预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍或 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-fire-delay-high.md"
+
+      - alert: IotSchedulerDispatchStalled
+        expr: |
+          max(iot_scheduler_dispatch_lag_seconds) > 30
+        for: 1m
+        labels:
+          severity: critical
+          service: scheduler
+        annotations:
+          summary: "定时器投递水位落后超过 30 秒"
+          description: "最坏分片投递落后 {{ $value | humanizeDuration }}，已持续 1 分钟。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-dispatch-stalled.md"
+
+      - alert: IotSchedulerShardUnowned
+        expr: |
+          (count(max by (election) (iot_leader_is_leader{election=~"shard-[0-9]+[.]scheduler"}) == 1) or vector(0)) < 16
+        for: 1m
+        labels:
+          severity: critical
+          service: scheduler
+        annotations:
+          summary: "有持有者的调度分片少于 16 个"
+          description: "持续 1 分钟，当前仅 {{ $value }} 个不同分片有持有者，抓取完全缺失也会触发。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-shard-unowned.md"
+
+      - alert: IotSchedulerInternalCallsDenied
+        expr: |
+          sum by (caller, method) (increase(iot_scheduler_internal_calls_total{result="denied"}[10m])) > 0
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "调度内部调用被拒绝"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 在 10 分钟内被拒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-calls-denied.md"
+
+      # 按条目分开比较登记和取消。基线排除当前 10 分钟，并为缺失历史的调用方补 0。
+      - alert: IotSchedulerInternalCallsBurst
+        expr: |
+          label_replace(
+            (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"created|replaced|unchanged|superseded|quota_exceeded"}[10m])) > 50000)
+            and on (caller)
+            (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"created|replaced|unchanged|superseded|quota_exceeded"}[10m]))
+              > 10 / 6 * (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"created|replaced|unchanged|superseded|quota_exceeded"}[1h] offset 10m))
+                or on (caller) 0 * sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"created|replaced|unchanged|superseded|quota_exceeded"}[10m])))),
+            "operation", "schedule", "", "")
+          or
+          label_replace(
+            (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"canceled|not_found|kept_newer"}[10m])) > 50000)
+            and on (caller)
+            (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"canceled|not_found|kept_newer"}[10m]))
+              > 10 / 6 * (sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"canceled|not_found|kept_newer"}[1h] offset 10m))
+                or on (caller) 0 * sum by (caller) (increase(iot_scheduler_timer_operations_total{outcome=~"canceled|not_found|kept_newer"}[10m])))),
+            "operation", "cancel", "", "")
+        labels:
+          severity: info
+          service: scheduler
+          team: security
+        annotations:
+          summary: "调度登记或取消条目数异常突增"
+          description: "{{ $labels.caller }} 的 {{ $labels.operation }} 在 10 分钟内处理 {{ $value | printf \"%.0f\" }} 条，超过 5 万条且超过前一小时折算基线的 10 倍。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-calls-burst.md"
+
+      - alert: IotSchedulerSupersededHigh
+        expr: |
+          sum(increase(iot_scheduler_timer_operations_total{caller="processor", outcome="superseded"}[10m])) > 1000
+            and sum(increase(iot_scheduler_timer_operations_total{caller="processor", outcome="superseded"}[10m]))
+              / sum(increase(iot_scheduler_timer_operations_total{caller="processor", outcome=~"created|replaced|unchanged|superseded|quota_exceeded"}[10m])) > 0.2
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "processor 大量离线登记因版本失效"
+          description: "10 分钟内已有 {{ $value | humanize }} 条 superseded，占该调用方登记的 20% 以上。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-superseded-high.md"
+
+      - alert: IotSchedulerPendingHigh
+        expr: |
+          sum(iot_scheduler_timers_pending) > 2000000
+        for: 10m
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "待触发定时器总量超过 200 万"
+          description: "已持续 10 分钟，当前存量 {{ $value | humanize }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-pending-high.md"
+
+      - alert: IotSchedulerPurgeLagHigh
+        expr: |
+          max(iot_scheduler_purge_lag_seconds) > 3600
+        for: 30m
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "已结束定时器超过保留期一小时仍未清理"
+          description: "最老超期时间 {{ $value | humanizeDuration }}，已持续 30 分钟。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-purge-lag-high.md"
+
+      - alert: IotSchedulerOutboxLagHigh
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc="scheduler"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "scheduler 的 outbox 最旧记录滞后超过 60 秒"
+          description: "该状态持续 5 分钟，最旧记录滞后 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-outbox-lag-high.md"
+
+      - alert: IotSchedulerOutboxQuarantined
+        expr: |
+          max(iot_mq_outbox_dead_records{svc="scheduler"}) > 0
+        labels:
+          severity: warning
+          service: scheduler
+        annotations:
+          summary: "scheduler 的 outbox 存在隔离记录"
+          description: "隔离 {{ $value | humanize }} 条，修复失败原因后逐条核对再放回。"
+          runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-outbox-quarantined.md"

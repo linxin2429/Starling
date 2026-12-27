@@ -786,6 +786,9 @@ func (b *background) backoff(md map[string]string) {
 // slowFilter 是在租户内没有索引可用、需要扫描全部设备的条件（第 8.6 节登记的慢查询类型）。
 const slowFilter = `display_name="zz*" AND NOT tags.k:*`
 
+// slowWorkers 是每个租户每类慢查询的并发数。每租户每类只有 2 个名额，其余请求排队超过等待上限后被拒。
+const slowWorkers = 64
+
 // TestSlowQueryIsolation 覆盖第 13 节的慢查询隔离：两个租户各自持续以超出名额的并发发出慢查询（占满按租户的名额与查询池），
 // 第三个租户的列表与计数照常成功（查询池满时按到达顺序等待，不被拒），业务池上的建设备与启停不受影响；超出名额的请求
 // 返回 RATE_LIMITED 并计数。设备状态事件的处理（device-status）由 T3 交付，在 T3 中扩展本用例。
@@ -805,7 +808,7 @@ func TestSlowQueryIsolation(t *testing.T) {
 	codes := map[string]int{}
 	for _, tenant := range noisy {
 		ctx := e.user(t, tenant, "", principal.ScopeAll)
-		for range 3 { // 每个租户 3 个并发，超过每租户 2 个的名额
+		for range slowWorkers {
 			load.Go(func() {
 				_, err := e.devices.ListDevices(ctx, &devicev1.ListDevicesRequest{Filter: slowFilter})
 				_, reason, md := errInfo(err)
@@ -950,4 +953,80 @@ func TestRevocationLatencyUnderBatchCreate(t *testing.T) {
 	t.Logf("批量创建：%d 台成功、%d 次被限流；结束时普通记录积压 %d 条", created.Load(), limited.Load(), backlog)
 	t.Logf("access_revoked 发布延迟（%d 个样本）：P50 %s，P99 %s，最大 %s", len(lat), lat[len(lat)/2],
 		lat[len(lat)*99/100], lat[len(lat)-1])
+}
+
+// TestDeviceEpochInResponses 验证更新业务字段和凭证后，返回的连接状态仍带有保存的会话序号。
+func TestDeviceEpochInResponses(t *testing.T) {
+	e := newDevEnv(t)
+	tenant := idgen.New()
+	product := e.putProduct(tenant, "a1B2c3D4e5F", productv1.NodeType_NODE_TYPE_DIRECT)
+	ctx := e.user(t, tenant, "", principal.ScopeAll)
+	d := e.create(t, ctx, product, "dev-epoch").GetDevice()
+	require.Nil(t, d.GetConnectivity())
+	const epoch = int64(1_798_121_234_567_890)
+	_, err := e.admin.Exec(t.Context(), `INSERT INTO device_connectivity
+(id, tenant_id, device_id, state, epoch, change_time, created_by, updated_by)
+VALUES ($1, $2, $3, 'online', $4, now(), 's', 's')`, idgen.New(), tenant, deviceID(d), epoch)
+	require.NoError(t, err)
+	check := func(got *devicev1.Device, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		assert.Equal(t, epoch, got.GetConnectivity().GetEpoch())
+	}
+	name := d.GetName()
+	check(e.devices.GetDevice(ctx, &devicev1.GetDeviceRequest{Name: name}))
+	page, err := e.devices.ListDevices(ctx, &devicev1.ListDevicesRequest{})
+	require.NoError(t, err)
+	require.Len(t, page.GetDevices(), 1)
+	check(page.GetDevices()[0], nil)
+	check(e.devices.UpdateDevice(ctx, &devicev1.UpdateDeviceRequest{
+		Device: &devicev1.Device{Name: name, DisplayName: "更新后"},
+	}))
+	check(e.devices.DisableDevice(ctx, &devicev1.DisableDeviceRequest{Name: name}))
+	check(e.devices.EnableDevice(ctx, &devicev1.EnableDeviceRequest{Name: name}))
+	reset, err := e.devices.ResetDeviceSecret(ctx, &devicev1.ResetDeviceSecretRequest{Name: name})
+	check(reset.GetDevice(), err)
+}
+
+// TestOnlineDeviceCountBoundary 在重连压测所用的双产品条件下核对 total_size 的精确计数与截断标志。
+func TestOnlineDeviceCountBoundary(t *testing.T) {
+	e := newDevEnv(t)
+	tenant := idgen.New()
+	ctx := e.user(t, tenant, "", principal.ScopeAll)
+	for _, key := range []string{"a1B2c3D4e5F", "b2C3d4E5f6G"} {
+		product := e.putProduct(tenant, key, productv1.NodeType_NODE_TYPE_DIRECT)
+		e.create(t, ctx, product, "dev-never-online") // 初始化产品状态行，不应计入在线数
+		_, err := e.admin.Exec(t.Context(), `WITH devices AS (
+  INSERT INTO device (id, tenant_id, product_id, product_key, name, activate_time, secret_cipher, key_version,
+    created_by, updated_by)
+  SELECT gen_random_uuid(), $1, $2, $3, 'bulk-' || g, now(), '\x01', 1, 's', 's' FROM generate_series(1, 50000) g
+  RETURNING id, tenant_id
+)
+INSERT INTO device_connectivity (id, tenant_id, device_id, state, epoch, change_time, created_by, updated_by)
+SELECT gen_random_uuid(), tenant_id, id, 'online', 1, now(), 's', 's' FROM devices`, tenant, product, key)
+		require.NoError(t, err)
+	}
+	_, err := e.admin.Exec(t.Context(), "ANALYZE device, device_connectivity")
+	require.NoError(t, err)
+	check := func(truncated bool) {
+		t.Helper()
+		list, err := e.devices.ListDevices(ctx, &devicev1.ListDevicesRequest{
+			Filter:   `state=STATE_ONLINE AND (product_key="a1B2c3D4e5F" OR product_key="b2C3d4E5f6G")`,
+			PageSize: 1,
+		})
+		require.NoError(t, err)
+		require.Len(t, list.GetDevices(), 1)
+		assert.Equal(t, int32(100000), list.GetTotalSize())
+		assert.Equal(t, truncated, list.GetTotalSizeTruncated())
+	}
+	check(false)
+	_, err = e.admin.Exec(t.Context(), `WITH activated AS (
+  UPDATE device SET activate_time = now()
+  WHERE tenant_id = $1 AND product_key = 'a1B2c3D4e5F' AND name = 'dev-never-online'
+  RETURNING id, tenant_id
+)
+INSERT INTO device_connectivity (id, tenant_id, device_id, state, epoch, change_time, created_by, updated_by)
+SELECT gen_random_uuid(), tenant_id, id, 'online', 1, now(), 's', 's' FROM activated`, tenant)
+	require.NoError(t, err)
+	check(true)
 }

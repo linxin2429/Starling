@@ -520,7 +520,7 @@ func TestCacheSingleflight(t *testing.T) {
 	assert.Equal(t, 1, e.res.count(keyA), "并发回源合并为一次（之后到达的调用命中缓存）")
 }
 
-// TestCacheMarkStaleAndRefresh：重连后条目标记待复核，TTL 内照常使用；后台刷新按限速逐个回源；已观测 revision 不清除。
+// TestCacheMarkStaleAndRefresh：订阅经服务器确认、重连或 slow consumer 后条目标记待复核，TTL 内照常使用；后台限速刷新且保留已观测版本。
 func TestCacheMarkStaleAndRefresh(t *testing.T) {
 	t.Parallel()
 	e := newCacheEnv(t, func(o *Options) { o.RefreshRate = 10 })
@@ -707,6 +707,7 @@ func TestCacheThingModel(t *testing.T) {
 	for _, v := range []int64{2, 3, 4} {
 		_, err = e.cache.ThingModel(ctx, tenantA, productA, v)
 		require.Error(t, err, "版本 %d", v)
+		assert.Equal(t, v == 2 || v == 3, errors.Is(err, ErrDataCorrupted), "版本或摘要不符属于单产品损坏")
 		_, err = e.cache.ThingModel(ctx, tenantA, productA, v)
 		require.Error(t, err)
 	}
@@ -804,4 +805,29 @@ func TestNewCacheValidation(t *testing.T) {
 		"iot_productclient_refreshes_total")
 	require.NoError(t, err)
 	assert.Equal(t, 3, n, "回退计数与两个刷新结果的序列")
+}
+
+func TestCacheRequestMetrics(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t)
+	e.res.returns(keyA, cfgAt(1))
+	e.res.models = func(_ context.Context, v int64) (*productv1.ResolveThingModelResponse, error) {
+		return modelOf(v, "model"), nil
+	}
+	cc := NewCompiledCache(e.cache, func(doc string) (string, int64, error) { return doc, 5, nil }, CompiledOptions{})
+	for range 2 {
+		e.revision(t, keyA)
+		_, err := cc.Get(t.Context(), tenantA, productA, 1)
+		require.NoError(t, err)
+	}
+	_, err := e.cache.ThingModel(t.Context(), tenantA, productA, 1)
+	require.NoError(t, err)
+	n, err := testutil.GatherAndCount(e.reg, "iot_productclient_cache_requests_total")
+	require.NoError(t, err)
+	assert.Equal(t, 6, n)
+	for _, kind := range []string{"config", "model", "compiled"} {
+		for _, result := range []string{"hit", "miss"} {
+			assert.InDelta(t, 1, testutil.ToFloat64(e.cache.requests.WithLabelValues(kind, result)), 0, kind+" "+result)
+		}
+	}
 }

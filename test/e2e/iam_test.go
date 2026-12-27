@@ -293,7 +293,7 @@ func (g *gateway) awaitRebuildQuiet(t *testing.T) {
 	if !assert.Eventually(t, func() bool {
 		ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 		defer cancel()
-		sum, err := g.tryRebuildCount(ctx)
+		sum, err := metricTotal(ctx, g.adminURL, iamRebuildMetric)
 		if err != nil {
 			lastErr = err
 			return false
@@ -308,30 +308,30 @@ func (g *gateway) awaitRebuildQuiet(t *testing.T) {
 	}
 }
 
-// tryRebuildCount 读取 apigw /metrics，返回 iamRebuildMetric 全部样本之和（文本格式逐行匹配指标名）。
-func (g *gateway) tryRebuildCount(ctx context.Context) (float64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.adminURL+"/metrics", http.NoBody)
+// metricTotal 直接读取指定副本的 /metrics，按完整指标名匹配，返回全部标签组合的样本之和。
+func metricTotal(ctx context.Context, adminURL, name string) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, adminURL+"/metrics", http.NoBody)
 	if err != nil {
 		return 0, fmt.Errorf("构造 /metrics 请求: %w", err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("读取 apigw /metrics: %w", err)
+		return 0, fmt.Errorf("读取 /metrics: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("apigw /metrics 返回 %d", resp.StatusCode)
+		return 0, fmt.Errorf("/metrics 返回 %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, fmt.Errorf("读取 apigw /metrics 响应: %w", err)
+		return 0, fmt.Errorf("读取 /metrics 响应: %w", err)
 	}
 	var (
 		sum   float64
 		found bool
 	)
 	for line := range strings.Lines(string(raw)) {
-		rest, ok := strings.CutPrefix(line, iamRebuildMetric)
+		rest, ok := strings.CutPrefix(line, name)
 		if !ok || rest == "" || (rest[0] != '{' && rest[0] != ' ') {
 			continue
 		}
@@ -351,7 +351,7 @@ func (g *gateway) tryRebuildCount(ctx context.Context) (float64, error) {
 		found = true
 	}
 	if !found {
-		return 0, fmt.Errorf("apigw /metrics 中没有 %s", iamRebuildMetric)
+		return 0, fmt.Errorf("/metrics 中没有 %s", name)
 	}
 	return sum, nil
 }

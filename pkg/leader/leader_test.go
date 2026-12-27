@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
@@ -338,5 +341,96 @@ func TestRunCanceledWhileWaiting(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("等待中的实例未响应取消")
+	}
+}
+
+// replyGate 在服务端已写入租约、客户端尚未收到应答时阻塞一次读取，精确控制在途取消的时刻。
+type replyGate struct {
+	active  atomic.Bool
+	blocked chan struct{}
+	release chan struct{}
+}
+
+func (g *replyGate) Dial(network, address string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(context.Background(), network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &gatedConn{Conn: c, gate: g}, nil
+}
+
+type gatedConn struct {
+	net.Conn
+	gate *replyGate
+}
+
+func (c *gatedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.gate.active.CompareAndSwap(true, false) {
+		close(c.gate.blocked)
+		<-c.gate.release
+	}
+	return n, err
+}
+
+func TestCancelInFlight(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		renew bool
+	}{
+		{name: "campaign"},
+		{name: "renew", renew: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			url := mqtest.RunServer(t)
+			g := &replyGate{blocked: make(chan struct{}), release: make(chan struct{})}
+			nc, err := nats.Connect(url, nats.SetCustomDialer(g))
+			require.NoError(t, err)
+			t.Cleanup(nc.Close)
+			release := sync.OnceFunc(func() { close(g.release) })
+			t.Cleanup(release)
+			js, err := jetstream.New(nc)
+			require.NoError(t, err)
+			fake := clock.NewFake(time.Unix(0, 0).UTC())
+			e, err := New(t.Context(), js, Config{}, "shard-00.scheduler", "a", WithClock(fake))
+			require.NoError(t, err)
+			peer, err := New(t.Context(), connect(t, url), Config{}, e.key, "b")
+			require.NoError(t, err)
+			var elected atomic.Bool
+			g.active.Store(!tt.renew)
+			cancel, done := runElector(t, e, func(ctx context.Context) error {
+				elected.Store(true)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			if tt.renew {
+				require.Eventually(t, func() bool { return elected.Load() && fake.Waiters() == 1 }, 5*time.Second, time.Millisecond)
+				g.active.Store(true)
+				fake.Advance(DefaultTTL / 3)
+			}
+			select {
+			case <-g.blocked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("没有收到服务端写入应答")
+			}
+			holder, err := peer.Leader(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "a", holder)
+			cancel()
+			release()
+			select {
+			case err = <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("未在取消后及时退出")
+			}
+			assert.Equal(t, tt.renew, elected.Load(), "取消在途竞选后不应开始任期")
+			assert.False(t, e.IsLeader())
+			holder, err = peer.Leader(t.Context())
+			require.NoError(t, err)
+			assert.Empty(t, holder, "退出时必须按最新 revision 删除租约，不能等待 TTL 过期")
+		})
 	}
 }

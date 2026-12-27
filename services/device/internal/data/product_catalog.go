@@ -9,6 +9,7 @@ import (
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/protocol/topic"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 )
 
@@ -18,6 +19,7 @@ var reasonProductNotFound = productv1.ProductErrorReason_PRODUCT_ERROR_REASON_PR
 // productConfigCache 是带缓存的产品配置读取（*productclient.Cache 实现，ADR-0033）。
 type productConfigCache interface {
 	Config(ctx context.Context, key productclient.Key) (*productv1.ProductConfig, error)
+	Recheck(ctx context.Context, key productclient.Key) (*productv1.ProductConfig, bool, error)
 }
 
 // productConfigResolver 是不经缓存的产品配置读取（*productclient.Client 实现）。
@@ -77,4 +79,39 @@ func toProduct(cfg *productv1.ProductConfig, err error, tenantID uuid.UUID) (biz
 		TenantID: tid, ID: pid, ProductKey: cfg.GetProductKey(), NodeType: biz.NodeType(cfg.GetNodeType()),
 		Revision: cfg.GetRevision(),
 	}, nil
+}
+
+var _ biz.TopicClasses = (*ProductCatalog)(nil)
+
+// Classes 实现 biz.TopicClasses，按设备的租户和产品读取配置。
+func (c *ProductCatalog) Classes(ctx context.Context, device *biz.Device) ([]topic.Class, error) {
+	cfg, err := c.cache.Config(ctx, productclient.ByID(device.TenantID, device.ProductID))
+	return classesFor(device, cfg, err)
+}
+
+// RecheckClasses 让缓存按产品限频回源，调用方只在取得新版本时重新判断权限。
+func (c *ProductCatalog) RecheckClasses(ctx context.Context, device *biz.Device) ([]topic.Class, bool, error) {
+	cfg, changed, err := c.cache.Recheck(ctx, productclient.ByID(device.TenantID, device.ProductID))
+	if !changed && err == nil {
+		// 未取得新版本（包括本地复核限速时缓存已经失效），保留本次原判定。
+		return nil, false, nil
+	}
+	classes, err := classesFor(device, cfg, err)
+	return classes, err == nil, err
+}
+
+func classesFor(device *biz.Device, cfg *productv1.ProductConfig, err error) ([]topic.Class, error) {
+	product, err := toProduct(cfg, err, device.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if product.ID != device.ProductID || product.ProductKey != device.ProductKey {
+		return nil, errorx.Internal(errorx.ReasonInternal, "产品配置与设备登记的产品不一致")
+	}
+	classes := make([]topic.Class, 0, len(cfg.GetTopicClasses()))
+	for _, c := range cfg.GetTopicClasses() {
+		// TopicClass.Access 与 protocol/topic.Access 同序，未知权限不会被 CanPublish 放行。
+		classes = append(classes, topic.Class{Path: c.GetPath(), Access: topic.Access(c.GetAccess())})
+	}
+	return classes, nil
 }

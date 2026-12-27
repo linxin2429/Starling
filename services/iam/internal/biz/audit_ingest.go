@@ -75,23 +75,95 @@ func (a *AuditIngest) Reject(cause error) error {
 	return fmt.Errorf("%w: %w", ErrAuditRejected, cause)
 }
 
-// Ingest 校验并落库一条审计消息。结果指标按处理次数计：每次处理结束时记录一次（原记录与副本合计一次），暂时性错误不记录，
-// 由重投后的处理记录；至少一次投递下，同一消息在结算失败后重投会再计一次（如 Ack 失败后重投计 duplicate，DLQ 发布或
-// Term 失败后重投再计 rejected），进 DLQ 的消息数以 iot_mq_dlq_messages_total 为准：
+// Ingest 校验并落库一批审计消息，结果与 ms 等长同序。结果指标按处理次数计：每条消息每次处理结束时记录一次（原记录与副本
+// 合计一次），暂时性错误不记录，由重投后的处理记录；至少一次投递下，同一消息在结算失败后重投会再计一次（如 Ack 失败后重投
+// 计 duplicate，DLQ 发布或 Term 失败后重投再计 rejected），进 DLQ 的消息数以 iot_mq_dlq_messages_total 为准：
 //   - 校验失败或数据库拒绝：计 rejected，返回包装了 ErrAuditRejected 的错误（进 DLQ，不重试）；
 //   - 原记录在记录租户的事务内以主键幂等写入，未插入时同一事务回查：本租户可见为 duplicate，不可见说明主键被其他租户的行
 //     占用，计 duplicate_tenant_mismatch，确认消息且不写副本；
 //   - 操作者租户为平台租户、记录租户不是平台租户时（原记录 inserted 或 duplicate），在平台租户的另一个事务内幂等写副本，
 //     新写入时计 AuditMirrored；副本主键被其他租户占用时本条消息计 duplicate_tenant_mismatch；
 //   - 其他错误原样返回（退避重试；原记录已提交时重投按 duplicate 处理并补写副本）。
-func (a *AuditIngest) Ingest(ctx context.Context, m AuditMessage) error {
-	rec, err := a.prepare(m)
-	if err != nil {
-		return a.Reject(err)
+//
+// 不需要写副本的记录按租户分组，每个租户一个事务成批写入（见 storeGroup），一个租户失败不影响其他租户。
+func (a *AuditIngest) Ingest(ctx context.Context, ms []AuditMessage) []error {
+	errs := make([]error, len(ms))
+	recs := make([]*AuditRecord, len(ms))
+	var tenants []uuid.UUID
+	groups := make(map[uuid.UUID][]int)
+	for i, m := range ms {
+		rec, err := a.prepare(m)
+		if err != nil {
+			errs[i] = a.Reject(err)
+			continue
+		}
+		if needsMirror(rec) {
+			errs[i] = a.store(ctx, rec)
+			continue
+		}
+		recs[i] = rec
+		if _, ok := groups[rec.TenantID]; !ok {
+			tenants = append(tenants, rec.TenantID)
+		}
+		groups[rec.TenantID] = append(groups[rec.TenantID], i)
 	}
+	for _, tenant := range tenants {
+		indexes := groups[tenant]
+		group := make([]*AuditRecord, len(indexes))
+		for j, i := range indexes {
+			group[j] = recs[i]
+		}
+		for j, err := range a.storeGroup(ctx, tenant, group) {
+			errs[indexes[j]] = err
+		}
+	}
+	return errs
+}
+
+// errAuditConflict 使成批写入的事务回滚：部分记录的主键已存在，须逐条判定结果。
+var errAuditConflict = errors.New("biz: 审计记录主键冲突")
+
+// storeGroup 落库同一租户的一组记录，结果与 group 等长同序。先在一个事务内用一条语句写入，全部新写入时逐条计 inserted；
+// 有主键冲突或被数据库拒绝时回滚，改为逐条写入以得出各条的结果；其他错误作用于整组（退避重试）。
+func (a *AuditIngest) storeGroup(ctx context.Context, tenant uuid.UUID, group []*AuditRecord) []error {
+	errs := make([]error, len(group))
+	if len(group) > 1 {
+		err := a.tx.InTx(ctx, tenant, func(ctx context.Context) error {
+			n, err := a.logs.InsertAuditLogs(ctx, group)
+			if err == nil && n != len(group) {
+				err = errAuditConflict
+			}
+			return err
+		})
+		switch {
+		case err == nil:
+			for range group {
+				a.metrics.AuditRecord(AuditIngestInserted)
+			}
+			return errs
+		case !errors.Is(err, errAuditConflict) && !errors.Is(err, ErrAuditRejected):
+			err = fmt.Errorf("成批写入租户 %s 的审计记录: %w", tenant, err)
+			for i := range errs {
+				errs[i] = err
+			}
+			return errs
+		}
+	}
+	for i, rec := range group {
+		errs[i] = a.store(ctx, rec)
+	}
+	return errs
+}
+
+// needsMirror 判断记录是否须在平台租户另存副本：平台租户的主体操作了其他租户的数据。
+func needsMirror(rec *AuditRecord) bool {
+	return rec.ActorTenantID == PlatformTenantID && rec.TenantID != PlatformTenantID
+}
+
+// store 落库一条已通过校验的记录（含副本），并计结果指标。
+func (a *AuditIngest) store(ctx context.Context, rec *AuditRecord) error {
 	result, err := a.insert(ctx, rec)
-	if err == nil && result != AuditIngestTenantMismatch && rec.ActorTenantID == PlatformTenantID &&
-		rec.TenantID != PlatformTenantID {
+	if err == nil && result != AuditIngestTenantMismatch && needsMirror(rec) {
 		result, err = a.mirror(ctx, rec, result)
 	}
 	if err != nil {

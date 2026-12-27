@@ -29,6 +29,22 @@ func TestTakeoverAcrossNodes(t *testing.T) {
 	require.NoError(t, err)
 	oldV3 := dialV3(t, v3Options(a.Addr(), "pk.dn3"))
 
+	// 两个旧客户端都收到 SUBACK 后，服务端才确定已完成 CONNACK 后的上线复核。
+	// 否则旧会话可能先在复核时主动退出，这一轮就不会走到跨节点踢线路径。
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	ack, err := old.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	require.NotNil(t, ack)
+	require.Equal(t, []byte{1}, ack.Reasons)
+	filter := subFilter("pk.dn3")
+	tok := oldV3.Subscribe(filter, 1, nil)
+	require.True(t, tok.WaitTimeout(waitFor))
+	require.NoError(t, tok.Error())
+	sub, ok := tok.(*pahov3.SubscribeToken)
+	require.True(t, ok)
+	require.Equal(t, map[string]byte{filter: 1}, sub.Result())
+
 	fresh, err := dialV5(t, b.Addr(), "pk.dn", v5Config{})
 	require.NoError(t, err)
 	freshV3 := dialV3(t, v3Options(b.Addr(), "pk.dn3"))
@@ -144,6 +160,14 @@ func TestKickLostReconciled(t *testing.T) {
 	b := e.startNode(t, Config{Node: "b", KickTimeout: 200 * time.Millisecond}, "", nil)
 	old, err := dialV5(t, a.Addr(), "pk.dn", v5Config{})
 	require.NoError(t, err)
+	// CONNACK 发出后服务端还要复核注册表。等 SUBACK 确认已进入读循环，
+	// 避免新连接抢占被上线复核发现，提前关闭原本应由本次显式对账清理的旧连接。
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	ack, err := old.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	require.NotNil(t, ack)
+	require.Equal(t, []byte{1}, ack.Reasons)
 	require.NoError(t, a.subs[0].Unsubscribe()) // 模拟踢线指令丢失
 	require.NoError(t, a.conn.NATS().Flush())   // 确认服务端已处理取消订阅
 

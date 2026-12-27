@@ -94,6 +94,11 @@ func (r *ProductInitRepo) CopyFromProduct(ctx context.Context, tenantID, sourceI
 	if err := r.insertEmptyLedger(ctx, tenantID, productID); err != nil {
 		return 0, err
 	}
+	scriptBytes, err := r.copyScript(ctx, tenantID, sourceID, productID)
+	if err != nil {
+		return 0, err
+	}
+	sizes[0] += scriptBytes
 	var classes []topicClassModel
 	err = tx.Select(topicClassColumns).Where("tenant_id = ? AND product_id = ?", tenantID, sourceID).
 		Order("created_at, id").Find(&classes).Error
@@ -105,6 +110,7 @@ func (r *ProductInitRepo) CopyFromProduct(ctx context.Context, tenantID, sourceI
 	}
 	for i := range classes {
 		c := &classes[i]
+		c.IsScriptEnabled = false
 		c.ID, c.ProductID, c.Revision = r.d.ids.New(), productID, 1
 		c.CreatedAt, c.UpdatedAt, c.CreatedBy, c.UpdatedBy = now, now, by, by
 	}
@@ -112,4 +118,24 @@ func (r *ProductInitRepo) CopyFromProduct(ctx context.Context, tenantID, sourceI
 		return 0, wrap("复制 Topic 类", err)
 	}
 	return sizes[0], nil
+}
+
+// copyScript 只复制已保存的草稿，清空发布基线，按首次写入创建目标草稿。
+func (r *ProductInitRepo) copyScript(ctx context.Context, tenantID, sourceID, productID uuid.UUID) (int64, error) {
+	scripts := NewScriptRepo(r.d)
+	d, err := scripts.GetDraft(ctx, tenantID, sourceID)
+	if err != nil {
+		return 0, err
+	}
+	if d.Revision == 1 {
+		return 0, nil
+	}
+	if err := d.VerifySource(); err != nil {
+		return 0, err
+	}
+	d.ProductID, d.BaseVersion, d.Revision = productID, 0, 1
+	if _, err = scripts.SaveDraft(ctx, d); err != nil {
+		return 0, err
+	}
+	return int64(len(d.Source)), nil
 }

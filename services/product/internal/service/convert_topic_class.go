@@ -14,7 +14,10 @@ import (
 const topicClassCollection = "topicClasses"
 
 // topicClassUpdatableFields 是 UpdateTopicClass 可更新的字段（path 创建后不可修改）。
-var topicClassUpdatableFields = []string{biz.TopicClassFieldAccess, biz.TopicClassFieldDescription}
+var topicClassUpdatableFields = []string{
+	biz.TopicClassFieldAccess, biz.TopicClassFieldDescription,
+	biz.TopicClassFieldScriptEnabled,
+}
 
 // topicAccessToProto 与 topicAccessFromProto 是权限的存储值与 proto 枚举的对照。
 var (
@@ -51,7 +54,8 @@ func TopicClassName(productID, id uuid.UUID) string { return biz.TopicClassResou
 func topicClassToProto(c *biz.TopicClass) *productv1.TopicClass {
 	return &productv1.TopicClass{
 		Name: TopicClassName(c.ProductID, c.ID), Path: c.Path, Access: topicAccessToProto[c.Access],
-		Description: c.Description, Topic: c.Template(), CreateTime: timestamppb.New(c.CreatedAt),
+		Description: c.Description, ScriptEnabled: c.ScriptEnabled, Topic: c.Template(),
+		CreateTime: timestamppb.New(c.CreatedAt),
 		UpdateTime: timestamppb.New(c.UpdatedAt), Etag: aip.Etag(c.Revision),
 	}
 }
@@ -61,7 +65,7 @@ func RegisterTopicClassAudit(c *aip.Codec) {
 	aip.Register(c, func(v *biz.TopicClass) (proto.Message, error) { return topicClassToProto(v), nil })
 }
 
-// topicClassUpdateFields 规范化 UpdateTopicClass 的掩码：只接受 access、description 与 "*"；省略时取请求中已设置的字段。
+// topicClassUpdateFields 规范化 UpdateTopicClass 的掩码：只接受 access、description、script_enabled 与 "*"；省略时取请求中已设置的字段。
 func topicClassUpdateFields(req *productv1.UpdateTopicClassRequest) ([]string, error) {
 	return aip.ResolveMask(req.GetUpdateMask(), req.GetTopicClass(), topicClassUpdatableFields...)
 }

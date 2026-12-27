@@ -39,7 +39,7 @@ var (
 	}
 	quotaNames = []string{
 		biz.QuotaProductsPerTenant, biz.QuotaTSLBytesPerTenant, biz.QuotaTopicClassesPerProduct,
-		biz.QuotaThingModelVersionsPerProduct,
+		biz.QuotaThingModelVersionsPerProduct, biz.QuotaScriptVersionsPerProduct,
 	}
 	signatureResults = []string{SignatureValid, SignatureInvalid, SignatureDisabled}
 	secretOperations = []string{SecretOperationReveal, SecretOperationReset}
@@ -50,6 +50,7 @@ var ratioBuckets = []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1}
 
 // Metrics 是 product 的业务指标（设计文档第 15 节）：标签有界，不含租户与产品。方法对 nil 接收者安全（测试中可不注册指标）。
 type Metrics struct {
+	scriptPublishes       *prometheus.CounterVec
 	tslPublishes          *prometheus.CounterVec
 	quotaRejections       *prometheus.CounterVec
 	tenantTSLUsage        prometheus.Histogram
@@ -74,14 +75,16 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		})
 	}
 	m := &Metrics{
+		scriptPublishes: counter("script_publishes_total",
+			"脚本发布结果，result 为 published / invalid / unchanged / conflict / quota_exceeded / unavailable。", "result"),
 		tslPublishes: counter("tsl_publishes_total",
 			"物模型发布结果，result 为 published / invalid / incompatible / budget_exceeded / "+
 				"warnings_not_acknowledged / unchanged / conflict / quota_exceeded。", "result"),
 		quotaRejections: counter("quota_rejections_total",
 			"配额拒绝次数，quota 为 products_per_tenant / tsl_bytes_per_tenant / topic_classes_per_product / "+
-				"thing_model_versions_per_product。", "quota"),
+				"thing_model_versions_per_product / script_versions_per_product。", "quota"),
 		tenantTSLUsage: histogram("tenant_tsl_usage_ratio",
-			"每次写入草稿或版本后，该租户物模型存储计费字节 ÷ 配额。", ratioBuckets),
+			"每次写入草稿或版本后，该租户物模型和脚本存储计费字节 ÷ 配额。", ratioBuckets),
 		tslPublishDuration: histogram("tsl_publish_duration_seconds",
 			"物模型发布事务耗时（含规划）。", metrics.DurationBuckets),
 		tslRowBudget: histogram("tsl_row_budget_ratio",
@@ -100,7 +103,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 	if reg != nil {
 		for _, c := range []prometheus.Collector{
 			m.tslPublishes, m.quotaRejections, m.tenantTSLUsage, m.tslPublishDuration, m.tslRowBudget, m.internalCalls,
-			m.signatureVerification, m.secretOperations, m.keyCollisions,
+			m.signatureVerification, m.secretOperations, m.keyCollisions, m.scriptPublishes,
 		} {
 			if err := reg.Register(c); err != nil {
 				return nil, fmt.Errorf("product: 注册指标: %w", err)
@@ -114,6 +117,12 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 // preinit 把告警与看板按「增长」判断的固定标签组合预先输出为 0：带标签的计数器在首次计数时才出现，
 // 从无到 1 的变化 increase() 观察不到。
 func (m *Metrics) preinit() {
+	for _, r := range []string{
+		biz.PublishResultPublished, biz.PublishResultInvalid, biz.PublishResultUnchanged,
+		biz.PublishResultConflict, biz.PublishResultQuotaExceeded, biz.PublishResultUnavailable,
+	} {
+		m.scriptPublishes.WithLabelValues(r)
+	}
 	for _, r := range publishResults {
 		m.tslPublishes.WithLabelValues(r)
 	}
@@ -140,6 +149,13 @@ func (m *Metrics) InitInternalCallDenial(caller, method string) {
 func (m *Metrics) InternalCall(caller, method, result string) {
 	if m != nil {
 		m.internalCalls.WithLabelValues(caller, method, result).Inc()
+	}
+}
+
+// ScriptPublished 记录一次脚本发布结果。
+func (m *Metrics) ScriptPublished(result string) {
+	if m != nil {
+		m.scriptPublishes.WithLabelValues(result).Inc()
 	}
 }
 

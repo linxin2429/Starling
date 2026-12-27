@@ -1,0 +1,208 @@
+package tdengine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/tdx"
+	"github.com/linxin2429/Starling/services/data/internal/biz"
+	"github.com/linxin2429/Starling/services/data/internal/biz/query"
+	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
+)
+
+func logTable(kind query.Kind) (stable, prefix string) {
+	switch kind {
+	case query.EventLog:
+		return schema.Events, "ev_"
+	case query.StatusLog:
+		return schema.Status, "st_"
+	case query.MessageLog:
+		return schema.Messages, "msg_"
+	case query.ConnectionLog:
+		return schema.Connections, "conn_"
+	case query.CommandLog:
+		return schema.Commands, "cmd_"
+	default:
+		return "", ""
+	}
+}
+
+// Logs 对已验证的设备直接查询子表，按 mid 定位时只取键与派生计数。
+func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]query.Entry, error) {
+	table, prefix := logTable(r.Kind)
+	if table == "" || r.DeviceID == uuid.Nil && (!r.KeysOnly || r.Prefix == uuid.Nil && len(r.MIDs) == 0) {
+		return nil, biz.ErrPermissionDenied
+	}
+	cols := schema.Fixed(table)
+	if r.DeviceID != uuid.Nil {
+		table = prefix + idgen.Compact(r.DeviceID)
+	}
+	stmt := tdx.NewQuery(r.Database.Name, table).Tenant(idgen.Compact(r.TenantID)).
+		Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"))
+	for _, col := range cols[2:] {
+		if r.KeysOnly && col.Name != "event_count" {
+			continue
+		}
+		if r.Kind == query.StatusLog && (col.Name == "node" || col.Name == "remote_addr") {
+			continue
+		}
+		stmt.Select(tdx.Col(col.Name))
+	}
+	filterLogs(stmt, r.Filter)
+	withPage(stmt, r.Page, true)
+	rows, err := q.read(ctx, stmt, p, func(rows *sql.Rows) (query.Entry, error) {
+		return scanLog(rows, r)
+	})
+	return rows, q.failure(ctx, err)
+}
+
+func filterLogs(stmt *tdx.Query, f query.Filter) {
+	if f.EventID != "" {
+		stmt.Where("event_id", tdx.OpEq, f.EventID)
+	}
+	if f.Level != "" {
+		stmt.Where("event_type", tdx.OpEq, f.Level)
+	}
+	if f.FailedOnly {
+		stmt.Where("code", tdx.OpNe, 200)
+	}
+	if f.Method != "" {
+		stmt.Where("method", tdx.OpEq, f.Method)
+	}
+	if f.MessageID != "" {
+		stmt.Where("device_message_id", tdx.OpEq, f.MessageID)
+	}
+	if f.Prefix != uuid.Nil {
+		prefix := idgen.Compact(f.Prefix)[:12]
+		stmt.Where("mid", tdx.OpGe, prefix+strings.Repeat("0", 20)).
+			Where("mid", tdx.OpLe, prefix+strings.Repeat("f", 20))
+	}
+	if len(f.MIDs) > 0 {
+		values := make([]string, len(f.MIDs))
+		for i, mid := range f.MIDs {
+			values[i] = idgen.Compact(mid)
+		}
+		stmt.WhereIn("mid", values...)
+	}
+}
+
+func scanLog(rows *sql.Rows, r query.LogRead) (query.Entry, error) {
+	var mid, device string
+	e := query.Entry{Kind: r.Kind}
+	args := []any{&e.TS, &mid, &device}
+	var latency, keepalive int64
+	var dropped sql.NullString
+	if r.KeysOnly {
+		if r.Kind == query.MessageLog {
+			e.Message = &query.Message{}
+			args = append(args, &e.Message.EventCount)
+		}
+	} else {
+		args = logDestinations(&e, args, &latency, &keepalive, &dropped)
+	}
+	if err := rows.Scan(args...); err != nil {
+		return e, fmt.Errorf("读取流水: %w", err)
+	}
+	var err error
+	e.TS = e.TS.UTC()
+	e.MID, err = idgen.FromCompact(mid)
+	if err != nil {
+		return e, err
+	}
+	e.DeviceID, err = idgen.FromCompact(device)
+	if err != nil || e.DeviceID == uuid.Nil || r.DeviceID != uuid.Nil && r.DeviceID != e.DeviceID {
+		return query.Entry{}, schema.ErrInvalidSchema
+	}
+	if e.Connection != nil {
+		e.Connection.Keepalive = time.Duration(keepalive) * time.Second
+	}
+	if e.Message != nil {
+		e.Message.Latency = time.Duration(latency) * time.Millisecond
+		if dropped.Valid && dropped.String != "" {
+			if err := decodeDropped(dropped.String, e.Message); err != nil {
+				return e, fmt.Errorf("读取丢弃属性: %w", err)
+			}
+		}
+	}
+	return e, nil
+}
+
+func logDestinations(e *query.Entry, args []any, latency, keepalive *int64, dropped *sql.NullString) []any {
+	switch e.Kind {
+	case query.EventLog:
+		v := &query.Event{}
+		e.Event = v
+		return append(args, &v.ID, &v.Level, &v.Params, &v.ReceiveTime, &v.Backfill, &v.Corrected)
+	case query.StatusLog:
+		v := &query.Status{}
+		e.Status = v
+		return append(args, &v.Epoch, &v.State, &v.Reason, &v.Protocol)
+	case query.MessageLog:
+		v := &query.Message{}
+		e.Message = v
+		return append(args, &v.Topic, &v.Method, &v.MessageID, &v.Code, &v.Reason, &v.PayloadSize, &v.Payload,
+			&v.EventCount, latency, &v.Node, &v.Protocol, &v.QoS, &v.Simulated, &v.Duplicate, dropped)
+	case query.ConnectionLog:
+		v := &query.Connection{}
+		e.Connection = v
+		return append(args, &v.Kind, &v.Epoch, &v.Node, &v.RemoteAddr, &v.Protocol, &v.MQTTVersion, &v.ReasonCode,
+			&v.Reason, &v.Detail, &v.OccurrenceCount, &v.AuthMethod, keepalive)
+	case query.CommandLog:
+		v := &query.Command{}
+		e.Command = v
+		return append(args, &v.Revision, &v.Type, &v.Mode, &v.State, &v.Method, &v.Topic, &v.QoS, &v.MessageID,
+			&v.Params, &v.Output, &v.ReplyCode, &v.ReplyMessage, &v.ErrorReason, &v.Creator, &v.Attempts,
+			optionalTime{&v.SendTime}, optionalTime{&v.DeliverTime}, optionalTime{&v.FinishTime},
+			optionalTime{&v.ExpireTime}, &v.UpdateTime)
+	}
+	return args
+}
+
+type optionalTime struct{ dest *time.Time }
+
+func (t optionalTime) Scan(value any) error {
+	if value == nil {
+		return nil
+	}
+	ts, ok := value.(time.Time)
+	if !ok {
+		return schema.ErrInvalidSchema
+	}
+	*t.dest = ts.UTC()
+	return nil
+}
+
+// decodeDropped 同时接受完整数组与超过列宽后写入的含原始总数的对象。
+func decodeDropped(raw string, m *query.Message) error {
+	if strings.HasPrefix(raw, "[") {
+		if err := json.Unmarshal([]byte(raw), &m.Dropped); err != nil {
+			return err
+		}
+		n := len(m.Dropped)
+		if n > 500 {
+			return schema.ErrInvalidSchema
+		}
+		m.DroppedCount = int32(n)
+		return nil
+	}
+	var v struct {
+		Truncated bool     `json:"truncated"`
+		Count     int32    `json:"count"`
+		Items     []string `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return err
+	}
+	if !v.Truncated || int(v.Count) <= len(v.Items) || v.Count > 500 {
+		return schema.ErrInvalidSchema
+	}
+	m.Dropped, m.DroppedCount = v.Items, v.Count
+	return nil
+}

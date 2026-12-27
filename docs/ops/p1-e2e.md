@@ -1,6 +1,6 @@
-# P1 全栈验收
+# P1 与 P2 全栈验收
 
-[p1-e2e.yml](../../.github/workflows/p1-e2e.yml) 提供夜间和手动两种入口。工作流进入默认分支并启用 Actions 后，按 UTC 18:17（北京时间次日 02:17）调度。在 Actions 中选择 `p1-e2e`，通过 **Run workflow** 可对受信任的版本手动验收。普通 PR 和发布流程继续使用各自的门禁。
+[p1-e2e.yml](../../.github/workflows/p1-e2e.yml) 沿用原工作流名，提供夜间和手动两种入口。工作流进入默认分支并启用 Actions 后，按 UTC 18:17（北京时间次日 02:17）调度。在 Actions 中选择 `p1-e2e`，通过 **Run workflow** 可对受信任的版本手动验收。普通 PR 和发布流程继续使用各自的门禁。
 
 ## 验收范围
 
@@ -12,7 +12,11 @@
 | 业务与安全 | `make e2e` 在竞态检测下运行 `test/e2e/...`。按包串行运行，减少网关租户状态重建对并行安全用例的影响 |
 | 结果与回收 | 对照同一版本的 `-list ^Test` 清单，检查业务包、安全包、全部包级结果和顶层用例。任一子用例跳过也会失败。回收项目卷、网络、容器、凭据与临时输出 |
 
-工作流复用 [Makefile](../../Makefile) 的服务、镜像和连接配置。新增 P1 用例放在 `test/e2e` 下，遵循[测试规范](../standards/testing.md)。缺参数时测试会调用 `t.Skipf`，只看命令退出码可能漏掉整组测试。
+P2 增加两台 MQTT 接入节点、两个脚本池、processor、command、scheduler、data-api、data-writer 与 push。种子重复执行后，`make e2e` 通过 SDK 上报和接收指令，经 apigw 核对读写、权限与任务结果，直接连接 push 检查 WS、SSE。证书使用本轮生成的 MQTT 开发根。不要跳过 `make env` 或复制旧工作区的密钥。
+
+本工作流不执行占用独立测试集群的 [DA-9 网络隔离验收](../../test/integration/data/README.md) 或规模与故障压测。全栈业务测试通过后仍需单独核对这些结果。
+
+工作流复用 [Makefile](../../Makefile) 的服务、镜像和连接配置。新增 P1 和 P2 用例放在 `test/e2e` 下，遵循[测试规范](../standards/testing.md)。缺参数时测试会调用 `t.Skipf`，只看命令退出码可能漏掉整组测试。
 
 ## 资源与隔离
 

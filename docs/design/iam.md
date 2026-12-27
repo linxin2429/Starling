@@ -402,12 +402,12 @@ sequenceDiagram
   participant P as iam PostgreSQL
   X->>X: 业务事务内 auditor.Record → outbox（audit.{svc}.{entity}.{action}，ce-type iot.audit.record.created.v1；ID 与 occur_time 取自同一次时钟读数）
   O->>N: 发布（Nats-Msg-Id = 记录 ID；NATS 只允许 {svc} 发布 audit.{svc}.>，DLQ 重放例外见第 10 节）
-  N->>C: 批量拉取（BatchSize 64，并发 4）
-  C->>C: 校验：解码、必填字段、id = ce-id、source = subject 第 2 段、tenant_id 非空且 = ce-tenant、actor_tenant_id ∈ {空, tenant_id, 平台租户}、occur_time ∈ [接收时间 − 30 天, 接收时间 + 5 分钟]
+  N->>C: 按批交付（每批至多 64 条，并发 4 批）
+  C->>C: 逐条校验：解码、必填字段、id = ce-id、source = subject 第 2 段、tenant_id 非空且 = ce-tenant、actor_tenant_id ∈ {空, tenant_id, 平台租户}、occur_time ∈ [接收时间 − 30 天, 接收时间 + 5 分钟]
   alt 校验失败
     C->>C: mq.Permanent → dlq.iam.iam-audit，告警
   end
-  C->>P: WithTenant(tenant_id) 事务：INSERT audit_log … ON CONFLICT (id, created_at) DO NOTHING
+  C->>P: 每个租户一个 WithTenant(tenant_id) 事务：多行 INSERT audit_log … ON CONFLICT (id, created_at) DO NOTHING
   opt actor_tenant_id = 平台租户 且 tenant_id ≠ 平台租户（平台人员的跨租户操作）
     C->>P: WithTenant(平台租户) 事务：INSERT 副本（ID 确定性派生，origin_tenant_id = 原 tenant_id，source_id 指向原记录）… ON CONFLICT DO NOTHING
   end
@@ -418,6 +418,7 @@ sequenceDiagram
 ```
 
 - **操作者租户校验**：按 D9，只有平台租户的主体会跨租户操作（代租户的 `htid` 恒为平台租户，平台运营也属于平台租户）。因此 `actor_tenant_id` 只能为空、等于 `tenant_id` 或等于平台租户 ID，其余一律 `mq.Permanent` 进 DLQ 并告警（`IotIamAuditDLQ`）；副本只写到平台租户。被攻破或有缺陷的服务即使自报任意 `actor_tenant_id`，也不能把伪造的审计写进第三个租户。
+- **成批写入**：同一批中不需要写副本的记录按租户分组，每个租户一个事务、一条多行 `INSERT`。全部新写入时提交；有主键冲突或被数据库拒绝时回滚本组，改为逐条写入，由下述规则得出各条的结果，因此一条坏记录只影响它自己；其他错误使本组退避重试，不影响同批的其他租户。需要写副本的记录逐条处理。
 - **副本各列**：`tenant_id` = 平台租户（RLS 列）；`origin_tenant_id` = 原记录的 `tenant_id`（被操作租户，平台审计员据此按租户过滤，`AuditLog.tenant` 由它填充）；`actor_tenant_id` 保持原值；`source_id` = 原记录 ID；其余列与原记录相同。原记录的 `origin_tenant_id` 为空。
 - **副本 ID**：保留源 ID 的 48 位毫秒时间前缀（`GetAuditLog` 仍可按 ID 定位分区），其余位取 `SHA-256("iot-audit-mirror" ‖ 源 ID ‖ 目标租户 ID)` 并设置 UUIDv7 的版本与变体位；重复投递得到同一 ID，幂等。
 - **ID 与分区**：`pkg/audit` 用同一次时钟读数生成 UUIDv7 与 `occur_time`（`occur_time` 等于 ID 中的毫秒时间），因此 ID 的时间前缀与分区键落在同一个月。`GetAuditLog` 仍按「ID 时间 ±1 天」查询（最多跨两个相邻分区），兼容未使用 `pkg/audit` 构造的记录。
@@ -432,7 +433,7 @@ sequenceDiagram
   - `occur_time ∈ [接收时间 − audit.max_age, 接收时间 + audit.max_future_skew]`（两端含），接收时间取 iam 时钟，同时写入 `received_at`；
   - 必须有操作者；表上的全部 CHECK 预先校验（操作者类型、`actor_id` 1～128、`session_id` ≤ 64、`resource_type` 1～128、`resource_name` ≤ 512 等），`client_ip` 可解析且不带 zone，`old_value` / `new_value` 各不超过 32 KiB（按 protobuf 大小计，与发布侧截断口径一致）。
 - **错误分类**：`ce-type` 不是 `iot.audit.record.created.v1` 时 ack 并计 `iot_mq_messages_handled_total{result="skipped"}`（MQ-51），不进 DLQ；解码失败与上述校验失败为永久错误；落库时 SQLSTATE 23514（发生时间不在任何已建分区内）与 22 类数据异常同样为永久错误，DLQ reason 不含约束名；其余错误（含连接、RLS 拒绝）退避重试。`RESULT_UNSPECIFIED` 按成功落库；`created_at` 为微秒精度，`created_by` / `updated_by` 为 `system:iam`。
-- **追踪**：`pkg/mq` 为每条消息建立的消费 span 已以生产方 `traceparent` 为父，消费者不再另建。
+- **追踪**：`pkg/mq` 为每批消息建立消费 span，以 link 关联各条消息的 `traceparent`，消费者不再另建。
 
 ## 7. 状态机
 
@@ -951,7 +952,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 平台专用节点只在请求的租户是平台租户时返回。控制台以平台租户加载菜单，进入脚本熔断页签后只在调用熔断接口时携带 `X-Tenant-Id`（附录 B.3）。
 
-各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 各服务接入时继续递增，取合入时的最大值加 1。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
+各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 数据面目录统一升级到 7（0148）。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`、`iot.scheduler.v1`、`iot.script.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须能在 proto 中找到。唯一豁免是 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
 
 P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
 
@@ -1057,7 +1058,7 @@ P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并�
 | `AUDIT` | `audit.>` | durable `iam-audit`（已登记） | 有（写 PG，只追加） | 校验消息体 `id` 等于 `ce-id`（MQ-33）后以它为主键：`INSERT … ON CONFLICT (id, created_at) DO NOTHING`，`created_at` 取消息中的发生时间；属于 MQ-32 幂等手段表的「只追加写入」一行（本次登记），不使用 inbox（MQ-34 的 inbox 用于「副作用 + 去重标记」分离的场景，这里写入本身即去重标记） | 5 次后进入 `dlq.iam.iam-audit` |
 | core 订阅 | `dom.iam.permission.changed` | 每副本一个无队列组订阅（ADR-0026，`pkg/iamclient` 订阅器） | 只清进程内缓存 | `ObserveVersionBounded` 只增，天然幂等；无基准或跳变超过上限只清缓存 | 不适用（至多一次；重连与 slow consumer 时 Purge，缓存 TTL 兜底） |
 
-`iam-audit` 参数：AckWait 30s、单条消息处理超时 15s（配置校验要求不超过 AckWait 的 80%，与 MQ-48 和 `pkg/mq` 一致）、BatchSize 64、Concurrency 4、MaxAckPending ≥ 实例数 × 并发 × BatchSize = 3 × 4 × 64 = 768，取 1024。
+`iam-audit` 参数：AckWait 30s、整批处理超时 15s（配置校验要求不超过 AckWait 的 80%，与 MQ-48 和 `pkg/mq` 一致）、BatchSize 64、每批至多 BatchSize 条、凑批至多 100ms、并发 4 批、MaxAckPending ≥ 实例数 ×（BatchSize + 并发批数 × 每批条数）= 3 ×（64 + 4 × 64）= 960（MQ-53），取 1024。
 
 **顺序与时间语义**：审计按 `occur_time` 入分区，不依赖顺序（`occur_time` 须在接收时间前 30 天到后 5 分钟之内，下限覆盖 DLQ 14 天重放窗口）；权限事件按两个版本分别单调判定；令牌吊销按 sid 集合与 `uv` 下限判定，不比较时间，重复与乱序都安全。
 
@@ -1119,8 +1120,8 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | 刷新 QPS | 约 60/s | 5 万并发会话 ÷ 15 分钟 | — |
 | 内部 RPC | `ResolveRolePermissions` < 100/s；`ResolveAccessKey` < 200/s | authz 5 分钟缓存、apigw 60 秒缓存 | — |
 | argon2id CPU | 每次约 30～50ms·核 | m=19MiB、t=2 | 登录峰值约 2.5 核；每副本并发上限 8（内存约 152 MiB） |
-| 审计写入 | 平均 5/s、峰值 200/s；P2 起另加 command 日均约 10/s | 全平台变更操作；command 每次下发写一条（command 设计第 12 节） | 批量 64 条一批 |
-| 审计存储 | 约 0.65 GB/天，365 天约 240 GB；计入 command 后约 1.9 GB/天，365 天约 710 GB（含索引约 2 倍） | 平均 1.5 KB/条；command 审计的长期策略见 command 设计第 20 节 Q1 | — |
+| 审计写入 | 平均 5/s、峰值 200/s；P2 起另加 command 日均约 10/s | 全平台变更操作；command 每次下发写一条（command 设计第 12 节） | 1000/s 持续 5 分钟，待处理最多 559 条，结束时清空，没有死信；`AUDIT` 流占用低于上限的 0.1% |
+| 审计存储 | 约 0.65 GB/天，365 天约 240 GB；计入 command 后约 1.9 GB/天，365 天约 710 GB（含索引约 2 倍） | 平均 1.5 KB/条；command 审计的长期策略见 command 设计第 20 节 Q1 | 每条 1.33 KB（含索引），平均 15/s 时 1.72 GB/天、365 天 629 GB |
 | 登录日志存储 | 约 0.2 GB/天，180 天约 36 GB | 每天 50 万条 × 0.4 KB | — |
 | PG 连接 | 3 副本 × (app 20 + DEK 专用 4 + migrator 2) ≈ 78，经 PgBouncer | PG-68 | — |
 | Valkey 内存 | < 50 MB | 验证码、计数、限流键均带短 TTL | — |
@@ -1283,6 +1284,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 | `IotIamPartitionShortage` | `max by (table) (iot_db_partman_future_partitions{table=~"audit_log\|login_log"}) < 2` | 1h | critical |
 | `IotIamPartmanStalled` | `sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log\|login_log",result="ok"}[3h])) == 0`，或某张表的 `result="ok"` 序列不存在 | 2h | warning |
 | `IotIamAccessKeyResolveDenied` | `iot_iam_access_key_resolves_total{result="denied"}` 或 `iot_iam_internal_calls_total{result="denied"}` 增长 | 0m | critical（可能的横向移动） |
+| `IotIamAccessKeyResolveBurst` | 近 10 分钟 `found` 与 `not_found` 总数超过 6000 次且高于此前 1 小时均值的 10 倍，按相同长度的窗口折算，详见附录 B.6 | 0m | info，带标签 `team: security` |
 | `IotIamPlatformAdminLogin` | `iot_iam_platform_admin_logins_total` 增长 | 0m | info，带标签 `team: security`（MFA 补偿控制） |
 | `IotIamPlatformLoginFailures` | `iot_iam_login_attempts_total{platform="true",result=~"failed\|locked"}` 增长 | 0m | warning，带标签 `team: security`（MFA 补偿控制） |
 | `IotIamAuditTenantMismatch` | `iot_iam_audit_records_total{result="duplicate_tenant_mismatch"}` 增长 | 0m | warning |
@@ -1291,7 +1293,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 - outbox 指标在非 leader 副本上为 0、consumer 积压由各副本上报同值，因此按 `max` 聚合。
 - partman 指标只由 `partman.iam` 的 leader 写入，前任 leader 与维护失败时 `iot_db_partman_future_partitions` 停在旧值，`IotIamPartitionShortage` 因此可能不触发；维护停止由 `IotIamPartmanStalled` 发现（列出分区或预建分区出错都计为 `result="error"`）。
 - 「增长」类告警只用 `increase(...) > 0`：所用的固定标签组合在启动时预先输出为 0（iam：平台租户的 `failed` / `locked` 登录、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`、登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`pkg/mq`：消费者的 DLQ 原因 `permanent`、`max_deliver`、`max_deliver_advisory`），首次事件、进程重启后的计数与单次抓取失败都能正确判断。
-- 带 `team: security` 的两条平台登录告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
+- 带 `team: security` 的平台登录及访问密钥解析突增告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
 
 **SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中按 Sloth 默认窗口（google-30d）手写多窗口燃烧率告警；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）
 
@@ -1475,7 +1477,7 @@ flowchart LR
 | N-14 | `test/e2e/iam_test.go` 与 Makefile 的 iam e2e 变量（`IOT_E2E_IAM_URL` 等），验收条件含 Q5 的清理方式 | **已完成（0044）**：`test/e2e/iam_test.go`（场景清单见 apigw 设计第 16 节）；Makefile 的 e2e 变量为 `IOT_E2E_APIGW_URL`（REST 入口）、`IOT_E2E_IAM_JWT_KEY_FILE`（平台超级管理员令牌的本地签名密钥）、`IOT_E2E_IAM_SEED_PASSWORD`；测试租户编码前缀 `e2e-`，结束时停用 |
 | N-15 | iam 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。 |
 | N-16 | （已完成，0025）安全规范补充可信代理与 `X-Forwarded-For` 的处理规则（取最右侧不可信地址、内部服务不读取 XFF） | SEC-67；apigw 设计按 SEC-67 落实（N-7） |
-| N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | P2。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |
+| N-17 | `ResolveAccessKey` 读取突增告警（SEC-25）：新增告警 `IotIamAccessKeyResolveBurst`，基于 `iot_iam_access_key_resolves_total`（`result` 为 `found` 与 `not_found`），规则形态与 device 的 `IotDeviceAuthContextBurst` 相同，即 10 分钟增量超过前 1 小时基线的 10 倍，并且超过一个绝对下限（下限按第 12 节容量 `ResolveAccessKey` < 200/s 与 apigw 60 秒缓存确定）；severity 为 info，`team: security` | 已完成（0148）。验收：`deploy/observability/prometheus/rules/iam.rules.yaml` 含该告警；`deploy/observability/prometheus/rules/tests/iam.rules.test.yaml` 覆盖突增触发、apigw 滚动重启（缓存冷启动）不误报两种情况；第 15 节告警表、`docs/ops/runbooks/iam/` 下的 runbook 同步补齐 |
 
 ## 附录 B P2 配套任务
 
@@ -1675,14 +1677,14 @@ P2 各服务接入时 iam 需要的代码、配置与文档修改。每项随「
 
 ### B.5 吊销与停用事件的契约
 
-push 订阅 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 判定令牌是否失效（ADR-0045）。它依赖两条事实，现有代码都已满足，proto 注释也已写明，需要以测试固定：
+push 订阅 `dom.iam.token.revoked`、`dom.iam.tenant.disabled` 判定令牌是否失效（ADR-0045）。它依赖两条事实，0148 已用 PostgreSQL 与 outbox 集成测试固定：
 
 | 事实 | 现有实现 | 用例 |
 |---|---|---|
-| 停用事件的 `change_time` 等于 `tenant.sessions_not_before` | `internal/biz/tenant.go` 的停用流程以同一个时间写库与事件 | data 集成测试：停用后读取 `sessions_not_before` 与 outbox 中的事件，两者相等 |
+| 停用事件的 `change_time` 等于 `tenant.sessions_not_before` | `internal/biz/tenant.go` 的停用流程以仓储写入后返回的会话下限作为事件时间，避免时钟纳秒精度与 PostgreSQL 微秒精度产生差异 | data 集成测试：停用后读取 `sessions_not_before` 与 outbox 中的事件，两者相等 |
 | 每条 `token.revoked` 都带 `user_id` | `internal/data/outbox.go` 构造吊销事件时填写 | 对 `TokenRevokedPayload.Reason` 的每个取值（`UNSPECIFIED` 除外）各触发一次，断言事件的 `user_id` 非空 |
 
-不修改事件字段与发布路径。
+保留既有事件字段与发布路径。
 
 ### B.6 `ResolveAccessKey` 读取突增告警
 
@@ -1724,4 +1726,4 @@ command 对每次下发写一条审计，平均约 10 次/秒，超过 P1 全部
 
 | 编号 | 问题 | 当前方案 | 状态 |
 |---|---|---|---|
-| IAM-PQ1 | B.6 的下限 6000 次 | 由容量估算得出，没有生产数据。P2 压测后按实际活跃密钥数调整 | P2 压测后复核 |
+| IAM-PQ1 | B.6 的下限 6000 次 | 由容量估算得出，没有生产数据。P2 压测后按实际活跃密钥数调整 | P2 压测中约 0.1 次/秒，与每个密钥每分钟回源一次的估算相符；下限保留，生产按活跃密钥数复核 |

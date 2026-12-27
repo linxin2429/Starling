@@ -1,5 +1,5 @@
-// Package broadcast 是缓存失效广播的订阅组件（MQ-19 受控例外，ADR-0026、ADR-0033）：每个 Handler 一个无队列组的
-// core 订阅，服务的每个副本都收到全部消息。core 订阅至多一次，组件在可能丢消息时重置 Handler 的本地状态：
+// Package broadcast 是缓存失效与授权撤销广播（MQ-19 受控例外）的订阅组件：每个 Handler 一个无队列组的
+// core 订阅，服务的每个副本都收到全部消息。core 订阅至多一次，组件在可能丢消息时通知 Handler：
 // 每次 Run 建立的订阅经服务器确认之后与 NATS 重连时重置全部 Handler，某个订阅 slow consumer 时重置对应的 Handler。
 //
 // 各客户端库以组件名与指标子系统区分实例，例如 pkg/iamclient（iam-broadcast、iot_iamclient_broadcast_*）与
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,8 +33,9 @@ type Handler interface {
 	// Handle 处理一条消息：返回 nil 计为 applied；返回 ErrIgnored（可包装）计为 ignored；
 	// 返回其他错误计为 invalid 并记录 WARN。任何结果都不影响后续消息。
 	Handle(ctx context.Context, m *mq.Message) error
-	// Reset 在消息可能丢失时清空（或标记待复核）本地状态，退回到由缓存 TTL 与回源保证正确性：每次订阅经服务器确认之后
-	// （订阅生效之前的消息收不到）、NATS 重连、本订阅 slow consumer。
+	// Reset 在每次订阅经服务器确认之后、NATS 重连、本订阅 slow consumer 时调用，此时可能已丢失消息。
+	// 缓存失效的处理器清空或标记待复核的本地状态，依靠缓存 TTL 与回源校正；
+	// 授权撤销的处理器保留已有记录，由令牌到期兜底（ADR-0045）。
 	Reset()
 }
 
@@ -77,7 +79,7 @@ func WithRegisterer(reg prometheus.Registerer) Option {
 	return func(b *Broadcast) { b.reg = reg }
 }
 
-// Broadcast 是缓存失效广播的订阅组件（app.Component）。订阅确认之后的重置不计入 resets 指标
+// Broadcast 是缓存失效与授权撤销广播的订阅组件（app.Component）。订阅确认之后的重置不计入 resets 指标
 // （该指标只统计可能丢失消息的事件）。
 type Broadcast struct {
 	cfg      Config
@@ -88,6 +90,8 @@ type Broadcast struct {
 
 	messages *prometheus.CounterVec
 	resets   *prometheus.CounterVec
+	ready    chan struct{}
+	once     sync.Once
 }
 
 var _ app.Component = (*Broadcast)(nil)
@@ -100,7 +104,7 @@ func New(conn *mq.Conn, logger *slog.Logger, cfg Config, handlers []Handler, opt
 	if conn == nil || logger == nil || len(handlers) == 0 {
 		return nil, fmt.Errorf("%s: 广播订阅需要连接、日志器与至少一个处理器", cfg.Name)
 	}
-	b := &Broadcast{cfg: cfg, conn: conn, logger: logger, handlers: handlers}
+	b := &Broadcast{cfg: cfg, conn: conn, logger: logger, handlers: handlers, ready: make(chan struct{})}
 	for _, o := range opts {
 		o(b)
 	}
@@ -110,7 +114,7 @@ func New(conn *mq.Conn, logger *slog.Logger, cfg Config, handlers []Handler, opt
 	}, []string{"subject", "result"})
 	b.resets = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metrics.Namespace, Subsystem: cfg.Subsystem, Name: "broadcast_resets_total",
-		Help: "因 NATS 重连或 slow consumer 重置本地缓存的次数，reason 为 reconnected / slow_consumer。",
+		Help: "因 NATS 重连或 slow consumer 通知处理器的次数，reason 为 reconnected / slow_consumer。",
 	}, []string{"subject", "reason"})
 	if b.reg != nil {
 		for _, c := range []prometheus.Collector{b.messages, b.resets} {
@@ -119,11 +123,19 @@ func New(conn *mq.Conn, logger *slog.Logger, cfg Config, handlers []Handler, opt
 			}
 		}
 	}
+	for _, h := range handlers {
+		b.resets.WithLabelValues(h.Subject(), ResetReconnected)
+		b.resets.WithLabelValues(h.Subject(), ResetSlowConsumer)
+	}
 	return b, nil
 }
 
 // Name 实现 app.Component。
 func (b *Broadcast) Name() string { return b.cfg.Name }
+
+// Ready 返回首次订阅经服务端确认且全部处理器完成重置后关闭的通道。
+// 启动失败或提前退出时通道保持打开。调用方应同时监听 Run 返回与上下文取消。
+func (b *Broadcast) Ready() <-chan struct{} { return b.ready }
 
 // Run 实现 app.Component：建立订阅并监听连接事件，订阅经服务器确认之后重置全部 Handler，ctx 取消后取消订阅。
 // 确认失败（subscribeConfirmTimeout 内没有往返，例如正在重连）时返回错误。
@@ -138,6 +150,7 @@ func (b *Broadcast) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	confirm := b.conn.SubscriptionBarrier()
 	for _, h := range b.handlers {
 		s, err := b.conn.Subscribe(ctx, h.Subject(), mq.SubscribeOptions{}, b.dispatch(h))
 		if err != nil {
@@ -145,15 +158,18 @@ func (b *Broadcast) Run(ctx context.Context) error {
 		}
 		subs = append(subs, s)
 	}
-	// 订阅经服务器确认之后再清空本地状态：订阅生效之前发布的失效消息收不到，此前缓存（或此间回源写入）的条目可能已过期
+	// 订阅经服务器确认之后再通知处理器：订阅生效之前发布的失效消息收不到，此前缓存（或此间回源写入）的条目可能已过期
 	fctx, cancel := context.WithTimeout(ctx, subscribeConfirmTimeout)
-	err := b.conn.NATS().FlushWithContext(fctx)
+	err := confirm(fctx)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("%s: 确认订阅: %w", b.cfg.Name, err)
 	}
 	for _, h := range b.handlers {
 		h.Reset()
+	}
+	if ctx.Err() == nil {
+		b.once.Do(func() { close(b.ready) })
 	}
 	<-ctx.Done()
 	return nil
@@ -190,7 +206,7 @@ func (b *Broadcast) reset(h Handler, reason string) {
 	h.Reset()
 	b.resets.WithLabelValues(h.Subject(), reason).Inc()
 	// 连接事件回调不携带请求上下文，以 Background 记录（LOG-12）。
-	b.logger.InfoContext(context.Background(), "广播可能丢失消息，已重置本地缓存", "component", b.cfg.Name, "subject", h.Subject(),
+	b.logger.InfoContext(context.Background(), "广播可能丢失消息，已通知处理器", "component", b.cfg.Name, "subject", h.Subject(),
 		"reason", reason)
 }
 

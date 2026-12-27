@@ -10,6 +10,9 @@
 
 ### Added
 
+- P2 增加 MQTT 接入与会话管理、上行处理、设备指令、时序数据查询与死信管理、一次性定时器、隔离的产品脚本执行池及 WebSocket / SSE 实时推送。设备 Go SDK 和模拟器可用于接入验证。首次启用顺序见 [P1 升级到 P2](docs/ops/p2-upgrade.md)。
+- 产品支持解析脚本草稿、调试、发布和版本回退。设备在线调试允许获授权的用户和应用注入模拟上行，结果可按消息 ID 追踪。调试与真实流量共享脚本熔断和租户名额。
+
 - 仓库级工作约定 `AGENTS.md`（改动记录、ADR、Mermaid 图、多模块规则、编码与安全要点、完成定义），以及引用它的 `CLAUDE.md`。
 - 总体设计文档 `docs/architecture/platform-design.md`（2026-11-07 批准的设计基线）。
 - 多模块工作区 `go.work` 与模块骨架：`api`、`pkg`、`protocol`、`sdk/device-go`、`test`；全部模块统一为 `go 1.27.0` + `toolchain go1.27.3`（ADR-0002、ADR-0003）。
@@ -87,6 +90,10 @@
 
 ### Changed
 
+- **REST PATCH 清空字段需要显式掩码。** 省略查询参数 `updateMask` 时，网关不再从请求体推断掩码，空字符串、`false` 等零值不会覆盖原值。清空产品描述应同时传 `?updateMask=description` 和 `{"description":""}`。详见 [0121](docs/0121-patch-update-mask.md)。
+- **IAM 目录升级至 7。** 内置模板加入会话、指令和数据查询权限。缺少新增权限的自定义管理角色无法继续分配相应的 `tenant_admin` 或 `tenant_viewer`，也可能无法编辑持有这些角色的用户。租户管理员应按[模板差异](docs/ops/p2-upgrade.md#2-租户管理员核对角色)逐资源复核。
+- PKI 将证书查询就绪与签发可用性分开。KMS 故障时查询仍可用，签发监控改看逐副本的 `iot_pki_signer_ready`。网关对 command 后端默认等待 33 秒，超时后应先查询指令记录。
+
 - `make ci` 并行执行互不依赖的检查；golangci-lint 与单元测试一次覆盖工作区全部模块，单元测试覆盖率输出到 `.cache/cover/workspace.out`；Mermaid 校验在同一浏览器页面内连续渲染，并拒绝空图与未闭合的围栏（0188）。
 - 提交信息规则：header 只用英文，正文必须用中文写明背景、改动与验证，脚注必须用 `Refs:` 引用改动记录；由 `scripts/check-commit-msg.sh` 在提交钩子和 CI 中校验（0186）。
 - `.golangci.yml`：biz 层 depguard 增加 `google.golang.org/protobuf` 与封装基础设施的 pkg 包（`pkg/db`、`pkg/mq`、`pkg/crypto`、`pkg/authn` 等），LAY-22 由评审保证改为工具强制（0028）。
@@ -96,6 +103,10 @@
 
 ### Fixed
 
+- script 的执行子进程不再因 Go 运行时缺陷（golang/go#81759）偶发停住，父进程繁忙时也不再把已写出的结果判为超时。此前合规脚本可能因此得到 6802（0185）。
+- connector 把设备上线后的首次认证复核分散到整个周期。此前大批设备同时上线，5 分钟后会再次集中访问 device，复核的最长间隔不变（0192）。
+- apigw 使用吊销记录有效期和租户状态同步水位判断 JetStream 消费缺口，减少长时间没有租户变更时副本重启触发的误重建。
+
 - `pkg/crypto`：`Envelope` 加载 DEK 时，唯一的调用方取消会使加载结果不进入缓存，调用方查缓存未命中后另一次加载恰好完成时也会重复加载，导致 `TestEnvelopeLoadDetachedFromCaller` 偶发失败；缓存改为在合并的加载函数内复查与写入（0028）。
 - `pkg/httpx`：grpc-gateway 中间件取不到路由模板（`runtime.HTTPPathPattern` 要到生成的 handler 内才设置），HTTP 指标与访问日志的 `route` 恒为 `unmatched`；改为在取不到时由 `runtime.HTTPPattern` 还原模板（0019）。
 - `pkg/httpx`：`Tracing` 的 span 名在路由匹配前就已确定，恒为「方法 unmatched」；改为在内层返回后按路由模板更新 span 名并设置 `http.route`，并与 `Metrics` 共用路由容器，使推荐顺序 RequestID → Tracing → Metrics 下 HTTP 指标带 exemplar；`Tracing` 新增可选的 otelhttp 选项参数（0019）。
@@ -104,6 +115,8 @@
 - `pkg/authn`：`RemoteJWKS` 的调用方按旧缓存快照判断需要拉取、而另一次拉取恰好在其进入 singleflight 前完成时，会突破 `MinRefreshInterval`（或失败退避）重复拉取，导致 `TestRemoteJWKSCallerCancelDuringFetch` 偶发失败；按需刷新改为在合并后的拉取函数内复查拉取间隔（0023，L-41）。
 
 ### Security
+
+- P2 分开部署时序读写单元、凭据和 taosAdapter。TDengine 社区版的查询通道仍可能写入或覆盖数据。按 [ADR-0046](docs/adr/0046-tdengine-reader-write-risk-acceptance.md) 完成全部补偿措施和测试后方可在生产环境上线 data-api。
 
 - 内部主体令牌校验支持按 kid 限定主体类型与服务名：业务服务被攻破后不能伪造用户、平台管理员或其他服务（ADR-0027，0026）。
 - 新增 SEC-67：客户端 IP 只由入口网关按可信代理规则自右向左还原，转发前删除客户端自带的转发头，内部服务不读取 `X-Forwarded-For`、不可信来源不参与 IP 白名单判定（0025）。

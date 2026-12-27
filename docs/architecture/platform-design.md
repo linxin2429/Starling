@@ -396,7 +396,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 | `iot:sess:*` | connector | 会话注册表 `iot:sess:{<pk>.<dn>}`（按认证前的路由键，不带租户段，读取方比对条目中的 `did` / `tid`，SEC-55）与 epoch 计数器；吊销水位 `iot:sess:{<pk>.<dn>}:wm:<tenant32>:<device32>` 与会话键同一 slot，代标记 `iot:sess:gen:{<slottag>}` 每个 slot 一个（ADR-0035）；踢线接口的 `request_id` 去重 `iot:sess:req:*` |
 | `iot:node:*` | connector | 节点租约 `iot:node:<node>`（TTL 15s，每 5s 续约；被回收后写墓碑，保留 24 小时）、节点索引 `iot:node:index`（节点 → 租约到期时间，回收者据此发现宕机节点）、节点会话索引 `iot:node:{<node>}:sess`、租户停用状态 `iot:node:tenants`（可由 iam `ListTenantStates` 重建） |
 | `iot:proc:*` | processor | 上行去重窗口（每设备按 5 分钟分桶，查询接收时间的前两个分桶到处理时刻所在分桶，最多到后两个），Valkey 不可用时放行并计数；脚本熔断的人工干预（各副本轮询） |
-| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW，事件时间相等时覆盖（同一消息重投结果不变）；TTL 30 天，每次写入续期；保留字段 `@backfilled` 表示该键已与 TDengine 合并。丢失后由 data-writer 从 TDengine 逐列取 `LAST` 与它自己的采样时间回填（不用 `LAST_ROW`，见 ADR-0019），条件见 TD-59 |
+| `iot:dp:*` | data-writer | 最新值，按事件时间做 LWW，事件时间相等时覆盖（同一消息重投结果不变）；TTL 30 天，每次写入续期；保留字段 `@backfilled` 表示该键已与 TDengine 合并，`@newest` 为全部属性的最大采样时间。丢失后由 data-writer 从 TDengine 逐列取 `LAST` 与它自己的采样时间回填（不用 `LAST_ROW`，见 ADR-0019），条件见 TD-59 |
 | `iot:cq:*` | command | 离线指令队列（只存指令 mid，报文在 command 的 PG）、数字 ID 的分配计数、队列丢失检测的代标记 |
 | `iot:dp-proof:*` | data-writer | P3 逐属性来源证明，与最新值同槽原子维护。无证明的历史回填不参与控制 |
 | `iot:rs:*` | rule | P3 规则状态投影、托管订阅票据定位。生效与恢复依赖 PG 中的决定 |
@@ -425,7 +425,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
    1. 认证：本地缓存 + singleflight + 负缓存；超出准入限速时回 CONNACK 0x9F。
    2. 先把会话登记到本节点的会话索引（供宕机回收），再以一段 Lua 完成登记：核对代标记，按认证上下文的 `device_id` 比较吊销水位，低于水位即拒绝（ADR-0035），生成 epoch（取「计数加一」与 Valkey `TIME` 微秒值中的较大值，Valkey 数据丢失后仍单调，ADR-0020 约定 4），写入会话条目。Valkey 不可用时拒绝上线（CONNACK 0x88）。
    3. 向旧节点发踢线指令。
-   4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 按 epoch 合并状态事件后落库（逐条条件 UPSERT，是否改为批量写入由 P2 压测决定，`docs/design/device.md` D-N-16）。
+   4. 生成 connect 消息 → processor 产生带 epoch 的 status 事件 → device 按 epoch 合并状态事件后落库（批量条件 UPSERT，`docs/design/device.md` 第 6.6 节）。
 2. **上报**：见 §1 时序图。
 3. **同步调用**：
    1. command 在同一 PG 事务中写入指令记录、`cmd` 事件（`mq_outbox`）与 rrpc 定时器登记意图（command 库内的意图表，由定时器登记者批量调用 `ScheduleTimers` 补登记，ADR-0040）；提交后请求副本另直接在 scheduler 登记 rrpc 超时定时器（与登记者的重复登记得到 `UNCHANGED`），并订阅 `iot.rpc.reply.{mid}`；scheduler 不可用时不下发，记录置 FAILED，直接返回 `UNAVAILABLE`（`docs/design/data-plane.md` §5.5、§5.6、§12.1）。
@@ -967,7 +967,7 @@ services/<svc>/
 |---|---|
 | lint | golangci-lint、buf lint/breaking、api-linter、生成代码漂移检查、hadolint、helm lint、squawk、gitleaks |
 | **docs-lint** | Markdown lint；所有 ```` ```mermaid ```` 代码块用 mermaid-cli 渲染校验 |
-| test | `go test -race -shuffle=on`；变更行覆盖率 ≥ 80%，biz ≥ 70%，pkg ≥ 80% |
+| test | `go test -race -shuffle=on`；变更行覆盖率 ≥ 80%，biz ≥ 70%，pkg / protocol / sdk ≥ 80% |
 | integration | testcontainers：PG / Valkey / NATS / TDengine / SeaweedFS |
 | security | govulncheck；trivy（HIGH/CRITICAL 阻断）；go-licenses；syft 生成 SBOM；cosign 签名 |
 | build | 多架构镜像（amd64/arm64），ldflags 注入版本 |

@@ -36,11 +36,13 @@ type TDengine struct {
 }
 
 type tdOptions struct {
-	nw          *testcontainers.DockerNetwork
-	hostname    string
-	adapterOnly bool
-	firstEP     string
-	env         map[string]string
+	nw            *testcontainers.DockerNetwork
+	hostname      string
+	adapterOnly   bool
+	firstEP       string
+	env           map[string]string
+	dataMiB       int
+	adapterConfig string
 }
 
 // TDengineOption 定制 TDengine 容器。
@@ -65,7 +67,19 @@ func WithTDengineEnv(env map[string]string) TDengineOption {
 	}
 }
 
-// StartTDengine 启动 TDengine 容器，等待 taosAdapter 能执行 SQL 后返回。宿主机端口随机分配，不占用默认端口。
+// WithTDengineDataTmpfs 把数据目录置于指定容量（MiB）的独立 tmpfs，用于隔离空间不足测试。
+// 分配实际内存前，测试应再次确认文件系统类型和大小。
+func WithTDengineDataTmpfs(sizeMiB int) TDengineOption {
+	return func(o *tdOptions) { o.dataMiB = sizeMiB }
+}
+
+// WithTaosAdapterConfig 把 hostPath 的 TOML 配置复制给测试容器中的 taosAdapter。
+func WithTaosAdapterConfig(hostPath string) TDengineOption {
+	return func(o *tdOptions) { o.adapterConfig = hostPath }
+}
+
+// StartTDengine 启动 TDengine 容器，通过 taosAdapter 确认至少一个可承载 vnode 的 dnode 已就绪后返回。
+// 宿主机端口随机分配，不占用默认端口。
 // 调用方负责 Terminate（通常在 TestMain 或 t.Cleanup 中）。
 func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, error) {
 	o := &tdOptions{env: map[string]string{
@@ -84,6 +98,9 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 	if o.nw != nil {
 		o.env["TAOS_FQDN"] = o.hostname
 	}
+	// taosAdapter 能执行 SERVER_STATUS() 时首个 dnode 仍可能未注册，立即建库会报 0x0334。
+	// 集群按顺序启动，不能在第一个节点上等待其他节点，纯适配器同样检查其上游集群。
+	const probe = "SELECT COUNT(*) FROM information_schema.ins_dnodes WHERE status = 'ready' AND support_vnodes > 0"
 	auth := base64.StdEncoding.EncodeToString([]byte(TDengineUser + ":" + TDenginePassword))
 	req := []testcontainers.ContainerCustomizer{
 		testcontainers.WithExposedPorts(TaosAdapterPort),
@@ -91,8 +108,8 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 		testcontainers.WithWaitStrategyAndDeadline(3*time.Minute,
 			wait.ForHTTP("/rest/sql").WithPort(TaosAdapterPort).WithMethod("POST").
 				WithHeaders(map[string]string{"Authorization": "Basic " + auth}).
-				WithBody(strings.NewReader("SELECT SERVER_STATUS()")).
-				WithResponseMatcher(responseOK).
+				WithBody(strings.NewReader(probe)).
+				WithResponseMatcher(hasReadyDnode).
 				WithPollInterval(500*time.Millisecond)),
 	}
 	if o.nw != nil {
@@ -101,6 +118,16 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 			network.WithNetwork([]string{hostname}, o.nw),
 			testcontainers.WithConfigModifier(func(c *container.Config) { c.Hostname = hostname }),
 		)
+	}
+	if o.dataMiB > 0 {
+		req = append(req, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+			hc.Tmpfs = map[string]string{"/var/lib/taos": fmt.Sprintf("rw,nosuid,nodev,size=%dm", o.dataMiB)}
+		}))
+	}
+	if o.adapterConfig != "" {
+		req = append(req, testcontainers.WithFiles(testcontainers.ContainerFile{
+			HostFilePath: o.adapterConfig, ContainerFilePath: "/etc/taos/taosadapter.toml", FileMode: 0o644,
+		}))
 	}
 	ctr, err := testcontainers.Run(ctx, TDengineImage, req...)
 	if err != nil {
@@ -117,12 +144,14 @@ func StartTDengine(ctx context.Context, opts ...TDengineOption) (*TDengine, erro
 	return &TDengine{Container: ctr, Endpoint: ep}, nil
 }
 
-// responseOK 判断 taosAdapter REST 接口的响应 code 为 0（SQL 执行成功，说明 taosd 已就绪）。
-func responseOK(body io.Reader) bool {
+// hasReadyDnode 只接受成功返回的正数计数，避免把空响应或缺失的 code 当作就绪。
+func hasReadyDnode(body io.Reader) bool {
 	var resp struct {
-		Code int `json:"code"`
+		Code *int    `json:"code"`
+		Data [][]int `json:"data"`
 	}
-	return json.NewDecoder(body).Decode(&resp) == nil && resp.Code == 0
+	return json.NewDecoder(body).Decode(&resp) == nil && resp.Code != nil && *resp.Code == 0 &&
+		len(resp.Data) == 1 && len(resp.Data[0]) == 1 && resp.Data[0][0] > 0
 }
 
 // Terminate 停止并删除容器。

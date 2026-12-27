@@ -27,41 +27,30 @@ const (
 // TestSpikeDownlinkReceipts 在真实的 NATS 上验证 QoS1 下行的「已送达」回执，并量化 mochi 报文标识符冲突的影响。
 // 设备采用常见的「先回复、后确认」写法：收到指令后先以 QoS1 发布应答，再回 PUBACK。客户端与服务端的报文标识符
 // 都是递增计数器，计数器对齐时（本用例刻意对齐，长连接上计数器回绕后必然周期性对齐）每条应答都与在途指令同号。
-//   - 规避开启：每条下行恰好一个回执，且都在设备确认之后；
-//   - 规避关闭：每次冲突产生一个提前的错误回执、设备真正的确认被忽略、发送配额泄漏 1。配额泄漏到 0 后
-//     mochi 只暂存后续下行（配额永远不会恢复，暂存报文也永远等不到写出时机），原型撤回暂存报文并回 ERROR，下行停滞。
+// 上行完成时下行仍在途，且每条下行恰好一个回执。
 func TestSpikeDownlinkReceipts(t *testing.T) {
-	lines := []string{
-		"| 冲突规避 | 计划下行 | 已投递（WRITTEN） | 回执 | 提前（错误）回执 | 报文标识符冲突 | 配额停滞 |",
-		"|---|---|---|---|---|---|---|",
-	}
-	for _, guard := range []bool{true, false} {
-		t.Run(fmt.Sprintf("guard=%t", guard), func(t *testing.T) {
-			e := newSpikeEnv(t)
-			var got receipts
-			n := e.startNode(t, Config{Node: "a", DisableCollisionGuard: !guard}, "", got.add)
-			vc, err := dialV5(t, n.Addr(), "pk.dn", v5Config{receiveMaximum: downlinkWindow, manualAck: true})
-			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			_, err = vc.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1)) // 客户端报文标识符 1
-			require.NoError(t, err)
-			r := replyBeforeAck(t, e, n, vc, &got, guard)
+	e := newSpikeEnv(t)
+	var got receipts
+	n := e.startNode(t, Config{Node: "a"}, "", got.add)
+	vc, err := dialV5(t, n.Addr(), "pk.dn", v5Config{receiveMaximum: downlinkWindow, manualAck: true})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_, err = vc.Subscribe(ctx, subscribe(subFilter("pk.dn"), 1))
+	require.NoError(t, err)
+	r := replyBeforeAck(t, e, n, vc, &got)
 
-			st := n.Stats()
-			if guard {
-				assert.Equal(t, downlinkCount, r.written)
-				assert.Zero(t, r.early)
-				assert.Zero(t, st.QuotaStalls)
-				assert.Equal(t, int64(downlinkCount), st.Collisions)
-			} else {
-				assert.Equal(t, downlinkWindow, r.written, "泄漏 %d 次后配额耗尽", downlinkWindow)
-				assert.Equal(t, downlinkWindow, r.early)
-				assert.Equal(t, int64(1), st.QuotaStalls)
-			}
-			lines = append(lines, fmt.Sprintf("| %t | %d | %d | %d | %d | %d | %d |", guard, downlinkCount,
-				r.written, len(got.mids())-1, r.early, st.Collisions, st.QuotaStalls))
-		})
+	st := n.Stats()
+	assert.Equal(t, downlinkCount, r.written)
+	assert.Equal(t, downlinkCount, len(got.mids())-1)
+	assert.Zero(t, r.early)
+	assert.Zero(t, st.QuotaStalls)
+	assert.Equal(t, int64(downlinkCount), st.Collisions)
+	lines := []string{
+		"| 计划下行 | 已投递（WRITTEN） | 回执 | 提前回执 | 双向同号 | 配额停滞 |",
+		"|---|---|---|---|---|---|",
+		fmt.Sprintf("| %d | %d | %d | %d | %d | %d |", downlinkCount,
+			r.written, len(got.mids())-1, r.early, st.Collisions, st.QuotaStalls),
 	}
 	spikeReport.section(t, "QoS1 下行回执（OnQosComplete）与报文标识符冲突", lines)
 }
@@ -73,7 +62,7 @@ type replyResult struct {
 
 // replyBeforeAck 先投递并确认一条对齐用的下行（服务端报文标识符 1），然后逐条投递指令；设备收到指令后先发布 QoS1
 // 应答（与指令同号），再确认指令。投递返回非 WRITTEN（配额耗尽）时停止。
-func replyBeforeAck(t *testing.T, e *env, n *Node, vc *v5Client, got *receipts, guard bool) replyResult {
+func replyBeforeAck(t *testing.T, e *env, n *Node, vc *v5Client, got *receipts) replyResult {
 	t.Helper()
 	pub := mq.NewPublisher(e.connect(t, e.natsURL), mq.PublisherOptions{Service: "command"})
 	var r replyResult
@@ -88,7 +77,7 @@ func replyBeforeAck(t *testing.T, e *env, n *Node, vc *v5Client, got *receipts, 
 		cmd := vc.receivedCopy()[i+1]
 		if i >= 0 {
 			r.written++
-			ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+			ctx, cancel := context.WithTimeout(t.Context(), waitFor)
 			_, err := vc.Publish(ctx, &paho.Publish{Topic: postTopic("pk.dn") + "_reply", QoS: 1, Payload: payload(mid, 0)})
 			cancel()
 			require.NoError(t, err)
@@ -97,16 +86,14 @@ func replyBeforeAck(t *testing.T, e *env, n *Node, vc *v5Client, got *receipts, 
 			}
 		}
 		require.NoError(t, vc.Ack(cmd))
-		if guard || i < 0 {
-			require.Eventually(t, func() bool { return slices.Contains(got.mids(), mid) }, waitFor, tick)
-		}
+		require.Eventually(t, func() bool { return slices.Contains(got.mids(), mid) }, waitFor, tick)
 	}
 	return r
 }
 
 func requestDownlink(t *testing.T, pub *mq.Publisher, node, mid string) *eventv1.DeliveryAck {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
 	defer cancel()
 	resp, err := pub.Request(ctx, mq.Event{
 		Subject: mq.DownSubject(node), Type: typeDownlink,

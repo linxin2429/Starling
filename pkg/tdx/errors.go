@@ -2,6 +2,7 @@ package tdx
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net"
@@ -20,10 +21,23 @@ var (
 	// ErrSchemaMismatch 表示写入与表结构不一致（列、超级表或库不存在，或语句基于旧结构）。
 	// 调用方按 TD-28 补执行幂等 DDL 后重试一次。
 	ErrSchemaMismatch = errorx.FailedPrecondition("TDENGINE_SCHEMA_MISMATCH", "TDengine 表结构与写入不一致")
+	// ErrTableNotFound 表示查询的子表或超级表不存在，同时匹配 ErrSchemaMismatch。
+	ErrTableNotFound = errorx.FailedPrecondition("TDENGINE_TABLE_NOT_FOUND", "TDengine 表不存在").
+				WithCause(ErrSchemaMismatch)
+	// ErrColumnNotFound 表示查询的列不存在，同时匹配 ErrSchemaMismatch。
+	ErrColumnNotFound = errorx.FailedPrecondition("TDENGINE_COLUMN_NOT_FOUND", "TDengine 列不存在").
+				WithCause(ErrSchemaMismatch)
+	// ErrDatabaseNotFound 表示查询的库不存在，同时匹配 ErrSchemaMismatch。
+	ErrDatabaseNotFound = errorx.FailedPrecondition("TDENGINE_DATABASE_NOT_FOUND", "TDengine 库不存在").
+				WithCause(ErrSchemaMismatch)
 	// ErrSchemaConflict 表示期望的表结构与现有结构冲突（类型不同、VARCHAR 变窄等），只能人工处理。
 	ErrSchemaConflict = errorx.FailedPrecondition("TDENGINE_SCHEMA_CONFLICT", "TDengine 表结构冲突")
 	// ErrInvalidData 表示数据本身非法（类型无法转换、超长、主键为空等），属于永久错误。
 	ErrInvalidData = errorx.InvalidArgument("TDENGINE_INVALID_DATA", "写入 TDengine 的数据非法")
+	// ErrValueTooLong 是绑定行时发现的超长值，同时匹配 ErrInvalidData。
+	// metadata 中的 column、length、width 分别为列名、实际字节数和列宽（字节）。
+	ErrValueTooLong = errorx.InvalidArgument("TDENGINE_VALUE_TOO_LONG", "写入值超过 TDengine 列宽").
+			WithCause(ErrInvalidData)
 	// ErrExpired 表示数据时间早于库的 KEEP，写入会被拒绝。
 	ErrExpired = errorx.OutOfRange("TDENGINE_DATA_EXPIRED", "数据时间早于保留期")
 	// ErrUnavailable 表示 TDengine 暂时不可用（连接中断、超时、节点切换），重试耗尽后返回。
@@ -71,6 +85,11 @@ var transientCodes = map[int32]bool{
 	0x0021: true, // TSDB_CODE_RPC_SOMENODE_BROKEN_LINK
 	0x0023: true, // TSDB_CODE_RPC_NETWORK_ERROR
 	0x0024: true, // TSDB_CODE_RPC_NETWORK_BUSY
+	0x0129: true, // TSDB_CODE_NO_AVAIL_DISK
+	0x012B: true, // TSDB_CODE_NO_DISKSPACE
+	0x012E: true, // TSDB_CODE_NO_ENOUGH_DISKSPACE（还能查询，但写入被拒绝）
+	0x0613: true, // TSDB_CODE_TDB_NO_AVAIL_DISK
+	0x2208: true, // TSDB_CODE_FS_NO_VALID_DISK
 	0x012C: true, // TSDB_CODE_TIMEOUT_ERROR
 	0x0130: true, // TSDB_CODE_APP_IS_STARTING
 	0x0213: true, // TSDB_CODE_TSC_DISCONNECTED
@@ -149,8 +168,7 @@ func ServerCode(err error) (int32, bool) {
 	if err == nil {
 		return 0, false
 	}
-	var te *taoserrors.TaosError
-	if errors.As(err, &te) && te.Code != taoserrors.UNKNOWN {
+	if te, ok := errors.AsType[*taoserrors.TaosError](err); ok && te.Code != taoserrors.UNKNOWN {
 		return te.Code & 0xffff, true
 	}
 	m := codeInMessage.FindStringSubmatch(err.Error())
@@ -201,8 +219,8 @@ func isConnectionError(err error) bool {
 		errors.Is(err, unified.ErrUnifiedClosed) || errors.Is(err, wsclient.ClosedError) {
 		return true
 	}
-	var netErr net.Error
-	return errors.As(err, &netErr)
+	_, network := errors.AsType[net.Error](err)
+	return network || errors.Is(err, driver.ErrBadConn)
 }
 
 // toDomain 把驱动错误转换为本包的领域错误，保留原始错误作为 cause。
@@ -237,4 +255,26 @@ func wrapDomain(op string, err error) error {
 		return nil
 	}
 	return fmt.Errorf("tdx: %s: %w", op, toDomain(err, classify(err)))
+}
+
+// wrapQueryError 区分查询时的结构缺失，保留驱动错误及其错误码。写入与 DDL 仍按原规则归类。
+func wrapQueryError(op string, err error) error {
+	code, ok := ServerCode(err)
+	if !ok {
+		return wrapDomain(op, err)
+	}
+	var missing *errorx.Error
+	switch code {
+	case codeTableNotExist, codeStableNotExist, 0x061A:
+		missing = ErrTableNotFound
+	case codeInvalidColumn, 0x0526:
+		missing = ErrColumnNotFound
+	case codeDBNotExist:
+		missing = ErrDatabaseNotFound
+	default:
+		return wrapDomain(op, err)
+	}
+	e := missing.WithMetadata("tdengine_code", "0x"+strconv.FormatInt(int64(code), 16)).
+		WithCause(ErrSchemaMismatch.WithCause(err))
+	return fmt.Errorf("tdx: %s: %w", op, e)
 }

@@ -1,9 +1,9 @@
 // Package tdx 是平台访问 TDengine 的唯一入口（TD-01、TD-03），只使用 driver-go 的纯 Go WebSocket 实现，
 // 可以在 CGO_ENABLED=0 下编译。
 //
-// 一个 Client 内含两类连接，均经 taosAdapter（6041）访问：
+// Client 经 taosAdapter（6041）访问读写通道，Reader 只持有查询通道（ADR-0046）：
 //
-//   - 查询与 DDL：taosWS（database/sql）连接池，见 DB、Query 与 schema 操作；
+//   - 查询与 DDL：taosWS（database/sql）连接池，状态探测使用独立连接，Reader 不暴露 DB 与 DDL；
 //   - 写入：按库划分的 ws/unified 写会话池，每个会话缓存已 prepare 的 STMT2 语句，见 WriteBatch。
 //
 // 两类连接都配置全部 taosAdapter 端点并开启自动重连，由驱动做端点故障切换（TD-37）；连接时区固定为 UTC（TD-45）。
@@ -50,20 +50,40 @@ type Deps struct {
 
 // Client 是 TDengine 客户端，并发安全。
 type Client struct {
-	cfg     Config
-	db      *sql.DB
-	clock   clock.Clock
-	tracer  trace.Tracer
-	metrics *clientMetrics
-	dial    dialFunc
+	*queryEngine
+	cfg  Config
+	dial dialFunc
 
 	mu     sync.Mutex
 	pools  map[string]*writePool
 	closed bool
 }
 
-// Open 创建客户端并检查连通性。cfg 必须通过 Validate。
-func Open(ctx context.Context, cfg Config, deps Deps) (*Client, error) {
+type openSettings struct{ lazy bool }
+
+// Option 定制 Open 与 OpenReader。
+type Option func(*openSettings)
+
+// WithLazyConnect 只校验配置并建立连接池，首次查询、探测或写入时才拨号。
+// 供依赖 TDengine 熔断与恢复机制的服务使用。管理工具使用默认的启动连通性检查。
+func WithLazyConnect() Option {
+	return func(o *openSettings) { o.lazy = true }
+}
+
+// Open 创建客户端，默认检查连通性。cfg 必须通过 Validate。
+func Open(ctx context.Context, cfg Config, deps Deps, opts ...Option) (*Client, error) {
+	engine, err := openEngine(ctx, cfg, deps, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(cfg, engine, unifiedDialer(cfg)), nil
+}
+
+func newClient(cfg Config, engine *queryEngine, dial dialFunc) *Client {
+	return &Client{queryEngine: engine, cfg: cfg, dial: dial, pools: make(map[string]*writePool)}
+}
+
+func openEngine(ctx context.Context, cfg Config, deps Deps, opts ...Option) (*queryEngine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -71,19 +91,23 @@ func Open(ctx context.Context, cfg Config, deps Deps) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tdx: 创建查询连接器失败: %w", err)
 	}
-	c, err := newClient(cfg, deps, connector, unifiedDialer(cfg))
+	engine, err := newQueryEngine(cfg, deps, connector)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.db.PingContext(ctx); err != nil {
-		_ = c.Close()
-		return nil, wrapDomain("连接 TDengine", err)
+	var settings openSettings
+	for _, opt := range opts {
+		opt(&settings)
 	}
-	return c, nil
+	if !settings.lazy {
+		if err := engine.db.PingContext(ctx); err != nil {
+			return nil, errors.Join(wrapDomain("连接 TDengine", err), engine.close())
+		}
+	}
+	return engine, nil
 }
 
-// newClient 用给定的查询连接器与写连接拨号函数组装客户端（单元测试注入替身）。
-func newClient(cfg Config, deps Deps, connector driver.Connector, dial dialFunc) (*Client, error) {
+func newQueryEngine(cfg Config, deps Deps, connector driver.Connector) (*queryEngine, error) {
 	m, err := newClientMetrics(deps.Registerer)
 	if err != nil {
 		return nil, err
@@ -101,14 +125,14 @@ func newClient(cfg Config, deps Deps, connector driver.Connector, dial dialFunc)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
-	return &Client{
-		cfg:     cfg,
-		db:      db,
-		clock:   clk,
-		tracer:  tp.Tracer(instrumentationName),
-		metrics: m,
-		dial:    dial,
-		pools:   make(map[string]*writePool),
+	probe := sql.OpenDB(connector)
+	probe.SetMaxOpenConns(1)
+	probe.SetMaxIdleConns(1)
+	probe.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	probe.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	return &queryEngine{
+		db: db, probe: probe,
+		clock: clk, tracer: tp.Tracer(instrumentationName), metrics: m,
 	}, nil
 }
 
@@ -143,7 +167,7 @@ func (c *Client) Checker() health.Checker {
 	})
 }
 
-// Close 关闭全部空闲写会话与查询连接池，之后的写入返回 ErrClosed；进行中的写入完成后，其会话在归还时关闭。
+// Close 关闭全部空闲写会话与查询、探测连接池，等待异步查询结束。进行中的写会话在归还时关闭。
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -159,7 +183,7 @@ func (c *Client) Close() error {
 	for _, p := range pools {
 		p.close()
 	}
-	return c.db.Close()
+	return c.close()
 }
 
 // pool 返回指定库的写会话池，不存在时创建。

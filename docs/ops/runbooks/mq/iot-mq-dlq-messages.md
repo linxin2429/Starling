@@ -16,7 +16,7 @@
   expr: |
     (stream:iot_mq_dlq_messages:increase5m < 10)
     > scalar(
-      round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*"}[5m])))
+      round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*|data-writer-tdengine|data-writer-cmdlog|data-writer-latest|data-dom-.*|data-task-.*|command-.*|connector-dom-(device|tenant)"}[5m])))
       or vector(0)
     )
   for: 30s

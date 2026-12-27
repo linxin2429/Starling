@@ -176,6 +176,9 @@ configs/  docs/  scripts/
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） |
 | `make ci` | 本地等价于 CI 门禁，**提交前必跑** |
 | `make up` / `make down` | 启动 / 停止本地全栈（deploy/compose） |
+| `make load-up` / `make load-down` | 启动 / 停止本机压测环境，与日常环境不能同时运行 |
+| `make load` | 本机压测或故障场景（`SCENARIO=<场景名>`，除 `smoke` 外依赖压测环境） |
+| `make load-clean` | 清理压测数据卷、`tmp/load/` 下的凭据和运行记录及 `smoke` 创建的应用密钥 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` |
 | `make next-change-id` | 输出下一个改动记录编号 |
 
@@ -230,7 +233,7 @@ configs/  docs/  scripts/
 ## 7. 测试要求
 
 - **单元测试**：表驱动；禁止 sleep，改用 eventually 辅助函数；时钟可控。
-  - 覆盖率门禁：pkg / protocol ≥ 80%、biz ≥ 70%、变更行 ≥ 80%。
+  - 覆盖率门禁：pkg / protocol / sdk ≥ 80%、biz ≥ 70%、变更行 ≥ 80%。
 - **集成测试**：使用 testcontainers 起真实依赖，文件头加 `//go:build integration`。
 - **fuzz**：协议解析、TSL、DSL、拆包器等解析类代码必须有 fuzz 测试。
 - **e2e**：放在 `test/e2e`，使用模拟器 + REST 客户端，跑在 compose 全栈上。

@@ -12,6 +12,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/httpx"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
@@ -108,7 +109,7 @@ func (s secretLookup) SecretKey(ctx context.Context, accessKey string) ([]byte, 
 	if !ok {
 		return nil, errNoGrant
 	}
-	g, err := s.keys.Lookup(ctx, accessKey, ClientAddrFrom(ctx))
+	g, err := s.keys.Lookup(ctx, accessKey, httpx.ClientAddrFrom(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -122,5 +123,5 @@ func checkSource(ctx context.Context, _ *http.Request, accessKey string) error {
 	if !ok || !h.ok || h.grant.AccessKey != accessKey {
 		return errNoGrant
 	}
-	return biz.CheckAppSource(h.grant, ClientAddrFrom(ctx))
+	return biz.CheckAppSource(h.grant, httpx.ClientAddrFrom(ctx))
 }

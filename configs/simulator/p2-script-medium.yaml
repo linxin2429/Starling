@@ -1,0 +1,72 @@
+version: 1
+name: p2-script-medium
+seed: 20261222
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [a, b, d]
+script_pools:
+  same:
+    - [a, b]
+groups:
+  - name: a
+    profile: raw4
+    count: 2000
+    tenant: a
+    mix: {property: 100}
+  - name: b
+    profile: raw4
+    count: 40
+    tenant: b
+    mix: {property: 100}
+  - {name: d, profile: json4, count: 18000, tenant: d}
+connect: {rate: 1000}
+load:
+  rate: 10020
+  mix: {property: 90, event: 5, batch: 2, reply: 3}
+phases:
+  - {name: before, duration: 5m, measure: true}
+  - {name: cost2, duration: 5m, measure: true}
+  - {name: drain1, duration: 3m}
+  - {name: cost5, duration: 5m, measure: true}
+  - {name: drain2, duration: 3m}
+  - {name: one_processor, duration: 5m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}
+actions:
+  - at: cost2
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 2ms
+    encode_cost: 2ms
+  - at: drain1
+    type: load_scale
+    select: {group: a}
+    duration: 3m
+    factor: 0
+  - at: cost5
+    type: load_scale
+    select: {group: a}
+    duration: 5m
+    factor: 0.5
+  - at: cost5
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 5ms
+    encode_cost: 5ms
+  - at: drain2
+    type: load_scale
+    select: {group: a}
+    duration: 3m
+    factor: 0
+  - at: one_processor
+    type: raw_fault
+    select: {group: a}
+    probability: 1
+    duration: 5m
+    fault: busy
+    decode_cost: 1.2ms
+    encode_cost: 1.2ms

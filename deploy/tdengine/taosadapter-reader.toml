@@ -1,0 +1,28 @@
+# data-api 专用 taosAdapter（ADR-0046）。只放行 SELECT，禁止所有协议插件。
+# 社区版中规则不能阻止所有写入，须配合独立凭据、网络隔离、日志告警及结构核对。
+rejectQuerySqlRegex = ['(?i)^\s*(?:[^s\s]|s[^e]|se[^l]|sel[^e]|sele[^c]|selec[^t]|select[a-z0-9_])']
+
+[log]
+path = "/var/log/taos"
+enableSqlToCsvLogging = true
+enableStmtToCsvLogging = true
+
+[uploadKeeper]
+enable = false
+
+[opentsdb]
+enable = false
+[influxdb]
+enable = false
+[statsd]
+enable = false
+[collectd]
+enable = false
+[opentsdb_telnet]
+enable = false
+[node_exporter]
+enable = false
+[prometheus]
+enable = false
+[open_metrics]
+enable = false

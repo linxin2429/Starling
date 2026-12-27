@@ -254,7 +254,7 @@ flowchart TD
 
 - 创建事务提交后，异步指令只在 FAILED 已经写入时返回对应错误，其余返回当时的记录。此后 PG、Valkey 或 NATS 出错时返回 `STATE_CREATED` 的记录，由终结扫描继续推进。
 - 同步指令不会被终结扫描重新投递，确定未写出时即使 FAILED 没有写入成功也照常返回错误。
-- 创建事务在提交阶段出错时，无法确认是否已提交（以事务函数已执行完来区分），返回 `TIMEOUT`，metadata 带 `command` 供查询。不用 `INTERNAL`，它的 metadata 不会返回给调用方。
+- 创建事务在提交阶段出错时，无法确认是否已提交（以 COMMIT 已发出、收到结果前连接中断或超时来区分），返回 `TIMEOUT`，metadata 带 `command` 供查询。不用 `INTERNAL`，它的 metadata 不会返回给调用方。
 
 ### 5.6 定时器
 
@@ -421,7 +421,7 @@ sequenceDiagram
 
 1. `simulated = true` 的事件计数后 ack。
 2. 解析 mid：取 `command_mid`，为空时取 `device_message_id`。合法 UUID 直接使用；1～4294967295 的十进制数按（`tenant_id`, `device_id`, `numeric_id`）在最近 8 天内创建的指令中查找，有多条时取最新的一条；其他情况或查不到，按不存在处理。产品切换数字 ID 兼容期间，两种形式都能识别。
-3. 由 mid 推出 `created_at`，以（`tenant_id`, `device_id`, `id`, `created_at`）定位，在租户事务内条件更新（第 7 节）。自定义下行不接受应答。应答码为 200 即成功，`output_json` 按第 10.1 节归一后保存，不校验内容。
+3. 由 mid 推出 `created_at`，以（`tenant_id`, `device_id`, `id`, `created_at`）定位，在租户事务内取得行锁，按当前状态判断后写回（第 7 节）。自定义下行不接受应答。应答码为 200 即成功，`output_json` 按第 10.1 节归一后保存，不校验内容。
 4. 更新命中：同一事务写 `cmd` 事件；进入终态的异步指令另写 `expire` 取消意图并清空保存的报文。提交后发布 `rt.{tenant}.cmd`；原状态为 QUEUED 的出队；同步指令发布 `iot.rpc.reply.{mid}` 并取消 `rrpc`。
 5. 更新未命中：记录不存在时计 `iot_command_reply_unmatched_total`；已终结时按下表补记，其余为重复消息，直接 ack。
 
@@ -524,6 +524,34 @@ sequenceDiagram
 
 - **打开**：不调用 script-runner，直接按 `COMMAND_SCRIPT_FAILED`（6801）处理。判断只依赖这一行，因此不做半开探测，新启动的副本同样生效。
 - **重置**：副本在进程内记住每个产品已处理的 `revision`，读到更大的值时调用一次 `ResetCircuit`，清除打开、疑似与计数状态；同一次重置不重复执行，否则每次刷新缓存都会清零计数，自动熔断无法打开。首次读取该产品时只记录 `revision`（没有记录为 0）：此前没有编码过，没有可清除的状态。
+
+### 6.10 合并提交
+
+创建、占用、结果记录、应答、送达与到期处理都先并入本租户的写入组，再由一个事务提交：
+
+- 每个副本内，每个租户同时只有一个写入事务。没有事务在执行时，写入立即执行，不为凑批等待；执行期间到达的写入组成下一个事务，每个事务至多 128 个写入。租户之间互不等待，单个租户最多占用一个连接。
+- 事务先按 ID 顺序锁定涉及的全部指令，再按到达顺序逐个判断。作用于同一指令的多个写入依次在内存中累积，指令行只写回一次，每个版本仍各写一条 `cmd` 事件。按 ID 顺序加锁使两个副本不会相互等待。
+- 单个写入的业务结果（记录不存在、租约未到期、版本不符等）只返回给对应的调用方。某个写入违反数据库约束或发生死锁时，整个事务回滚，再逐个重新执行，只有出错的写入失败。
+- 全部写入在同一次提交后才返回，持久化保证与单独提交相同。提交结果未知时，同组的写入都按结果未知处理。
+- 调用方的 ctx 结束时，撤回尚未开始的写入；已经开始的写入等待事务结束并返回实际结果，事务时限为 10 秒。
+
+```mermaid
+sequenceDiagram
+  participant A as 下发记录
+  participant B as 送达
+  participant C as 应答
+  participant P as PostgreSQL
+  A->>P: 事务 1：锁定、写回、提交
+  B-->>B: 等待
+  C-->>C: 等待
+  P-->>A: 已提交
+  B->>P: 事务 2：锁定 B、C 涉及的指令
+  B->>P: 依次判断 B、C，写回并提交
+  P-->>B: 已提交
+  B-->>C: 返回各自的结果
+```
+
+淘汰最早的排队指令（`EvictFirst`）需要跳过被锁定的行，单独执行。
 
 ## 7. 状态机
 
@@ -896,6 +924,7 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 | `db_platform.max_conns` | 2 | 账号 `command_platform`，`allow_platform = true` |
 | `migrate` | — | 账号 `command_migrator`，直连主库；分区维护共用 |
 | `nats`、`leader` | pkg 默认，`nats.user = command` | `nats.partitions` 与 connector 一致 |
+| `outbox.batch_size` | 2000 | 每条指令写 5 条记录，峰值每秒约 5000 条；每批固定的租约确认、借用连接与提交开销随批次增大而摊薄 |
 | `outbox.retention` | 24 h | 状态变化事件量大且已归档到 `cmd_log`，短于 MQ-42 的 7 天 |
 | `cache` | 用户 `command`；`read_timeout`、`write_timeout` 200 ms；`max_retries` −1（不重试） | 每次调用另以 200 ms 的 ctx 限制取连接与建连；ctx 不能中断已开始的读写，因此故障时单次最长约 400 ms |
 | `device`、`product`、`scheduler`、`iam` | `dns:///<svc>:9000` | 超时与重试见第 13 节 |
@@ -928,7 +957,8 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 
 | 维度 | 估算 | 依据 |
 |---|---|---|
-| PG 事务 | 约 400/s | 每条指令创建、写出、送达、应答各 1 个 |
+| PG 事务 | 至多约 400/s，同一租户同时到达的写入合并提交；另有约 180/s 的单行只读查询 | 每条指令创建、写出、送达、应答各 1 个；带 `request_id` 的请求查一次幂等记录，数字报文 ID 的应答查一次 mid |
+| PG 网络往返 | 每条指令至多约 9 次 | 创建与三次状态变更各 2 次，合并提交时由同组写入分摊；两次只读查询各 1 次（`db.InPipeline`、`db.ReadRow`） |
 | PG 写入行 | `command` 插入 100/s、更新约 300/s；outbox 约 500/s（`cmd` 4 条、审计 1 条） | — |
 | `command` 存储 | 每行约 1.5 KB（含索引）。峰值持续时 13 GB/天；日均为峰值的 10% 时 1.3 GB/天，保留 30～61 天约 40～80 GB | 长期接近峰值的部署把 `retention` 降到 8 天 |
 | outbox 存储 | 24 小时约 4300 万行、65 GB（峰值持续）；日均 10% 时 6.5 GB | 保留 7 天则为 7 倍 |
@@ -944,7 +974,22 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 | 列表扫描（没有 `device` 条件） | 平台日均流量全部来自一个租户时，默认的 24 小时窗口约 86 万行，7 天约 600 万行 | 在大窗口内查少见状态可能达到 3 秒超时，由调用方缩小窗口 |
 | 部署 | 2 副本，每副本 1 核、512 MiB | KEDA 按 `command-reply`、`command-status`、`command-timer` 积压扩容，上限 4 |
 
-**首个瓶颈**是 PG 写入（每条指令 4 个事务）。单副本连接池 24、每事务约 3 ms 时上限约 8000 事务/秒，对应 2000 条/秒。扩展方式依次为增加副本与连接、把 `command` 独占一个 PG 实例。全部设备排满队列的极端情况会占用 Valkey 近一半的 1 GiB 上限，由 `IotCommandQueueLengthHigh` 告警，租户级配额在 P4 提供。
+**P2 压测实测**（2 副本，[0184](../0184-p2-acceptance.md) 指令专项完整档，487,920 条指令没有失败，执行、终态与审计全部相符）：
+
+| 项目 | 100 条/秒，30 分钟 | 1000 条/秒，5 分钟 |
+|---|---:|---:|
+| 请求 P99 | 219 ms | 489 ms |
+| 同步请求 P99 | 289 ms（含 10 万设备重连） | 644 ms |
+| PG 事务 | 449/s | 1489/s，平均合并 3 次写入 |
+| `command` 插入 / 更新 | 100/s / 298/s | 998/s / 2538/s |
+| outbox 写入 | 500/s | 4988/s |
+| 两个副本合计 CPU / 常驻内存 | 0.4 核 / 250 MiB | 1.1 核 / 320 MiB |
+
+- 设备立即应答时同步请求 P99 201 ms（G4 要求低于 300 ms），等待 30 秒的 1920 条请求最大误差 59 ms（要求低于 200 ms）。
+- 10 万台设备 60 秒内重连后，`command-status` 在 0.4 秒内清空（G8 要求 60 秒）。
+- 含索引的每行大小：`command` 1.14 KB，outbox 1.68 KB，与估算相近。
+
+**首个瓶颈**是 PG 写入（每条指令 4 次写入）。往返次数决定 PG 的 CPU 与连接占用，因此创建、状态变更与按主键读取都合并往返，同一租户同时等待的写入再合并到一个事务（第 6.10 节）。单机基准（PostgreSQL 17，真实刷盘，8 个租户，9800X3D）中，48 个并发时每条指令占用 PG 约 1.0 ms CPU，192 个并发时约 0.7 ms，持续约 2970 条/秒；每个租户只有一个写入在途、无法合并时约 2.5 ms、1550 条/秒。扩展方式依次为增加副本与连接、把 `command` 独占一个 PG 实例。全部设备排满队列的极端情况会占用 Valkey 近一半的 1 GiB 上限，由 `IotCommandQueueLengthHigh` 告警，租户级配额在 P4 提供。
 
 ## 13. 可靠性
 
@@ -978,7 +1023,11 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 | `iot.down.{node}` | 2 s | 重新查会话后以同一 mid 重试一次 |
 | Valkey | 读写超时 200 ms，单次最长约 400 ms | 不重试 |
 
-**就绪与退出**：就绪探针只检查 PG 与 NATS。Valkey 由全部副本共用，计入就绪会在它故障时摘除所有副本，使查询、取消与异步受理一并中断；它的故障由 `IotInfraValkeyDown` 告警。收到 SIGTERM 后依次摘流、停止拉取、等待在途请求与消息、释放三个租约、关闭连接。
+**就绪与退出**
+
+就绪探针检查 PG 与 NATS。首次就绪还要等广播订阅和四个消费者启动。等待期间收到退出信号或应答消费者启动失败时，关闭监听器并回收消费者。Valkey 由全部副本共用，计入就绪会在它故障时摘除所有副本，使查询、取消与异步受理一并中断。它的故障由 `IotInfraValkeyDown` 告警。
+
+收到 SIGTERM 后先将就绪探针置为不可用并等待摘流。随后 gRPC 停止接收新请求，`command-status`、`command-delivery` 和 `command-timer` 停止拉取。为保证单副本或全部副本同时退出时，在途同步调用仍能收到设备应答（§6.3），`command-reply` 继续消费，直到 gRPC 完成优雅停止或达到 `grpc.graceful_timeout`。每个消费者停止拉取时交还排队消息，已开始的处理仍受处理超时约束。后台任务退出时释放三个租约，组件退出后关闭连接。摘流后的组件退出和清理共用 `app.shutdown.timeout`（40 秒），不为应答消费另设等待期。
 
 ## 14. 安全
 
@@ -1018,6 +1067,7 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 | `iot_command_dispatch_total` | counter | `trigger`：`request`、`resend`、`retry`、`sweep`；`result`：第 5.5 节结果处理表的 15 个取值 | 每次下发的结果 |
 | `iot_command_dispatch_duration_seconds` | histogram | — | 收到请求到写出：只在请求路径（`trigger="request"`）的下发得到 WRITTEN 时记录。补发、重试与重新投递的耗时取决于设备何时上线，不记录 |
 | `iot_command_failures_total` | counter | `reason` | 平台侧失败，取值为指令记录的 `error_reason`：`DEVICE_OFFLINE`、`DEVICE_NOT_SUBSCRIBED`、`RATE_LIMITED`、`UNAVAILABLE`、`COMMAND_DELIVERY_REJECTED`、`COMMAND_DELIVERY_UNKNOWN`、`COMMAND_SUPERSEDED`、`COMMAND_SCRIPT_FAILED`、`COMMAND_PAYLOAD_TOO_LARGE`、`COMMAND_QUEUE_FULL`、`COMMAND_QUEUE_EVICTED`、`COMMAND_ATTEMPTS_EXHAUSTED` |
+| `iot_command_write_group_size` | histogram | — | 一个事务合并的写入数（第 6.10 节） |
 | `iot_command_overdue` | gauge | — | 超过截止时间 90 秒仍未终结的指令数（运行统计） |
 | `iot_command_sync_inflight` | gauge | — | 本副本等待中的同步调用 |
 | `iot_command_timer_intents` | gauge | `state`：`pending`、`quarantined` | 意图数（运行统计） |

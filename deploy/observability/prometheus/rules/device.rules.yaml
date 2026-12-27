@@ -355,14 +355,14 @@ groups:
 
       - alert: IotDeviceStatusStaleSpike
         expr: |
-          sum(increase(iot_device_status_events_total{result="stale"}[10m])) > 1000
-            and sum(increase(iot_device_status_events_total{result="stale"}[10m])) > 0.5 * sum(increase(iot_device_status_events_total[10m]))
+          sum(increase(iot_device_status_events_total{state="online",result="stale"}[10m])) > 100
+            and sum(increase(iot_device_status_events_total{state="online",result="stale"}[10m])) > 0.1 * sum(increase(iot_device_status_events_total{state="online"}[10m]))
         labels:
           severity: warning
           service: device
         annotations:
-          summary: "device 过期状态事件占比过高"
-          description: "10 分钟内有 {{ $value | humanize }} 条过期或重复事件，占比超过一半，请核查重投和 epoch 回退"
+          summary: "device 过期上线事件占比过高"
+          description: "10 分钟内有 {{ $value | humanize }} 条过期或重复上线事件，占上线量超过 10%，请核查重投和 epoch 回退"
           runbook_url: "docs/ops/runbooks/device/iot-device-status-stale-spike.md"
 
       - alert: IotDeviceConsumerEnsureFailing

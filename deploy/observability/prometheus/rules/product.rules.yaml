@@ -1,7 +1,7 @@
 # product 告警规则（observability.md §6.1、product 设计文档 §15）。每条告警都有 runbook：docs/ops/runbooks/product/。
 #
 # 标签约定：grpc_server_*（grpc_service="iot.product.v1.<Service>"）、iot_product_*、iot_mq_*{svc="product"} 与
-# limiter="product_tsl_*" 只由 product 输出，表达式只用指标自身的标签，不依赖抓取任务附加的标签。
+# limiter=~"product_(tsl|script)_.*" 只由 product 输出，表达式只用指标自身的标签，不依赖抓取任务附加的标签。
 # iot_productclient_* 由使用产品缓存的下游服务（device、connector、processor、command、data）注册，对全部下游按抓取
 # 任务（job）求和，告警的 service 标签取指标的属主 product。
 # 多副本约定：outbox 指标在非 leader 副本上为 0，按 max 聚合；计数器按服务求和。
@@ -105,47 +105,47 @@ groups:
         labels:
           service: product
 
-      # 对外接口可用性：CategoryService、ProductService、ThingModelService、TopicClassService 返回服务端错误码的比例。
+      # 对外接口可用性：CategoryService、ProductService、ThingModelService、TopicClassService、ScriptService 返回服务端错误码的比例。
       - record: service:product_api_errors:ratio_rate5m
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[5m]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[5m]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate30m
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[30m]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[30m]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate1h
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[1h]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[1h]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate2h
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[2h]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[2h]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate6h
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[6h]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[6h]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate1d
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[1d]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[1d]))
         labels:
           service: product
       - record: service:product_api_errors:ratio_rate3d
         expr: |
-          sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d]))
-            / sum(rate(grpc_server_handled_total{grpc_service=~"iot.product.v1.(Category|Product|ThingModel|TopicClass)Service"}[3d]))
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d]))
+            / sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]product[.]v1[.](Category|Product|ThingModel|TopicClass|Script)Service"}[3d]))
         labels:
           service: product
 
@@ -321,13 +321,13 @@ groups:
           runbook_url: "docs/ops/runbooks/product/iot-product-tsl-storage-quota-hit.md"
 
       - alert: IotProductTslRateLimited
-        expr: sum by (limiter) (increase(iot_ratelimit_requests_total{limiter=~"product_tsl_.*", result="limited"}[10m])) > 50
+        expr: sum by (limiter) (increase(iot_ratelimit_requests_total{limiter=~"product_(tsl|script)_.*", result="limited"}[10m])) > 50
         labels:
           severity: info
           service: product
         annotations:
-          summary: "物模型计算类操作或发布被限流"
-          description: "限流器 {{ $labels.limiter }} 最近 10 分钟拒绝 {{ $value | humanize }} 次（按租户、每副本计数），按审计找出高频试算或发布的租户"
+          summary: "物模型或解析脚本操作被限流"
+          description: "限流器 {{ $labels.limiter }} 最近 10 分钟拒绝 {{ $value | humanize }} 次（按租户、每副本计数），按审计找出高频试算、调试或发布的租户"
           runbook_url: "docs/ops/runbooks/product/iot-product-tsl-rate-limited.md"
 
       # ---- 下游缓存（pkg/productclient，由使用产品缓存的下游服务注册） ----
@@ -362,3 +362,14 @@ groups:
           summary: "product outbox 有被隔离的记录"
           description: "有 {{ $value }} 条 outbox 记录因无法发布被隔离（dead_at），对应的领域事件或审计不会自动送达"
           runbook_url: "docs/ops/runbooks/product/iot-product-outbox-quarantined.md"
+
+      - alert: IotProductScriptCheckUnavailable
+        expr: sum(increase(iot_product_script_publishes_total{result="unavailable"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: product
+        annotations:
+          summary: "解析脚本发布检查持续不可用"
+          description: "最近 10 分钟约 {{ $value | humanize }} 次脚本发布因检查不可用而失败，已持续 10 分钟，请核对脚本池与路由。"
+          runbook_url: "docs/ops/runbooks/product/iot-product-script-check-unavailable.md"

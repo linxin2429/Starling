@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/google/uuid"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
@@ -36,6 +37,11 @@ type StoreOptions struct {
 	OnTerminal OnTerminal
 	// AfterTerminal 为提交后钩子；可空。
 	AfterTerminal AfterTerminal
+	// Publisher 在提交后发布实时任务变化。为空时关闭推送。
+	Publisher *mq.Publisher
+	// Collections 按 kind 登记任务资源名的集合段，例如 import 对应 deviceImportTasks。
+	// 启用推送时，执行者和新建任务都必须有对应的登记。
+	Collections map[string]string
 	// Clock 为时间来源，默认系统时钟。
 	Clock clock.Clock
 	// IDs 为任务 ID 生成器（Task.ID 为空时使用），默认 UUIDv7。
@@ -60,6 +66,8 @@ type Store struct {
 	actor, domain string
 	repo          repo
 	events        eventWriter
+	publisher     *mq.Publisher
+	collections   map[string]string
 	onTerminal    OnTerminal
 	afterTerminal AfterTerminal
 	clock         clock.Clock
@@ -90,6 +98,7 @@ func newStore(table string, w eventWriter, r repo, opts StoreOptions) (*Store, e
 		table: table, svc: opts.Service, actor: "system:" + opts.Service, domain: opts.Service + ".iot",
 		repo: r, events: w, onTerminal: opts.OnTerminal, afterTerminal: opts.AfterTerminal,
 		clock: opts.Clock, ids: opts.IDs, metrics: opts.Metrics, logger: opts.Logger,
+		publisher: opts.Publisher, collections: maps.Clone(opts.Collections),
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -102,6 +111,9 @@ func newStore(table string, w eventWriter, r repo, opts StoreOptions) (*Store, e
 	}
 	if s.logger == nil {
 		s.logger = slog.Default()
+	}
+	if err := s.prepareUpdates(); err != nil {
+		return nil, err
 	}
 	s.metrics.preinit(s.svc)
 	return s, nil
@@ -117,7 +129,7 @@ func (s *Store) Create(ctx context.Context, tx *gorm.DB, t *Task) error {
 	if t.TenantID == uuid.Nil || t.CreatedBy == "" {
 		return fmt.Errorf("%w: 租户与创建者不能为空", ErrInvalidTask)
 	}
-	if err := validKind(t.Kind); err != nil {
+	if err := s.checkKind(t.Kind); err != nil {
 		return err
 	}
 	t.Params = orEmpty(t.Params)
@@ -183,7 +195,7 @@ func (s *Store) RequestCancel(ctx context.Context, tx *gorm.DB, tenantID, id uui
 	return t, true, nil
 }
 
-// Committed 在包含 RequestCancel 的事务提交后调用：任务在该事务内刚进入终态时计数并调用 AfterTerminal，
+// Committed 在包含 RequestCancel 的事务提交后调用：任务在该事务内刚进入终态时计数、推送并调用 AfterTerminal，
 // 否则什么也不做（可重复调用）。事务回滚时不要调用。Runner 与 Cleaner 在自己的事务提交后自动调用。
 func (s *Store) Committed(ctx context.Context, t *Task) {
 	if t == nil || t.ended == nil {
@@ -192,6 +204,7 @@ func (s *Store) Committed(ctx context.Context, t *Task) {
 	path := t.ended.path
 	t.ended = nil
 	metrics.AddCtx(ctx, s.metrics.finished.WithLabelValues(s.svc, t.Kind, string(t.State), path), 1)
+	s.publishUpdate(ctx, t)
 	if s.afterTerminal == nil {
 		return
 	}

@@ -12,7 +12,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
-	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/product/internal/biz"
@@ -46,8 +45,7 @@ func NewThingModelRepo(d *Data) *ThingModelRepo { return &ThingModelRepo{d: d} }
 // checkDoc 核对文档与摘要：不一致说明数据损坏，不返回内容（第 5.5 节）。
 func checkDoc(content, sha, what string, productID uuid.UUID) (biz.ThingModelDoc, error) {
 	if tsl.Digest([]byte(content)) != sha {
-		return biz.ThingModelDoc{}, errorx.Internal(errorx.ReasonInternal, what+"的内容与摘要不一致").
-			WithMetadata("product_id", productID.String())
+		return biz.ThingModelDoc{}, biz.CorruptedProduct(productID, what+"的内容与摘要不一致")
 	}
 	return biz.ThingModelDoc{Content: []byte(content), SHA256: sha}, nil
 }
@@ -61,8 +59,7 @@ func (r *ThingModelRepo) GetDraft(ctx context.Context, tenantID, productID uuid.
 	var row draftModel
 	err = tx.Select(draftColumns).Where("tenant_id = ? AND product_id = ?", tenantID, productID).Take(&row).Error
 	if isNotFound(err) {
-		return nil, errorx.Internal(errorx.ReasonInternal, "产品缺少物模型草稿").
-			WithMetadata("product_id", productID.String())
+		return nil, biz.CorruptedProduct(productID, "产品缺少物模型草稿")
 	}
 	if err != nil {
 		return nil, wrap("读取物模型草稿", err)
@@ -113,8 +110,7 @@ func (r *ThingModelRepo) GetLedger(ctx context.Context, tenantID, productID uuid
 	err = tx.Select("version", "ledger").Where("tenant_id = ? AND product_id = ?", tenantID, productID).
 		Take(&row).Error
 	if isNotFound(err) {
-		return nil, errorx.Internal(errorx.ReasonInternal, "产品缺少物模型发布台账").
-			WithMetadata("product_id", productID.String())
+		return nil, biz.CorruptedProduct(productID, "产品缺少物模型发布台账")
 	}
 	if err != nil {
 		return nil, wrap("读取物模型发布台账", err)
@@ -125,11 +121,9 @@ func (r *ThingModelRepo) GetLedger(ctx context.Context, tenantID, productID uuid
 		// 较新副本写入了本副本不认识的台账格式：拒绝规划而不是写丢字段，滚动升级期间重试落到新副本（第 5.5 节）
 		return nil, biz.ErrUnavailable.WithCause(err).WithMetadata("product_id", productID.String())
 	case err != nil:
-		return nil, errorx.Internal(errorx.ReasonInternal, "物模型发布台账已损坏").WithCause(err).
-			WithMetadata("product_id", productID.String())
+		return nil, biz.CorruptedProduct(productID, "物模型发布台账已损坏").WithCause(err)
 	case l.Version() != row.Version:
-		return nil, errorx.Internal(errorx.ReasonInternal, "物模型发布台账的版本与记录不一致").
-			WithMetadata("product_id", productID.String())
+		return nil, biz.CorruptedProduct(productID, "物模型发布台账的版本与记录不一致")
 	}
 	return l, nil
 }
@@ -157,8 +151,8 @@ func (r *ThingModelRepo) SaveLedger(ctx context.Context, tenantID, productID uui
 		return wrap("更新物模型发布台账", res.Error)
 	}
 	if res.RowsAffected == 0 {
-		return errorx.Internal(errorx.ReasonInternal, "物模型发布台账缺失或版本不连续").
-			WithMetadata("product_id", productID.String(), "version", strconv.FormatInt(l.Version(), 10))
+		return biz.CorruptedProduct(productID, "物模型发布台账缺失或版本不连续").
+			WithMetadata("version", strconv.FormatInt(l.Version(), 10))
 	}
 	return nil
 }

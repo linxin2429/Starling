@@ -44,14 +44,16 @@ func RunServer(tb testing.TB) string {
 	return s.ClientURL()
 }
 
-// Proxy 是可切断的 TCP 代理：Cut 断开全部现有连接并拒绝新连接，Restore 恢复转发。
+// Proxy 是可切断的 TCP 代理：Cut 断开全部现有连接并拒绝新连接，Restore 恢复转发；Hang 使现有连接停止转发但不断开。
 type Proxy struct {
 	ln     net.Listener
 	target string
+	done   chan struct{}
 
 	mu    sync.Mutex
 	cut   bool
 	conns map[net.Conn]struct{}
+	hung  map[net.Conn]struct{}
 	wg    sync.WaitGroup
 }
 
@@ -63,7 +65,10 @@ func NewProxy(tb testing.TB, target string) *Proxy {
 	if err != nil {
 		tb.Fatalf("mqtest: 代理监听: %v", err)
 	}
-	p := &Proxy{ln: ln, target: target, conns: map[net.Conn]struct{}{}}
+	p := &Proxy{
+		ln: ln, target: target, done: make(chan struct{}),
+		conns: map[net.Conn]struct{}{}, hung: map[net.Conn]struct{}{},
+	}
 	p.wg.Add(1)
 	go p.accept()
 	tb.Cleanup(p.close)
@@ -90,10 +95,40 @@ func (p *Proxy) Restore() {
 	p.cut = false
 }
 
+// Hang 使现有连接停止收发但不断开（模拟服务端主机挂起），之后的新连接照常转发（相当于集群中的其他节点）。
+func (p *Proxy) Hang() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.conns {
+		p.hung[c] = struct{}{}
+	}
+}
+
+func (p *Proxy) isHung(c net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.hung[c]
+	return ok
+}
+
 func (p *Proxy) close() {
+	close(p.done)
 	_ = p.ln.Close()
 	p.Cut()
 	p.wg.Wait()
+}
+
+// source 在连接被挂起后不再读取，直到代理关闭。
+type source struct {
+	net.Conn
+	p *Proxy
+}
+
+func (s source) Read(b []byte) (int, error) {
+	if s.p.isHung(s.Conn) {
+		<-s.p.done
+	}
+	return s.Conn.Read(b)
 }
 
 func (p *Proxy) accept() {
@@ -126,7 +161,7 @@ func (p *Proxy) accept() {
 
 func (p *Proxy) pipe(dst, src net.Conn) {
 	defer p.wg.Done()
-	_, _ = io.Copy(dst, src) // 连接被切断属于预期行为，错误无需处理
+	_, _ = io.Copy(dst, source{Conn: src, p: p}) // 连接被切断属于预期行为，错误无需处理
 	_ = dst.Close()
 	_ = src.Close()
 	p.mu.Lock()

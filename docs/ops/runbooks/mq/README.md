@@ -6,6 +6,8 @@
 |---|---|---|
 | [IotMqStreamUnbounded](iot-mq-stream-unbounded.md) | warning | 核对历史上限和当前用量，制定迁移计划 |
 | [IotMqStreamBufferLow](iot-mq-stream-buffer-low.md) | warning | 推迟维护，判断拒写或淘汰历史消息的风险 |
+| [IotMqDataPlaneBufferLow](iot-mq-data-plane-buffer-low.md) | warning | 核对上行背压、到期投递和追踪保留时间 |
+| [IotDataEventsBufferLow](../data/iot-data-events-buffer-low.md) | warning | 确认 TDengine 可写，评估分区补写窗口 |
 | [IotMqConsumerBacklogGrowing](iot-mq-consumer-backlog-growing.md) | warning | 区分分区倾斜、入流增加与处理变慢 |
 | [IotMqConsumerNoAck](iot-mq-consumer-no-ack.md) | critical | 保留消费位置，恢复拉取和依赖 |
 | [IotMqDlqMessages](iot-mq-dlq-messages.md) | warning / critical | 确认转入来源，保护死信，判断是否有审计或吊销缺口 |
@@ -22,7 +24,7 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 docker compose --project-directory deploy/compose --env-file deploy/compose/.env run --rm --no-deps -T nats-box nats stream report
 ```
 
-在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P1 默认 8 个分区，一共应有 12 个限容业务流。
+在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。默认每个分区流族有 8 个分区，共有 30 个限容业务流。
 
 ```promql
 up{job="nats"}
@@ -60,7 +62,11 @@ sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 
 1. 优先恢复依赖和上一兼容服务版本，保留迁移、outbox、durable、消息序号与去重记录。禁止清空业务流、重建消费者以跳过积压或手动确认未处理消息。
 2. 需要扩容时先检查每个节点的卷空间、存储限制和副本放置，按 [iotctl 第 7 节](../../iotctl.md#7-nats-jetstream-初始化) 同步修改单流上限和预算，再校验配置。应用回退时保留新容量，不运行会移除上限的旧版初始化程序。
-3. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
+3. 如果管理员已经按 subject 清除 DOMAIN 消息或删除过单条消息，`FirstSeq` 可能保持不变，自动缺口判定无法保证发现遗漏。记录涉及的 subject、时间段和序号，在受影响链路恢复接流前执行下列操作。范围不明时按所有受影响类型处理。
+   - 涉及 `dom.iam.*` 下的 `dom.iam.token.revoked` 或 `dom.iam.tenant.*` 时，按 [apigw R-8](../../../design/apigw.md#13-安全) 与[状态表恢复手册](../apigw/state-table-recovery.md)运行 `apigw revocation reset-epoch`，并由授权运维执行 `HDEL iot:apigw:tenant:states _synced`。确认纪元已更新、租户状态全量重建成功。
+   - 涉及 `dom.iam.tenant.*` 时，另执行 `HDEL iot:node:tenants _synced`，核对 connector 已从 iam 完成全量对账。
+   - 涉及 `dom.device.device.access_revoked` 时，运行 `connector reset-generations`，确认各分片的认证缓存重新回源。以上操作使用目标环境的受控账号，禁止记录凭据。
+4. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
 
 ## 响应与升级
 

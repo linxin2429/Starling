@@ -15,8 +15,8 @@ import (
 
 // Metrics 记录受限枚举，不使用证书指纹、租户或设备标识作为标签。
 type Metrics struct {
-	operations, internal                    *prometheus.CounterVec
-	expiring, caExpiry, crlEntries, checked prometheus.Gauge
+	operations, internal                                 *prometheus.CounterVec
+	expiring, caExpiry, crlEntries, checked, signerReady prometheus.Gauge
 }
 
 // NewMetrics 注册 PKI 专属指标与告警所需的零序列。
@@ -34,22 +34,32 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		})
 	}
 	m := &Metrics{
-		operations: counter("operations_total", "证书操作次数，按方法与结果统计，包含幂等重试。", "method", "result"),
-		internal:   counter("internal_calls_total", "服务身份调用内部接口授权判定次数。", "caller", "method", "result"),
-		expiring:   gauge("expiring_certificates", "未来 30 天内到期且未吊销的设备证书数。"),
-		caExpiry:   gauge("issuer_expiration_timestamp_seconds", "当前中间 CA 到期时间戳。"),
-		crlEntries: gauge("crl_max_entries", "有效签发者中最大的完整 CRL 条目数。"),
-		checked:    gauge("expiry_check_timestamp_seconds", "上次成功完成到期巡检的时间戳。"),
+		operations:  counter("operations_total", "证书操作次数，按方法与结果统计，包含幂等重试。", "method", "result"),
+		internal:    counter("internal_calls_total", "服务身份调用内部接口授权判定次数。", "caller", "method", "result"),
+		expiring:    gauge("expiring_certificates", "未来 30 天内到期且未吊销的设备证书数。"),
+		caExpiry:    gauge("issuer_expiration_timestamp_seconds", "当前中间 CA 到期时间戳。"),
+		crlEntries:  gauge("crl_max_entries", "有效签发者中最大的完整 CRL 条目数。"),
+		signerReady: gauge("signer_ready", "本副本最近一次签发材料检查结果，成功为 1，失败或尚未完成为 0。"),
+		checked:     gauge("expiry_check_timestamp_seconds", "上次成功完成到期巡检的时间戳。"),
 	}
 	for _, c := range []prometheus.Collector{
 		m.operations, m.internal, m.expiring,
-		m.caExpiry, m.crlEntries, m.checked,
+		m.caExpiry, m.crlEntries, m.checked, m.signerReady,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, fmt.Errorf("pki: 注册指标: %w", err)
 		}
 	}
 	return m, nil
+}
+
+// SetSignerReady 记录本副本签发链与密钥解封的最近一次检查结果。
+func (m *Metrics) SetSignerReady(ready bool) {
+	if ready {
+		m.signerReady.Set(1)
+	} else {
+		m.signerReady.Set(0)
+	}
 }
 
 // InitInternalCallDenial 初始化授权拒绝计数。

@@ -12,11 +12,15 @@ labels:
 slos:
   - name: "api-availability"
     objective: 99.9
-    description: "北向请求（server=\"api\"）未返回 5xx 的比例，30 天窗口"
+    description: "北向请求（server=\"api\"）未返回 5xx 的比例，两条同步等待设备的路由仅排除 504，30 天窗口"
     sli:
       events:
         error_query: >-
-          sum(rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[{{.window}}]))
+          sum(
+            rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[{{.window}}])
+            unless
+            rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[{{.window}}])
+          )
         total_query: >-
           sum(rate(iot_http_requests_total{service="apigw", server="api"}[{{.window}}]))
     alerting:
@@ -34,7 +38,7 @@ slos:
 
   - name: "api-latency"
     objective: 99
-    description: "北向请求耗时在 1 秒以内（le=\"1\"）的比例（含登录的 argon2id），30 天窗口"
+    description: "北向请求耗时在 1 秒以内（le=\"1\"）的比例（含登录的 argon2id，排除两条同步等待设备的路由），30 天窗口"
     sli:
       events:
         error_query: >-

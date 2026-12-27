@@ -73,6 +73,21 @@ func (mr *MockAuditLogWriterMockRecorder) InsertAuditLog(ctx, r any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertAuditLog", reflect.TypeOf((*MockAuditLogWriter)(nil).InsertAuditLog), ctx, r)
 }
 
+// InsertAuditLogs mocks base method.
+func (m *MockAuditLogWriter) InsertAuditLogs(ctx context.Context, rs []*biz.AuditRecord) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertAuditLogs", ctx, rs)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertAuditLogs indicates an expected call of InsertAuditLogs.
+func (mr *MockAuditLogWriterMockRecorder) InsertAuditLogs(ctx, rs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertAuditLogs", reflect.TypeOf((*MockAuditLogWriter)(nil).InsertAuditLogs), ctx, rs)
+}
+
 // MockAuditLogReader is a mock of AuditLogReader interface.
 type MockAuditLogReader struct {
 	ctrl     *gomock.Controller

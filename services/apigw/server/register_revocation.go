@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/cache"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/log"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/apigw/conf"
@@ -33,6 +35,7 @@ type revocationStage struct {
 
 // revocationDomain 是吊销与租户状态的用例集合。
 type revocationDomain struct {
+	store   *data.StateStore
 	tenants *biz.TenantStates
 	epochs  *biz.Epochs
 	guard   *biz.Guard
@@ -79,7 +82,7 @@ func newRevocationDomain(w *wireCtx) (*revocationDomain, error) {
 		PageSize: ts.PageSize, MinInterval: ts.RebuildMinInterval, MaxVersionJump: ts.MaxVersionJump,
 		RetryBackoff: biz.DefaultRecoveryBackoff,
 	}
-	d := &revocationDomain{}
+	d := &revocationDomain{store: store}
 	if d.tenants, err = biz.NewTenantStates(store, source, store, in.metrics, a.Clock(), a.Logger(), tsc); err != nil {
 		return nil, err
 	}
@@ -121,11 +124,13 @@ func revocationComponents(w *wireCtx, d *revocationDomain, link *natsLink) []app
 				_, err := d.epochs.Reset(ctx, biz.EpochResetConsumerGap)
 				return err
 			},
+			tokenCoveredUntil(clk, cfg.Revocation.EntryTTL),
 			func(context.Context, string) { epochDLQ.Trigger() }))
 	})
 	tenantStates := link.Component("mq-consumer-"+durableTenantStates, func(conn *mq.Conn) (app.Component, error) {
 		return mq.NewConsumer(conn, consumerSpec(cfg.TenantState.Consumer, durableTenantStates,
 			service.TenantStateSubjects(), service.TenantStateHandler(d.tenants), d.tenants.Invalidate,
+			tenantCoveredUntil(d.store.TenantSyncedAt),
 			func(context.Context, string) { tenantDLQ.Trigger() }))
 	})
 	return []app.Component{
@@ -185,15 +190,34 @@ func newDelegationAudit(w *wireCtx, link *natsLink) (*service.DelegationAudit, e
 	return service.NewDelegationAudit(auditor, w.errors, w.cfg.NATS.PublishTimeout, w.app.Logger())
 }
 
+// tokenCoveredUntil 早于吊销条目有效期的事件不再影响仍可用的访问令牌。另留 1 分钟时钟偏差。
+func tokenCoveredUntil(clk clock.Clock, ttl time.Duration) func(context.Context) (time.Time, error) {
+	return func(context.Context) (time.Time, error) {
+		return clk.Now().Add(-ttl - time.Minute), nil
+	}
+}
+
+// tenantCoveredUntil 在上次同步时间之前留出 1 小时，覆盖一次全量重建的耗时和时钟偏差。
+func tenantCoveredUntil(read func(context.Context) (time.Time, error)) func(context.Context) (time.Time, error) {
+	return func(ctx context.Context) (time.Time, error) {
+		at, err := read(ctx)
+		if err != nil || at.IsZero() {
+			return time.Time{}, err
+		}
+		return at.Add(-time.Hour), nil
+	}
+}
+
 // consumerSpec 返回 DOMAIN 上的 durable 消费者配置：DeliverNew（ADR-0031 约定 3）、缺口回调与 DLQ 回调。
 func consumerSpec(cc conf.ConsumerConfig, durable string, subjects []string, handler mq.Handler,
-	onGap func(ctx context.Context) error, onDeadLetter func(ctx context.Context, class string),
+	onGap func(ctx context.Context) error, coveredUntil func(context.Context) (time.Time, error),
+	onDeadLetter func(ctx context.Context, class string),
 ) mq.ConsumerSpec {
 	return mq.ConsumerSpec{
 		Service: conf.Name, Durable: durable, Streams: []string{mq.StreamDomain}, FilterSubjects: subjects,
 		AckWait: cc.AckWait, HandlerTimeout: cc.HandleTimeout, MaxDeliver: cc.MaxDeliver,
 		MaxAckPending: cc.MaxAckPending, BatchSize: cc.BatchSize, Concurrency: cc.Concurrency,
 		Retry: mq.Backoff{Base: cc.RetryBase, Max: cc.RetryMax}, DeliverPolicy: jetstream.DeliverNewPolicy,
-		Handler: handler, OnGap: onGap, OnDeadLetter: onDeadLetter,
+		Handler: handler, OnGap: onGap, CoveredUntil: coveredUntil, OnDeadLetter: onDeadLetter,
 	}
 }

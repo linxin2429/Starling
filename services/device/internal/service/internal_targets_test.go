@@ -24,7 +24,7 @@ import (
 func svcTarget(i int) biz.DeviceTarget {
 	return biz.DeviceTarget{
 		DeviceID:  uuid.MustParse(fmt.Sprintf("0193a1b2-0000-7000-8000-0000000003%02d", i)),
-		ProductID: convOrg, CreatedAt: convNow.Add(time.Duration(i) * time.Millisecond),
+		ProductID: convOrg, DeviceName: fmt.Sprintf("dev-%04d", i), CreatedAt: convNow.Add(time.Duration(i) * time.Millisecond),
 	}
 }
 
@@ -83,8 +83,8 @@ func TestResolveDeviceTargetsToken(t *testing.T) {
 	page1, err := e.svc.ResolveDeviceTargets(context.Background(), filterReq(`tags.a="b"`, 2, ""))
 	require.NoError(t, err)
 	assert.Equal(t, []*devicev1.DeviceTarget{
-		{DeviceId: svcTarget(0).DeviceID.String(), ProductId: convOrg.String()},
-		{DeviceId: svcTarget(1).DeviceID.String(), ProductId: convOrg.String()},
+		{DeviceId: svcTarget(0).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0000"},
+		{DeviceId: svcTarget(1).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0001"},
 	}, page1.GetTargets())
 	require.NotEmpty(t, page1.GetNextPageToken())
 	assert.Zero(t, page1.GetExcludedCount())
@@ -242,8 +242,9 @@ func TestResolveDeviceTargetsGroupAndLists(t *testing.T) {
 			}},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, []*devicev1.DeviceTarget{{DeviceId: svcTarget(2).DeviceID.String(), ProductId: convOrg.String()}},
-			resp.GetTargets())
+		assert.Equal(t, []*devicev1.DeviceTarget{
+			{DeviceId: svcTarget(2).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0002"},
+		}, resp.GetTargets())
 		assert.Equal(t, int32(1), resp.GetExcludedCount())
 	})
 }

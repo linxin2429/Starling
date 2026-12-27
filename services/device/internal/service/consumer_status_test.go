@@ -26,9 +26,9 @@ type resultCounts struct {
 	retained int64
 }
 
-func (m *resultCounts) StatusEvent(result string)     { m.counts[result]++ }
-func (m *resultCounts) ProductDeletion(result string) { m.counts[result]++ }
-func (m *resultCounts) RetainedDevices(n int64)       { m.retained += n }
+func (m *resultCounts) StatusEvent(result string, _ biz.ConnState) { m.counts[result]++ }
+func (m *resultCounts) ProductDeletion(result string)              { m.counts[result]++ }
+func (m *resultCounts) RetainedDevices(n int64)                    { m.retained += n }
 
 var statusTime = time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
 
@@ -73,24 +73,68 @@ func newStatusConsumer(t *testing.T) (*StatusConsumer, *mock.MockConnectivityRep
 // TestStatusConsumerApplies 覆盖正常路径：字段映射（休眠、LwM2M）、以 device 的服务主体写入（created_by 为 system:device）。
 func TestStatusConsumerApplies(t *testing.T) {
 	c, repo, m := newStatusConsumer(t)
-	repo.EXPECT().LockDevice(gomock.Any(), convTenant, convID).Return(nil, true, nil)
-	repo.EXPECT().MergeConnectivity(gomock.Any(), biz.StatusEvent{
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).
+		Return(map[uuid.UUID]*time.Time{convID: nil}, nil)
+	repo.EXPECT().MergeConnectivity(gomock.Any(), convTenant, []biz.StatusEvent{{
 		TenantID: convTenant, DeviceID: convID, State: biz.ConnSleeping, Epoch: 7, Reason: "keepalive_timeout",
 		Protocol: "lwm2m", EventTime: statusTime,
-	}).DoAndReturn(func(ctx context.Context, _ biz.StatusEvent) (bool, error) {
+	}}).DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ []biz.StatusEvent) ([]uuid.UUID, error) {
 		assert.Equal(t, "system:device", biz.CreatedBy(ctx), "消费者以 device 的服务主体写入")
-		return true, nil
+		return []uuid.UUID{convID}, nil
 	})
-	repo.EXPECT().SetActivateTime(gomock.Any(), convTenant, convID, statusTime).Return(nil)
-	err := c.Handle(context.Background(), delivery(t, statusSubject(convTenant), StatusEventType, convTenant,
-		statusEvent()))
+	repo.EXPECT().SetActivateTimes(gomock.Any(), convTenant,
+		[]biz.Activation{{DeviceID: convID, Time: statusTime}}).Return(nil)
+	err := handle(t.Context(), c, delivery(t, statusSubject(convTenant), StatusEventType, convTenant, statusEvent()))
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int{biz.StatusApplied: 1}, m.counts)
 }
 
+// handle 处理只有一条消息的批。
+func handle(ctx context.Context, c *StatusConsumer, d *mq.Delivery) error {
+	return c.HandleBatch(ctx, []*mq.Delivery{d})[0]
+}
+
+// TestStatusConsumerIsolation 覆盖同批消息互不影响：非法与不认识的消息各自返回结果，一个租户写入失败时只有它的事件重投。
+func TestStatusConsumerIsolation(t *testing.T) {
+	c, repo, m := newStatusConsumer(t)
+	failing, errDB := uuid.MustParse("0193a1b2-0000-7000-8000-0000000000ee"), errors.New("db")
+	event := func(tenant uuid.UUID, epoch int64) *mq.Delivery {
+		ev := statusEvent()
+		ev.TenantId, ev.GetConnectivity().Epoch = tenant.String(), epoch
+		return delivery(t, statusSubject(tenant), StatusEventType, tenant, ev)
+	}
+	ds := []*mq.Delivery{
+		event(failing, 1), event(convTenant, 1), event(convTenant, -1),
+		delivery(t, statusSubject(convTenant), "iot.device.status.changed.v2", convTenant, statusEvent()),
+		event(failing, 2), event(convTenant, 2),
+	}
+	repo.EXPECT().LockDevices(gomock.Any(), failing, []uuid.UUID{convID}).Return(nil, errDB)
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).
+		Return(map[uuid.UUID]*time.Time{convID: &statusTime}, nil)
+	repo.EXPECT().MergeConnectivity(gomock.Any(), convTenant, gomock.Len(1)).Return([]uuid.UUID{convID}, nil)
+	errs := c.HandleBatch(t.Context(), ds)
+	require.Len(t, errs, len(ds))
+	require.ErrorIs(t, errs[0], errDB)
+	require.NoError(t, errs[1])
+	require.True(t, mq.IsPermanent(errs[2]))
+	require.ErrorIs(t, errs[3], mq.ErrSkip)
+	require.ErrorIs(t, errs[4], errDB)
+	require.NoError(t, errs[5])
+	assert.Equal(t, map[string]int{biz.StatusApplied: 2, biz.StatusInvalid: 1}, m.counts)
+}
+
+func TestStatusConsumerSkipsSimulated(t *testing.T) {
+	c, _, m := newStatusConsumer(t)
+	ev := statusEvent()
+	ev.Simulated = true
+	err := handle(t.Context(), c, delivery(t, statusSubject(convTenant), StatusEventType, convTenant, ev))
+	require.ErrorIs(t, err, mq.ErrSkip)
+	assert.Empty(t, m.counts)
+}
+
 func TestStatusConsumerSkipsUnknownType(t *testing.T) {
 	c, _, m := newStatusConsumer(t)
-	err := c.Handle(context.Background(), delivery(t, statusSubject(convTenant), "iot.device.status.changed.v2",
+	err := handle(t.Context(), c, delivery(t, statusSubject(convTenant), "iot.device.status.changed.v2",
 		convTenant, statusEvent()))
 	require.ErrorIs(t, err, mq.ErrSkip)
 	assert.Empty(t, m.counts)
@@ -142,7 +186,7 @@ func TestStatusConsumerPermanent(t *testing.T) {
 			if tt.raw != nil {
 				d.Data = tt.raw
 			}
-			err := c.Handle(context.Background(), d)
+			err := handle(t.Context(), c, d)
 			require.True(t, mq.IsPermanent(err), "%v", err)
 			require.ErrorIs(t, err, biz.ErrStatusInvalid)
 			assert.Equal(t, map[string]int{biz.StatusInvalid: 1}, m.counts)
@@ -153,9 +197,8 @@ func TestStatusConsumerPermanent(t *testing.T) {
 func TestStatusConsumerTransientError(t *testing.T) {
 	c, repo, m := newStatusConsumer(t)
 	errDB := errors.New("db")
-	repo.EXPECT().LockDevice(gomock.Any(), convTenant, convID).Return(nil, false, errDB)
-	err := c.Handle(context.Background(), delivery(t, statusSubject(convTenant), StatusEventType, convTenant,
-		statusEvent()))
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).Return(nil, errDB)
+	err := handle(t.Context(), c, delivery(t, statusSubject(convTenant), StatusEventType, convTenant, statusEvent()))
 	require.ErrorIs(t, err, errDB)
 	assert.False(t, mq.IsPermanent(err), "数据库错误由 pkg/mq 退避重投")
 	assert.Empty(t, m.counts)

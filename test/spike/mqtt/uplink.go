@@ -29,7 +29,7 @@ var codeUplinkUnavailable = packets.Code{Code: 0x83, Reason: "uplink unavailable
 // 返回 ErrRejectPacket 时 mochi 不回确认（由钩子自行写出或有意不写）。
 func (n *Node) handlePublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
 	if cl.Net.Inline {
-		return pk, nil // 下行经内联客户端发布，照常投递给订阅者
+		return pk, nil // 暂存报文回归测试经内联客户端触发，不属于设备上报
 	}
 	s := n.sessions.byMochiID(cl.ID)
 	if s == nil {

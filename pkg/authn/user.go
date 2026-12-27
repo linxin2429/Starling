@@ -20,7 +20,7 @@ type UserClaims struct {
 	Subject string
 	// TenantID 为用户所属租户（tid）；只有平台管理员可以为空。
 	TenantID string
-	// SessionID 为登录会话 ID（sid），apigw 据此检查会话吊销表。
+	// SessionID 为登录会话 ID（sid），apigw 与 push 据此检查会话吊销表。
 	SessionID string
 	// Roles 为角色编码（roles）。
 	Roles []string
@@ -31,7 +31,7 @@ type UserClaims struct {
 	// PermVersion 为签发时的租户权限版本（pv），权限变更后旧令牌立即失效。
 	PermVersion int64
 	// UserVersion 为签发时的用户授权版本（uv）：用户的角色或部门变化后递增，
-	// apigw 据 dom.iam.token.revoked 的 min_user_version 判定令牌是否需刷新（ADR-0026）。
+	// apigw 与 push 据 dom.iam.token.revoked 的 min_user_version 判定令牌是否需刷新（ADR-0026）。
 	UserVersion int64
 	// AMR 为认证方式（amr，RFC 8176），如 pwd、otp、mfa。
 	AMR []string
@@ -163,7 +163,7 @@ func (i *UserTokenIssuer) Issue(c UserClaims) (string, *UserClaims, error) {
 	return tok, u.claims(), nil
 }
 
-// UserTokenVerifier 校验用户访问令牌（apigw 使用）。可并发使用。
+// UserTokenVerifier 校验用户访问令牌（apigw 与 push 使用）。可并发使用。
 type UserTokenVerifier struct {
 	cfg      UserTokenConfig
 	resolver KeyResolver
@@ -182,7 +182,7 @@ func NewUserTokenVerifier(cfg UserTokenConfig, resolver KeyResolver, clk clock.C
 }
 
 // Verify 校验令牌并返回声明。过期返回 ErrTokenExpired，其他校验失败返回 ErrTokenInvalid；
-// 会话吊销与权限版本由调用方（apigw）另行检查。
+// 会话吊销与权限版本由调用方（apigw 与 push）另行检查。
 //
 // 令牌寿命：缺 iat 或 exp、或 exp − iat 超过 cfg.TTL 的令牌一律无效。吊销条目只保留到「最长寿命 + 时钟偏差」，
 // 寿命更长的令牌可能在吊销条目过期后仍然有效（ADR-0031）。签发方把 iat 与 exp 截断到整秒，不需要额外余量。

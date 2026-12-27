@@ -3,7 +3,11 @@
 // protocol），不依赖数据库、消息、加密、传输层与生成的 proto 代码（LAY-21、LAY-22，depguard 强制）。
 package biz
 
-import "github.com/linxin2429/Starling/pkg/errorx"
+import (
+	"github.com/google/uuid"
+
+	"github.com/linxin2429/Starling/pkg/errorx"
+)
 
 // 领域错误（reason 与 api/proto/iot/product/v1/errors.proto 的 ProductErrorReason 一一对应，去掉 PRODUCT_ERROR_REASON_ 前缀；
 // 一致性由 internal/service/errors_test.go 校验）。消息为中文默认文案，英文模板见 service.RegisterMessages。
@@ -55,6 +59,7 @@ var (
 
 // 配额名（QUOTA_EXCEEDED 的 metadata quota，与 iot_product_quota_rejections_total 的 quota 标签相同，设计第 9.5、15 节）。
 const (
+	QuotaScriptVersionsPerProduct     = "script_versions_per_product"
 	QuotaProductsPerTenant            = "products_per_tenant"
 	QuotaTSLBytesPerTenant            = "tsl_bytes_per_tenant"
 	QuotaTopicClassesPerProduct       = "topic_classes_per_product"
@@ -68,3 +73,9 @@ func QuotaExceeded(quota string) *errorx.Error {
 
 // InvalidField 返回字段校验失败的 INVALID_ARGUMENT 错误（errorx.InvalidField，metadata field.<路径>）。
 func InvalidField(field, message string) *errorx.Error { return errorx.InvalidField(field, message) }
+
+// CorruptedProduct 只标记能归因到单个产品的数据错误。下游据此隔离产品，避免触发全局熔断。
+func CorruptedProduct(id uuid.UUID, message string) *errorx.Error {
+	return errorx.Internal(errorx.ReasonInternal, message).
+		WithMetadata("cause", "data_corrupted", "product_id", id.String())
+}

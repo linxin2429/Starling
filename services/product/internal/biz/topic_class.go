@@ -12,7 +12,7 @@ import (
 )
 
 // Topic 类（设计 G5、D4，设备协议 §3.3）：产品的自定义 Topic 模板 /{pk}/${deviceName}/user/{path} 与设备权限，
-// connector 据此判定设备的发布与订阅权限。规则由 protocol/topic 判定；已发布的产品只允许新增；每产品最多 50 个。
+// connector 据此判定设备的发布与订阅权限。规则由 protocol/topic 判定；已发布的产品只允许新增与开关脚本；每产品最多 50 个。
 // 写操作按 D6 的顺序加锁：先 FOR UPDATE 产品行，再读写 Topic 类，最后递增产品 revision（同一行）；
 // 任何变更都发布 product.changed（TOPIC_CLASSES_CHANGED）并写审计。
 
@@ -27,8 +27,9 @@ const auditEntityTopicClass = "topic_class"
 
 // Topic 类可更新的字段（UpdateTopicClass 的掩码，与 TopicClass 的 proto 字段一致）；path 创建后不可修改。
 const (
-	TopicClassFieldAccess      = "access"
-	TopicClassFieldDescription = "description"
+	TopicClassFieldAccess        = "access"
+	TopicClassFieldDescription   = "description"
+	TopicClassFieldScriptEnabled = "script_enabled"
 )
 
 // PRODUCT_PUBLISHED_IMMUTABLE 的 metadata field：已发布产品修改 Topic 类时为 topic_class.{首个变化的字段}，
@@ -73,9 +74,10 @@ type TopicClass struct {
 	TenantID  uuid.UUID
 	ProductID uuid.UUID
 	// Path 为 /user/ 之后的部分；创建后不可修改。
-	Path        string
-	Access      TopicAccess
-	Description string
+	Path          string
+	Access        TopicAccess
+	Description   string
+	ScriptEnabled bool
 	// Revision 为乐观锁版本号（etag）。
 	Revision  int64
 	CreatedAt time.Time
@@ -92,11 +94,12 @@ func (c *TopicClass) Template() string { return topic.UserTopicTemplate(c.Produc
 
 // TopicClassInput 是 CreateTopicClass 的输入。
 type TopicClassInput struct {
-	TenantID    uuid.UUID
-	ProductID   uuid.UUID
-	Path        string
-	Access      TopicAccess
-	Description string
+	TenantID      uuid.UUID
+	ProductID     uuid.UUID
+	Path          string
+	Access        TopicAccess
+	Description   string
+	ScriptEnabled bool
 }
 
 // TopicClassTarget 标识要修改的 Topic 类：租户、产品、Topic 类与期望的 revision（0 表示不校验 etag）。
@@ -107,13 +110,14 @@ type TopicClassTarget struct {
 	ExpectedRevision int64
 }
 
-// TopicClassUpdate 是 UpdateTopicClass 的输入：Fields 为规范化后的掩码（TopicClassField* 常量），Access 与 Description
+// TopicClassUpdate 是 UpdateTopicClass 的输入：Fields 为规范化后的掩码（TopicClassField* 常量），Access、Description 与 ScriptEnabled
 // 中对应的字段生效。
 type TopicClassUpdate struct {
 	TopicClassTarget
-	Fields      []string
-	Access      TopicAccess
-	Description string
+	Fields        []string
+	Access        TopicAccess
+	Description   string
+	ScriptEnabled bool
 }
 
 // TopicClassDeps 是 Topic 类用例的依赖。
@@ -124,6 +128,7 @@ type TopicClassDeps struct {
 	IDs          IDGenerator
 	Products     ProductRepo
 	TopicClasses TopicClassRepo
+	Scripts      ScriptRepo
 	Metrics      TopicClassMetrics
 }
 
@@ -195,6 +200,9 @@ func (uc *TopicClassUsecase) Create(ctx context.Context, in TopicClassInput) (*T
 		if err := validateTopicClass(p.ProductKey, in.Path, in.Access); err != nil {
 			return err
 		}
+		if err := uc.checkBinding(ctx, p, in.Access, in.ScriptEnabled); err != nil {
+			return err
+		}
 		n, err := uc.d.TopicClasses.CountTopicClasses(ctx, in.TenantID, in.ProductID)
 		if err != nil {
 			return err
@@ -205,7 +213,7 @@ func (uc *TopicClassUsecase) Create(ctx context.Context, in TopicClassInput) (*T
 		}
 		created, err := uc.d.TopicClasses.InsertTopicClass(ctx, &TopicClass{
 			ID: uc.d.IDs.New(), TenantID: in.TenantID, ProductID: in.ProductID, Path: in.Path, Access: in.Access,
-			Description: in.Description,
+			Description: in.Description, ScriptEnabled: in.ScriptEnabled,
 		})
 		if err != nil {
 			return err
@@ -220,8 +228,8 @@ func (uc *TopicClassUsecase) Create(ctx context.Context, in TopicClassInput) (*T
 	return out, nil
 }
 
-// Update 按掩码更新 Topic 类的 access 与描述。合并后与当前相同时返回当前值（不写库、不发事件、不审计，已发布同样适用）；
-// 已发布的产品只允许新增 Topic 类，任何字段变化都返回 PRODUCT_PUBLISHED_IMMUTABLE（D4）；修改 access 时以新权限重新校验 path。
+// Update 按掩码更新 Topic 类的 权限、描述与脚本开关。合并后与当前相同时返回当前值（不写库、不发事件、不审计，已发布同样适用）；
+// 已发布的产品只允许新增与开关脚本 Topic 类，任何字段变化都返回 PRODUCT_PUBLISHED_IMMUTABLE（D4）；修改 access 时以新权限重新校验 path。
 func (uc *TopicClassUsecase) Update(ctx context.Context, in TopicClassUpdate) (*TopicClass, error) {
 	if slices.Contains(in.Fields, TopicClassFieldAccess) && in.Access == "" {
 		return nil, InvalidField("topic_class.access", "不能为空")
@@ -240,6 +248,9 @@ func (uc *TopicClassUsecase) Update(ctx context.Context, in TopicClassUpdate) (*
 			out = cur
 			return nil
 		}
+		if err := uc.checkBinding(ctx, p, next.Access, next.ScriptEnabled); err != nil {
+			return err
+		}
 		updated, err := uc.d.TopicClasses.UpdateTopicClass(ctx, next)
 		if err != nil {
 			return err
@@ -255,7 +266,7 @@ func (uc *TopicClassUsecase) Update(ctx context.Context, in TopicClassUpdate) (*
 	return out, nil
 }
 
-// mergeTopicClass 返回 cur 中掩码字段替换为 in 的取值后的 Topic 类与取值变化的字段。有字段变化时：产品已发布返回
+// mergeTopicClass 返回 cur 中掩码字段替换为 in 的取值后的 Topic 类与取值变化的字段。产品已发布时更改权限或描述返回
 // PRODUCT_PUBLISHED_IMMUTABLE；access 变化时以新权限重新校验 path。
 func mergeTopicClass(p *Product, cur *TopicClass, in TopicClassUpdate) (*TopicClass, []string, error) {
 	next := *cur
@@ -265,6 +276,8 @@ func mergeTopicClass(p *Product, cur *TopicClass, in TopicClassUpdate) (*TopicCl
 			next.Access = in.Access
 		case TopicClassFieldDescription:
 			next.Description = in.Description
+		case TopicClassFieldScriptEnabled:
+			next.ScriptEnabled = in.ScriptEnabled
 		}
 	}
 	var changed []string
@@ -274,10 +287,7 @@ func mergeTopicClass(p *Product, cur *TopicClass, in TopicClassUpdate) (*TopicCl
 	if next.Description != cur.Description {
 		changed = append(changed, TopicClassFieldDescription)
 	}
-	if len(changed) == 0 {
-		return &next, nil, nil
-	}
-	if p.State == ProductPublished {
+	if len(changed) > 0 && p.State == ProductPublished {
 		return nil, nil, ErrProductPublishedImmutable.WithMetadata("product_id", p.ID.String(),
 			"field", immutableFieldTopicClassPrefix+changed[0])
 	}
@@ -286,7 +296,36 @@ func mergeTopicClass(p *Product, cur *TopicClass, in TopicClassUpdate) (*TopicCl
 			return nil, nil, err
 		}
 	}
+	if next.ScriptEnabled != cur.ScriptEnabled {
+		changed = append(changed, TopicClassFieldScriptEnabled)
+	}
 	return &next, changed, nil
+}
+
+// checkBinding 与脚本发布共用产品行锁，按合并后的权限与开关检查最新版本。
+func (uc *TopicClassUsecase) checkBinding(ctx context.Context, p *Product, access TopicAccess, enabled bool) error {
+	if !enabled {
+		return nil
+	}
+	if access == TopicAccessSub {
+		return ErrTopicClassInvalid.WithMetadata("rule", "script_requires_publish")
+	}
+	required := ErrProductScriptRequired.WithMetadata("product_id", p.ID.String(),
+		"function", ScriptTransformPayload.String())
+	if p.ScriptVersion == 0 {
+		return required
+	}
+	v, err := uc.d.Scripts.GetVersionByNumber(ctx, p.TenantID, p.ID, p.ScriptVersion)
+	if errors.Is(err, ErrProductScriptNotFound) {
+		return required
+	}
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(v.Functions, ScriptTransformPayload) {
+		return required
+	}
+	return nil
 }
 
 // Delete 删除 Topic 类（物理删除）。已发布的产品不能删除 Topic 类（PRODUCT_PUBLISHED_IMMUTABLE）。

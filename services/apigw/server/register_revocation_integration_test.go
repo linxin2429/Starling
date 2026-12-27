@@ -641,10 +641,9 @@ func TestNATSRecovery(t *testing.T) {
 	e.eventually(t, usersPath, merge(e.auth(t, newIdent(home)), map[string]string{}), http.StatusOK, "")
 }
 
-// TestConsumerGapOnStart：durable 已存在但未消费的消息已被删除（停机超过保留期）时，启动后覆盖纪元、删除 _synced 与
-// _gen（请求 503），随后的重建完成后恢复。
-func TestConsumerGapOnStart(t *testing.T) {
-	t.Parallel()
+// startWithConsumerGap 构造相同的 DOMAIN 保留边界和阻塞的启动重建，只改变上次同步时间。
+func startWithConsumerGap(t *testing.T, synced int64) (*t2Env, uuid.UUID, func()) {
+	t.Helper()
 	enableAOF(t)
 	ctx := context.Background()
 	srv := newNATS(t)
@@ -666,7 +665,7 @@ func TestConsumerGapOnStart(t *testing.T) {
 	}
 	pub := mq.NewPublisher(natsConn(t, srv), mq.PublisherOptions{Service: "iam"})
 	home := idgen.New()
-	for _, action := range []string{"token.revoked", "tenant.disabled", "token.revoked", "tenant.disabled"} {
+	for _, action := range []string{"token.revoked", "tenant.disabled", "user.created", "user.created"} {
 		entity, act, _ := strings.Cut(action, ".")
 		_, err := pub.Publish(ctx, mq.Event{
 			Subject: mq.DomainSubject("iam", entity, act), Type: "iot.iam." + action + ".v1", Tenant: home,
@@ -680,28 +679,56 @@ func TestConsumerGapOnStart(t *testing.T) {
 
 	db := allocDB(t)
 	rdb := redis.NewClient(&redis.Options{Addr: valkey.Addr, Password: valkey.Password, DB: db})
-	t.Cleanup(func() { _ = rdb.Close() })
+	t.Cleanup(func() { assert.NoError(t, rdb.Close()) })
 	require.NoError(t, rdb.Set(ctx, data.KeyEpoch, "1000", 0).Err())
-	require.NoError(t, rdb.HSet(ctx, data.KeyTenantStates, "_synced", "1", "_gen", "old",
+	require.NoError(t, rdb.HSet(ctx, data.KeyTenantStates, "_synced", synced, "_gen", "old",
 		idgen.Compact(home), "1:1").Err())
 
 	internal := newFakeInternal()
 	internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
-	internal.gate = make(chan struct{})
+	release := sync.OnceFunc(internal.block())
+	t.Cleanup(release)
 	e := startT2(t, t2Options{natsURL: srv, db: db, internal: internal})
 	require.Eventually(t, func() bool {
 		v, err := rdb.Get(ctx, data.KeyEpoch).Int64()
 		return err == nil && v > 1000
-	}, 45*time.Second, 50*time.Millisecond, "缺口回调覆盖纪元")
+	}, 45*time.Second, 50*time.Millisecond, "刚被删除的吊销事件不在令牌覆盖窗口内，须覆盖纪元")
+	return e, home, release
+}
+
+// TestConsumerGapOnStart：durable 已存在但未消费的消息已被删除（停机超过保留期）时，启动后覆盖纪元、删除 _synced 与
+// _gen（请求 503），随后的重建完成后恢复。
+func TestConsumerGapOnStart(t *testing.T) {
+	t.Parallel()
+	e, home, release := startWithConsumerGap(t, 1)
 	require.Eventually(t, func() bool {
-		n, err := rdb.HExists(ctx, data.KeyTenantStates, "_synced").Result()
+		n, err := e.rdb.HExists(t.Context(), data.KeyTenantStates, "_synced").Result()
 		return err == nil && !n
 	}, 45*time.Second, 50*time.Millisecond, "缺口回调删除 _synced")
 	r := e.do(t, http.MethodGet, usersPath, "", e.auth(t, newIdent(home)))
 	assert.Equal(t, http.StatusServiceUnavailable, r.status, r.raw)
-	close(internal.gate)
+	release()
 	e.eventually(t, usersPath, e.auth(t, newIdent(home)), http.StatusOK, "")
 	e.waitMetric(t, 1, "iot_apigw_revocation_epoch_resets_total", `reason="consumer_gap"`)
+}
+
+// TestConsumerGapCoveredByTenantSync 用未来两小时的同步时间模拟已覆盖相同删除区间的租户表。
+// 阻塞启动重建，直到一条新事件确实由该 durable 消费，避免只观察到回调前的旧状态。
+func TestConsumerGapCoveredByTenantSync(t *testing.T) {
+	t.Parallel()
+	synced := time.Now().Add(2 * time.Hour).UnixMilli()
+	e, home, release := startWithConsumerGap(t, synced)
+	defer release()
+	e.tenantEvent(t, home, "enabled", 2)
+	require.Eventually(t, func() bool {
+		state, err := e.rdb.HGet(t.Context(), data.KeyTenantStates, idgen.Compact(home)).Result()
+		return err == nil && state == "1:2"
+	}, 45*time.Second, 50*time.Millisecond, "保留全量同步结果时仍须合并新租户事件")
+	got, err := e.rdb.HMGet(t.Context(), data.KeyTenantStates, "_synced", "_gen").Result()
+	require.NoError(t, err)
+	assert.Equal(t, []any{strconv.FormatInt(synced, 10), "old"}, got)
+	r := e.do(t, http.MethodGet, usersPath, "", e.auth(t, newIdent(home)))
+	assert.Equal(t, http.StatusOK, r.status, r.raw)
 }
 
 // TestReplicas：两个副本共用 NATS 与 Valkey 同时运行都能就绪；第二个副本在已同步的表上重建期间（回源被阻塞）

@@ -19,8 +19,8 @@ import (
 )
 
 // AuditConsumer 是 iam-audit 消费者的消息处理器（传输层，设计第 6.7 节）：解码 AUDIT 流上的审计记录，连同消息头交给
-// biz.AuditIngest 落库，并把结果映射为 pkg/mq 的确认语义。追踪由 pkg/mq 为每条消息建立的 process span 承担
-// （该 span 以消息头的 traceparent 为父），这里不再另建；日志也由 pkg/mq 在确认时统一记录。
+// biz.AuditIngest 成批落库，并把结果映射为 pkg/mq 的确认语义。追踪由 pkg/mq 为每批消息建立的 process span 承担
+// （该 span 以 link 关联各条消息的 traceparent），这里不再另建；日志也由 pkg/mq 在确认时统一记录。
 type AuditConsumer struct {
 	ingest *biz.AuditIngest
 }
@@ -30,27 +30,47 @@ func NewAuditConsumer(ingest *biz.AuditIngest) *AuditConsumer {
 	return &AuditConsumer{ingest: ingest}
 }
 
-// Handle 实现 mq.Handler：ce-type 不是审计记录时跳过（MQ-51，Ack 且计 skipped，不进 DLQ）；解码、转换失败与
-// biz 拒绝的记录以 mq.Permanent 返回（进 dlq.iam.iam-audit）；其他错误原样返回，由 pkg/mq 退避重投。
-func (c *AuditConsumer) Handle(ctx context.Context, d *mq.Delivery) error {
+// HandleBatch 实现 mq.BatchHandler，结果与 ds 等长同序：ce-type 不是审计记录时跳过（MQ-51，Ack 且计 skipped，不进
+// DLQ）；解码、转换失败与 biz 拒绝的记录以 mq.Permanent 返回（进 dlq.iam.iam-audit）；其他错误原样返回，由 pkg/mq
+// 退避重投。
+func (c *AuditConsumer) HandleBatch(ctx context.Context, ds []*mq.Delivery) []error {
+	errs := make([]error, len(ds))
+	ms := make([]biz.AuditMessage, 0, len(ds))
+	indexes := make([]int, 0, len(ds))
+	for i, d := range ds {
+		rec, err := c.decode(d)
+		if err != nil {
+			errs[i] = err
+			continue
+		}
+		ms = append(ms, biz.AuditMessage{
+			Subject: d.Subject, MessageID: d.ID(), MessageTenant: d.Tenant(), Record: rec,
+		})
+		indexes = append(indexes, i)
+	}
+	for j, err := range c.ingest.Ingest(ctx, ms) {
+		if errors.Is(err, biz.ErrAuditRejected) {
+			err = mq.Permanent(err)
+		}
+		errs[indexes[j]] = err
+	}
+	return errs
+}
+
+// decode 把一条消息解码为领域记录。
+func (c *AuditConsumer) decode(d *mq.Delivery) (*biz.AuditRecord, error) {
 	if d.Type() != audit.CEType {
-		return mq.ErrSkip
+		return nil, mq.ErrSkip
 	}
 	var pb eventv1.AuditRecord
 	if err := d.Unmarshal(&pb); err != nil {
-		return mq.Permanent(c.ingest.Reject(err))
+		return nil, mq.Permanent(c.ingest.Reject(err))
 	}
 	rec, err := auditRecordFromProto(&pb)
 	if err != nil {
-		return mq.Permanent(c.ingest.Reject(err))
+		return nil, mq.Permanent(c.ingest.Reject(err))
 	}
-	err = c.ingest.Ingest(ctx, biz.AuditMessage{
-		Subject: d.Subject, MessageID: d.ID(), MessageTenant: d.Tenant(), Record: rec,
-	})
-	if errors.Is(err, biz.ErrAuditRejected) {
-		return mq.Permanent(err)
-	}
-	return err
+	return rec, nil
 }
 
 // auditActorTypes 把操作者的主体类型映射为 audit_log.actor_type。

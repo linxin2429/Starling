@@ -1,0 +1,426 @@
+# connector 设计 §15。与 slo/connector.yaml 一致的 30 天 SLO，分母为零时不计错误比例。
+# 以 1h/5m、6h/30m 判断快速燃烧，以 1d/2h、3d/6h 判断慢速燃烧。
+# 每个计数器先计算速率再聚合，避免单副本重启扭曲服务总量。
+groups:
+  - name: iot-connector
+    rules:
+      # connect-availability 目标 99.9%，连接尝试中未因依赖、注册表、上行不可用或过载而失败的比例。
+      - record: service:connector_connect_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[5m])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[5m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[30m])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[30m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[1h])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[1h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[2h])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[2h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[6h])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[6h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[1d])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[1d])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_connect_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(iot_connector_connects_total{result=~"dependency_unavailable|registry_unavailable|uplink_unavailable|overloaded"}[3d])) or vector(0)))
+            / (sum(rate(iot_connector_connects_total[3d])) > 0)
+        labels:
+          service: connector
+      # uplink-availability 目标 99.95%，QoS 1 和 2 的 committed 占 committed 与 unavailable 的比例。
+      - record: service:connector_uplink_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[5m])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[5m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[30m])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[30m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[1h])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[1h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[2h])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[2h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[6h])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[6h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[1d])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[1d])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result="unavailable"}[3d])) or vector(0)))
+            / (sum(rate(iot_connector_uplink_results_total{qos=~"1|2", result=~"committed|unavailable"}[3d])) > 0)
+        labels:
+          service: connector
+      # uplink-latency 目标 99%，上行在 100 ms 内完成提交的比例。
+      - record: service:connector_uplink_latency:ratio_rate5m
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[5m])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[5m])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[5m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate30m
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[30m])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[30m])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[30m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate1h
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[1h])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[1h])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[1h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate2h
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[2h])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[2h])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[2h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate6h
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[6h])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[6h])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[6h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate1d
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[1d])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[1d])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[1d])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_uplink_latency:ratio_rate3d
+        expr: |
+          (sum(rate(iot_connector_uplink_commit_duration_seconds_count[3d])) - sum(rate(iot_connector_uplink_commit_duration_seconds_bucket{le="0.1"}[3d])))
+            / (sum(rate(iot_connector_uplink_commit_duration_seconds_count[3d])) > 0)
+        labels:
+          service: connector
+      # api-availability 目标 99.9%，会话管理 API 未返回服务端错误的比例。
+      - record: service:connector_api_availability:ratio_rate5m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[5m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate30m
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[30m])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate1h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[1h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate2h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[2h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate6h
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[6h])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate1d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[1d])) > 0)
+        labels:
+          service: connector
+      - record: service:connector_api_availability:ratio_rate3d
+        expr: |
+          ((sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service="iot.connector.v1.DeviceSessionService"}[3d])) > 0)
+        labels:
+          service: connector
+      # 每个节点单独评估，避免健康节点的请求量掩盖故障节点。
+      - record: instance:iot_connector_registry_unavailable:ratio_rate5m
+        expr: |
+          sum by (instance) (rate(iot_connector_connects_total{result="registry_unavailable"}[5m]))
+            / (sum by (instance) (rate(iot_connector_connects_total[5m])) > 0)
+
+      - alert: IotConnectorConnectBudgetBurn
+        expr: |
+          (service:connector_connect_availability:ratio_rate1h > (14.4 * 0.001)
+            and service:connector_connect_availability:ratio_rate5m > (14.4 * 0.001))
+          or
+          (service:connector_connect_availability:ratio_rate6h > (6 * 0.001)
+            and service:connector_connect_availability:ratio_rate30m > (6 * 0.001))
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "设备连接可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-connect-budget-burn.md"
+
+      - alert: IotConnectorConnectBudgetBurn
+        expr: |
+          (service:connector_connect_availability:ratio_rate1d > (3 * 0.001)
+            and service:connector_connect_availability:ratio_rate2h > (3 * 0.001))
+          or
+          (service:connector_connect_availability:ratio_rate3d > (1 * 0.001)
+            and service:connector_connect_availability:ratio_rate6h > (1 * 0.001))
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "设备连接可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-connect-budget-burn.md"
+
+      - alert: IotConnectorUplinkBudgetBurn
+        expr: |
+          (service:connector_uplink_availability:ratio_rate1h > (14.4 * 0.0005)
+            and service:connector_uplink_availability:ratio_rate5m > (14.4 * 0.0005))
+          or
+          (service:connector_uplink_availability:ratio_rate6h > (6 * 0.0005)
+            and service:connector_uplink_availability:ratio_rate30m > (6 * 0.0005))
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "QoS 1 和 2 上行提交可用性预算超标"
+          description: "30 天预算消耗速率在 1h/5m 超过 14.4 倍或 6h/30m 超过 6 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-uplink-budget-burn.md"
+
+      - alert: IotConnectorUplinkBudgetBurn
+        expr: |
+          (service:connector_uplink_availability:ratio_rate1d > (3 * 0.0005)
+            and service:connector_uplink_availability:ratio_rate2h > (3 * 0.0005))
+          or
+          (service:connector_uplink_availability:ratio_rate3d > (1 * 0.0005)
+            and service:connector_uplink_availability:ratio_rate6h > (1 * 0.0005))
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "QoS 1 和 2 上行提交可用性预算超标"
+          description: "30 天预算消耗速率在 1d/2h 超过 3 倍或 3d/6h 超过 1 倍，长窗口错误比例 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-uplink-budget-burn.md"
+
+      - alert: IotConnectorRevocationDeadLetter
+        expr: |
+          sum by (consumer, reason) (increase(iot_mq_dlq_messages_total{consumer=~"connector-dom-(device|tenant)"}[5m])) > 0
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "设备吊销或租户停用事件进入死信"
+          description: "{{ $labels.consumer }} 因 {{ $labels.reason }} 在 5 分钟内新增 {{ $value | humanize }} 条死信。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-revocation-dead-letter.md"
+
+      - alert: IotConnectorReaperBacklog
+        expr: |
+          max(iot_connector_expired_nodes) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "过期节点连续两分钟未回收完"
+          description: "仍有 {{ $value | humanize }} 个租约过期节点未被回收完。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-reaper-backlog.md"
+
+      - alert: IotConnectorUplinkAdmissionRejected
+        expr: |
+          sum by (instance) (increase(iot_connector_connects_total{result="uplink_unavailable"}[5m])) > 0
+          or max by (instance) (
+            min_over_time(iot_connector_uplink_partition_stalled[1m]) > 0
+            and iot_connector_uplink_partition_stalled offset 1m > 0
+            and iot_connector_uplink_partition_stalled > 0
+          )
+          or max by (instance) (
+            min_over_time(iot_connector_conn_events_pending[2m]) > 4000
+            and iot_connector_conn_events_pending offset 2m > 4000
+            and iot_connector_conn_events_pending > 4000
+          )
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "上行准入拒绝、分区停顿或连接事件积压"
+          description: "{{ $labels.instance }} 上行受阻。当前值 {{ $value | humanize }} 依次取首个越界项，分别为近 5 分钟准入拒绝数、持续 1 分钟的分区停顿标志或近 2 分钟最小待发数。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-uplink-admission-rejected.md"
+
+      - alert: IotConnectorUplinkInvalid
+        expr: |
+          sum by (instance, qos) (increase(iot_connector_uplink_results_total{result="invalid"}[10m])) > 0
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "connector 构造的上行信封不合规"
+          description: "{{ $labels.instance }} 的 QoS {{ $labels.qos }} 在 10 分钟内出现 {{ $value | humanize }} 次 invalid。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-uplink-invalid.md"
+
+      - alert: IotConnectorRegistryUnavailable
+        expr: |
+          max by (instance) (
+            min_over_time(iot_connector_lease_age_seconds[1m]) > 15
+            and iot_connector_lease_age_seconds offset 1m > 15
+            and iot_connector_lease_age_seconds > 15
+          )
+          or (
+            min_over_time(instance:iot_connector_registry_unavailable:ratio_rate5m[2m]) > 0.05
+            and instance:iot_connector_registry_unavailable:ratio_rate5m offset 2m > 0.05
+            and instance:iot_connector_registry_unavailable:ratio_rate5m > 0.05
+          )
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "节点注册表续约或连接登记异常"
+          description: "{{ $labels.instance }} 注册表不可用。当前值 {{ $value | humanize }} 优先表示连续 1 分钟超过 15 秒的续约年龄，否则为连续 2 分钟高于 0.05 的登记失败比例。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-registry-unavailable.md"
+
+      - alert: IotConnectorConnectionsNearLimit
+        expr: |
+          iot_connector_connections / (iot_connector_connection_limit > 0) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "接入节点连接数超过配置上限的 85%"
+          description: "{{ $labels.instance }} 占用 {{ $value | humanizePercentage }}，持续 10 分钟。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-connections-near-limit.md"
+
+      - alert: IotConnectorAuthFailureBurst
+        expr: |
+          sum(increase(iot_connector_connects_total{result="auth_failed"}[10m])) > 5000
+            and sum(increase(iot_connector_connects_total{result="auth_failed"}[10m]))
+              > (10 / 6) * (sum(increase(iot_connector_connects_total{result="auth_failed"}[1h] offset 10m)) or vector(0))
+        labels:
+          severity: warning
+          service: connector
+          team: security
+        annotations:
+          summary: "设备认证失败异常突增"
+          description: "近 10 分钟失败 {{ $value | humanize }} 次，超过 5000 次且大于此前一小时折算基线的 10 倍。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-auth-failure-burst.md"
+
+      - alert: IotConnectorWatermarkRegression
+        expr: |
+          sum(increase(iot_connector_revocation_watermark_regressions_total[10m])) > 0
+        labels:
+          severity: warning
+          service: connector
+          team: security
+        annotations:
+          summary: "设备吊销水位出现纠偏"
+          description: "10 分钟内检测到 {{ $value | humanize }} 次水位回退纠偏。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-watermark-regression.md"
+
+      - alert: IotConnectorReconcileStale
+        expr: |
+          iot_connector_reconcile_age_seconds > 90
+        for: 1m
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "会话对账超过 90 秒未完整成功"
+          description: "{{ $labels.instance }} 连续 1 分钟未恢复，最近成功距今 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-reconcile-stale.md"
+
+      - alert: IotConnectorTenantSyncStale
+        expr: |
+          iot_connector_tenant_sync_age_seconds > 900
+        for: 1m
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "租户状态超过十五分钟未完成全量同步"
+          description: "{{ $labels.instance }} 全量对账滞后 {{ $value | humanizeDuration }}，持续 1 分钟。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-tenant-sync-stale.md"
+
+      - alert: IotConnectorTenantStateVersionJump
+        expr: |
+          sum(increase(iot_connector_tenant_state_events_total{result="rejected_jump"}[10m])) > 0
+        labels:
+          severity: critical
+          service: connector
+          team: security
+        annotations:
+          summary: "租户状态版本跳变超过上限"
+          description: "10 分钟内拒绝 {{ $value | humanize }} 次异常版本，需核对 iam 权威状态。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-tenant-state-version-jump.md"
+
+      - alert: IotConnectorCrlStale
+        expr: |
+          iot_connector_crl_age_seconds > 900
+        for: 1m
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "在用签发者的 CRL 超过十五分钟未刷新"
+          description: "{{ $labels.instance }} 最旧 CRL 年龄 {{ $value | humanizeDuration }}，持续 1 分钟。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-crl-stale.md"
+
+      - alert: IotConnectorCrlRegressed
+        expr: |
+          iot_connector_crl_regressed_issuers > 0
+        labels:
+          severity: critical
+          service: connector
+        annotations:
+          summary: "签发者 CRL 编号回退或吊销列表不完整"
+          description: "{{ $labels.instance }} 有 {{ $value }} 个签发者处于倒退状态，禁止先重启 connector。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-crl-regressed.md"
+
+      - alert: IotConnectorConfigReloadFailed
+        expr: |
+          sum by (instance, kind) (increase(iot_connector_config_reloads_total{result="failed"}[10m])) > 0
+        labels:
+          severity: warning
+          service: connector
+        annotations:
+          summary: "接入节点热更新失败"
+          description: "{{ $labels.instance }} 的 {{ $labels.kind }} 在 10 分钟内更新失败 {{ $value | humanize }} 次，旧配置仍在使用。"
+          runbook_url: "docs/ops/runbooks/connector/iot-connector-config-reload-failed.md"

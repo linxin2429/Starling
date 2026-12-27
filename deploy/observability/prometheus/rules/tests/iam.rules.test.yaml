@@ -133,3 +133,55 @@ tests:
             value: 1
           - labels: '{severity="warning"}'
             value: 1
+
+  - name: 移动基线每分钟 20 次，近 10 分钟跃升至 1500 次
+    interval: 1m
+    input_series:
+      - series: 'iot_iam_access_key_resolves_total{result="not_found"}'
+        values: '0+20x60 2700+1500x9'
+      - series: 'iot_iam_access_key_resolves_total{result="denied"}'
+        values: '0+15000x70'
+    promql_expr_test:
+      - expr: count by (service, severity, team) (ALERTS{alertstate="firing",alertname="IotIamAccessKeyResolveBurst"})
+        eval_time: 70m
+        exp_samples:
+          - labels: '{service="iam",severity="info",team="security"}'
+            value: 1
+
+  - name: 滚动重启只比每分钟 6000 次的稳态高 20%
+    interval: 1m
+    input_series:
+      - series: 'iot_iam_access_key_resolves_total{result="not_found"}'
+        values: '0+6000x60 367200+7200x9'
+      - series: 'iot_iam_access_key_resolves_total{result="denied"}'
+        values: '0+15000x70'
+    promql_expr_test:
+      - expr: count by (service, severity, team) (ALERTS{alertstate="firing",alertname="IotIamAccessKeyResolveBurst"})
+        eval_time: 70m
+        exp_samples: []
+
+  - name: 没有基线，5000 次低于绝对阈值
+    interval: 1m
+    input_series:
+      - series: 'iot_iam_access_key_resolves_total{result="not_found"}'
+        values: '0+500x10'
+      - series: 'iot_iam_access_key_resolves_total{result="denied"}'
+        values: '0+15000x70'
+    promql_expr_test:
+      - expr: count by (service, severity, team) (ALERTS{alertstate="firing",alertname="IotIamAccessKeyResolveBurst"})
+        eval_time: 10m
+        exp_samples: []
+
+  - name: 没有基线，8000 次超过绝对阈值
+    interval: 1m
+    input_series:
+      - series: 'iot_iam_access_key_resolves_total{result="not_found"}'
+        values: '0+800x10'
+      - series: 'iot_iam_access_key_resolves_total{result="denied"}'
+        values: '0+15000x70'
+    promql_expr_test:
+      - expr: count by (service, severity, team) (ALERTS{alertstate="firing",alertname="IotIamAccessKeyResolveBurst"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{service="iam",severity="info",team="security"}'
+            value: 1

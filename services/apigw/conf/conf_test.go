@@ -17,7 +17,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
-	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 )
 
@@ -53,7 +52,14 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, 1, d.Backends["device"].MaxAttempts, "北向不重试")
 	assert.Equal(t, "dns:///pki:9000", d.Backends["pki"].Target)
 	assert.Equal(t, 1, d.Backends["pki"].MaxAttempts, "证书签发不自动重试")
-	assert.Len(t, d.Backends, 4, "键集合与后端登记表一致（server.checkBackendConfig）")
+	assert.Equal(t, 36*time.Second, d.HTTP.ShutdownTimeout)
+	assert.Equal(t, 40*time.Second, d.App.Shutdown.Timeout)
+	assert.Equal(t, 33*time.Second, d.MaxRequestTimeout())
+	for name, host := range map[string]string{"connector": "connector", "processor": "processor", "data": "data-api", "command": "command"} {
+		assert.Equal(t, "dns:///"+host+":9000", d.Backends[name].Target)
+		assert.Equal(t, 1, d.Backends[name].MaxAttempts)
+	}
+	assert.Len(t, d.Backends, 8, "键集合与后端登记表一致（server.checkBackendConfig）")
 	assert.Equal(t, time.Second, d.IAMInternal.Timeout)
 	assert.Equal(t, 3, d.IAMInternal.MaxAttempts)
 	assert.Equal(t, 200*time.Millisecond, d.Cache.ReadTimeout)
@@ -135,7 +141,7 @@ func TestValidateErrors(t *testing.T) {
 		idemResp    = "idempotency.max_response_bytes"
 		idemBudgets = "idempotency：tenant_budget"
 	)
-	setBackend := func(c *Config, f func(b *grpcx.ClientConfig)) {
+	setBackend := func(c *Config, f func(b *BackendConfig)) {
 		b := c.Backends["iam"]
 		f(&b)
 		c.Backends["iam"] = b
@@ -146,7 +152,7 @@ func TestValidateErrors(t *testing.T) {
 	}
 	cases := map[string]tc{
 		"缺少监听地址":     {func(c *Config) { c.HTTP.Addr = "" }, "http.addr"},
-		"写超时不大于截止时间": {func(c *Config) { c.HTTP.WriteTimeout = c.Gateway.RequestTimeout }, "须大于 gateway.request_timeout"},
+		"写超时不大于截止时间": {func(c *Config) { c.HTTP.WriteTimeout = c.MaxRequestTimeout() }, "http.write_timeout"},
 		"截止时间超过上限": {func(c *Config) {
 			c.Gateway.RequestTimeout = 31 * time.Second
 			c.HTTP.WriteTimeout = 2 * time.Minute
@@ -157,10 +163,14 @@ func TestValidateErrors(t *testing.T) {
 		"请求体上限过小":           {func(c *Config) { c.Gateway.MaxBodyBytes = 512 }, maxBody},
 		"可信代理不是 CIDR":       {func(c *Config) { c.Gateway.TrustedProxies = []string{"10.0.0.1"} }, "gateway.trusted_proxies 含非法"},
 		"允许携带凭据":            {func(c *Config) { c.Gateway.CORS.AllowCredentials = true }, "gateway.cors.allow_credentials"},
+		"HTTP 退出早于 command": {func(c *Config) { c.HTTP.ShutdownTimeout = 15 * time.Second }, "http.shutdown_timeout"},
+		"HTTP 退出等于最大截止时间":   {func(c *Config) { c.HTTP.ShutdownTimeout = c.MaxRequestTimeout() }, "http.shutdown_timeout"},
+		"进程退出等于 HTTP 退出":    {func(c *Config) { c.App.Shutdown.Timeout = c.HTTP.ShutdownTimeout }, "app.shutdown.timeout"},
 		"没有后端":              {func(c *Config) { c.Backends = nil }, "backends 不能为空"},
-		"后端重试":              {func(c *Config) { setBackend(c, func(b *grpcx.ClientConfig) { b.MaxAttempts = 3 }) }, backend},
-		"后端缺少地址":            {func(c *Config) { c.Backends["iam"] = grpcx.ClientConfig{} }, backend},
-		"后端超时为负":            {func(c *Config) { setBackend(c, func(b *grpcx.ClientConfig) { b.Timeout = -1 }) }, backend},
+		"后端重试为负":            {func(c *Config) { setBackend(c, func(b *BackendConfig) { b.MaxAttempts = -1 }) }, backend},
+		"后端重试":              {func(c *Config) { setBackend(c, func(b *BackendConfig) { b.MaxAttempts = 3 }) }, backend},
+		"后端缺少地址":            {func(c *Config) { c.Backends["iam"] = BackendConfig{} }, backend},
+		"后端超时为负":            {func(c *Config) { setBackend(c, func(b *BackendConfig) { b.Timeout = -1 }) }, backend},
 		"iam_internal 缺少地址": {func(c *Config) { c.IAMInternal.Target = "" }, iamInternal},
 		"iam_internal 超时为零": {func(c *Config) { c.IAMInternal.Timeout = 0 }, iamInternal},
 		"iam_internal 不尝试":  {func(c *Config) { c.IAMInternal.MaxAttempts = 0 }, iamInternal},
@@ -271,6 +281,33 @@ func conf2Environ(vars map[string]string) pkgconf.Option {
 	})
 }
 
+func TestBackendTimeouts(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig(t)
+	cfg.Gateway.RequestTimeout = 8 * time.Second
+	iam, ok := cfg.Backend("iam")
+	require.True(t, ok)
+	assert.Equal(t, cfg.Gateway.RequestTimeout, iam.RequestTimeout)
+	command, ok := cfg.Backend("command")
+	require.True(t, ok)
+	assert.Equal(t, 33*time.Second, command.RequestTimeout)
+	for _, tc := range []struct {
+		timeout, longest time.Duration
+	}{
+		{time.Second, 8 * time.Second}, {35 * time.Second, 35 * time.Second}, {0, 33 * time.Second},
+	} {
+		command.RequestTimeout = tc.timeout
+		cfg.Backends["command"] = command
+		require.NoError(t, cfg.Validate())
+		assert.Equal(t, tc.longest, cfg.MaxRequestTimeout())
+	}
+	for _, timeout := range []time.Duration{500 * time.Millisecond, 36 * time.Second} {
+		command.RequestTimeout = timeout
+		cfg.Backends["command"] = command
+		require.ErrorContains(t, cfg.Validate(), "backends.command.request_timeout")
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig("", conf2Environ(map[string]string{}))
@@ -283,6 +320,8 @@ func TestLoadConfig(t *testing.T) {
 		"IOT_APIGW_JWKS__URL":                                          "http://iam:8080/.well-known/jwks.json",
 		"IOT_APIGW_NATS__SERVERS":                                      "nats://nats:4222",
 		"IOT_APIGW_BACKENDS__IAM__TARGET":                              "dns:///iam.iot.svc:9000",
+		"IOT_APIGW_BACKENDS__COMMAND__TARGET":                          "dns:///command.iot.svc:9000",
+		"IOT_APIGW_BACKENDS__COMMAND__REQUEST_TIMEOUT":                 "34s",
 		"IOT_APIGW_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PRIVATE_KEY_FILE": keyFile,
 		"IOT_APIGW_GATEWAY__TRUSTED_PROXIES":                           "10.0.0.0/8,192.168.0.0/16",
 		"IOT_APIGW_RATELIMIT__USER__RATE":                              "20",
@@ -295,13 +334,18 @@ func TestLoadConfig(t *testing.T) {
 	assert.Equal(t, 1, iam.MaxAttempts, "只覆盖 target 时由 Backend 补齐其余默认值")
 	assert.Equal(t, def.Timeout, iam.Timeout)
 	assert.Equal(t, def.KeepaliveTime, iam.KeepaliveTime)
+	command, ok := cfg.Backend("command")
+	require.True(t, ok)
+	assert.Equal(t, "dns:///command.iot.svc:9000", command.Target)
+	assert.Equal(t, 34*time.Second, command.RequestTimeout)
+	assert.Equal(t, command.RequestTimeout, cfg.MaxRequestTimeout())
 	device, ok := cfg.Backend("device")
 	require.True(t, ok, "默认配置含 device 后端")
 	assert.Equal(t, "dns:///device:9000", device.Target)
 	pki, ok := cfg.Backend("pki")
 	require.True(t, ok)
 	assert.Equal(t, "dns:///pki:9000", pki.Target)
-	_, ok = cfg.Backend("command")
+	_, ok = cfg.Backend("unregistered")
 	assert.False(t, ok, "未登记的后端")
 	assert.Equal(t, []string{"10.0.0.0/8", "192.168.0.0/16"}, cfg.Gateway.TrustedProxies)
 	assert.Equal(t, 20, cfg.RateLimit.User.Rate)
@@ -402,7 +446,16 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "dns:///pki:9000", pki.Target)
 	assert.Equal(t, 1, pki.MaxAttempts)
-	assert.ElementsMatch(t, []string{"iam", "product", "device", "pki"}, slices.Collect(maps.Keys(cfg.Backends)),
+	for _, name := range []string{"connector", "processor", "data", "command"} {
+		want, _ := DefaultConfig().Backend(name)
+		got, exists := cfg.Backend(name)
+		require.True(t, exists)
+		assert.Equal(t, want, got, name)
+	}
+	command, _ := cfg.Backend("command")
+	assert.Equal(t, 33*time.Second, command.RequestTimeout, "只在 YAML 中指定 target 时仍补齐截止时间")
+	assert.ElementsMatch(t, []string{"iam", "product", "device", "pki", "connector", "processor", "data", "command"},
+		slices.Collect(maps.Keys(cfg.Backends)),
 		"configs/apigw.yaml 的 backends 与后端登记表一致")
 	assert.Equal(t, "dns:///iam:9000", cfg.IAMInternal.Target)
 	assert.Equal(t, time.Second, cfg.IAMInternal.Timeout, "只覆盖 target 时其余字段保持默认值")

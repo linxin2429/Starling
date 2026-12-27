@@ -1,8 +1,12 @@
 package biz_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,9 +29,9 @@ type countMetrics struct {
 
 func newCountMetrics() *countMetrics { return &countMetrics{counts: map[string]int{}} }
 
-func (m *countMetrics) StatusEvent(result string)     { m.counts[result]++ }
-func (m *countMetrics) ProductDeletion(result string) { m.counts[result]++ }
-func (m *countMetrics) RetainedDevices(n int64)       { m.retained += n }
+func (m *countMetrics) StatusEvent(result string, _ biz.ConnState) { m.counts[result]++ }
+func (m *countMetrics) ProductDeletion(result string)              { m.counts[result]++ }
+func (m *countMetrics) RetainedDevices(n int64)                    { m.retained += n }
 
 var connStates = []biz.ConnState{biz.ConnOnline, biz.ConnSleeping, biz.ConnOffline}
 
@@ -172,52 +176,155 @@ func TestConnectivityApply(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newConnEnv(t)
-			e.repo.EXPECT().LockDevice(gomock.Any(), ev.TenantID, ev.DeviceID).Return(tt.activated, tt.found, nil)
+			found := map[uuid.UUID]*time.Time{}
 			if tt.found {
-				e.repo.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any()).DoAndReturn(
-					func(_ context.Context, got biz.StatusEvent) (bool, error) {
-						assert.Equal(t, at, got.EventTime, "事件时间截断到微秒")
-						assert.Equal(t, ev.State, got.State)
-						return tt.applied, nil
-					})
+				found[ev.DeviceID] = tt.activated
+				want := ev
+				want.EventTime = at
+				var applied []uuid.UUID
+				if tt.applied {
+					applied = []uuid.UUID{ev.DeviceID}
+				}
+				e.repo.EXPECT().MergeConnectivity(gomock.Any(), ev.TenantID, []biz.StatusEvent{want}).Return(applied, nil)
 			}
+			e.repo.EXPECT().LockDevices(gomock.Any(), ev.TenantID, []uuid.UUID{ev.DeviceID}).Return(found, nil)
 			if tt.activate {
-				e.repo.EXPECT().SetActivateTime(gomock.Any(), ev.TenantID, ev.DeviceID, at).Return(nil)
+				e.repo.EXPECT().SetActivateTimes(gomock.Any(), ev.TenantID,
+					[]biz.Activation{{DeviceID: ev.DeviceID, Time: at}}).Return(nil)
 			}
-			got, err := e.uc.Apply(context.Background(), ev)
+			got, err := e.uc.Apply(context.Background(), ev.TenantID, []biz.StatusEvent{ev})
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, []string{tt.want}, got)
 			assert.Equal(t, map[string]int{tt.want: 1}, e.metrics.counts)
 			assert.Equal(t, []string{"tx"}, e.txCalls)
 		})
 	}
 }
 
+// memoryConnectivity 按仓储契约在内存中保存连接状态与激活时间，并检查每次调用的设备 ID 严格升序。
+type memoryConnectivity struct {
+	t         *testing.T
+	activated map[uuid.UUID]*time.Time
+	rows      map[uuid.UUID]biz.StatusEvent
+}
+
+func (m *memoryConnectivity) ascending(ids []uuid.UUID) {
+	assert.True(m.t, slices.IsSortedFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }))
+	assert.Len(m.t, slices.Compact(slices.Clone(ids)), len(ids), "设备不重复")
+}
+
+func (m *memoryConnectivity) LockDevices(_ context.Context, _ uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]*time.Time, error) {
+	m.ascending(ids)
+	found := map[uuid.UUID]*time.Time{}
+	for _, id := range ids {
+		if at, ok := m.activated[id]; ok {
+			found[id] = at
+		}
+	}
+	return found, nil
+}
+
+func (m *memoryConnectivity) MergeConnectivity(_ context.Context, _ uuid.UUID, evs []biz.StatusEvent) ([]uuid.UUID, error) {
+	var applied []uuid.UUID
+	ids := make([]uuid.UUID, len(evs))
+	for i, ev := range evs {
+		ids[i] = ev.DeviceID
+		cur, ok := m.rows[ev.DeviceID]
+		if !ok || biz.StatusSupersedes(cur.Epoch, cur.State, ev.Epoch, ev.State) {
+			m.rows[ev.DeviceID] = ev
+			applied = append(applied, ev.DeviceID)
+		}
+	}
+	m.ascending(ids)
+	return applied, nil
+}
+
+func (m *memoryConnectivity) SetActivateTimes(_ context.Context, _ uuid.UUID, activations []biz.Activation) error {
+	for _, a := range activations {
+		if at := m.activated[a.DeviceID]; at == nil || at.After(a.Time) {
+			m.activated[a.DeviceID] = &a.Time
+		}
+	}
+	return nil
+}
+
+// TestConnectivityBatchEquivalence 以逐条处理为基准，验证任意到达顺序与分批方式得到相同的连接状态与激活时间；
+// 单批内没有积压的旧状态时，逐条结果也相同。
+func TestConnectivityBatchEquivalence(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	devices := make([]uuid.UUID, 4)
+	for i := range devices {
+		devices[i] = uuid.UUID{byte(rng.IntN(256)), byte(i)}
+	}
+	run := func(evs []biz.StatusEvent, size func() int) (*memoryConnectivity, []string) {
+		repo := &memoryConnectivity{t: t, activated: map[uuid.UUID]*time.Time{}, rows: map[uuid.UUID]biz.StatusEvent{}}
+		for _, id := range devices[:3] { // 最后一台不存在
+			repo.activated[id] = nil
+		}
+		uc := biz.NewConnectivityUsecase(biz.ConnectivityDeps{
+			Tx: directTx{mu: &sync.Mutex{}, calls: new([]string)}, Repo: repo, Metrics: newCountMetrics(),
+		})
+		var results []string
+		for len(evs) > 0 {
+			n := min(size(), len(evs))
+			got, err := uc.Apply(t.Context(), testTenant, evs[:n])
+			require.NoError(t, err)
+			results, evs = append(results, got...), evs[n:]
+		}
+		return repo, results
+	}
+	for range 300 {
+		evs := make([]biz.StatusEvent, 1+rng.IntN(24))
+		for i := range evs {
+			ev := validStatus()
+			ev.DeviceID, ev.Epoch = devices[rng.IntN(len(devices))], int64(rng.IntN(3))
+			ev.State = connStates[rng.IntN(len(connStates))]
+			ev.EventTime = testNow.Add(time.Duration(rng.IntN(1000)) * time.Second)
+			// 同一会话的同一状态只有一个事件，重投的内容相同
+			ev.Reason = fmt.Sprintf("%d-%s", ev.Epoch, ev.State)
+			evs[i] = ev
+		}
+		single, wantResults := run(evs, func() int { return 1 })
+		whole, gotResults := run(evs, func() int { return len(evs) })
+		assert.Equal(t, wantResults, gotResults)
+		rng.Shuffle(len(evs), func(a, b int) { evs[a], evs[b] = evs[b], evs[a] })
+		split, _ := run(evs, func() int { return 1 + rng.IntN(6) })
+		for _, id := range devices {
+			for _, got := range []*memoryConnectivity{whole, split} {
+				assert.Equal(t, single.activated[id], got.activated[id])
+				want, row := single.rows[id], got.rows[id]
+				assert.Equal(t, []any{want.Epoch, want.State, want.Reason}, []any{row.Epoch, row.State, row.Reason})
+			}
+		}
+	}
+}
+
 func TestConnectivityApplyFailures(t *testing.T) {
 	ev := validStatus()
 	errDB := errors.New("db")
+	found := map[uuid.UUID]*time.Time{ev.DeviceID: nil}
 	tests := []struct {
 		name   string
 		expect func(r *mock.MockConnectivityRepo)
 	}{
 		{"lock_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevice(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, false, errDB)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errDB)
 		}},
 		{"merge_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevice(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, true, nil)
-			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any()).Return(false, errDB)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
+			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errDB)
 		}},
 		{"activate_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevice(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, true, nil)
-			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any()).Return(true, nil)
-			r.EXPECT().SetActivateTime(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errDB)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
+			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{ev.DeviceID}, nil)
+			r.EXPECT().SetActivateTimes(gomock.Any(), gomock.Any(), gomock.Any()).Return(errDB)
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newConnEnv(t)
 			tt.expect(e.repo)
-			_, err := e.uc.Apply(context.Background(), ev)
+			_, err := e.uc.Apply(context.Background(), ev.TenantID, []biz.StatusEvent{ev})
 			require.ErrorIs(t, err, errDB)
 			assert.NotErrorIs(t, err, biz.ErrStatusInvalid, "数据库错误按暂时性错误重投")
 			assert.Empty(t, e.metrics.counts, "失败时不计结果")
@@ -228,13 +335,12 @@ func TestConnectivityApplyFailures(t *testing.T) {
 func TestConnectivityInvalid(t *testing.T) {
 	e := newConnEnv(t)
 	ev := validStatus()
+	require.NoError(t, e.uc.Check(ev))
+	assert.Empty(t, e.metrics.counts)
 	ev.State = biz.ConnNone
-	got, err := e.uc.Apply(context.Background(), ev)
-	require.ErrorIs(t, err, biz.ErrStatusInvalid)
-	assert.Equal(t, biz.StatusInvalid, got)
-	assert.Empty(t, e.txCalls, "非法事件不开事务")
+	require.ErrorIs(t, e.uc.Check(ev), biz.ErrStatusInvalid)
 
-	err = e.uc.Reject(errors.New("subject 的租户段与 ce-tenant 不一致"))
+	err := e.uc.Reject(errors.New("subject 的租户段与 ce-tenant 不一致"))
 	require.ErrorIs(t, err, biz.ErrStatusInvalid)
 	err = e.uc.Reject(err)
 	require.ErrorIs(t, err, biz.ErrStatusInvalid)

@@ -1,0 +1,13 @@
+{
+  "command": {
+    "command": "commands/0190f3c2-7a4b-7c3d-8e5f-0123456789ae",
+    "device": "devices/00000000-0000-7000-8000-000000000001",
+    "revision": "3",
+    "type": "TYPE_SERVICE_INVOKE",
+    "method": "thing.service.reboot",
+    "state": "STATE_SUCCEEDED",
+    "replyCode": 200,
+    "outputJson": "{\"result\":\"ok\"}",
+    "updateTime": "2026-11-09T08:00:00Z"
+  }
+}

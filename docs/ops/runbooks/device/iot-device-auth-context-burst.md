@@ -37,7 +37,13 @@ info 交当班安全人员核实来源。
 sum by (result) (increase(iot_device_auth_context_lookups_total[10m]))
 ```
 
-对照 connector 发布、重连规模与命中率。大量 not_found 时重点检查名称枚举。查看服务签发方和实例来源，禁止抓取响应体。
+对照 connector 发布、重连规模与缓存复核量。首次接入或压测初期可能没有历史基线，冷启动时的快速回源会触发绝对阈值。确认场景与上线设备量相符，观察缓存预热后是否回落。大量 `not_found` 时重点检查名称枚举。查看服务签发方和实例来源，禁止抓取响应体。
+
+```promql
+sum by (result) (increase(iot_connector_connects_total[10m]))
+sum by (result) (increase(iot_deviceclient_rechecks_total[10m]))
+sum by (cache) (increase(iot_deviceclient_evictions_total[10m]))
+```
 
 ## 6. 处置
 

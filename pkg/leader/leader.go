@@ -9,6 +9,7 @@
 //     因此旧 leader 最晚在最后一次成功续约后 2/3·TTL 内判定失主并取消 onElected 的 ctx，早于租约过期；
 //     onElected 必须及时响应 ctx 取消，并在每个有副作用的批次前调用 FencingToken 校验租约（MQ-39）；
 //   - 等待：watch 键的变化（删除、过期标记），并以 TTL/3 定时兜底重试；
+//   - 取消：对在途的竞选或续约再等待至多 TTL/3，取得最新 revision 后才让出；
 //   - 让出：退出时 kv.Delete(key, LastRevision(revision))，只删除自己持有的租约，其他实例立即接任。
 //
 // revision 是 bucket 底层 stream 的序号，全局单调递增：新 leader 的 fencing token 一定大于旧 leader 的。
@@ -274,15 +275,20 @@ func (e *Elector) Leader(ctx context.Context) (string, error) {
 //   - 当选后以新的 ctx 调用 onElected，该 ctx 在失去 leadership 或 Run 退出时取消；onElected 应阻塞到 ctx 取消；
 //   - 失去 leadership 后等待 onElected 返回，再重新竞选；
 //   - onElected 在 ctx 未取消时自行返回（无论是否出错），Run 让出租约并返回该结果；
-//   - ctx 取消时让出租约（如仍持有）并返回 nil。
+//   - ctx 取消时最多再等 TTL/3 取得在途竞选或续约结果，待 onElected 退出后让出租约（如仍持有）并返回 nil。
 func (e *Elector) Run(ctx context.Context, onElected func(ctx context.Context) error) error {
 	defer e.metrics.isLeader.WithLabelValues(e.key).Set(0)
 	w := &waiter{e: e}
 	defer w.stop()
-	for {
-		rev, err := e.kv.Create(ctx, e.key, []byte(e.identity))
+	for ctx.Err() == nil {
+		rev, err := e.campaign(ctx)
 		switch {
 		case err == nil:
+			if ctx.Err() != nil {
+				e.setRevision(rev)
+				e.resign(ctx)
+				return nil
+			}
 			// 任期内不读取 watch：先停止，避免续约产生的更新堆积在 watcher 缓冲区中。
 			w.stop()
 			done, ferr := e.lead(ctx, rev, onElected)
@@ -299,6 +305,14 @@ func (e *Elector) Run(ctx context.Context, onElected func(ctx context.Context) e
 			return nil
 		}
 	}
+	return nil
+}
+
+// campaign 等待在途请求完成，避免服务端已写入租约而调用方因取消丢失 revision。
+func (e *Elector) campaign(ctx context.Context) (uint64, error) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.ttl/3)
+	defer cancel()
+	return e.kv.Create(cctx, e.key, []byte(e.identity))
 }
 
 // lead 以 leader 身份运行 onElected 并定期续约。done 为 true 表示 Run 应返回 err。
@@ -325,11 +339,18 @@ func (e *Elector) lead(ctx context.Context, rev uint64, onElected func(ctx conte
 			return true, nil
 		case ferr := <-result:
 			e.resign(ctx)
+			// 在途续约期间取消时，任期函数与 ctx 可能同时就绪。
+			if ctx.Err() != nil && errors.Is(ferr, ctx.Err()) {
+				return true, nil
+			}
 			if ferr != nil {
 				return true, fmt.Errorf("leader: onElected 返回: %w", ferr)
 			}
 			return true, nil
 		case <-ticker.C():
+			if ctx.Err() != nil {
+				continue
+			}
 			if err := e.renew(ctx); err != nil {
 				e.lose(ctx, err)
 				cancel()
@@ -352,7 +373,7 @@ func (e *Elector) renew(ctx context.Context) error {
 	e.mu.Lock()
 	rev := e.revision
 	e.mu.Unlock()
-	rctx, cancel := context.WithTimeout(ctx, e.ttl/3)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.ttl/3)
 	defer cancel()
 	next, err := e.kv.Update(rctx, e.key, []byte(e.identity), rev)
 	if err != nil {

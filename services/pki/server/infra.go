@@ -67,7 +67,8 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 		a.OnStop(p.name, func(context.Context) error { pool.Close(); return nil })
 		*p.dst = pool
 	}
-	a.Health().Register(in.db.Checker(), in.platform.Checker())
+	// 平台池用于 CRL 出具和巡检，瞬时占满不应让绑定核验随之停止。共享环境启动时单独核对账号。
+	a.Health().Register(in.db.Checker())
 
 	if in.nats, err = mq.Connect(ctx, cfg.NATS, mq.WithLogger(a.Logger()), mq.WithRegisterer(a.Metrics()),
 		mq.WithClock(a.Clock())); err != nil {

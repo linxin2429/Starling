@@ -35,6 +35,7 @@ type Metrics struct {
 	stepSeconds *prometheus.HistogramVec
 	finished    *prometheus.CounterVec
 	afterErrors *prometheus.CounterVec
+	pushErrors  *prometheus.CounterVec
 	cleaned     *prometheus.CounterVec
 }
 
@@ -62,6 +63,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "after_terminal_errors_total",
 			Help: "AfterTerminal 钩子（事务外的清理，如中止分片上传）失败次数，不重试。",
 		}, []string{"svc", "kind"}),
+		pushErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "push_errors_total",
+			Help: "任务状态或进度提交后实时推送失败的次数，不重试。",
+		}, []string{"svc", "kind"}),
 		cleaned: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "cleanup_tasks_total",
 			Help: "清理任务处理的任务数（deleted：删除过期任务；failed：卡住的任务置为失败）。",
@@ -73,6 +78,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.stepSeconds = register(reg, m.stepSeconds)
 		m.finished = register(reg, m.finished)
 		m.afterErrors = register(reg, m.afterErrors)
+		m.pushErrors = register(reg, m.pushErrors)
 		m.cleaned = register(reg, m.cleaned)
 	}
 	return m

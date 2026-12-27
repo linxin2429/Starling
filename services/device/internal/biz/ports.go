@@ -59,8 +59,9 @@ const (
 	QueryOpTargets QueryOp = "targets"
 )
 
-// QueryLimiter 是按租户的范围查询并发端口（D16）：同一租户同一类别同时执行（含等待连接）的查询数超过上限时立即返回
-// RATE_LIMITED 并计数；成功时返回的 release 必须在查询结束后调用一次。
+// QueryLimiter 是按租户的范围查询并发端口（D16）：同一租户同一类别同时执行（含等待连接）的查询数达到上限时按到达顺序
+// 等待名额，超过等待上限返回 RATE_LIMITED 并计数，ctx 先结束时返回其错误；成功时返回的 release 必须在查询结束后调用
+// 一次。
 type QueryLimiter interface {
 	Acquire(ctx context.Context, tenantID uuid.UUID, op QueryOp) (release func(), err error)
 }
@@ -182,6 +183,8 @@ type AuditEntry struct {
 	Old, New any
 	// ChangedFields 为变化的字段；为 nil 且前后值都存在时自动比较生成。
 	ChangedFields []string
+	// ErrorReason 非空表示操作失败，取本次操作的领域错误原因。
+	ErrorReason string
 	// Actor 显式指定操作者；为 nil 时取 context 中的调用主体。
 	Actor *Actor
 }

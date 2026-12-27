@@ -1,0 +1,235 @@
+package biz
+
+import (
+	"cmp"
+	"errors"
+	"time"
+
+	"github.com/linxin2429/Starling/protocol/alink"
+	"github.com/linxin2429/Starling/protocol/topic"
+	"github.com/linxin2429/Starling/protocol/tsl"
+)
+
+// verdict 是单个元素的纯函数判定。err 只用于平台侧的故障，已确定编号的 REPLY 仍可先发布。
+type verdict struct {
+	code                             alink.Code
+	reason, identifier               string
+	events                           []Event
+	dropped                          []string
+	droppedProperties, droppedEvents int
+	recheck                          bool
+	err                              error
+}
+
+func failure(code alink.Code) verdict {
+	v := verdict{code: code}
+	switch code {
+	case alink.CodeInvalidParams:
+		v.reason = "invalid_params"
+	case alink.CodeTooLarge:
+		v.reason = "too_large"
+	case alink.CodeTSLNotPublished:
+		v.reason = "tsl_not_published"
+	case alink.CodeInvalidTimestamp:
+		v.reason = "time_invalid"
+	case alink.CodePropertyNotFound, alink.CodeEventNotFound:
+		v.reason, v.recheck = "tsl_rejected", true
+	case alink.CodePropertyType, alink.CodePropertyRange, alink.CodeEventParams:
+		v.reason = "tsl_rejected"
+	case alink.CodeUnsupported:
+		v.reason = "not_implemented"
+	case alink.CodePreconditionFailed:
+		v.reason = "feature_disabled"
+	case alink.CodeNotFound:
+		v.reason = "product_not_found"
+	case alink.CodeScriptNotFound:
+		v.reason = "script_missing"
+	case alink.CodeScriptTimeout:
+		v.reason = "script_timeout"
+	case alink.CodeScriptFailed:
+		v.reason = "script_failed"
+	case alink.CodeForbidden:
+		v.reason = "simulated_forbidden"
+	default:
+		v.reason = "invalid_payload"
+	}
+	return v
+}
+
+func baseEvent(e Envelope) Event {
+	return Event{
+		Identity: e.Identity, MID: e.MID, ReceiveTime: e.ReceiveTime, EventTime: e.ReceiveTime,
+		Simulated: e.Simulated, TraceParent: e.TraceParent,
+	}
+}
+
+func (p Product) timedEvent(e Envelope, t sampleTime) Event {
+	ev := baseEvent(e)
+	ev.EventTime, ev.Corrected = t.at, t.corrected
+	ev.Backfill = e.ReceiveTime.Sub(t.at) > cmp.Or(p.Config.LateThreshold, time.Hour)
+	return ev
+}
+
+func normalize(e Envelope, product Product, msg *packet) verdict {
+	switch {
+	case msg.mismatch:
+		return verdict{code: alink.CodeBadRequest, reason: "method_mismatch"}
+	case msg.invalid != 0:
+		return failure(msg.invalid)
+	case msg.isReply:
+		return normalizeReply(e, product, msg)
+	case product.Model.Err != nil:
+		return verdict{err: product.Model.Err}
+	case product.Model.Validator == nil:
+		return failure(alink.CodeTSLNotPublished)
+	}
+	top, ok := readTime(msg.request.Timestamp, e.ReceiveTime)
+	if !ok {
+		return failure(alink.CodeInvalidTimestamp)
+	}
+	if msg.request.Params.Kind() != '{' {
+		return failure(alink.CodeInvalidParams)
+	}
+	switch msg.kind {
+	case topic.KindPropertyPost:
+		return properties(e, product, msg.request.Params, top, false)
+	case topic.KindEventPost:
+		pt := point(msg.identifier, msg.request.Params, true, false)
+		if pt.value == nil {
+			return failure(alink.CodeInvalidParams)
+		}
+		return normalizePoints(e, product, top, []inputPoint{pt}, mode{})
+	case topic.KindBatchPost:
+		return batch(e, product, msg.request.Params, top)
+	default:
+		return failure(alink.CodeUnsupported)
+	}
+}
+
+func normalizeReply(e Envelope, p Product, msg *packet) verdict {
+	r := msg.reply
+	ev := baseEvent(e)
+	ev.Command = &CommandReply{
+		ID: r.ID, Method: msg.method,
+		Code: int32(r.Code), Message: r.Msg, DataJSON: string(r.Data),
+	}
+	if !p.Config.NumericID {
+		ev.Command.CommandMID = r.ID
+	}
+	v := verdict{code: alink.CodeOK, events: []Event{ev}}
+	if msg.kind != topic.KindPropertyGet || r.Code != alink.CodeOK || r.Data.Kind() != '{' {
+		return v
+	}
+	if p.Model.Validator == nil || p.Model.Err != nil {
+		v.err = p.Model.Err
+		return v
+	}
+	attrs := properties(e, p, r.Data, sampleTime{at: e.ReceiveTime}, true)
+	attrs.events = append(v.events, attrs.events...)
+	return attrs
+}
+
+type mode struct {
+	batch, lenient bool
+}
+
+type accumulator struct {
+	verdict
+	product Product
+	env     Envelope
+	mode    mode
+	top     sampleTime
+	groups  map[time.Time]int
+	reports []Event
+}
+
+func normalizePoints(e Envelope, product Product, top sampleTime, points []inputPoint, m mode) verdict {
+	a := accumulator{verdict: verdict{code: alink.CodeOK}, env: e, product: product, top: top, mode: m}
+	for _, pt := range points {
+		if !a.accept(pt) {
+			break
+		}
+	}
+	return a.result()
+}
+
+func (a *accumulator) accept(pt inputPoint) bool {
+	t, ok := pt.when(a.top, a.env.ReceiveTime)
+	if !ok {
+		return a.drop(pt, alink.CodeInvalidTimestamp)
+	}
+	if pt.event {
+		level, raw, err := a.product.Model.Validator.Event(pt.id, pt.value)
+		if err != nil {
+			return a.drop(pt, valueCode(err))
+		}
+		ev := a.product.timedEvent(a.env, t)
+		ev.Report = &Report{ID: pt.id, Level: level.String(), ParamsJSON: string(raw)}
+		a.reports = append(a.reports, ev)
+		return true
+	}
+	value, err := a.product.Model.Validator.Property(pt.id, pt.value)
+	if err != nil {
+		return a.drop(pt, valueCode(err))
+	}
+	a.addProperty(Point{Identifier: pt.id, Value: value, Time: t.at}, t)
+	return true
+}
+
+func valueCode(err error) alink.Code {
+	if e, ok := errors.AsType[*tsl.ValueError](err); ok {
+		return e.Code
+	}
+	return alink.CodeInvalidParams
+}
+
+func (a *accumulator) drop(pt inputPoint, code alink.Code) bool {
+	f := failure(code)
+	if !a.mode.lenient {
+		f.identifier = clip(pt.id, tsl.MaxIdentifierLen)
+		a.verdict = f
+		return false
+	}
+	a.recheck = a.recheck || f.recheck
+	if len(a.dropped) < maxPoints {
+		a.dropped = append(a.dropped, pt.label(a.mode.batch))
+	}
+	if pt.event {
+		a.droppedEvents++
+	} else {
+		a.droppedProperties++
+	}
+	return true
+}
+
+func (a *accumulator) addProperty(pt Point, t sampleTime) {
+	key := a.top
+	if a.mode.batch {
+		key = t
+	}
+	if a.groups == nil {
+		a.groups = make(map[time.Time]int)
+	}
+	i, ok := a.groups[key.at]
+	if !ok {
+		i = len(a.events)
+		a.groups[key.at] = i
+		ev := a.product.timedEvent(a.env, key)
+		ev.ModelVersion = a.product.Config.ModelVersion
+		a.events = append(a.events, ev)
+	}
+	group := &a.events[i]
+	group.Corrected = group.Corrected || t.corrected
+	group.Points = append(group.Points, pt)
+}
+
+func (a *accumulator) result() verdict {
+	if a.code != alink.CodeOK {
+		return a.verdict
+	}
+	if len(a.events) > 0 {
+		a.events[0].Dropped = a.dropped
+	}
+	a.events = append(a.events, a.reports...)
+	return a.verdict
+}

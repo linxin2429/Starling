@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 经 apigw 为 demo 租户的演示水泵创建两台设备。重复执行不更新已有设备，也不轮换密钥。
-# 仅在 DEVICE_SEED_EXPORT=1 时额外批量查看，供本地模拟器使用。密钥不进标准输出或命令参数。
+# 仅在 DEVICE_SEED_EXPORT=1 时额外批量查看，供通用 MQTT 客户端手工连接使用。密钥不进标准输出或命令参数。
 set -Eeuo pipefail
 # shellcheck source=deploy/compose/seed-common.sh
 source "$(dirname "$0")/seed-common.sh"
@@ -37,5 +37,5 @@ if [[ ${DEVICE_SEED_EXPORT:-0} == 1 ]]; then
   expect_2xx "导出演示设备密钥" "$code"
   output=$(mktemp "$PWD/tmp/demo-devices.XXXXXX")
   mv "$body" "$output"
-  echo "ok   模拟器凭据文件 $output（仅当前用户可读，使用完请删除）"
+  echo "ok   设备凭据文件 $output（仅当前用户可读，使用完请删除）"
 fi

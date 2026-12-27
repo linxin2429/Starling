@@ -195,7 +195,7 @@ flowchart LR
 P3 上行转存与受控恢复保留 `Iot-Source-Epoch`、`Iot-Source-Partition`、`Iot-Source-Sequence`。转存另带 `Iot-Plan-Phase` 和 `Iot-Plan-Digest`。来源、阶段和校验按[共享契约 §4.1](../design/p3-contracts.md)。由 processor 按首次处理或获准的 data-api 依据原始 DLQ 追加。设备提供的内部头一律不可信。
 
 - **MQ-27 必须**：mid 只在消息的源头生成一次（上行消息由 connector 生成，outbox 事件由写 outbox 的服务生成），之后的重试、重投、补发都沿用同一个 mid。
-- **MQ-28 必须**：派生消息的 mid 必须可重复推导：一条消息只派生一条时沿用源 mid；拆分为多条时（网关打包上报、批量上报）使用 `pkg/idgen` 的确定性派生函数（以源 mid 与序号为输入，保留源 mid 的时间前缀）。禁止重新随机生成，否则 processor 重新处理同一条上行消息时，派生的事件无法去重。
+- **MQ-28 必须**：派生消息的 mid 必须可重复推导：一条消息只派生一条时沿用源 mid；拆分为多条时（网关打包上报、批量上报）使用 `pkg/idgen` 的确定性派生函数（以源 mid 与序号为输入，保留源 mid 的时间前缀）。多条合并为一条时，以第一条的 mid 与全部 mid 按次序计算的 CRC-32 派生（ADR-0047）。禁止重新随机生成，否则 processor 重新处理同一条上行消息时，派生的事件无法去重。
   - P3 独立业务事实在持久事务中分配自己的 UUIDv7。例如一个执行决定包含多个动作，每个动作可以产生多次结果修订。通过输入消费键、业务唯一键和不可变 outbox 记录复用同一结果的 ID 与内容。`root_mid`、`causation_mid`、`action_id` 分别保留根因、直接前因和动作身份。禁止把所有派生业务事实复用为一个流内去重 ID。
 - **MQ-29 必须**：`ce-type` 命名为 `iot.<domain>.<entity>.<action>.v<N>`：全小写；`<domain>` 为事件所属的业务领域（与 proto 包 `iot.<domain>.v1` 对应，不一定是发布者，例如属性上报由 processor 发布，领域为 device）；`<action>` 用过去式动词（`created`、`updated`、`deleted`、`reported`、`changed`、`published`）；`v<N>` 为消息体的主版本。DOMAIN 事件的 subject、ce-type 与 `DomainEvent.type` 使用相同的 token：`dom.{svc}.{entity}.{action}` 对应 ce-type `iot.{svc}.{entity}.{action}.v{N}` 与 `type` 字段 `{svc}.{entity}.{action}`。
 - **MQ-30 必须**：自定义头使用 `Iot-` 前缀和连字符分隔的首字母大写风格，例如 `Iot-Replay`（重放次数）、`Iot-Dlq-*`（死信元数据）。头名区分大小写，按本文的写法使用。业务语义放在消息体而不是头里，例如规则链路跳数（防止循环触发）使用 `DeviceEvent.hop` 字段。
@@ -211,7 +211,7 @@ P3 上行转存与受控恢复保留 `Iot-Source-Epoch`、`Iot-Source-Partition`
 | 透传与自定义 Topic 原始报文 | `iot.evt.{p}.raw.{tenant}.{pid}` | `iot.device.raw.reported.v1` | `DeviceEvent`（`type = RAW`，`payload.raw`，`RawMessage`） |
 | 指令已送达（设备对 QoS1 指令类下行的 PUBACK，广播除外） | `iot.evt.{p}.delivery.{tenant}.{pid}` | `iot.device.command.delivered.v1` | `DeviceEvent`（`type = DELIVERY`，`payload.delivery`，`CommandDelivery`） |
 | 指令状态变化（指令流水，经 command outbox） | `iot.evt.{p}.cmd.{tenant}.{pid}`；同时推送 core `rt.{tenant}.cmd` | `iot.command.command.state_changed.v1` | `DeviceEvent`（`type = COMMAND`，`payload.command`，`CommandRecord`；ce-id 为 outbox 记录 ID） |
-| 报文追踪 | `iot.trace.{p}` | `iot.device.message.traced.v1` | `iot.event.v1.MessageTrace` |
+| 报文追踪 | `iot.trace.{p}` | `iot.device.message.traced.v2` | `iot.event.v1.MessageTraceBatch` |
 | 连接追踪 | `iot.trace.{p}` | `iot.device.connection.traced.v1` | `iot.event.v1.ConnectionTrace` |
 | 定时器到期 | `timer.{svc}.{kind}` | `iot.scheduler.timer.fired.v1` | `iot.event.v1.TimerFired`（ce-id 与 `Nats-Msg-Id` 为 `fire_id`，ADR-0040） |
 | 设备属性变化 | `dom.device.device.updated` | `iot.device.device.updated.v1` | `DomainEvent` + `devicev1.DeviceUpdatedPayload` |
@@ -432,7 +432,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | ota | `ota-progress` | `EVENTS_{p}` | `iot.evt.*.ota.>` | 升级进度 |
 | rule（sink） | `rule-sink-<group>` | `SINK_{group}` | `sink.>` | 仅所在组。持久接管与外发成功分别登记，按目标隔离 |
 | notify | `notify-send` | `NOTIFY` | `notify.*.request` | notify-api 接管逻辑请求，核实来源后才产生目标工作 |
-| iam | `iam-audit` | `AUDIT` | `audit.>` | 审计落库（幂等：记录 ID 即主键，`ON CONFLICT DO NOTHING`） |
+| iam | `iam-audit` | `AUDIT` | `audit.>` | 审计落库；批量模式，按租户成批写入（幂等：记录 ID 即主键，`ON CONFLICT DO NOTHING`） |
 | apigw | `apigw-dom-token` | `DOMAIN` | `dom.iam.token.revoked` | 写 apigw 自有的令牌吊销表（ADR-0026）；`DeliverNew` 创建，durable 将新建或有序号缺口、消息转入 DLQ 时覆盖吊销表纪元，ack 前 `WAITAOF`（ADR-0031，apigw 设计第 9 节） |
 | apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户状态（封禁）表，按 `aggregate_version` 合并；`DeliverNew` 创建，durable 将新建或有序号缺口时使表失效，启动、未同步、DLQ 与周期对账时经 `ListTenantStates` 全量重建（ADR-0031） |
 | data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由；更新事件不带档位，触发 `ListTenantStates` 对账；按 `aggregate_version` 条件更新，不使用 inbox；MaxDeliver 8 |
@@ -542,7 +542,7 @@ err := h.pub.Publish(ctx, mq.Event{
 
 - **MQ-53 必须**：用 `MaxAckPending` 限制在途消息数，取值不小于「实例数 × 每实例每 stream 的在途上限」，并为单条消息的 NAK 留出余量（按「NAK 速率 × 最长停留时间」估算），计算过程写入服务设计文档。`pkg/mq` 在本地队列取空后才发起下一次拉取，因此每实例每 stream 的在途上限：逐条模式（`Handler`）约为 BatchSize + Concurrency；批量模式（`BatchHandler`）约为 BatchSize + Concurrency（并发批数）× MaxBatch。整体故障不靠这项余量吸收，而是暂停拉取（MQ-54）。下游变慢时消费者停止拉取，积压留在 stream 中，由 KEDA 按积压扩容。
 - **MQ-54 必须**：发布失败（stream 已满、超时）时把背压传回上游：connector 在提交时限内以同一 `Nats-Msg-Id` 重试，仍失败时 MQTT 5 回 PUBACK / PUBREC 0x83、MQTT 3.1.1 断开连接，由设备在应用层重发（ADR-0020、协议规范 4.8 节）；processor 对单条发布失败的消息 NAK；EVENTS 写满，或一个分区持续 10 秒得不到 PubAck 时（更短的停顿，如 NATS 节点故障后的流选主，只使该分区的消息 NAK 退避），processor 的全部 EVENTS 发布方消费者（`processor-uplink`、`processor-script-{pool}` 与 TIMERS 上的 `processor-timer`）共用一个进程级熔断并暂停拉取（NAK 的消息在退避期间仍占 MaxAckPending，整体故障不靠 NAK 退避吸收；暂停期间已拉取与发布失败的消息留在本地续期、不 NAK，熔断无论开合多少次都不消耗投递次数，积压不进 DLQ）；outbox relay 保留记录稍后重试。禁止吞掉发布错误。
-- **MQ-55 必须**：同步发布使用带截止时间的 ctx；批量发布使用异步发布并限制未确认数量（如每个 NATS 连接的 `AsyncMaxPending` 不超过 4096 条），全部收到 PubAck 后再确认上游。MQTT 单连接与接入节点的在途上限见 ADR-0020 落地约定 1。
+- **MQ-55 必须**：同步发布使用带截止时间的 ctx；批量发布使用异步发布并限制未确认数量（如每个 NATS 连接的 `AsyncMaxPending` 不超过 4096 条），全部收到 PubAck 后再确认上游。单次写套接字最多 2 秒，超时后放弃该连接并重连（`pkg/mq` 内置），避免挂起的 NATS 节点阻塞整个进程的发布。MQTT 单连接与接入节点的在途上限见 ADR-0020 落地约定 1。
   - 直接转发无本地持久接管的消息必须等上述确认。通过 inbox 和 PG 事务保存决定、后续 outbox 或可恢复工作行的消费者，在本地事务成功后确认原输入。relay 在自身获得 PubAck 后才置已发布，外部送达和归档核销另有证据。
 - **MQ-56 必须**：core NATS 订阅（如 push 的 `rt.{tenant}.>`、connector 的 `iot.down.{node}`）设置待处理消息上限（`SetPendingLimits`），超限时丢弃并计数；push 按连接做慢消费者保护。
 - **MQ-57 推荐**：消费处理按租户做公平调度或限流，防止单个租户的流量占满消费能力。

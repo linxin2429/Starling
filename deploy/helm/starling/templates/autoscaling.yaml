@@ -1,0 +1,64 @@
+{{- if not (or .Values.migrationAccessFor .Values.readerAccessFor .Values.writerAccessFor) }}
+{{- $keda := .Values.keda }}
+{{/* NATS scaler 要求指定真实 stream 名。分区间 durable 同名，每个分区单独列出。 */}}
+{{- $durables := dict
+    "processor" (dict "processor-uplink" "UPLINK")
+    "command" (dict "command-reply" "EVENTS" "command-status" "EVENTS" "command-timer" "TIMERS")
+    "data-writer" (dict "data-writer-latest" "EVENTS" "data-writer-tdengine" "EVENTS") }}
+{{- range $name := include "starling.names" . | fromJsonArray }}
+{{- $id := printf "%s-%s" (include "starling.instance" $) $name }}
+{{- $ctx := dict "root" $ "name" $name "id" $id "role" "serve" }}
+{{- $scale := get $.Values.workloadScaling (include "starling.resourceKey" $name) | default $.Values.autoscaling }}
+{{- if gt (int $scale.minReplicas) (int $scale.maxReplicas) }}{{ fail (printf "%s 的 minReplicas 不能超过 maxReplicas" $name) }}{{ end }}
+{{- if hasKey $durables $name }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef: {name: {{ $id }}}
+  minReplicaCount: {{ $scale.minReplicas }}
+  maxReplicaCount: {{ $scale.maxReplicas }}
+  triggers:
+    {{- range $consumer, $stream := get $durables $name }}
+    {{- $partitioned := ne $stream "TIMERS" }}
+    {{- range $p := until (ternary 8 1 $partitioned) }}
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: {{ $keda.monitoringEndpoint | quote }}
+        account: {{ $keda.account | quote }}
+        useHttps: {{ $keda.useHttps | quote }}
+        consumer: {{ $consumer | quote }}
+        stream: {{ ternary (printf "%s_%d" $stream $p) $stream $partitioned | quote }}
+        lagThreshold: {{ get $keda.lagThreshold $consumer | quote }}
+    {{- end }}
+    {{- end }}
+{{- else }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $id }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $id }}}
+  minReplicas: {{ $scale.minReplicas }}
+  maxReplicas: {{ $scale.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: {{ $scale.cpuUtilization }}}
+    {{- if eq $name "connector" }}
+    - type: Pods
+      pods:
+        metric: {name: iot_connector_connections}
+        target: {type: AverageValue, averageValue: {{ $.Values.connector.targetConnections | quote }}}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

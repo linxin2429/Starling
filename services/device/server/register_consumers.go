@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/health"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/device/conf"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
@@ -28,12 +31,16 @@ const (
 	productDeletedMaxAckPending  = 4
 
 	// device-status：条件 UPSERT 天然幂等，MaxDeliver 20 容忍约 30 分钟的 PG 不可用；
-	// 每分区 MaxAckPending 400 ≥ 2 副本 × 每分区并发 1 × BatchSize 100。
+	// 每分区 MaxAckPending 1500 ≥ 4 副本 ×（BatchSize 100 + 并发批数 2 × MaxBatch 100），为退避重投预留 300 条。
+	// MaxWait 是低流量时状态落库的额外延迟上限；重连尖峰时每副本每分区约 210 条/秒，100 ms 凑成约 20 条，
+	// 数据库与 device 的 CPU 约为每批 5 条（20 ms）时的三分之一。
 	statusMaxDeliver     = 20
 	statusAckWait        = 30 * time.Second
 	statusHandlerTimeout = 10 * time.Second
 	statusBatchSize      = 100
-	statusMaxAckPending  = 400
+	statusMaxBatch       = 100
+	statusMaxWait        = 100 * time.Millisecond
+	statusMaxAckPending  = 1500
 )
 
 // registerConsumers 装配 durable 消费者 device-dom-product 与 device-status（设计第 6.5、6.6 节），经 wireCtx.mq 构造
@@ -48,7 +55,24 @@ func registerConsumers(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	// EVENTS 按兴趣保留。首次就绪前须确保每个分区已有订阅，不能只检查 NATS 是否连通。
+	w.app.Health().Register(
+		consumerStartup(productDeletedDurable, deleted.Ready()),
+		consumerStartup(statusDurable, status.Ready()),
+	)
 	return []app.Component{deleted, status}, nil
+}
+
+// consumerStartup 只检查首次启动。Ready 在全部流建好 durable 并订阅通告后关闭，暂停拉取不影响它。
+func consumerStartup(name string, ready <-chan struct{}) health.Checker {
+	return health.Func(name, func(context.Context) error {
+		select {
+		case <-ready:
+			return nil
+		default:
+			return errors.New("device: 等待消费者建立全部 durable 并订阅通告")
+		}
+	})
 }
 
 // newProductDeletedConsumer 构造 device-dom-product（DOMAIN 上过滤 dom.product.product.deleted）。
@@ -61,14 +85,9 @@ func newProductDeletedConsumer(w *wireCtx) (*mq.Consumer, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 产品目录由 T1 以 biz.ProductCatalog 装配（data.ProductCatalog），核实删除事件另需按 productKey 绕过缓存的读取
-	verifier, ok := w.products.(biz.DeletedProductVerifier)
-	if !ok {
-		return nil, fmt.Errorf("device: 产品目录 %T 不支持删除事件的核实", w.products)
-	}
 	devices := data.NewDeviceRepo(w.data)
 	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
-		Tx: w.tx, Products: verifier, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
+		Tx: w.tx, Products: w.products, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
 		DeviceRepo: devices, Usage: data.NewUsageRepo(w.data, w.metrics), Events: w.events, Auditor: w.auditor,
 		Clock: w.clock, Metrics: metrics, DeviceMetrics: deviceMetrics,
 	})
@@ -100,7 +119,7 @@ func newStatusConsumer(w *wireCtx) (*mq.Consumer, error) {
 		FilterSubjects: []string{mq.EventTypeFilter(mq.EventTypeStatus)}, AckWait: statusAckWait,
 		HandlerTimeout: statusHandlerTimeout, MaxDeliver: statusMaxDeliver, MaxAckPending: statusMaxAckPending,
 		BatchSize: statusBatchSize, Concurrency: conf.StatusConcurrencyPerPartition,
-		Handler: service.NewStatusConsumer(uc).Handle,
+		MaxBatch: statusMaxBatch, MaxWait: statusMaxWait, BatchHandler: service.NewStatusConsumer(uc).HandleBatch,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("device: 创建 %s 消费者: %w", statusDurable, err)

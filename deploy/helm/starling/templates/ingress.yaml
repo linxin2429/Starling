@@ -1,0 +1,45 @@
+{{- if and .Values.ingress.enabled (not (or .Values.writerBootstrap .Values.migrationAccessFor .Values.readerAccessFor .Values.writerAccessFor)) }}
+{{- $id := include "starling.instance" . }}
+{{- $ingress := .Values.ingress }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $id }}-api
+  labels:
+    {{- include "starling.labels" (dict "root" . "name" "api" "role" "serve") | nindent 4 }}
+  annotations:
+    nginx.org/ssl-redirect: "true"
+    nginx.org/hsts: "true"
+    nginx.org/hsts-max-age: "31536000"
+    {{- if $ingress.realtime }}
+    nginx.org/websocket-services: {{ printf "%s-push" $id | quote }}
+    {{- end }}
+    nginx.org/proxy-buffering: "false"
+    nginx.org/proxy-read-timeout: {{ printf "%ds" (int $ingress.idleTimeoutSeconds) | quote }}
+    nginx.org/proxy-send-timeout: {{ printf "%ds" (int $ingress.idleTimeoutSeconds) | quote }}
+    nginx.org/proxy-next-upstream: "off"
+    nginx.org/client-max-body-size: "4m"
+spec:
+  ingressClassName: {{ $ingress.className | quote }}
+  tls:
+    - hosts: [{{ $ingress.host | quote }}]
+      secretName: {{ $ingress.tlsSecretName | quote }}
+  rules:
+    - host: {{ $ingress.host | quote }}
+      http:
+        paths:
+          {{- if $ingress.realtime }}
+          - path: /api/v1/realtime/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $id }}-push
+                port: {number: 8080}
+          {{- end }}
+          - path: /api/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $id }}-apigw
+                port: {number: 8080}
+{{- end }}

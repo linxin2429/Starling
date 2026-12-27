@@ -61,6 +61,8 @@ type Product struct {
 	State      ProductState
 	// ThingModelVersion 为最新已发布的物模型版本号；0 表示尚未发布。
 	ThingModelVersion int64
+	// ScriptVersion 为最新已发布脚本版本号，0 表示从未发布。
+	ScriptVersion int64
 	// PublishTime 为最近一次发布产品的时间；开发中为 nil。
 	PublishTime *time.Time
 	// Revision 为乐观锁版本号（etag），也是 product.changed 的 revision。

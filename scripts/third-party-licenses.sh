@@ -10,6 +10,7 @@ GOROOT=$(cd pkg && go env GOROOT)
 export GOROOT
 export PATH="$GOROOT/bin:$PATH"
 readonly scanner="$PWD/.cache/tools/bin/go-licenses"
+readonly mochi="$PWD/third_party/mochi-mqtt"
 [[ -x "$scanner" && -n "$GOROOT" ]] || { echo '请检查 Go 工具链并运行 make tools' >&2; exit 1; }
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/third-party-licenses.XXXXXXXX")
@@ -25,22 +26,36 @@ for dir in apps/*/cmd/* services/*/cmd/* test/cmd/*; do
   [[ -d "$dir" ]] || continue
   (
     cd "$dir"
-    go list -deps -f '{{if .Module}}{{printf "%s\t%s\t%s" .Module.Path .Module.Version .Module.Dir}}{{end}}' . \
+    go list -deps -f '{{with .Module}}{{printf "%s\t%s\t%s" .Path .Version .Dir}}{{with .Replace}}{{printf "\t%s" .Dir}}{{end}}{{end}}' . \
       | awk -F '\t' 'NF && $1 !~ /^github[.]com\/linxin2429\/Starling\//' | sort -u >"$work/modules"
     "$scanner" report . --ignore github.com/linxin2429/Starling --template "$work/report.tmpl" >"$work/rows"
     # 一个模块可能包含多个分别授权的子包。按最长模块路径匹配并核对实际文件归属。
-    awk -F '\t' -v OFS='\t' -v entry="${dir##*/}" '
-      NR == FNR { root[$1] = $3 "/"; version[$1] = $2; next }
+    awk -F '\t' -v OFS='\t' -v entry="${dir##*/}" -v mochi="$mochi" '
+      FILENAME == ARGV[1] { root[$1] = $3 "/"; version[$1] = $2; replacement[$1] = $4; next }
+      # go-licenses 省略 +incompatible。只允许剥掉锁定版本的末尾后缀，输出仍保留原版本。
+      # 本地替换会显示 Unknown；只接受已登记的 mochi 基线及其仓库内的 MIT 原文。
+      function matches(m, detected, expected) {
+        if (m == "github.com/mochi-mqtt/server/v2") {
+          return (root[m] == mochi "/" && replacement[m] == mochi && version[m] == "v2.7.9" &&
+                  (detected == "Unknown" || detected == version[m]) &&
+                  $3 == "MIT" && $4 == mochi "/LICENSE.md")
+        }
+        if (replacement[m] != "" || version[m] == "") return 0
+        expected = version[m]
+        sub(/[+]incompatible$/, "", expected)
+        return detected == version[m] || detected == expected
+      }
       {
         mod = $1
         while (!(mod in root) && sub(/\/[^/]+$/, "", mod)) {}
-        if (!(mod in root) || $2 != version[mod] || $3 == "" || $3 == "Unknown" || index($4, root[mod]) != 1) {
+        if (NF != 4 || !(mod in root) || !matches(mod, $2) || $3 == "" || $3 == "Unknown" ||
+            index($4, root[mod]) != 1 || $4 ~ /\/\.\.\//) {
           print entry " 许可证或版本待核对：" $0 >"/dev/stderr"
           failed = 1
           next
         }
         seen[mod] = 1
-        print mod, $2, $1, $3, substr($4, length(root[mod]) + 1), $4, entry
+        print mod, version[mod], $1, $3, substr($4, length(root[mod]) + 1), $4, entry
       }
       END {
         for (m in root) if (!(m in seen)) {

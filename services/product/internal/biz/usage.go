@@ -15,4 +15,6 @@ type Quota struct {
 	TSLBytesPerTenant int64
 	// ThingModelVersionsPerProduct 为每产品已发布物模型版本数上限（T3 使用）。
 	ThingModelVersionsPerProduct int
+	// ScriptVersionsPerProduct 为每产品已发布脚本版本数上限。
+	ScriptVersionsPerProduct int
 }

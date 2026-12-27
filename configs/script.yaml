@@ -1,0 +1,67 @@
+# script 只暴露内部 gRPC 和管理端口。每个池单独部署，IOT_SCRIPT_POOL__NAME 必填。
+# 私钥由 IOT_SCRIPT_SERVICE_TOKEN__KEYS__SCRIPTDEV1__PRIVATE_KEY_FILE 提供，
+# 公钥由 IOT_SCRIPT_PRINCIPAL_TOKEN__KEYS__<KID>__PUBLIC_KEY_FILE 提供。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 5s
+
+grpc:
+  addr: ":9000"
+  max_recv_msg_size: 4194304
+  max_send_msg_size: 17825792
+
+principal_token:
+  keys:
+    processordev1:
+      service: processor
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
+    productdev1:
+      service: product
+      principal_types: [service]
+
+service_token:
+  active: scriptdev1
+
+internal:
+  callers:
+    processor: ["script:rawData:decode", "script:rawData:encode", "script:payload:transform"]
+    command: ["script:rawData:encode"]
+    product: ["script:draftScript:run"]
+
+product:
+  target: dns:///product:9000
+  timeout: 1s
+
+exec:
+  slots: 4
+  max_pending_batches: 256
+  max_pending_bytes: 134217728
+
+worker:
+  memory_limit_bytes: 268435456
+
+tenant:
+  max_concurrency: 2
+  max_queued: 32
+  max_pending_bytes: 50331648
+
+breaker:
+  resource_consecutive: 5
+  resource_ratio: 0.5
+  resource_min_samples: 20
+  failure_consecutive: 100
+  window: 60s
+  open_timeout: 30s
+
+cache:
+  max_entries: 4096
+  max_bytes: 67108864

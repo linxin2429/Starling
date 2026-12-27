@@ -61,7 +61,7 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, "device", d.NATS.User)
 	assert.Equal(t, "device_app", d.Migrate.AppRole)
 	assert.Equal(t, "device_platform", d.Migrate.PlatformRole)
-	assert.Equal(t, int32(16), d.DB.MaxConns)
+	assert.Equal(t, int32(24), d.DB.MaxConns)
 	assert.Equal(t, 5*time.Second, d.DB.StatementTimeout)
 	assert.Equal(t, int32(2), d.DBPlatform.MaxConns)
 	assert.True(t, d.DBPlatform.AllowPlatform)
@@ -88,6 +88,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, time.Second, d.RateLimit.Batch.Period)
 	assert.Equal(t, 20, d.RateLimit.SecretDevices.Rate)
 	assert.Equal(t, 2000, d.RateLimit.SecretDevices.Burst)
+	assert.Equal(t, 2, d.RateLimit.Debug.Rate)
+	assert.Equal(t, 10, d.RateLimit.Debug.Burst)
+	assert.Equal(t, time.Second, d.RateLimit.Debug.Period)
 	assert.Equal(t, int64(1000), d.Broadcast.MaxVersionJump)
 	assert.Equal(t, 5*time.Minute, d.ProductCache.TTL)
 	assert.Equal(t, 30*time.Second, d.ProductCache.NegativeTTL)
@@ -96,12 +99,14 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.True(t, d.OSS.PathStyle)
 	assert.Equal(t, map[string][]string{
 		"product":   {PermCountProductDevices},
-		"connector": {PermResolveDeviceAuthContext},
+		"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets},
 		"command":   {PermResolveDeviceTargets},
 		"data":      {PermResolveDeviceTargets},
+		"push":      {PermResolveDeviceTargets},
 		"pki":       {PermResolveDeviceIdentity},
 	}, d.Internal.Callers)
-	assert.Equal(t, 11, d.ConsumerConcurrency(), "8 个分区的 device-status + device-dom-product + 两个任务执行者")
+	assert.Equal(t, 2, StatusConcurrencyPerPartition)
+	assert.Equal(t, 19, d.ConsumerConcurrency(), "8 个分区各两个 device-status + device-dom-product + 两个任务执行者")
 	require.Error(t, d.Validate(), "默认配置缺少密钥与连接，不能通过校验")
 
 	c := validConfig(t)
@@ -117,7 +122,7 @@ func TestDerivedPools(t *testing.T) {
 	}{
 		{"min_zero", 0},
 		{"min_above_derived_max", 12},
-		{"min_equals_business_max", 16},
+		{"min_equals_business_max", 24},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,11 +186,11 @@ func TestValidateErrors(t *testing.T) {
 			"db_platform.allow_platform 必须为 true",
 		},
 		{"missing_platform_dsn", func(c *Config) { c.DBPlatform.DSN = "" }, "db_platform: db.dsn 不能为空"},
-		// 默认 8 个分区：消费者 11 + 保留 5 = 16
-		{"business_pool_too_small", func(c *Config) { c.DB.MaxConns = 15 }, "db.max_conns 须 ≥ 消费者并发合计 11 + 5 = 16"},
+		// 默认 8 个分区：消费者 19 + 保留 5 = 24
+		{"business_pool_too_small", func(c *Config) { c.DB.MaxConns = 16 }, "db.max_conns 须 ≥ 消费者并发合计 19 + 5 = 24"},
 		{
 			"business_pool_too_small_for_partitions", func(c *Config) { c.NATS.Partitions = 16 },
-			"db.max_conns 须 ≥ 消费者并发合计 19 + 5 = 24",
+			"db.max_conns 须 ≥ 消费者并发合计 35 + 5 = 40",
 		},
 		{"query_pool_zero", func(c *Config) { c.QueryDB.MaxConns = 0 }, "query_db: db.max_conns 取值 1～1000"},
 		{"internal_pool_zero", func(c *Config) { c.InternalDB.MaxConns = 0 }, "internal_db: db.max_conns 取值 1～1000"},
@@ -302,6 +307,7 @@ func TestValidateErrors(t *testing.T) {
 		{"cache_negative_above_ttl", func(c *Config) {
 			c.ProductCache.TTL, c.ProductCache.NegativeTTL = 10*time.Second, 20*time.Second
 		}, "product_cache.negative_ttl 须在 (0, 30s] 内且不超过 ttl"},
+		{"invalid_debug_limit", func(c *Config) { c.RateLimit.Debug.Burst = 0 }, "ratelimit.debug: INVALID_ARGUMENT"},
 		{"invalid_batch_limit", func(c *Config) { c.RateLimit.Batch.Rate = 0 }, "ratelimit.batch: INVALID_ARGUMENT"},
 		{
 			"invalid_secret_limit", func(c *Config) { c.RateLimit.SecretDevices.Period = 0 },
@@ -355,11 +361,11 @@ func TestValidateBoundaries(t *testing.T) {
 			c.Task.URLTTL, c.Query.ConcurrencyPerTenant = time.Hour, 8
 			c.ProductCache.NegativeTTL = productclient.MaxNegativeTTL
 		}},
-		// 消费者合计 11 + 保留 5 = 16，恰好满足
-		{"business_pool_exact", func(c *Config) { c.DB.MaxConns = 16 }},
-		{"fewer_partitions", func(c *Config) { c.NATS.Partitions, c.DB.MaxConns = 4, 12 }},
+		// 消费者合计 19 + 保留 5 = 24，恰好满足
+		{"business_pool_exact", func(c *Config) { c.DB.MaxConns = 24 }},
+		{"fewer_partitions", func(c *Config) { c.NATS.Partitions, c.DB.MaxConns = 4, 16 }},
 		// partitions 未配置时按 pkg/mq 的默认 8 个分区计算
-		{"default_partitions", func(c *Config) { c.NATS.Partitions, c.DB.MaxConns = 0, 16 }},
+		{"default_partitions", func(c *Config) { c.NATS.Partitions, c.DB.MaxConns = 0, 24 }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -463,7 +469,10 @@ func composeEnviron(t *testing.T) map[string]string {
 	priv, err := k.MarshalPEM()
 	require.NoError(t, err)
 	files["SERVICE_TOKEN__KEYS__DEVICEDEV1__PRIVATE_KEY"] = string(priv)
-	for _, kid := range []string{"APIGWDEV1", "PRODUCTDEV1", "PKIDEV1", "DATADEV1", "CONNECTORDEV1"} {
+	for _, kid := range []string{
+		"APIGWDEV1", "PRODUCTDEV1", "PKIDEV1", "DATADEV1", "CONNECTORDEV1",
+		"COMMANDDEV1", "PUSHDEV1",
+	} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(sk.Public().Key)
@@ -490,18 +499,20 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
 	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey)
-	require.Len(t, cfg.PrincipalToken.Keys, 5)
+	require.Len(t, cfg.PrincipalToken.Keys, 7)
 	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
 	assert.Equal(t, []string{"user", "app", "service"}, cfg.PrincipalToken.Keys["apigwdev1"].PrincipalTypes)
 	for kid, svc := range map[string]string{
 		"productdev1": "product", "pkidev1": "pki", "datadev1": "data", "connectordev1": "connector",
+		"commanddev1": "command", "pushdev1": "push",
 	} {
 		assert.Equal(t, svc, cfg.PrincipalToken.Keys[kid].Service, kid)
 		assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys[kid].PrincipalTypes, kid)
 	}
 	assert.Equal(t, "device", cfg.NATS.User)
 	assert.Equal(t, "dev-s3-device", cfg.OSS.AccessKey)
-	assert.Equal(t, int32(16), cfg.DB.MaxConns)
+	assert.Equal(t, int32(24), cfg.DB.MaxConns)
+	assert.Equal(t, DefaultConfig().RateLimit.Debug, cfg.RateLimit.Debug)
 	assert.Equal(t, []string{"dom.device.device.access_revoked"}, cfg.Outbox.PrioritySubjects)
 
 	// 生产环境由 conf.Load 执行同样的检查：.env.example 的开发值全部被拒绝。KEK 没有开发前缀，只能由指纹拦截

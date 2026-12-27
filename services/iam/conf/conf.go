@@ -274,13 +274,13 @@ type AuditConfig struct {
 type AuditConsumerConfig struct {
 	// AckWait 默认 30s。
 	AckWait time.Duration `koanf:"ack_wait"`
-	// HandleTimeout 为单条消息的处理超时，默认 15s，不得超过 AckWait 的 80%（pkg/mq 为续期与确认预留 1/5）。
+	// HandleTimeout 为整批消息的处理超时，默认 15s，不得超过 AckWait 的 80%（pkg/mq 为续期与确认预留 1/5）。
 	HandleTimeout time.Duration `koanf:"handle_timeout"`
-	// BatchSize 默认 64。
+	// BatchSize 为每次拉取与每批处理的消息数上限，默认 64。
 	BatchSize int `koanf:"batch_size"`
-	// Concurrency 默认 4。
+	// Concurrency 为并发处理的批数，默认 4。
 	Concurrency int `koanf:"concurrency"`
-	// MaxAckPending 默认 1024（≥ 副本数 × 并发 × BatchSize）。
+	// MaxAckPending 默认 1024（≥ 副本数 ×（1 + 并发）× BatchSize）。
 	MaxAckPending int `koanf:"max_ack_pending"`
 	// MaxDeliver 默认 5，之后进入 dlq.iam.iam-audit。
 	MaxDeliver int `koanf:"max_deliver"`
@@ -344,7 +344,11 @@ func DefaultConfig() Config {
 			"product": {PermResolveRolePermissions},
 			"device":  {PermResolveRolePermissions, PermExpandDepartments},
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},
-			"data":    {PermListTenantStates},
+			// 数据面服务的部门范围交由 device 展开；仅 connector 与 data 需要全量租户状态。
+			"connector": {PermListTenantStates, PermResolveRolePermissions},
+			"command":   {PermResolveRolePermissions},
+			"data":      {PermListTenantStates, PermResolveRolePermissions},
+			"push":      {PermResolveRolePermissions},
 		}},
 		Refresh: RefreshConfig{ReuseGrace: 5 * time.Second},
 		Captcha: CaptchaConfig{TTL: 2 * time.Minute},

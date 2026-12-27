@@ -68,6 +68,9 @@ const (
 	RuleColumnNameConflict = "column_name_conflict"
 )
 
+// RuleReservedServiceIdentifier 表示新增服务使用应答 Topic 的 _reply 后缀。规划时检查，保留旧台账的可读性。
+const RuleReservedServiceIdentifier = "reserved_service_identifier"
+
 // 兼容性规则（Plan，product 映射为 PRODUCT_TSL_INCOMPATIBLE），级别为错误。
 const (
 	// RuleTypeChanged 表示类型签名与台账不同。

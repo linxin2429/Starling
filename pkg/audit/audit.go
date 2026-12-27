@@ -1,4 +1,5 @@
-// Package audit 构造统一的业务审计记录 iot.event.v1.AuditRecord，并在业务事务内经 outbox 写入（ADR-0028）。
+// Package audit 构造统一的业务审计记录 iot.event.v1.AuditRecord。
+// 业务事务内经 outbox 写入（ADR-0028），无业务事务的操作可按 ADR-0043 同步发布。
 //
 // 用法（data 层的 Auditor 适配器，在 biz 的 Transactor.InTx 内被调用）：
 //
@@ -16,6 +17,7 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +50,9 @@ const (
 
 // tokenPattern 是 subject 中 entity / action 段的格式（小写下划线，MQ-13）。
 var tokenPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// reasonPattern 只接受 ERR-01 的原因码，拒绝把原始错误消息或凭据带入审计。
+var reasonPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`)
 
 // Actor 是审计记录的操作者。
 type Actor struct {
@@ -98,6 +103,10 @@ type Entry struct {
 	Method string
 	// Permission 覆盖权限码；为空时取方法 (iot.common.v1.auth) 声明的权限码。
 	Permission string
+	// Result 是被审计操作的结果，零值按成功处理。
+	Result eventv1.AuditRecord_Result
+	// ErrorReason 为失败时必填的错误原因码（ERR-01），成功时必须为空。
+	ErrorReason string
 }
 
 // EventWriter 在事务中写入待发布事件（outbox.Writer 实现）。
@@ -120,10 +129,22 @@ type Recorder struct {
 
 // NewRecorder 创建记录器；service 为本服务名（记录的 source 与 subject 第 2 段）。
 func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, error) {
-	if !tokenPattern.MatchString(service) || w == nil {
-		return nil, errors.New("audit: 需要合法的服务名与事件写入器")
+	if w == nil {
+		return nil, errors.New("audit: 缺少事件写入器")
 	}
-	r := &Recorder{service: service, writer: w, clock: clock.Real()}
+	r, err := newRecorder(service, opts)
+	if err != nil {
+		return nil, err
+	}
+	r.writer = w
+	return r, nil
+}
+
+func newRecorder(service string, opts []Option) (*Recorder, error) {
+	if !tokenPattern.MatchString(service) {
+		return nil, errors.New("audit: 服务名不合法")
+	}
+	r := &Recorder{service: service, clock: clock.Real()}
 	for _, o := range opts {
 		o(r)
 	}
@@ -132,26 +153,35 @@ func NewRecorder(service string, w EventWriter, opts ...Option) (*Recorder, erro
 
 // Record 构造审计记录并在 tx（业务事务）中写入 outbox，与业务数据一起提交或回滚。
 func (r *Recorder) Record(ctx context.Context, tx *gorm.DB, e Entry) error {
-	rec, err := r.Build(ctx, e)
+	ev, err := r.event(ctx, e)
 	if err != nil {
 		return err
 	}
+	return r.writer.Add(ctx, tx, ev)
+}
+
+func (r *Recorder) event(ctx context.Context, e Entry) (mq.Event, error) {
+	rec, err := r.Build(ctx, e)
+	if err != nil {
+		return mq.Event{}, err
+	}
 	id, err := uuid.Parse(rec.GetId())
 	if err != nil {
-		return fmt.Errorf("audit: %w", err)
+		return mq.Event{}, fmt.Errorf("audit: %w", err)
 	}
 	tenant, err := uuid.Parse(rec.GetTenantId())
 	if err != nil {
-		return fmt.Errorf("audit: %w", err)
+		return mq.Event{}, fmt.Errorf("audit: %w", err)
 	}
-	return r.writer.Add(ctx, tx, mq.Event{
+	return mq.Event{
 		Subject: mq.AuditSubject(r.service, e.Entity, e.Action),
+		Source:  mq.SourceOf(r.service),
 		Type:    CEType,
 		ID:      id,
 		Tenant:  tenant,
 		Time:    rec.GetOccurTime().AsTime(),
 		Payload: rec,
-	})
+	}, nil
 }
 
 // Build 构造审计记录（不写入）；Record 内部使用，也便于测试断言记录内容。
@@ -176,7 +206,8 @@ func (r *Recorder) Build(ctx context.Context, e Entry) (*eventv1.AuditRecord, er
 		Action:        e.Action,
 		ResourceType:  e.ResourceType,
 		ResourceName:  e.ResourceName,
-		Result:        eventv1.AuditRecord_RESULT_SUCCEEDED,
+		Result:        cmp.Or(e.Result, eventv1.AuditRecord_RESULT_SUCCEEDED),
+		ErrorReason:   e.ErrorReason,
 		RequestId:     grpcx.RequestID(ctx),
 		OccurTime:     timestamppb.New(occur),
 	}
@@ -206,6 +237,18 @@ func (e Entry) validate() error {
 	if e.Old != nil && e.New != nil &&
 		e.Old.ProtoReflect().Descriptor().FullName() != e.New.ProtoReflect().Descriptor().FullName() {
 		return errors.New("audit: 变更前后的值必须是同一种消息")
+	}
+	switch e.Result {
+	case eventv1.AuditRecord_RESULT_UNSPECIFIED, eventv1.AuditRecord_RESULT_SUCCEEDED:
+		if e.ErrorReason != "" {
+			return errors.New("audit: 成功记录不能包含 error_reason")
+		}
+	case eventv1.AuditRecord_RESULT_FAILED:
+		if !reasonPattern.MatchString(e.ErrorReason) {
+			return errors.New("audit: 失败记录必须包含合法的 error_reason")
+		}
+	default:
+		return fmt.Errorf("audit: 未知的操作结果 %d", e.Result)
 	}
 	return nil
 }

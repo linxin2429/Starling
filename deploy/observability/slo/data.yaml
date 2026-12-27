@@ -1,0 +1,114 @@
+# data 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/data.rules.yaml。
+version: "prometheus/v1"
+service: "data"
+labels:
+  team: platform
+slos:
+  - name: "query-availability"
+    objective: 99.9
+    description: "北向 gRPC 请求未返回服务端错误的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[{{.window}}]))
+    alerting:
+      name: IotDataQueryAvailabilityBudgetBurn
+      labels:
+        service: data
+      annotations:
+        runbook_url: "docs/ops/runbooks/data/iot-data-query-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "latest-latency"
+    objective: 99
+    description: "最新值查询在 100 ms 内完成的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="latest"}[{{.window}}])) - sum(rate(iot_data_query_duration_seconds_bucket{query="latest", le="0.1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="latest"}[{{.window}}]))
+    alerting:
+      name: IotDataQueryLatencyHigh
+      labels:
+        service: data
+        query: latest
+      annotations:
+        runbook_url: "docs/ops/runbooks/data/iot-data-query-latency-high.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "raw-latency"
+    objective: 99
+    description: "原始数据查询在 500 ms 内完成的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="raw"}[{{.window}}])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="raw"}[{{.window}}]))
+    alerting:
+      name: IotDataQueryLatencyHigh
+      labels:
+        service: data
+        query: raw
+      annotations:
+        runbook_url: "docs/ops/runbooks/data/iot-data-query-latency-high.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "aggregate-latency"
+    objective: 99
+    description: "聚合查询在 2 秒内完成的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[{{.window}}])) - sum(rate(iot_data_query_duration_seconds_bucket{query="aggregate", le=~"2([.]0)?"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_data_query_duration_seconds_count{query="aggregate"}[{{.window}}]))
+    alerting:
+      name: IotDataQueryLatencyHigh
+      labels:
+        service: data
+        query: aggregate
+      annotations:
+        runbook_url: "docs/ops/runbooks/data/iot-data-query-latency-high.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "write-latency"
+    objective: 99
+    description: "事件发布到 TDengine 写入成功在 1 秒内的比例，包含熔断等待"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[{{.window}}])) - sum(rate(iot_data_writer_end_to_end_seconds_bucket{consumer="data-writer-tdengine", le=~"1([.]0)?"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_data_writer_end_to_end_seconds_count{consumer="data-writer-tdengine"}[{{.window}}]))
+    alerting:
+      name: IotDataWriteLatencyBudgetBurn
+      labels:
+        service: data
+      annotations:
+        runbook_url: "docs/ops/runbooks/data/iot-data-write-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

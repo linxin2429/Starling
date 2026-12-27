@@ -1,12 +1,8 @@
-{{- $extra := .Values.additionalKeyIDs | default dict }}
-{{- $kids := concat (values .Values.keyIDs) ($extra.jwt | default list) ($extra.refresh | default list) }}
-{{- if ne (len (uniq $kids)) (len $kids) }}{{ fail "kid 不得重复" }}{{ end }}
-{{- if not .Values.migrationAccessFor }}
-{{- $scale := .Values.autoscaling }}
-{{- if gt (int $scale.minReplicas) (int $scale.maxReplicas) }}{{ fail "minReplicas 不能超过 maxReplicas" }}{{ end }}
-{{- range $name := list "iam" "product" "device" "pki" "apigw" }}
+{{- if not (or .Values.migrationAccessFor .Values.readerAccessFor .Values.writerAccessFor) }}
+{{- range $name := include "starling.names" . | fromJsonArray }}
 {{- $id := printf "%s-%s" (include "starling.instance" $) $name }}
 {{- $ctx := dict "root" $ "name" $name "id" $id "role" "serve" }}
+{{- $script := hasPrefix "script-" $name }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -17,7 +13,12 @@ metadata:
 spec:
   revisionHistoryLimit: 5
   strategy:
+    {{- if has $name (list "connector" "processor" "command" "data-writer") }}
+    # 到达消费者的 MaxAckPending 预算上限时，升级不额外启动拉取副本。
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
+    {{- else }}
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+    {{- end }}
   selector:
     matchLabels:
       {{- include "starling.selector" $ctx | nindent 6 }}
@@ -36,34 +37,26 @@ metadata:
   name: {{ $id }}
   labels:
     {{- include "starling.labels" $ctx | nindent 4 }}
+    {{- if $script }}
+    starling.io/job: script
+    {{- end }}
 spec:
   type: ClusterIP
+  {{- if $script }}
+  # 由 gRPC round_robin 在同池的就绪副本间分配请求。
+  clusterIP: None
+  {{- end }}
   selector:
     {{- include "starling.selector" $ctx | nindent 4 }}
   ports:
-    {{- if ne $name "apigw" }}
-    - {name: grpc, port: 9000, targetPort: grpc, appProtocol: kubernetes.io/h2c}
+    {{- range include "starling.ports" $name | fromJsonArray }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .name }}
+      {{- if eq .name "grpc" }}
+      appProtocol: kubernetes.io/h2c
+      {{- end }}
     {{- end }}
-    {{- if has $name (list "iam" "apigw") }}
-    - {name: http, port: 8080, targetPort: http}
-    {{- end }}
-    - {name: admin, port: 9090, targetPort: admin}
----
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: {{ $id }}
-  labels:
-    {{- include "starling.labels" $ctx | nindent 4 }}
-spec:
-  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $id }}}
-  minReplicas: {{ $scale.minReplicas }}
-  maxReplicas: {{ $scale.maxReplicas }}
-  metrics:
-    - type: Resource
-      resource:
-        name: cpu
-        target: {type: Utilization, averageUtilization: {{ $scale.cpuUtilization }}}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -87,7 +80,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-  jobLabel: app.kubernetes.io/name
+  jobLabel: {{ ternary "starling.io/job" "app.kubernetes.io/name" $script }}
   scrapeProtocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
   selector:
     matchLabels:
@@ -97,10 +90,9 @@ spec:
       path: /metrics
       interval: 15s
       scrapeTimeout: 10s
-      # 告警和看板使用服务短名，避免 release 前缀进入 service 标签。
       relabelings:
         - action: replace
           targetLabel: service
-          replacement: {{ $name | quote }}
+          replacement: {{ ternary "script" $name $script | quote }}
 {{- end }}
 {{- end }}

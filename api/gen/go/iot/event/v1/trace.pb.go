@@ -98,9 +98,56 @@ func (ConnectionTraceKind) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{0}
 }
 
+// MessageTraceBatch 是同一处理批次中租户与分区都相同的一组报文追踪（ADR-0047）。
+// ce-type 为 iot.device.message.traced.v2，生产方为 processor，ce-time 为第一条的 receive_time。
+// ce-id 与 Nats-Msg-Id 由全部 mid 确定性派生，只有一条时等于它的 mid。
+type MessageTraceBatch struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 按处理次序排列。编码后超过 64 KiB 时拆成多条消息，单条追踪自身超过时单独成为一条消息。
+	Traces        []*MessageTrace `protobuf:"bytes,1,rep,name=traces,proto3" json:"traces,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MessageTraceBatch) Reset() {
+	*x = MessageTraceBatch{}
+	mi := &file_iot_event_v1_trace_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MessageTraceBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MessageTraceBatch) ProtoMessage() {}
+
+func (x *MessageTraceBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_trace_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MessageTraceBatch.ProtoReflect.Descriptor instead.
+func (*MessageTraceBatch) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *MessageTraceBatch) GetTraces() []*MessageTrace {
+	if x != nil {
+		return x.Traces
+	}
+	return nil
+}
+
 // MessageTrace 是一条 PUBLISH 上行信封的处理记录，写入 msg_log，供「按 mid 查全链路」使用。
-// ce-type 为 iot.device.message.traced.v1，生产方为 processor：每条 UPLINK_KIND_PUBLISH 信封处理结束时发一条，
-// 包括校验失败、去重命中与模拟注入的信封。ce-id 与 Nats-Msg-Id 为被追踪信封的 mid，ce-time 为 receive_time。
+// 每条 UPLINK_KIND_PUBLISH 信封处理结束时产生一条，包括校验失败、去重命中与模拟注入的信封，随 MessageTraceBatch 发布。
 // msg_log 主键为 (ts = receive_time, mid)，同一信封重投时整行覆盖。
 type MessageTrace struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -158,7 +205,7 @@ type MessageTrace struct {
 
 func (x *MessageTrace) Reset() {
 	*x = MessageTrace{}
-	mi := &file_iot_event_v1_trace_proto_msgTypes[0]
+	mi := &file_iot_event_v1_trace_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -170,7 +217,7 @@ func (x *MessageTrace) String() string {
 func (*MessageTrace) ProtoMessage() {}
 
 func (x *MessageTrace) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_event_v1_trace_proto_msgTypes[0]
+	mi := &file_iot_event_v1_trace_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -183,7 +230,7 @@ func (x *MessageTrace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MessageTrace.ProtoReflect.Descriptor instead.
 func (*MessageTrace) Descriptor() ([]byte, []int) {
-	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{0}
+	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *MessageTrace) GetMid() string {
@@ -381,7 +428,7 @@ type ConnectionTrace struct {
 
 func (x *ConnectionTrace) Reset() {
 	*x = ConnectionTrace{}
-	mi := &file_iot_event_v1_trace_proto_msgTypes[1]
+	mi := &file_iot_event_v1_trace_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -393,7 +440,7 @@ func (x *ConnectionTrace) String() string {
 func (*ConnectionTrace) ProtoMessage() {}
 
 func (x *ConnectionTrace) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_event_v1_trace_proto_msgTypes[1]
+	mi := &file_iot_event_v1_trace_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -406,7 +453,7 @@ func (x *ConnectionTrace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectionTrace.ProtoReflect.Descriptor instead.
 func (*ConnectionTrace) Descriptor() ([]byte, []int) {
-	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{1}
+	return file_iot_event_v1_trace_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ConnectionTrace) GetId() string {
@@ -532,7 +579,9 @@ var File_iot_event_v1_trace_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_trace_proto_rawDesc = "" +
 	"\n" +
-	"\x18iot/event/v1/trace.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1biot/event/v1/envelope.proto\"\x8f\a\n" +
+	"\x18iot/event/v1/trace.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1biot/event/v1/envelope.proto\"T\n" +
+	"\x11MessageTraceBatch\x12?\n" +
+	"\x06traces\x18\x01 \x03(\v2\x1a.iot.event.v1.MessageTraceB\v\xbaH\b\x92\x01\x05\b\x01\x10\x80\bR\x06traces\"\x8f\a\n" +
 	"\fMessageTrace\x12\x1a\n" +
 	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x12%\n" +
 	"\ttenant_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12'\n" +
@@ -612,28 +661,30 @@ func file_iot_event_v1_trace_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_event_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_event_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_iot_event_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_iot_event_v1_trace_proto_goTypes = []any{
 	(ConnectionTraceKind)(0),      // 0: iot.event.v1.ConnectionTraceKind
-	(*MessageTrace)(nil),          // 1: iot.event.v1.MessageTrace
-	(*ConnectionTrace)(nil),       // 2: iot.event.v1.ConnectionTrace
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 4: google.protobuf.Duration
-	(Protocol)(0),                 // 5: iot.event.v1.Protocol
+	(*MessageTraceBatch)(nil),     // 1: iot.event.v1.MessageTraceBatch
+	(*MessageTrace)(nil),          // 2: iot.event.v1.MessageTrace
+	(*ConnectionTrace)(nil),       // 3: iot.event.v1.ConnectionTrace
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 5: google.protobuf.Duration
+	(Protocol)(0),                 // 6: iot.event.v1.Protocol
 }
 var file_iot_event_v1_trace_proto_depIdxs = []int32{
-	3, // 0: iot.event.v1.MessageTrace.receive_time:type_name -> google.protobuf.Timestamp
-	4, // 1: iot.event.v1.MessageTrace.process_latency:type_name -> google.protobuf.Duration
-	5, // 2: iot.event.v1.MessageTrace.protocol:type_name -> iot.event.v1.Protocol
-	0, // 3: iot.event.v1.ConnectionTrace.kind:type_name -> iot.event.v1.ConnectionTraceKind
-	3, // 4: iot.event.v1.ConnectionTrace.occur_time:type_name -> google.protobuf.Timestamp
-	5, // 5: iot.event.v1.ConnectionTrace.protocol:type_name -> iot.event.v1.Protocol
-	4, // 6: iot.event.v1.ConnectionTrace.keepalive:type_name -> google.protobuf.Duration
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	2, // 0: iot.event.v1.MessageTraceBatch.traces:type_name -> iot.event.v1.MessageTrace
+	4, // 1: iot.event.v1.MessageTrace.receive_time:type_name -> google.protobuf.Timestamp
+	5, // 2: iot.event.v1.MessageTrace.process_latency:type_name -> google.protobuf.Duration
+	6, // 3: iot.event.v1.MessageTrace.protocol:type_name -> iot.event.v1.Protocol
+	0, // 4: iot.event.v1.ConnectionTrace.kind:type_name -> iot.event.v1.ConnectionTraceKind
+	4, // 5: iot.event.v1.ConnectionTrace.occur_time:type_name -> google.protobuf.Timestamp
+	6, // 6: iot.event.v1.ConnectionTrace.protocol:type_name -> iot.event.v1.Protocol
+	5, // 7: iot.event.v1.ConnectionTrace.keepalive:type_name -> google.protobuf.Duration
+	8, // [8:8] is the sub-list for method output_type
+	8, // [8:8] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_iot_event_v1_trace_proto_init() }
@@ -648,7 +699,7 @@ func file_iot_event_v1_trace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_event_v1_trace_proto_rawDesc), len(file_iot_event_v1_trace_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -66,7 +66,7 @@ func deviceToProto(d *biz.Device) *devicev1.Device {
 	if c := d.Connectivity; c != nil {
 		out.Connectivity = &devicev1.DeviceConnectivity{
 			State: connStates[c.State], ChangeTime: timestamppb.New(c.ChangeTime), Reason: c.Reason,
-			Protocol: c.Protocol,
+			Protocol: c.Protocol, Epoch: c.Epoch,
 		}
 	}
 	return out
@@ -191,10 +191,15 @@ func keysetOf(d *biz.Device) []string {
 	return []string{d.CreatedAt.UTC().Format(time.RFC3339Nano), d.ID.String()}
 }
 
-// RegisterDeviceAudit 注册设备审计值的编码：设备（*biz.Device）、PATCH 的前后值（只含变化的字段）与密钥摘要。
+// RegisterDeviceAudit 注册设备审计值的编码：设备（*biz.Device）、PATCH 的前后值（只含变化的字段）、密钥与调试摘要。
 func RegisterDeviceAudit(c *aip.Codec) {
 	aip.Register(c, func(v *biz.Device) (proto.Message, error) { return deviceToProto(v), nil })
 	aip.Register(c, func(v *biz.DevicePatchAudit) (proto.Message, error) { return patchToProto(v) })
+	aip.Register(c, func(v *biz.DeviceDebugAudit) (proto.Message, error) {
+		return &devicev1.DeviceDebugAuditSummary{
+			Mid: v.MID.String(), Topic: v.Topic, PayloadSizeBytes: v.PayloadSize,
+		}, nil
+	})
 	aip.Register(c, func(v *biz.DeviceSecretAudit) (proto.Message, error) {
 		return &devicev1.DeviceSecretAuditSummary{CredentialRevision: v.CredentialRevision}, nil
 	})

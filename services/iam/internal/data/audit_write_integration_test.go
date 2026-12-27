@@ -154,6 +154,58 @@ FROM audit_log WHERE tenant_id = ? AND id = ?`, e.a, r.ID).Row().Scan(&got.Actor
 	require.Error(t, err, "必须在事务内调用")
 }
 
+// TestAuditLogWriterBatch 覆盖多行写入：全部新写入、含重复与跨租户冲突时只返回新插入的行数、一行被拒绝时整条语句失败。
+func TestAuditLogWriterBatch(t *testing.T) {
+	e := newAuditWriteEnv(t)
+	at := e.clk.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	insert := func(tenant uuid.UUID, rs ...*biz.AuditRecord) (int, error) {
+		var n int
+		err := e.tx.InTx(t.Context(), tenant, func(ctx context.Context) error {
+			var err error
+			n, err = e.w.InsertAuditLogs(ctx, rs)
+			return err
+		})
+		return n, err
+	}
+
+	first, second := e.record(e.a, at), e.record(e.a, at)
+	// 可空列与非空列混在同一条语句中。
+	second.ActorTenantID, second.SessionID, second.ClientIP, second.OldValue, second.ChangedFields = uuid.Nil, "",
+		netip.Addr{}, nil, nil
+	n, err := insert(e.a, first, second)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.True(t, e.exists(t, e.a, e.a, first))
+	assert.True(t, e.exists(t, e.a, e.a, second))
+
+	// 已存在的行与同一语句内重复的行都不写入。
+	third := e.record(e.a, at)
+	n, err = insert(e.a, first, third, third)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	// 主键被其他租户占用的行不写入，也不计数。
+	clash, own := e.record(e.b, at), e.record(e.b, at)
+	clash.ID = first.ID
+	n, err = insert(e.b, clash, own)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.False(t, e.exists(t, e.b, e.b, clash))
+
+	good, bad := e.record(e.a, at), e.record(e.a, at)
+	bad.Source = "Bad"
+	_, err = insert(e.a, good, bad)
+	require.ErrorIs(t, err, biz.ErrAuditRejected)
+	assert.False(t, e.exists(t, e.a, e.a, good), "整条语句失败，不留下部分写入")
+
+	_, err = insert(e.a, good, e.record(e.b, at))
+	require.Error(t, err, "RLS 拒绝写入其他租户的行")
+	require.NotErrorIs(t, err, biz.ErrAuditRejected)
+
+	_, err = e.w.InsertAuditLogs(t.Context(), []*biz.AuditRecord{good})
+	require.Error(t, err, "必须在事务内调用")
+}
+
 func TestAuditLogWriterRejects(t *testing.T) {
 	e := newAuditWriteEnv(t)
 	at := e.clk.Now().UTC().Add(-time.Hour)

@@ -58,9 +58,6 @@ const (
 	DefaultKickTimeout       = 2 * time.Second
 	DefaultReconcileInterval = 30 * time.Second
 	DefaultReceiveMaximum    = 1024
-	// sysTopicInterval 是 $SYS 主题的发布间隔：mochi v2.7.9 无法关闭 $SYS 发布（0 会被改为缺省 1 秒），
-	// 只能设成极大值，启动时仍会发布一次（无订阅者，没有实际流量）。
-	sysTopicInterval = 1 << 30
 )
 
 // nodePattern 是节点 ID 的格式：节点 ID 是 NATS subject 的一个 token（MQ-13）。
@@ -97,8 +94,6 @@ type Config struct {
 	ReconcileInterval time.Duration
 	// ReceiveMaximum 为服务端 Receive Maximum（MQTT 5 CONNACK 通告），默认 1024。
 	ReceiveMaximum uint16
-	// DisableCollisionGuard 为 true 时关闭报文标识符冲突的钩子规避，用于复现 mochi v2.7.9 的问题。
-	DisableCollisionGuard bool
 }
 
 // withDefaults 返回填充缺省值后的配置。

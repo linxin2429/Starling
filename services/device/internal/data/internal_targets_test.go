@@ -23,7 +23,7 @@ func TestTargetsSQL(t *testing.T) {
 
 	query, args, err := targetsSQL(testTenant, &biz.DeviceFilter{Expr: f}, scope, cursor, 11)
 	require.NoError(t, err)
-	assert.Contains(t, query, "SELECT d.id, d.product_id, d.created_at FROM device d WHERE d.tenant_id = ? AND "+
+	assert.Contains(t, query, "SELECT d.id, d.product_id, d.created_at, d.name FROM device d WHERE d.tenant_id = ? AND "+
 		"d.deleted_at IS NULL AND (d.created_by = ?) AND (")
 	assert.Contains(t, query, "AND (d.created_at, d.id) > (?, ?) ORDER BY d.created_at, d.id LIMIT ?")
 	_, n := rebind(query)

@@ -57,6 +57,9 @@ for key in "${keys[@]}"; do
     digest_pem "$path"
   done
 done
+if [[ -d $dir/mqtt ]]; then
+  for file in trust.pem server.crt server.key; do digest_pem "$dir/mqtt/$file"; done
+fi
 if [[ -d $dir/pki ]]; then
   certs=("$dir"/pki/ca/*.crt)
   (("${#certs[@]}" >= 2)) || fail "缺少本地 CA 证书"

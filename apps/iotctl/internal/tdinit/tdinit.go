@@ -44,34 +44,16 @@ func ProfileByName(name string) (Profile, error) {
 	}
 }
 
-// dbSpec 是计划中一个库的固定参数（TD-06 的库清单）。
-type dbSpec struct {
-	name     string
-	keep     int
-	duration int
-	device   bool // 设备数据库：开启 CACHEMODEL 'both' 与 CACHESIZE
-}
-
-// specs 是 TD-06 规定的库清单。DURATION 满足 KEEP ≥ 3 × DURATION（TD-07）。
-var specs = []dbSpec{
-	{name: "iot_d30", keep: 30, duration: 10, device: true},
-	{name: "iot_d90", keep: 90, duration: 10, device: true},
-	{name: "iot_d365", keep: 365, duration: 30, device: true},
-	{name: "iot_d1095", keep: 1095, duration: 60, device: true},
-	{name: "iot_trace", keep: 15, duration: 1},
-	{name: "iot_ops", keep: 400, duration: 30},
-	{name: "iot_rollup", keep: 3650, duration: 90},
-}
-
 // Plan 返回 profile 对应的建库参数，按 TD-06 的库清单顺序排列。
 func Plan(p Profile) []tdx.DatabaseOptions {
+	specs := tdx.DatabaseSpecs()
 	out := make([]tdx.DatabaseOptions, 0, len(specs))
 	for _, s := range specs {
 		o := tdx.DatabaseOptions{
-			Name: s.name, KeepDays: s.keep, DurationDays: s.duration, Replica: p.Replica, Precision: "ms",
+			Name: s.Name, KeepDays: s.KeepDays, DurationDays: s.DurationDays, Replica: p.Replica, Precision: "ms",
 			VGroups: p.VGroups, WALLevel: walLevel,
 		}
-		if s.device {
+		if s.Tier != "" {
 			o.CacheModel = tdx.CacheModelBoth
 			o.CacheSizeMB = p.CacheSizeMB
 		}

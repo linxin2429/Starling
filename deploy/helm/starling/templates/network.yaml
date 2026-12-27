@@ -13,16 +13,46 @@ podSelector:
     {{- include "starling.selector" (dict "root" .root "name" .name "role" "serve") | nindent 4 }}
 {{- end -}}
 
+{{- define "starling.dns" -}}
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ .namespace | quote }}
+      podSelector:
+        matchLabels:
+          k8s-app: {{ .name | quote }}
+  ports:
+    - {port: {{ .port }}, protocol: TCP}
+    - {port: {{ .port }}, protocol: UDP}
+{{- end -}}
+
+{{/* 反向规则共享同一份端口列表。只有两个北向入口需要 iam 的 JWKS。 */}}
+{{- define "starling.callPorts" -}}
+- {port: 9000, protocol: TCP}
+{{- if and (eq .to "iam") (has .from (list "apigw" "push")) }}
+- {port: 8080, protocol: TCP}
+{{- end -}}
+{{- end -}}
+
+{{- if not (or .Values.readerAccessFor .Values.writerAccessFor) }}
 {{- $access := not (empty .Values.migrationAccessFor) }}
 {{- $role := ternary "migrate" "serve" $access }}
 {{- $peers := .Values.peers }}
-{{/* 用同一张调用关系表生成两端的规则。iam 的 JWKS 只对 apigw 开放。 */}}
-{{- $calls := dict "apigw" (list "iam" "product" "device" "pki") "iam" (list) "product" (list "iam" "device")
-    "device" (list "iam" "product") "pki" (list "iam" "device") }}
-{{- $deps := dict "iam" (list "pool" "postgres" "transit" "valkey") "apigw" (list "valkey")
-    "product" (list "pool" "transit") "device" (list "pool" "transit" "s3") "pki" (list "pool" "transit") }}
-{{- range $name, $dest := $calls }}
-{{- if not (and $access (eq $name "apigw")) }}
+{{- $calls := include "starling.activeCalls" . | fromJson }}
+{{- $deps := dict
+    "iam"         (list "pool" "postgres" "transit" "valkey")
+    "apigw"       (list "valkey")
+    "product"     (list "pool" "transit")
+    "device"      (list "pool" "transit" "s3")
+    "pki"         (list "pool" "transit")
+    "connector"   (list "valkey")
+    "processor"   (list "valkey")
+    "command"     (list "pool" "postgres" "valkey")
+    "scheduler"   (list "pool" "valkey")
+    "data-api"    (list "pool" "valkey" "tdengineReader")
+    "data-writer" (list "pool" "valkey" "tdengineWriter")
+    "push"        (list) }}
+{{- range $name := include "starling.names" . | fromJsonArray }}
 {{- $ctx := dict "root" $ "name" $name "role" $role }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -43,35 +73,37 @@ spec:
     - from:
         - {{ include "starling.peer" $peers.prometheus | nindent 10 | trim }}
       ports: [{port: 9090, protocol: TCP}]
-    {{- if eq $name "apigw" }}
+    {{- if has $name (list "apigw" "push") }}
     - from:
         - {{ include "starling.peer" $peers.gateway | nindent 10 | trim }}
       ports: [{port: 8080, protocol: TCP}]
+    {{- end }}
+    {{- if eq $name "connector" }}
+    # 设备来源不限，端口只包含 LoadBalancer 对外发布的监听。
+    - ports:
+        {{- range include "starling.devicePorts" $ | fromJsonArray }}
+        - {port: {{ .port }}, protocol: TCP}
+        {{- end }}
     {{- end }}
     {{- range $caller, $targets := $calls }}
     {{- if has $name $targets }}
     - from:
         - {{ include "starling.internal" (dict "root" $ "name" $caller) | nindent 10 | trim }}
       ports:
-        - {port: 9000, protocol: TCP}
-        {{- if and (eq $name "iam") (eq $caller "apigw") }}
-        - {port: 8080, protocol: TCP}
-        {{- end }}
+        {{- include "starling.callPorts" (dict "from" $caller "to" $name) | nindent 8 }}
     {{- end }}
     {{- end }}
   {{- end }}
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $peers.dns.namespace | quote }}
-          podSelector:
-            matchLabels:
-              k8s-app: {{ $peers.dns.name | quote }}
-      ports:
-        - {port: {{ $peers.dns.port }}, protocol: TCP}
-        - {port: {{ $peers.dns.port }}, protocol: UDP}
-    {{- $endpoints := ternary (list "postgres") (concat (list "otel" "nats") (get $deps $name)) $access }}
+    {{- include "starling.dns" $peers.dns | nindent 4 }}
+    {{- $endpoints := list "postgres" }}
+    {{- if not $access }}
+      {{- if hasPrefix "script-" $name }}
+        {{- $endpoints = list "otel" }}
+      {{- else }}
+        {{- $endpoints = concat (list "otel" "nats") (get $deps $name) }}
+      {{- end }}
+    {{- end }}
     {{- range $endpoints }}
     {{- $peer := get $peers . }}
     - to:
@@ -79,14 +111,11 @@ spec:
       ports: [{port: {{ $peer.port }}, protocol: TCP}]
     {{- end }}
     {{- if not $access }}
-    {{- range $dest }}
+    {{- range $dest := get $calls $name }}
     - to:
-        - {{ include "starling.internal" (dict "root" $ "name" .) | nindent 10 | trim }}
+        - {{ include "starling.internal" (dict "root" $ "name" $dest) | nindent 10 | trim }}
       ports:
-        - {port: 9000, protocol: TCP}
-        {{- if and (eq . "iam") (eq $name "apigw") }}
-        - {port: 8080, protocol: TCP}
-        {{- end }}
+        {{- include "starling.callPorts" (dict "from" $name "to" $dest) | nindent 8 }}
     {{- end }}
     {{- end }}
 {{- end }}

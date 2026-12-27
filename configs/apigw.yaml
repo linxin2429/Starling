@@ -33,6 +33,15 @@ backends:
     target: dns:///device:9000
   pki:
     target: dns:///pki:9000
+  connector:
+    target: dns:///connector:9000
+  processor:
+    target: dns:///processor:9000
+  data:
+    target: dns:///data-api:9000
+  command:
+    # 省略 request_timeout 时按 command 默认值等待 33s。
+    target: dns:///command:9000
 iam_internal:
   target: dns:///iam:9000
 

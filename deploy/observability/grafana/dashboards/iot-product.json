@@ -1,7 +1,7 @@
 {
   "uid": "iot-product",
   "title": "IoT 平台 / 产品与物模型 product",
-  "description": "product 的 RED 与 SLO 燃烧率、内部接口按调用方的调用与拒绝、物模型发布结果与耗时、预算余量、配额与限流、签名校验与密钥操作、outbox、依赖、下游产品缓存与运行时（deploy/observability/grafana/dashboards/iot-product.json，改动记录 0055）。指标不带租户与产品标签，按租户定位用审计与日志",
+  "description": "product 的 RED 与 SLO 燃烧率、内部接口按调用方的调用与拒绝、物模型与解析脚本发布、运行依赖、预算余量、配额与限流、签名校验与密钥操作、outbox、依赖、下游产品缓存与运行时（deploy/observability/grafana/dashboards/iot-product.json，改动记录 0055、0164）。指标不带租户与产品标签，按租户定位用审计与日志",
   "tags": ["iot", "product"],
   "timezone": "browser",
   "editable": false,
@@ -33,7 +33,7 @@
       ]
     },
     {
-      "type": "timeseries", "title": "请求速率（按服务）", "description": "grpc_server_handled_total，北向调用经 apigw 转码到四个对外服务，InternalService 只由下游服务调用", "id": 3,
+      "type": "timeseries", "title": "请求速率（按服务）", "description": "grpc_server_handled_total，北向调用经 apigw 转码到五个对外服务（含 ScriptService），InternalService 只由下游服务调用", "id": 3,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 9, "x": 6, "y": 1},
       "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
@@ -162,7 +162,7 @@
       ]
     },
     {
-      "type": "timeseries", "title": "配额拒绝", "description": "iot_product_quota_rejections_total（1 小时增量）：products_per_tenant / tsl_bytes_per_tenant / topic_classes_per_product / thing_model_versions_per_product", "id": 17,
+      "type": "timeseries", "title": "配额拒绝", "description": "iot_product_quota_rejections_total（1 小时增量）：products_per_tenant / tsl_bytes_per_tenant / topic_classes_per_product / thing_model_versions_per_product / script_versions_per_product", "id": 17,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 35},
       "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
@@ -172,13 +172,13 @@
       ]
     },
     {
-      "type": "timeseries", "title": "物模型限流", "description": "iot_ratelimit_requests_total{limiter=~\"product_tsl_.*\"}：按租户、每副本的令牌桶（试算等计算类操作与发布）", "id": 18,
+      "type": "timeseries", "title": "物模型与解析脚本限流", "description": "iot_ratelimit_requests_total{limiter=~\"product_(tsl|script)_.*\"}：按租户、每副本的令牌桶（试算、脚本草稿和发布）", "id": 18,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 35},
       "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~\"product_tsl_.*\"}[5m]))", "legendFormat": "{{limiter}} {{result}}"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~\"product_(tsl|script)_.*\"}[5m]))", "legendFormat": "{{limiter}} {{result}}"}
       ]
     },
 
@@ -372,6 +372,80 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_open_fds{service=\"product\"})", "legendFormat": "{{instance}} 已打开"},
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (process_max_fds{service=\"product\"})", "legendFormat": "{{instance}} 上限"}
+      ]
+    },
+    {"type": "row", "title": "解析脚本与调用方缓存", "id": 41, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 96}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "脚本发布结果",
+      "id": 42,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 97},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_product_script_publishes_total[10m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "脚本池熔断",
+      "id": 43,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 97},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (pool, instance) (iot_scriptclient_pool_circuit_open{service=\"product\"})", "legendFormat": "{{pool}} {{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "脚本接口返回",
+      "id": 44,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 97},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (grpc_method, grpc_code) (rate(grpc_server_handled_total{grpc_service=\"iot.product.v1.ScriptService\"}[5m]))", "legendFormat": "{{grpc_method}} {{grpc_code}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "脚本限流",
+      "id": 45,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 105},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (limiter, result) (rate(iot_ratelimit_requests_total{limiter=~\"product_script_(draft|publish)\"}[5m]))", "legendFormat": "{{limiter}} {{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "产品缓存命中率",
+      "id": 46,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 105},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (job, cache) (rate(iot_productclient_cache_requests_total{cache=~\"config|compiled\", result=\"hit\"}[5m])) / (sum by (job, cache) (rate(iot_productclient_cache_requests_total{cache=~\"config|compiled\"}[5m])) > 0)", "legendFormat": "{{job}} {{cache}}"}
+      ],
+      "description": "仅统计配置与编译对象，后者未命中才读取原始文档。"
+    },
+    {
+      "type": "timeseries",
+      "title": "产品复核",
+      "id": 47,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 105},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (job, result) (rate(iot_productclient_rechecks_total[5m]))", "legendFormat": "{{job}} {{result}}"}
       ]
     }
   ]

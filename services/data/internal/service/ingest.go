@@ -1,0 +1,139 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/services/data/internal/biz/circuit"
+	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
+	"github.com/linxin2429/Starling/services/data/internal/biz/latest"
+)
+
+// WriterMetrics 保存批次处理时间、单条结果与发布到写入的耗时。
+type WriterMetrics interface {
+	Batch(ctx context.Context, consumer string, duration time.Duration)
+	Message(ctx context.Context, consumer, result string, latency time.Duration)
+}
+
+// Consumers 把领域结果逐条映射为 MQ-49 的确认、退避、暂停或永久失败。
+type Consumers struct {
+	Decoder Decoder
+	Clock   clock.Clock
+	Metrics WriterMetrics
+	Latest  *latest.Queue
+	Valkey  *circuit.Breaker
+}
+
+// Batch 构造设备、指令或追踪批处理器；同一批内的消息可以来自不同租户。
+func (c Consumers) Batch(name string, writer *ingest.Writer) mq.BatchHandler {
+	return func(ctx context.Context, ds []*mq.Delivery) []error {
+		start := c.Clock.Now()
+		messages := make([]ingest.Message, 0, len(ds))
+		owner := make([]int, 0, len(ds))
+		for i, d := range ds {
+			messages = c.Decoder.Append(messages, &d.Message, name)
+			for len(owner) < len(messages) {
+				owner = append(owner, i)
+			}
+		}
+		return c.settle(ctx, name, ds, owner, writer.Write(ctx, messages), start)
+	}
+}
+
+// settle 记录一批的耗时与逐条记录的结果，归并为每次投递的处理结果。owner 是各条记录所属投递的下标。
+func (c Consumers) settle(
+	ctx context.Context, name string, ds []*mq.Delivery, owner []int, results []ingest.Result, start time.Time,
+) []error {
+	c.Metrics.Batch(ctx, name, c.Clock.Since(start))
+	merged := make([]ingest.Result, len(ds))
+	for i := range merged {
+		merged[i].Outcome = ingest.Invalid
+	}
+	for i, r := range results {
+		c.observe(ctx, name, ds[owner[i]], r.Outcome)
+		merged[owner[i]] = combine(merged[owner[i]], r)
+	}
+	errs := make([]error, len(ds))
+	for i, r := range merged {
+		errs[i] = deliveryResult(r)
+	}
+	return errs
+}
+
+// combine 归并同一次投递的两条记录：需要暂停或重试的优先，有一条可接受就不按永久失败处理。
+func combine(a, b ingest.Result) ingest.Result {
+	if a.Outcome == ingest.Invalid || b.Outcome != ingest.Invalid && b.Outcome > a.Outcome {
+		return b
+	}
+	return a
+}
+
+func deliveryResult(r ingest.Result) error {
+	switch r.Outcome {
+	case ingest.Invalid:
+		return mq.Permanent(r.Err)
+	case ingest.Held:
+		return mq.Hold(r.Err)
+	case ingest.Retry:
+		return r.Err
+	case ingest.Expired, ingest.Skipped:
+		return mq.ErrSkip
+	case ingest.Written:
+		return nil
+	}
+	return errors.New("未识别的写入结果")
+}
+
+func (c Consumers) observe(ctx context.Context, name string, d *mq.Delivery, result ingest.Outcome) {
+	elapsed := time.Duration(-1)
+	if result == ingest.Written && !d.PublishedAt().IsZero() {
+		elapsed = max(0, c.Clock.Since(d.PublishedAt()))
+	}
+	c.Metrics.Message(ctx, name, result.String(), elapsed)
+}
+
+// Apply 成批合并属性最新值。模拟消息跳过写入和回填，已写入消息无需等待 TDengine。
+func (c Consumers) Apply(ctx context.Context, ds []*mq.Delivery) []error {
+	start := c.Clock.Now()
+	results := make([]ingest.Result, len(ds))
+	owner := make([]int, len(ds))
+	reports := make([]latest.Report, 0, len(ds))
+	index := make([]int, 0, len(ds))
+	for i, d := range ds {
+		owner[i] = i
+		m, err := c.Decoder.Decode(&d.Message, WriterLatest)
+		switch {
+		case err != nil:
+			results[i] = ingest.Result{Outcome: ingest.Invalid, Err: err}
+		case m.Simulated:
+			results[i].Outcome = ingest.Skipped
+		default:
+			t := latest.Trigger{Device: m.Device, Version: m.Version, Stream: d.Stream(), Sequence: d.Sequence()}
+			reports = append(reports, latest.Report{Trigger: t, Points: m.Points})
+			index = append(index, i)
+		}
+	}
+	errs := c.Latest.Apply(ctx, reports)
+	open := c.Valkey.IsOpen()
+	for i, err := range errs {
+		results[index[i]] = mergeResult(err, open)
+	}
+	return c.settle(ctx, WriterLatest, ds, owner, results, start)
+}
+
+// mergeResult 在熔断打开时把可重试的失败留在本地续期，不消耗投递次数。
+func mergeResult(err error, open bool) ingest.Result {
+	switch {
+	case err == nil:
+		return ingest.Result{Outcome: ingest.Written}
+	case errors.Is(err, ingest.ErrInvalid):
+		return ingest.Result{Outcome: ingest.Invalid, Err: err}
+	case open:
+		return ingest.Result{Outcome: ingest.Held, Err: err}
+	default:
+		return ingest.Result{Outcome: ingest.Retry, Err: err}
+	}
+}

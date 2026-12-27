@@ -25,6 +25,7 @@ var (
 type tcEnv struct {
 	products *mock.MockProductRepo
 	repo     *mock.MockTopicClassRepo
+	scripts  *mock.MockScriptRepo
 	events   *mock.MockEventPublisher
 	auditor  *mock.MockAuditor
 	metrics  *mock.MockTopicClassMetrics
@@ -37,13 +38,13 @@ func newTCEnv(t *testing.T) *tcEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	e := &tcEnv{
-		products: mock.NewMockProductRepo(ctrl), repo: mock.NewMockTopicClassRepo(ctrl),
+		products: mock.NewMockProductRepo(ctrl), repo: mock.NewMockTopicClassRepo(ctrl), scripts: mock.NewMockScriptRepo(ctrl),
 		events: mock.NewMockEventPublisher(ctrl), auditor: mock.NewMockAuditor(ctrl),
 		metrics: mock.NewMockTopicClassMetrics(ctrl), ctx: userCtx(testTenant),
 	}
 	e.uc = biz.NewTopicClassUsecase(biz.TopicClassDeps{
 		Tx: directTx{calls: &e.txCalls}, Events: e.events, Auditor: e.auditor, IDs: &seqIDs{}, Products: e.products,
-		TopicClasses: e.repo, Metrics: e.metrics,
+		TopicClasses: e.repo, Scripts: e.scripts, Metrics: e.metrics,
 	})
 	return e
 }
@@ -561,3 +562,64 @@ func getOne(e *tcEnv) ([]*biz.TopicClass, error) {
 }
 
 func listAll(e *tcEnv) ([]*biz.TopicClass, error) { return e.uc.List(e.ctx, testTenant, tcProductID) }
+
+// TestTopicScriptBinding 检查创建与修改时使用的都是合并后的权限和脚本开关。
+func TestTopicScriptBinding(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name          string
+		access        biz.TopicAccess
+		version       int64
+		repoErr, want error
+	}{
+		{"只能订阅", biz.TopicAccessSub, 1, nil, biz.ErrTopicClassInvalid},
+		{"尚未发布", biz.TopicAccessAll, 0, nil, biz.ErrProductScriptRequired},
+		{"缺少转换入口", biz.TopicAccessPub, 1, nil, biz.ErrProductScriptRequired},
+		{"版本缺失", biz.TopicAccessAll, 1, biz.ErrProductScriptNotFound, biz.ErrProductScriptRequired},
+		{"依赖故障", biz.TopicAccessPub, 1, biz.ErrUnavailable, biz.ErrUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newTCEnv(t)
+			p := tcProduct(biz.ProductDeveloping)
+			p.ScriptVersion = tt.version
+			e.expectLocked(p)
+			if tt.access != biz.TopicAccessSub && tt.version > 0 {
+				e.scripts.EXPECT().GetVersionByNumber(gomock.Any(), testTenant, tcProductID, tt.version).
+					Return(&biz.ScriptVersion{Functions: []biz.ScriptFunction{biz.ScriptRawToProtocol}}, tt.repoErr)
+			}
+			_, err := e.uc.Create(e.ctx, biz.TopicClassInput{
+				TenantID: testTenant, ProductID: tcProductID, Path: "custom", Access: tt.access, ScriptEnabled: true,
+			})
+			require.ErrorIs(t, err, tt.want)
+		})
+	}
+	for _, disable := range []bool{false, true} {
+		e := newTCEnv(t)
+		p := tcProduct(biz.ProductDeveloping)
+		p.ScriptVersion = 1
+		current := storedClass("custom", biz.TopicAccessAll)
+		current.ScriptEnabled = true
+		e.expectLocked(p)
+		e.repo.EXPECT().GetTopicClass(gomock.Any(), testTenant, tcProductID, tcID).Return(current, nil)
+		in := biz.TopicClassUpdate{
+			TopicClassTarget: biz.TopicClassTarget{TenantID: testTenant, ProductID: tcProductID, ID: tcID},
+			Fields:           []string{biz.TopicClassFieldAccess}, Access: biz.TopicAccessSub,
+		}
+		if disable {
+			in.Fields = append(in.Fields, biz.TopicClassFieldScriptEnabled)
+			changed := *current
+			changed.Access, changed.ScriptEnabled, changed.ProductKey = biz.TopicAccessSub, false, p.ProductKey
+			updated := e.repo.EXPECT().UpdateTopicClass(gomock.Any(), &changed).Return(&changed, nil)
+			e.expectChanged(t, p, updated)
+		}
+		got, err := e.uc.Update(e.ctx, in)
+		if disable {
+			require.NoError(t, err)
+			assert.False(t, got.ScriptEnabled)
+		} else {
+			require.ErrorIs(t, err, biz.ErrTopicClassInvalid)
+			assert.Equal(t, "script_requires_publish", errorx.From(err).Metadata()["rule"])
+		}
+	}
+}

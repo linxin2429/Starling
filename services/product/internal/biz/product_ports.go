@@ -59,8 +59,8 @@ type RouteRepo interface {
 type ProductInitRepo interface {
 	// InitThingModel 以规范文档 doc 写入草稿（base_version 0），并写入空台账。
 	InitThingModel(ctx context.Context, tenantID, productID uuid.UUID, doc ThingModelDoc) error
-	// CopyFromProduct 把源产品的草稿字节原样复制为新产品的草稿（base_version 0），写入空台账，并复制源产品的 Topic 类；
-	// 返回草稿的字节数（计入 tsl_bytes）。
+	// CopyFromProduct 复制物模型、脚本草稿（base_version 0）与 Topic 类（关闭脚本），写入空台账。
+	// 返回两份草稿合计字节数（计入 tsl_bytes）。
 	CopyFromProduct(ctx context.Context, tenantID, sourceID, productID uuid.UUID) (draftBytes int64, err error)
 }
 

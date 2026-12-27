@@ -352,7 +352,8 @@ func (e *internalEnv) resolveAll(t *testing.T, f *scopeFixture, req *devicev1.Re
 		}
 		for _, x := range resp.GetTargets() {
 			assert.Equal(t, f.product.String(), x.GetProductId())
-			names = append(names, f.nameOf(x.GetDeviceId()))
+			assert.Equal(t, f.nameOf(x.GetDeviceId()), x.GetDeviceName())
+			names = append(names, x.GetDeviceName())
 		}
 		excluded += resp.GetExcludedCount()
 		if resp.GetNextPageToken() == "" {
@@ -509,12 +510,12 @@ func TestResolveDeviceTargetsScopes(t *testing.T) {
 			},
 			reason: errorx.ReasonInvalidArgument,
 		},
-		"connector_not_allowed": {
+		"unregistered_service": {
 			req: &devicev1.ResolveDeviceTargetsRequest{
 				TenantId: f.tenant.String(), Scope: allScope(),
 				Target: &devicev1.ResolveDeviceTargetsRequest_Filter{Filter: `device_name="dev-*"`},
 			},
-			reason: errorx.ReasonPermissionDenied, svc: e.connector,
+			reason: errorx.ReasonPermissionDenied, svc: e.rogue,
 		},
 	} {
 		var err error
@@ -542,13 +543,13 @@ product_delete_time = now() WHERE product_id = $1`, f.product)
 		assert.Equal(t, visibleNames["all"], got, "墓碑产品：%s", name)
 	}
 
-	// 调用方白名单的真实计数：data 的每次调用都计为 allowed（含业务错误），connector 被拒一次
+	// 调用方白名单的真实计数：data 的每次调用都计为 allowed（含业务错误），未登记服务被拒一次
 	_, body := e.adminGet(t, "/metrics")
 	const method = `method="/iot.device.v1.InternalService/ResolveDeviceTargets"`
 	assert.InDelta(t, float64(e.dataTargetCalls),
 		metricValue(t, body, `iot_device_internal_calls_total{caller="data",`+method+`,result="allowed"}`), 0)
 	assert.InDelta(t, 1.0,
-		metricValue(t, body, `iot_device_internal_calls_total{caller="connector",`+method+`,result="denied"}`), 0)
+		metricValue(t, body, `iot_device_internal_calls_total{caller="unknown",`+method+`,result="denied"}`), 0)
 }
 
 // TestResolveDeviceIdentityScopes 覆盖第 6.12 节与 G9 的设备身份部分：五种范围快照下只有可见的设备返回身份，其余（含
@@ -619,7 +620,7 @@ func TestResolveDeviceTargetsPageSize(t *testing.T) {
 }
 
 // TestResolveDeviceTargetsSlowQueryIsolation 覆盖第 13 节与 T6 验收的慢查询隔离：两个租户各以超出名额的并发持续发出慢查询
-// （北向列表与设备集合解析各 3 个），第三个租户的 ResolveDeviceTargets 照常成功（查询池满时排队、不被拒）；超出名额的
+// （北向列表与设备集合解析），第三个租户的 ResolveDeviceTargets 照常成功（查询池满时排队、不被拒）；超出名额的
 // 设备集合解析返回 RATE_LIMITED 并计入 iot_device_query_rejections_total{op="targets"}。
 func TestResolveDeviceTargetsSlowQueryIsolation(t *testing.T) {
 	e := newInternalEnv(t, func(c *conf.Config) { c.QueryDB.MaxConns = 4 })
@@ -646,7 +647,7 @@ func TestResolveDeviceTargetsSlowQueryIsolation(t *testing.T) {
 	for _, tenant := range noisy {
 		userCtx := e.user(t, tenant, "", principal.ScopeAll)
 		svcCtx := serviceCtx(t, e.data)
-		for range 3 { // 每个租户每类 3 个并发，超过每类 2 个的名额
+		for range slowWorkers {
 			load.Go(func() {
 				_, err := e.devices.ListDevices(userCtx, &devicev1.ListDevicesRequest{Filter: slowFilter})
 				record("list", err)
@@ -789,6 +790,37 @@ func TestInternalLatency(t *testing.T) {
 				return fmt.Errorf("%s 没有返回设备", name)
 			}
 			return err
+		})
+	}
+}
+
+// TestDeviceTargetsCallers 核对 P2 的真实内部签发方。能按数据范围解析目标不代表能读取认证凭据。
+func TestDeviceTargetsCallers(t *testing.T) {
+	e := newInternalEnv(t)
+	f := e.newScopeFixture(t)
+	request := &devicev1.ResolveDeviceTargetsRequest{
+		TenantId: f.tenant.String(), Scope: f.snapshots()["org_a"],
+		Target: &devicev1.ResolveDeviceTargetsRequest_DeviceIds{DeviceIds: &devicev1.DeviceIdList{
+			DeviceIds: []string{deviceID(f.byName["dev-a"]), deviceID(f.byName["dev-b"])},
+		}},
+	}
+	for name, signer := range map[string]*testutil.Signer{
+		"connector": e.connector, "command": e.command, "push": e.push, "data": e.data,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := serviceCtx(t, signer)
+			got, err := e.internal.ResolveDeviceTargets(ctx, request)
+			require.NoError(t, err)
+			require.Len(t, got.GetTargets(), 1)
+			assert.Equal(t, "dev-a", got.GetTargets()[0].GetDeviceName())
+			assert.Equal(t, deviceID(f.byName["dev-a"]), got.GetTargets()[0].GetDeviceId())
+			assert.Equal(t, int32(1), got.GetExcludedCount())
+			if name != "connector" {
+				_, err := e.internal.ResolveDeviceAuthContext(ctx, &devicev1.ResolveDeviceAuthContextRequest{
+					ProductKey: "a1B2c3D4e5F", DeviceName: "dev-a",
+				})
+				assert.Equal(t, errorx.ReasonPermissionDenied, reasonOfErr(err))
+			}
 		})
 	}
 }

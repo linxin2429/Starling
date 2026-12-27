@@ -37,7 +37,7 @@ func runSpike(m *testing.M) int {
 	ctx := context.Background()
 	suffix := strings.ReplaceAll(fmt.Sprint(os.Getpid()), "-", "")
 	labels := testcontainers.WithLabels(map[string]string{"com.docker.compose.project": composeProject})
-	natsC, err := tcnats.Run(ctx, testutil.NATSImage, testcontainers.WithCmd("-js"), labels,
+	natsC, err := tcnats.Run(ctx, testutil.NATSImage, testcontainers.WithCmd("-js"), testutil.NATSReady(), labels,
 		testcontainers.WithName(composeProject+"-nats-"+suffix))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "启动 NATS 容器失败:", err)

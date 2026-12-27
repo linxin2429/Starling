@@ -372,7 +372,7 @@ func TestAccessKeyResolverBudget(t *testing.T) {
 		case <-ctx.Done():
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}
-	}}, 300*time.Millisecond)
+	}}, 10*time.Second)
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -168,9 +168,9 @@ func TestOpenRejectsInvalidConfig(t *testing.T) {
 func TestNewClientMetricsRegistration(t *testing.T) {
 	t.Parallel()
 	reg := prometheus.NewRegistry()
-	_, err := newClient(validConfig(), Deps{Registerer: reg}, newFakeDB(), (&fakeWriter{}).dial)
+	_, err := newInjectedClient(validConfig(), Deps{Registerer: reg}, newFakeDB(), (&fakeWriter{}).dial)
 	require.NoError(t, err)
-	_, err = newClient(validConfig(), Deps{Registerer: reg}, newFakeDB(), (&fakeWriter{}).dial)
+	_, err = newInjectedClient(validConfig(), Deps{Registerer: reg}, newFakeDB(), (&fakeWriter{}).dial)
 	require.Error(t, err, "同一注册表重复注册应报错")
 	assert.Equal(t, "ok", ddlResult(nil))
 	assert.Equal(t, "error", ddlResult(io.EOF))

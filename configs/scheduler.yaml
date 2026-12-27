@@ -1,0 +1,41 @@
+# scheduler 本地开发配置。服务和迁移进程分别读取自己的凭据，口令和公钥由 *_FILE 注入。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+grpc:
+  addr: ":9000"
+
+db:
+  dsn: postgres://scheduler_app@postgres:5432/iot_scheduler?sslmode=disable
+db_platform:
+  dsn: postgres://scheduler_platform@postgres:5432/iot_scheduler?sslmode=disable
+migrate:
+  dsn: postgres://scheduler_migrator@postgres:5432/iot_scheduler?sslmode=disable
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: scheduler
+cache:
+  addrs: ["valkey:6379"]
+  username: scheduler
+
+# 只接受登记方签发的服务主体。调用权限按服务和方法逐项检查。
+principal_token:
+  keys:
+    processordev1:
+      service: processor
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
+internal:
+  callers:
+    processor: ["scheduler:timer:schedule", "scheduler:timer:cancel"]
+    command: ["scheduler:timer:schedule", "scheduler:timer:cancel"]

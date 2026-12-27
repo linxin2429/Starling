@@ -1,3 +1,5 @@
+// Package service 是 apigw 的传输层：HTTP 中间件（截止时间、认证）、grpc-gateway 装配、由 proto 描述符构建
+// 路由表、出站令牌与 metadata 白名单、JWKS 与错误消息目录。只依赖 biz 的用例与端口，不访问数据层（LAY-20、LAY-23）。
 package service
 
 import (
@@ -7,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"go.opentelemetry.io/otel/attribute"
@@ -94,6 +97,8 @@ type AuthMetrics interface {
 type GatewayConfig struct {
 	// Routes 为路由表。
 	Routes *biz.RouteTable
+	// BackendTimeouts 为各后端补齐默认值后的北向请求截止时间。
+	BackendTimeouts map[string]time.Duration
 	// Users 为用户访问令牌认证用例。
 	Users *biz.Authenticator
 	// AccessKeys 为 AK/SK 认证阶段。
@@ -111,15 +116,17 @@ type GatewayConfig struct {
 }
 
 // NewGatewayMux 创建北向 grpc-gateway ServeMux：平台统一选项（httpx.GatewayOptions：请求方法不可改写、请求头白名单、
-// 后端 metadata 不回传、路由回填）之后依次挂认证中间件与 cfg.After。生成的 handler 由调用方按后端登记表注册。
+// 后端 metadata 不回传、路由回填）之后依次挂后端截止时间、认证与 cfg.After。生成的 handler 由调用方按后端登记表注册。
 func NewGatewayMux(cfg GatewayConfig) (*runtime.ServeMux, error) {
 	if cfg.Routes == nil || cfg.Users == nil || cfg.AccessKeys == nil || cfg.Limiter == nil || cfg.Metrics == nil ||
-		cfg.Clock == nil {
-		return nil, errors.New("apigw: grpc-gateway 装配缺少路由表、认证、限流、指标或时钟")
+		cfg.Clock == nil || len(cfg.BackendTimeouts) == 0 {
+		return nil, errors.New("apigw: grpc-gateway 装配缺少路由表、截止时间、认证、限流、指标或时钟")
 	}
 	a := &authenticator{cfg: cfg}
 	opts := httpx.GatewayOptions(cfg.ErrorWriter)
-	opts = append(opts, runtime.WithMiddlewares(append([]runtime.Middleware{a.middleware}, cfg.After...)...))
+	chain := make([]runtime.Middleware, 0, 2+len(cfg.After))
+	chain = append(chain, BackendDeadline(cfg.Routes, cfg.BackendTimeouts, cfg.ErrorWriter), a.middleware)
+	opts = append(opts, runtime.WithMiddlewares(append(chain, cfg.After...)...))
 	return runtime.NewServeMux(opts...), nil
 }
 
@@ -128,11 +135,11 @@ type authenticator struct {
 	cfg GatewayConfig
 }
 
-// middleware 以 r.Method + httpx.GatewayRoute 查路由表（查不到为实现缺陷，INTERNAL）；匿名路由删除凭据头并写入匿名标记；
+// middleware 复用 BackendDeadline 查出的路由；匿名路由删除凭据头并写入匿名标记；
 // 其余按凭据种类认证，经限流后把认证结果放入 context，删除凭据类请求头，再交给后续处理。
 func (a *authenticator) middleware(next runtime.HandlerFunc) runtime.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request, params map[string]string) {
-		route, ok := a.cfg.Routes.Lookup(r.Method, httpx.GatewayRoute(r.Context()))
+		route, ok := r.Context().Value(matchedRouteKey{}).(biz.Route)
 		if !ok {
 			a.cfg.ErrorWriter.Write(w, r, biz.ErrRouteMissing)
 			return
@@ -159,7 +166,7 @@ func (a *authenticator) authenticate(r *http.Request, route biz.Route) (AuthResu
 	if route.Anonymous {
 		httpx.AddLogAttrs(ctx, slog.String(logKeyAuth, biz.AuthAnonymous))
 		a.cfg.Metrics.AuthRequest(ctx, biz.AuthAnonymous, biz.ResultOK, a.cfg.Clock.Since(start).Seconds())
-		if err := a.cfg.Limiter.AllowAnonymous(ctx, route.AnonymousClass, ClientAddrFrom(ctx)); err != nil {
+		if err := a.cfg.Limiter.AllowAnonymous(ctx, route.AnonymousClass, httpx.ClientAddrFrom(ctx)); err != nil {
 			return AuthResult{}, err
 		}
 		return AuthResult{Auth: biz.AuthAnonymous, Route: route}, nil

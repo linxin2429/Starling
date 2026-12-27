@@ -3,8 +3,8 @@ package data
 import (
 	"context"
 	"testing"
-	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -22,16 +22,19 @@ func TestConnectivityMetrics(t *testing.T) {
 	require.NoError(t, err)
 	_, err = NewConnectivityMetrics(reg)
 	require.Error(t, err, "重复注册")
-	assert.Equal(t, len(biz.StatusResults), testutil.CollectAndCount(m.events), "预置全部结果")
-	m.StatusEvent(biz.StatusStale)
-	assert.InDelta(t, 1, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusStale)), 0)
-	assert.InDelta(t, 0, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusInvalid)), 0)
+	assert.Equal(t, 10, testutil.CollectAndCount(m.events), "预置全部结果")
+	m.StatusEvent(biz.StatusStale, biz.ConnOnline)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusStale, "online")), 0)
+	assert.InDelta(t, 0, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusStale, "offline")), 0)
+	m.StatusEvent(biz.StatusInvalid, biz.ConnSleeping)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.events.WithLabelValues(biz.StatusInvalid, "unknown")), 0)
+	assert.Equal(t, 10, testutil.CollectAndCount(m.events), "非法事件不能引入新组合")
 
 	var none *ConnectivityMetrics
-	none.StatusEvent(biz.StatusApplied) // nil 接收者安全
+	none.StatusEvent(biz.StatusApplied, biz.ConnOffline) // nil 接收者安全
 	unregistered, err := NewConnectivityMetrics(nil)
 	require.NoError(t, err)
-	unregistered.StatusEvent(biz.StatusApplied)
+	unregistered.StatusEvent(biz.StatusApplied, biz.ConnOffline)
 }
 
 // TestConnRankSQLMatchesBiz 校验 SQL 中的秩表达式与 biz.ConnState.Rank 一致（真实库上的合并结果由集成测试覆盖）。
@@ -50,9 +53,9 @@ func TestConnectivityRepoOutsideTx(t *testing.T) {
 	t.Parallel()
 	r := NewConnectivityRepo(New(nil, clock.Real(), idgen.V7{}))
 	ctx, id := context.Background(), idgen.New()
-	_, _, err := r.LockDevice(ctx, id, id)
+	_, err := r.LockDevices(ctx, id, []uuid.UUID{id})
 	require.ErrorIs(t, err, errNotInTx)
-	_, err = r.MergeConnectivity(ctx, biz.StatusEvent{})
+	_, err = r.MergeConnectivity(ctx, id, []biz.StatusEvent{{}})
 	require.ErrorIs(t, err, errNotInTx)
-	require.ErrorIs(t, r.SetActivateTime(ctx, id, id, time.Now()), errNotInTx)
+	require.ErrorIs(t, r.SetActivateTimes(ctx, id, []biz.Activation{{DeviceID: id}}), errNotInTx)
 }

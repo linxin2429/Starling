@@ -12,16 +12,21 @@ import (
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
 )
 
-// northboundBuckets 是北向 HTTP 耗时 histogram 的桶（秒，设计第 11 节）：5 秒截止时间全链路传递，10s / 30s 永远不会命中；
-// 含网络与认证往返的网关用不到 1ms 与 2.5ms；保留 1 秒桶供延迟 SLO 使用。每个 method 13 条序列（OBS-12）。
+// northboundBuckets 是北向 HTTP 耗时 histogram 的桶（秒，设计第 11 节）。
+// 保留 1 秒桶供延迟 SLO 使用。每个 method 13 条序列（OBS-12）。
 var northboundBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
+
+// syncWaitRoutes 的耗时由设备应答主导，跳过耗时直方图，仍按路由与状态码统计请求。
+func syncWaitRoutes() []string {
+	return []string{"/api/v1/{device=devices/*}:fetchProperties", "/api/v1/{device=devices/*}:invokeService"}
+}
 
 // newHTTPServer 创建北向 HTTP 服务端（设计第 4 节请求处理管线，httpx.Chain 第一个为最外层）：
 // RequestID → Tracing（只续接 traceparent，不续接客户端的 baggage）→ Metrics → AccessLog（不采样，INFO）→ Recover →
 // SecurityHeaders → CORS → ClientIP → IP 层限流（T4）→ BodyLimit → Deadline → ServeMux。
 func newHTTPServer(w *wireCtx) (*httpx.Server, error) {
 	a, cfg, ew := w.app, w.cfg, w.errors
-	trusted, err := service.ParseTrustedProxies(cfg.Gateway.TrustedProxies)
+	trusted, err := httpx.ParseTrustedProxies(cfg.Gateway.TrustedProxies)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +43,7 @@ func newHTTPServer(w *wireCtx) (*httpx.Server, error) {
 	// 耗时 histogram 的 route 固定为 "*"（附录 A G-N-6 方案 b）：网关承载全部后端的北向路由，按路由区分会随接入的服务
 	// 增长并超过 OBS-12；按 RPC 的延迟由各后端的 grpc_server_handling_seconds 提供，iot_http_requests_total 仍按路由。
 	metricsMW, err := httpx.Metrics(a.Metrics(), "api", httpx.WithDurationBuckets(northboundBuckets),
-		httpx.WithDurationRouteWildcard())
+		httpx.WithDurationRouteWildcard(), httpx.WithDurationSkipRoutes(syncWaitRoutes()...))
 	if err != nil {
 		return nil, err
 	}
@@ -50,11 +55,11 @@ func newHTTPServer(w *wireCtx) (*httpx.Server, error) {
 		httpx.Recover(a.Logger(), ew),
 		httpx.SecurityHeaders(),
 		httpx.CORS(cfg.Gateway.CORS),
-		service.ClientIP(trusted),
+		httpx.ClientIP(trusted),
 	}
 	if w.stages.ipLimit != nil {
 		mws = append(mws, w.stages.ipLimit)
 	}
-	mws = append(mws, httpx.BodyLimit(cfg.Gateway.MaxBodyBytes), service.Deadline(cfg.Gateway.RequestTimeout))
+	mws = append(mws, httpx.BodyLimit(cfg.Gateway.MaxBodyBytes), service.Deadline(cfg.MaxRequestTimeout()))
 	return httpx.NewServer("api", cfg.HTTP, httpx.Chain(mux, mws...), a.Logger()), nil
 }

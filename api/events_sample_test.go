@@ -225,6 +225,26 @@ func taskUpdateSample(service, kind, collection string) eventSample {
 	})
 }
 
+func messageTrace(sysTopic, node string) *eventv1.MessageTrace {
+	return &eventv1.MessageTrace{
+		Mid: sampleEventID, TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,
+		ReceiveTime: timestamppb.New(sampleTime), Topic: sysTopic + "/thing/property/post",
+		Method: "thing.property.post", DeviceMessageId: "1", Code: 200, PayloadSize: 56, EventCount: 1,
+		ProcessLatency: durationpb.New(3 * time.Millisecond), Node: node, Qos: 1,
+		Protocol: eventv1.Protocol_PROTOCOL_MQTT, Dropped: []string{"unknownProp"},
+	}
+}
+
+func checkMessageTrace(m *eventv1.MessageTrace) error {
+	if m.GetCode() == 0 {
+		return errors.New("code 必须大于 0")
+	}
+	if len(m.GetDropped()) == 0 {
+		return errors.New("样例应带 dropped")
+	}
+	return requireNonEmpty("mid、tenant_id 与 device_id", m.GetMid(), m.GetTenantId(), m.GetDeviceId())
+}
+
 // dataPlaneSamples 登记 P2 数据面的 ce-type 样例（docs/design/data-plane.md 第 6.3 节）。
 func dataPlaneSamples() map[string]eventSample {
 	const (
@@ -303,21 +323,16 @@ func dataPlaneSamples() map[string]eventSample {
 					Attempts: 1,
 				}}
 			}),
-		"iot.device.message.traced.v1": messageSample(&eventv1.MessageTrace{
-			Mid: sampleEventID, TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,
-			ReceiveTime: timestamppb.New(sampleTime), Topic: sysTopic + "/thing/property/post",
-			Method: "thing.property.post", DeviceMessageId: "1", Code: 200, PayloadSize: 56, EventCount: 1,
-			ProcessLatency: durationpb.New(3 * time.Millisecond), Node: node, Qos: 1,
-			Protocol: eventv1.Protocol_PROTOCOL_MQTT, Dropped: []string{"unknownProp"},
-		}, func(m *eventv1.MessageTrace) error {
-			if m.GetCode() == 0 {
-				return errors.New("code 必须大于 0")
-			}
-			if len(m.GetDropped()) == 0 {
-				return errors.New("样例应带 dropped")
-			}
-			return requireNonEmpty("mid、tenant_id 与 device_id", m.GetMid(), m.GetTenantId(), m.GetDeviceId())
-		}),
+		// v1 只有历史样例，消息体是单条追踪，当前不再发布。
+		"iot.device.message.traced.v1": messageSample(messageTrace(sysTopic, node), checkMessageTrace),
+		"iot.device.message.traced.v2": messageSample(
+			&eventv1.MessageTraceBatch{Traces: []*eventv1.MessageTrace{messageTrace(sysTopic, node)}},
+			func(batch *eventv1.MessageTraceBatch) error {
+				if len(batch.GetTraces()) != 1 {
+					return errors.New("样例应恰好含一条追踪")
+				}
+				return checkMessageTrace(batch.GetTraces()[0])
+			}),
 		"iot.device.connection.traced.v1": messageSample(&eventv1.ConnectionTrace{
 			Id: sampleEventID, Kind: eventv1.ConnectionTraceKind_CONNECTION_TRACE_KIND_DISCONNECTED,
 			TenantId: sampleTenantID, ProductId: sampleUserID, DeviceId: samplePlatformID,

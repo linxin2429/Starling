@@ -39,6 +39,7 @@ import (
 const (
 	limiterBatch    = "device_batch"
 	limiterSecret   = "device_secret"
+	limiterDebug    = "device_debug"
 	limiterCapacity = 10000
 )
 
@@ -83,16 +84,19 @@ type wireCtx struct {
 	objects *oss.Bucket
 	// mq 为 NATS 连接（T3、T5 据此构造 mq.Consumer 与 lro.Runner）。
 	mq *mq.Conn
+	// publisher 为 outbox relay、调试注入与任务推送共用的发布器。
+	publisher *mq.Publisher
 
 	// scope 为数据范围展开器（经 orgExpander）；orgExpander 为带缓存的 iam 部门展开器（部门存在性确认）。
 	scope       biz.ScopeResolver
 	orgExpander *iamclient.OrgExpander
 	// products 为产品目录（productclient 缓存与回源客户端）。
-	products biz.ProductCatalog
+	products *data.ProductCatalog
 
-	// batch 与 secret 为批量类操作与密钥操作设备数的按租户限流（每副本，D16）；queryLimiter 为按租户的范围查询并发。
+	// batch、secret 与 debug 为批量操作、密钥操作与调试的按租户限流（每副本，D16）；queryLimiter 为按租户的范围查询并发。
 	batch        biz.RateLimiter
 	secret       biz.RateLimiter
+	debug        biz.RateLimiter
 	queryLimiter biz.QueryLimiter
 	// metrics 为 T1 定义的业务指标（配额拒绝、查询超时、查询并发拒绝、内部接口调用）。
 	metrics *data.Metrics
@@ -166,6 +170,7 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 		return nil, fmt.Errorf("device: 创建信封加密: %w", err)
 	}
 	w.scope = data.NewScopeResolver(in.expander)
+	w.publisher = mq.NewPublisher(in.nats, mq.PublisherOptions{Service: data.ServiceName})
 	w.products = data.NewProductCatalog(in.products, in.product)
 	rlMetrics, err := ratelimit.NewMetrics(a.Metrics())
 	if err != nil {
@@ -173,6 +178,7 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	}
 	w.batch = newTenantLimiter(rlMetrics, limiterBatch, cfg.RateLimit.Batch, a.Clock())
 	w.secret = newTenantLimiter(rlMetrics, limiterSecret, cfg.RateLimit.SecretDevices, a.Clock())
+	w.debug = newTenantLimiter(rlMetrics, limiterDebug, cfg.RateLimit.Debug, a.Clock())
 	w.queryLimiter = data.NewQueryLimiter(cfg.Query.ConcurrencyPerTenant, cfg.Query.StatementTimeout, in.metrics)
 	return w, nil
 }

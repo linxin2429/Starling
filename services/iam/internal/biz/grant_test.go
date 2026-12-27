@@ -3,6 +3,8 @@ package biz_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +104,7 @@ func (e *grantEnv) padm() *biz.Caller {
 // deptAdminPerms 是部门管理员的有效权限（覆盖 tenant_viewer，不覆盖安全策略）：device:*:* 覆盖 tenant_viewer 的四个
 // device 读权限（目录版本 3），也覆盖自定义角色用例中的 device:*:read。
 var deptAdminPerms = []string{
+	"connector:deviceSession:read", "command:command:read", "data:property:read", "data:eventLog:read", "data:statusLog:read",
 	"pki:deviceCertificate:read",
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read", "device:*:*",
 	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:script:read",
@@ -568,6 +571,28 @@ func TestCheckAssignRoles(t *testing.T) {
 	err = e.g.CheckAssignRoles(ctx, admin, []*biz.Role{broken}, uuid.Nil)
 	require.ErrorIs(t, err, biz.ErrPermissionInvalid)
 	assert.Equal(t, map[string]string{"permission": "bad"}, errorx.From(err).Metadata())
+}
+
+func TestCheckAssignDataPlaneRoles(t *testing.T) {
+	t.Parallel()
+	e := newGrantEnv(t)
+	for _, tt := range []struct{ module, viewer, admin string }{
+		{"connector", "connector:deviceSession:read", "connector:deviceSession:*"},
+		{"command", "command:command:read", "command:command:*"},
+		{"data", "data:property:read", "data:property:read"},
+	} {
+		t.Run(tt.module, func(t *testing.T) {
+			// 自定义管理员只缺少指定模块的权限，按模板顺序返回第一个未覆盖的权限。
+			perms := slices.DeleteFunc(slices.Clone(e.template(biz.TemplateTenantAdmin).Permissions), func(p string) bool {
+				return strings.HasPrefix(p, tt.module+":")
+			})
+			caller, _ := e.caller(principal.ScopeAll, nil, perms...)
+			for role, want := range map[string]string{"tenant_viewer": tt.viewer, biz.TemplateTenantAdmin: tt.admin} {
+				err := e.g.CheckAssignRoles(t.Context(), caller, []*biz.Role{e.template(role)}, e.tree.B.ID)
+				assertNotGrantable(t, err, "check", biz.GrantCheckPermission, "permission", want)
+			}
+		})
+	}
 }
 
 func TestCheckManageUser(t *testing.T) {

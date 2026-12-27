@@ -14,7 +14,7 @@
 | 检查项 | 工具 / 门禁 | 当前状态 |
 |---|---|---|
 | 单元测试（`-race -shuffle=on`） | `make test`（属于 `make ci`） | 已启用 |
-| 覆盖率：`pkg/`、`protocol/` ≥ 80%，每个服务 / 应用的 biz 各自 ≥ 70% | `make cover-check`（covercheck，属于 `make ci`） | 已启用 |
+| 覆盖率：`pkg/`、`protocol/`、`sdk/` ≥ 80%，每个服务 / 应用的 biz 各自 ≥ 70% | `make cover-check`（covercheck，属于 `make ci`） | 已启用 |
 | 变更行覆盖率 ≥ 80% | `make cover-diff BASE=<基线>`（diffcover，属于 `make ci`，默认基线 `main`；合并单元与集成测试覆盖率；CI cover-diff job 对 PR 以目标分支为基线执行） | 已启用 |
 | 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
@@ -31,7 +31,7 @@
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
 | e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | P1 夜间与手动验收，主干合并后自动运行仍在规划中 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |
-| 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | 场景脚本（后续阶段提供） | P2、P5 验收；发布前 |
+| 压测 | `test/load` + `apps/simulator` | `e2e` | compose 全栈或集群 | `make load SCENARIO=<场景名>` | P2、P5 验收；发布前 |
 | 混沌 | `test/chaos` | `e2e` | compose 全栈 + toxiproxy | 场景脚本（后续阶段提供） | P5 演练；重大变更前 |
 | 安全 | `test/e2e/security` + 扫描工具 | `e2e` | compose 全栈、ZAP | 越权矩阵用例；ZAP（CI 规划） | P1、P4 验收；发布前 |
 | 技术验证 | `test/spike` | `spike`（依赖 Docker 或外部对端的用例） | 视验证内容 | `make spike-<名称>`（如 `make spike-tdengine`、`make spike-gb28181`），按目录运行 | P0；结论写入 ADR |
@@ -149,8 +149,8 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
 ## 11. 覆盖率门禁
 
 - **TEST-52 必须**：覆盖率门禁与 Makefile 保持一致：
-  - `make test` 一次运行工作区全部模块的单元测试，覆盖率输出到 `.cache/cover/workspace.out`，同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
-  - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%；`services/*/internal/biz/` 与 `apps/*/internal/biz/` 按服务 / 应用分组，每组各自 ≥ 70%；
+  - `make test` 一次运行工作区全部模块的单元测试，覆盖率输出到 `.cache/cover/workspace.out`；`sdk/*` 按整个模块统计覆盖率（`-coverpkg=./...`），逐模块单独运行，输出到 `.cache/cover/<模块目录>.out`（目录中的 `/` 替换为 `_`，如 `sdk_device-go.out`）；同时运行 tools 模块中自研工具的测试，覆盖率输出到 `.cache/cover/tools.out`（不受 covercheck 规则约束，只参与变更行覆盖率）；
+  - `make cover-check` 用 covercheck 校验：`pkg/` ≥ 80%、`protocol/` ≥ 80%、`sdk/` ≥ 80%；`services/*/internal/biz/` 与 `apps/*/internal/biz/` 按服务 / 应用分组，每组各自 ≥ 70%；
   - `make cover-diff BASE=<基线>` 用 diffcover 校验变更行覆盖率 ≥ 80%（`COVER_DIFF_MIN`），见 TEST-57。
 - **TEST-53 必须**：生成代码与测试辅助代码不计入统计：`*.pb.go`、`*.pb.gw.go`、`*.sql.go`、`mock_` 开头的文件，以及 `/gen/`、`/testutil/` 路径下的文件。
 - **TEST-54 必须**：covercheck 先合并全部模块的覆盖率文件，再按规则统计。规则前缀中的 `*` 匹配一个路径段并按匹配结果分组，例如 `services/*/internal/biz/` 会对每个服务分别输出一行并分别判定，一个服务的高覆盖率不能掩盖另一个服务；`pkg/` 这类不含 `*` 的规则合并统计。查看单个包的明细用 `go tool cover -func`。

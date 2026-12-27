@@ -8,15 +8,16 @@ import (
 
 // 默认配置取值。
 const (
-	DefaultPartitions      = 8
-	DefaultConnectTimeout  = 5 * time.Second
-	DefaultReconnectWait   = 2 * time.Second
-	DefaultReconnectJitter = 500 * time.Millisecond
-	DefaultPingInterval    = 20 * time.Second
-	DefaultMaxPingsOut     = 3
-	DefaultDrainTimeout    = 30 * time.Second
-	DefaultPublishTimeout  = 5 * time.Second
-	DefaultAsyncMaxPending = 4096
+	DefaultPartitions          = 8
+	DefaultConnectTimeout      = 5 * time.Second
+	DefaultReconnectWait       = 2 * time.Second
+	DefaultReconnectJitter     = 500 * time.Millisecond
+	DefaultPingInterval        = 20 * time.Second
+	DefaultMaxPingsOut         = 3
+	DefaultDrainTimeout        = 30 * time.Second
+	DefaultPublishTimeout      = 5 * time.Second
+	DefaultAsyncMaxPending     = 4096
+	DefaultAsyncPublishTimeout = 5 * time.Second
 )
 
 // Config 是 NATS 连接配置（键 nats）。凭据类字段通过 *_FILE 环境变量注入（CFG-30）。
@@ -55,6 +56,8 @@ type Config struct {
 	PublishTimeout time.Duration `koanf:"publish_timeout"`
 	// AsyncMaxPending 为异步发布未确认消息上限，默认 4096（MQ-55）。
 	AsyncMaxPending int `koanf:"async_max_pending"`
+	// AsyncPublishTimeout 为异步发布等待 PubAck 的上限，默认 5s。设为 0 时不设上限。
+	AsyncPublishTimeout time.Duration `koanf:"async_publish_timeout"`
 	// Partitions 为分区数 P（MQ-12），每个环境固定，生产为 8；默认 8。
 	Partitions int `koanf:"partitions"`
 }
@@ -75,20 +78,21 @@ type TLSConfig struct {
 // DefaultConfig 返回默认配置（servers 需由部署配置提供）。
 func DefaultConfig() Config {
 	return Config{
-		ConnectTimeout:  DefaultConnectTimeout,
-		ReconnectWait:   DefaultReconnectWait,
-		ReconnectJitter: DefaultReconnectJitter,
-		MaxReconnects:   -1,
-		PingInterval:    DefaultPingInterval,
-		MaxPingsOut:     DefaultMaxPingsOut,
-		DrainTimeout:    DefaultDrainTimeout,
-		PublishTimeout:  DefaultPublishTimeout,
-		AsyncMaxPending: DefaultAsyncMaxPending,
-		Partitions:      DefaultPartitions,
+		ConnectTimeout:      DefaultConnectTimeout,
+		ReconnectWait:       DefaultReconnectWait,
+		ReconnectJitter:     DefaultReconnectJitter,
+		MaxReconnects:       -1,
+		PingInterval:        DefaultPingInterval,
+		MaxPingsOut:         DefaultMaxPingsOut,
+		DrainTimeout:        DefaultDrainTimeout,
+		PublishTimeout:      DefaultPublishTimeout,
+		AsyncMaxPending:     DefaultAsyncMaxPending,
+		AsyncPublishTimeout: DefaultAsyncPublishTimeout,
+		Partitions:          DefaultPartitions,
 	}
 }
 
-// withDefaults 为零值字段填充默认值。
+// withDefaults 为零值字段填充默认值，保留 AsyncPublishTimeout 的显式 0（不限时）。
 func (c Config) withDefaults() Config {
 	d := DefaultConfig()
 	if c.ConnectTimeout == 0 {
@@ -124,7 +128,7 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// Validate 校验配置，汇总全部问题后返回（CFG-41）。零值时长字段视为使用默认值。
+// Validate 校验配置，汇总全部问题后返回（CFG-41）。除 AsyncPublishTimeout 外，零值时长字段视为使用默认值。
 func (c Config) Validate() error {
 	errs := c.validateAuth()
 	if len(c.Servers) == 0 {
@@ -139,6 +143,7 @@ func (c Config) Validate() error {
 		"connect_timeout": c.ConnectTimeout, "reconnect_wait": c.ReconnectWait,
 		"reconnect_jitter": c.ReconnectJitter, "ping_interval": c.PingInterval,
 		"drain_timeout": c.DrainTimeout, "publish_timeout": c.PublishTimeout,
+		"async_publish_timeout": c.AsyncPublishTimeout,
 	} {
 		if d < 0 {
 			errs = append(errs, fmt.Errorf("nats.%s 不能为负", name))

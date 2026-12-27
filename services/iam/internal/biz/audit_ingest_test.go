@@ -71,6 +71,14 @@ func newIngest(t *testing.T) (*biz.AuditIngest, *ingestEnv) {
 	return biz.NewAuditIngest(e.tx, e.logs, e.metrics, clock.NewFake(ingestNow), mirrorID, ingestCfg), e
 }
 
+// ingestOne 落库只有一条消息的批次。
+func ingestOne(t *testing.T, uc *biz.AuditIngest, m biz.AuditMessage) error {
+	t.Helper()
+	errs := uc.Ingest(t.Context(), []biz.AuditMessage{m})
+	require.Len(t, errs, 1)
+	return errs[0]
+}
+
 func TestAuditIngestRejects(t *testing.T) {
 	t.Parallel()
 	third := uuid.MustParse("0190f3c2-7a4b-7c3d-8e5f-0000000000a9")
@@ -125,7 +133,7 @@ func TestAuditIngestRejects(t *testing.T) {
 			uc, e := newIngest(t)
 			e.metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
 
-			err := uc.Ingest(t.Context(), ingestMessage(tt.mutate))
+			err := ingestOne(t, uc, ingestMessage(tt.mutate))
 			require.ErrorIs(t, err, biz.ErrAuditRejected)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.Empty(t, e.tx.tenants, "校验失败不开事务")
@@ -333,7 +341,7 @@ func TestAuditIngestWrites(t *testing.T) {
 			m := ingestMessage(tt.mutate)
 			tt.setup(e, m.Record.ID)
 
-			err := uc.Ingest(t.Context(), m)
+			err := ingestOne(t, uc, m)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 			} else {
@@ -364,7 +372,7 @@ func TestAuditIngestFillsColumns(t *testing.T) {
 		})
 	e.metrics.EXPECT().AuditRecord(biz.AuditIngestInserted)
 
-	require.NoError(t, uc.Ingest(t.Context(), m))
+	require.NoError(t, ingestOne(t, uc, m))
 	require.NotNil(t, got)
 	assert.Equal(t, ingestOccur.Truncate(time.Microsecond), got.CreatedAt)
 	assert.Equal(t, ingestNow, got.ReceivedAt)
@@ -378,6 +386,108 @@ func TestAuditIngestFillsColumns(t *testing.T) {
 	assert.Equal(t, m.Record.NewValue, got.NewValue)
 	assert.Equal(t, ingestOccur, m.Record.CreatedAt, "调用方的记录不被修改")
 	assert.Equal(t, ingestOther, m.Record.SourceID)
+}
+
+// TestAuditIngestBatch 覆盖成批写入：不写副本的记录按租户分组、每组一个事务，跨租户操作逐条写入，结果与消息等长同序。
+func TestAuditIngestBatch(t *testing.T) {
+	t.Parallel()
+	uc, e := newIngest(t)
+	other := func(m *biz.AuditMessage) {
+		m.MessageTenant, m.Record.TenantID, m.Record.ActorTenantID = ingestOther, ingestOther, ingestOther
+	}
+	ms := []biz.AuditMessage{
+		ingestMessage(nil),
+		ingestMessage(other),
+		ingestMessage(func(m *biz.AuditMessage) { m.MessageID = "x" }),
+		ingestMessage(withRecord(func(r *biz.AuditRecord) { r.ActorTenantID = biz.PlatformTenantID })),
+		ingestMessage(other),
+		ingestMessage(nil),
+	}
+	var written [][]uuid.UUID
+	e.logs.EXPECT().InsertAuditLogs(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, rs []*biz.AuditRecord) (int, error) {
+			ids := make([]uuid.UUID, len(rs))
+			for i, r := range rs {
+				ids[i] = r.ID
+				assert.Equal(t, ingestNow, r.ReceivedAt)
+				assert.Equal(t, biz.AuditCreatedBy, r.CreatedBy)
+			}
+			written = append(written, ids)
+			return len(rs), nil
+		}).Times(2)
+	e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(true, nil).Times(2)
+	e.metrics.EXPECT().AuditMirrored()
+	e.metrics.EXPECT().AuditRecord(biz.AuditIngestInserted).Times(5)
+	e.metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
+
+	errs := uc.Ingest(t.Context(), ms)
+	require.Len(t, errs, len(ms))
+	for i, err := range errs {
+		if i == 2 {
+			require.ErrorIs(t, err, biz.ErrAuditRejected)
+			continue
+		}
+		require.NoError(t, err, "第 %d 条", i)
+	}
+	assert.Equal(t, [][]uuid.UUID{
+		{ms[0].Record.ID, ms[5].Record.ID}, {ms[1].Record.ID, ms[4].Record.ID},
+	}, written, "同一租户的记录成批写入，保持到达顺序")
+	assert.Equal(t, []uuid.UUID{ingestTenant, biz.PlatformTenantID, ingestTenant, ingestOther}, e.tx.tenants)
+}
+
+// TestAuditIngestBatchFallback 覆盖成批写入不能一次完成的情形：冲突与拒绝时逐条写入得出各条结果，其他错误只作用于所属租户。
+func TestAuditIngestBatchFallback(t *testing.T) {
+	t.Parallel()
+	rejected := errors.Join(biz.ErrAuditRejected, errors.New("23514"))
+	t.Run("有主键冲突时逐条判定", func(t *testing.T) {
+		t.Parallel()
+		uc, e := newIngest(t)
+		ms := []biz.AuditMessage{ingestMessage(nil), ingestMessage(nil)}
+		gomock.InOrder(
+			e.logs.EXPECT().InsertAuditLogs(gomock.Any(), gomock.Len(2)).Return(1, nil),
+			e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(false, nil),
+			e.logs.EXPECT().AuditLogExists(gomock.Any(), ingestTenant, ms[0].Record.ID, gomock.Any()).Return(true, nil),
+			e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(true, nil),
+		)
+		e.metrics.EXPECT().AuditRecord(biz.AuditIngestDuplicate)
+		e.metrics.EXPECT().AuditRecord(biz.AuditIngestInserted)
+
+		assert.Equal(t, []error{nil, nil}, uc.Ingest(t.Context(), ms))
+		assert.Equal(t, []uuid.UUID{ingestTenant, ingestTenant, ingestTenant}, e.tx.tenants)
+	})
+	t.Run("数据库拒绝时只有坏记录被拒绝", func(t *testing.T) {
+		t.Parallel()
+		uc, e := newIngest(t)
+		gomock.InOrder(
+			e.logs.EXPECT().InsertAuditLogs(gomock.Any(), gomock.Len(2)).Return(0, rejected),
+			e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(true, nil),
+			e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(false, rejected),
+		)
+		e.metrics.EXPECT().AuditRecord(biz.AuditIngestInserted)
+		e.metrics.EXPECT().AuditRecord(biz.AuditIngestRejected)
+
+		errs := uc.Ingest(t.Context(), []biz.AuditMessage{ingestMessage(nil), ingestMessage(nil)})
+		require.NoError(t, errs[0])
+		require.ErrorIs(t, errs[1], biz.ErrAuditRejected)
+	})
+	t.Run("暂时性错误只作用于所属租户", func(t *testing.T) {
+		t.Parallel()
+		uc, e := newIngest(t)
+		boom := errors.New("boom")
+		e.logs.EXPECT().InsertAuditLogs(gomock.Any(), gomock.Len(2)).Return(0, boom)
+		e.logs.EXPECT().InsertAuditLog(gomock.Any(), gomock.Any()).Return(true, nil)
+		e.metrics.EXPECT().AuditRecord(biz.AuditIngestInserted)
+
+		errs := uc.Ingest(t.Context(), []biz.AuditMessage{
+			ingestMessage(nil), ingestMessage(nil), ingestMessage(func(m *biz.AuditMessage) {
+				m.MessageTenant, m.Record.TenantID, m.Record.ActorTenantID = ingestOther, ingestOther, ingestOther
+			}),
+		})
+		require.ErrorIs(t, errs[0], boom)
+		require.ErrorIs(t, errs[1], boom)
+		require.NotErrorIs(t, errs[0], biz.ErrAuditRejected)
+		require.NoError(t, errs[2])
+	})
 }
 
 func TestAuditIngestReject(t *testing.T) {

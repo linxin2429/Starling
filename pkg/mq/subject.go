@@ -18,6 +18,7 @@ const (
 	EventTypeEvent    = "event"
 	EventTypeStatus   = "status"
 	EventTypeReply    = "reply"
+	EventTypeDelivery = "delivery"
 	EventTypeOTA      = "ota"
 	EventTypeJob      = "job"
 	EventTypeShadow   = "shadow"
@@ -33,7 +34,7 @@ var knownEventTypes = map[string]bool{
 	EventTypeProp: true, EventTypeEvent: true, EventTypeStatus: true, EventTypeReply: true,
 	EventTypeOTA: true, EventTypeJob: true, EventTypeShadow: true, EventTypeTopo: true,
 	EventTypeLoc: true, EventTypeRaw: true, EventTypeCmd: true, EventTypeAlarm: true,
-	EventTypeGeofence: true,
+	EventTypeGeofence: true, EventTypeDelivery: true,
 }
 
 // RequestEventType 返回设备请求类事件类型 req.<name>（占两个 token）。
@@ -63,6 +64,21 @@ func Partition(deviceID uuid.UUID, partitions int) int {
 
 // UplinkSubject 返回上行原始消息 subject：iot.up.{p}。
 func UplinkSubject(p int) string { return "iot.up." + strconv.Itoa(p) }
+
+// UplinkSimSubject 返回在线调试的模拟上行 subject：iot.up.{p}.sim。
+func UplinkSimSubject(p int) string { return UplinkSubject(p) + ".sim" }
+
+// ScriptRetrySubject 返回指定脚本池的延后处理 subject，模拟信封带独立的 .sim 后缀。
+func ScriptRetrySubject(pool string, sim bool) string {
+	subject := "iot.scriptretry." + pool
+	if sim {
+		return subject + ".sim"
+	}
+	return subject
+}
+
+// TimerSubject 返回到期定时器的投递 subject：timer.{svc}.{kind}。
+func TimerSubject(svc, kind string) string { return "timer." + svc + "." + kind }
 
 // EventSubject 返回标准化事件 subject：iot.evt.{p}.{type}.{tenant}.{pid}；ID 使用 32 位紧凑形式（MQ-15）。
 func EventSubject(p int, typ string, tenantID, productID uuid.UUID) string {
@@ -120,6 +136,9 @@ func RealtimeSubject(tenantID uuid.UUID, typ string) string {
 	return "rt." + idgen.Compact(tenantID) + "." + typ
 }
 
+// RealtimeFilter 返回一个租户全部实时更新的订阅 subject：rt.{tenant}.>。
+func RealtimeFilter(tenantID uuid.UUID) string { return RealtimeSubject(tenantID, ">") }
+
 // ErrInvalidSubject 表示 subject 不符合 MQ-13（小写、token 只含 [a-z0-9_-]，发布时不得含通配符）。
 var ErrInvalidSubject = errors.New("mq: 非法的 subject")
 
@@ -173,6 +192,10 @@ func streamFamily(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, "iot.up."):
 		return "UPLINK"
+	case strings.HasPrefix(subject, "iot.scriptretry."):
+		return StreamScriptRetry
+	case strings.HasPrefix(subject, "timer."):
+		return StreamTimers
 	case strings.HasPrefix(subject, "iot.evt."):
 		return "EVENTS"
 	case strings.HasPrefix(subject, "iot.trace."):

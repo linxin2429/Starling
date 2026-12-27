@@ -18,6 +18,8 @@ import (
 type DeviceTarget struct {
 	DeviceID  uuid.UUID
 	ProductID uuid.UUID
+	// DeviceName 与设备 ID 在同一快照内读取，用于组装下行 Topic 和定位会话。
+	DeviceName string
 	// CreatedAt 为设备的创建时间（DSL 目标与动态分组的键集游标）。
 	CreatedAt time.Time
 }

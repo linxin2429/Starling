@@ -79,7 +79,7 @@ func (s *TopicClassService) CreateTopicClass(ctx context.Context, req *productv1
 	pb := req.GetTopicClass()
 	c, err := s.uc.Create(ctx, biz.TopicClassInput{
 		TenantID: tenantID, ProductID: productID, Path: pb.GetPath(), Access: topicAccessFromProto[pb.GetAccess()],
-		Description: pb.GetDescription(),
+		Description: pb.GetDescription(), ScriptEnabled: pb.GetScriptEnabled(),
 	})
 	if err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func (s *TopicClassService) CreateTopicClass(ctx context.Context, req *productv1
 	return topicClassToProto(c), nil
 }
 
-// UpdateTopicClass 实现 TopicClassService：可更新 access 与 description，path 创建后不可修改。
+// UpdateTopicClass 实现 TopicClassService：可更新 access、description 与 script_enabled，path 创建后不可修改。
 func (s *TopicClassService) UpdateTopicClass(ctx context.Context, req *productv1.UpdateTopicClassRequest,
 ) (*productv1.TopicClass, error) {
 	pb := req.GetTopicClass()
@@ -101,7 +101,7 @@ func (s *TopicClassService) UpdateTopicClass(ctx context.Context, req *productv1
 	}
 	c, err := s.uc.Update(ctx, biz.TopicClassUpdate{
 		TopicClassTarget: t, Fields: fields, Access: topicAccessFromProto[pb.GetAccess()],
-		Description: pb.GetDescription(),
+		Description: pb.GetDescription(), ScriptEnabled: pb.GetScriptEnabled(),
 	})
 	if err != nil {
 		return nil, err

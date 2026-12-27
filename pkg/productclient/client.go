@@ -2,10 +2,10 @@
 //
 //   - Client：product InternalService 客户端。调用前清除上游主体令牌，一律以本服务身份调用（服务令牌受众 iot-internal，
 //     ADR-0027）；ResolveThingModel 超时 2s，其余 1s；
-//   - Cache：进程内缓存。产品配置按 productKey 或（租户, 产品 ID）缓存并按 revision 判断新旧（已观测 revision 拦住旧值回填、
+//   - Cache：进程内缓存。产品配置按 productKey 或（租户, 产品 ID）缓存并按 revision 判断新旧（失败触发的复核按产品限速、
 //     权威 revision 回退时以权威结果为准、独立容量的负缓存、TTL 抖动、重连后标记待复核并限速后台刷新）；已发布物模型按
-//     （租户, 产品, 版本）缓存规范文档字符串（按条目数与字节数限制，默认最坏约 64 MiB），由调用方以 tsl.ParseCanonical
-//     解析（pkg 不依赖 protocol）；
+//     （租户, 产品, 版本）缓存规范文档字符串（按条目数与字节数限制，默认最坏约 256 MiB）；CompiledCache 按同一键缓存
+//     调用方注入的编译结果（pkg 不依赖 protocol）；
 //   - Broadcast：dom.product.product.changed 的 core 订阅广播（每个副本各收一份，MQ-19 第三项受控例外），基于 pkg/mq/broadcast，
 //     组件名 product-broadcast，指标 iot_productclient_broadcast_*。
 //
@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/grpcx"
 	"github.com/linxin2429/Starling/pkg/principal"
 )
@@ -42,6 +43,20 @@ const (
 	resolveTimeout    = time.Second
 	thingModelTimeout = 2 * time.Second
 )
+
+// ErrDataCorrupted 表示单个产品的数据损坏，不计入 product 整体故障的熔断（ADR-0033）。
+// 用 errors.Is 判断，来自服务端时仍保留 errorx 的错误码与元数据。
+var ErrDataCorrupted = errors.New("productclient: 产品数据损坏")
+
+func classify(err error) error {
+	if err == nil || errors.Is(err, ErrDataCorrupted) {
+		return err
+	}
+	if e := errorx.From(err); e.Code() == errorx.CodeInternal && e.Metadata()["cause"] == "data_corrupted" {
+		return fmt.Errorf("%w: %w", ErrDataCorrupted, err)
+	}
+	return err
+}
 
 // Key 标识一个产品：ProductKey 非空时按 productKey 查找（connector、processor 只知道设备上报的 pk），
 // 否则按（租户, 产品 ID）查找（device、command、data）。两种键分别缓存、分别记录已观测 revision。
@@ -138,7 +153,8 @@ func (c *Client) ResolveProductConfig(ctx context.Context, key Key) (*productv1.
 	}
 	ctx, cancel := asService(ctx, resolveTimeout)
 	defer cancel()
-	return c.rpc.ResolveProductConfig(ctx, req)
+	cfg, err := c.rpc.ResolveProductConfig(ctx, req)
+	return cfg, classify(err)
 }
 
 // ResolveThingModel 返回已发布物模型的规范文档；version 为 0 时取最新版本。
@@ -146,19 +162,38 @@ func (c *Client) ResolveThingModel(ctx context.Context, tenantID, productID uuid
 ) (*productv1.ResolveThingModelResponse, error) {
 	ctx, cancel := asService(ctx, thingModelTimeout)
 	defer cancel()
-	return c.rpc.ResolveThingModel(ctx, &productv1.ResolveThingModelRequest{
+	m, err := c.rpc.ResolveThingModel(ctx, &productv1.ResolveThingModelRequest{
+		Product: productRef(tenantID, productID), Version: version,
+	})
+	return m, classify(err)
+}
+
+// ResolveProductScript 返回已发布版本的解析脚本。源码摘要由 script-runner 在编译前核对（product 设计第 6.9 节）。
+func (c *Client) ResolveProductScript(ctx context.Context, tenantID, productID uuid.UUID, version int64,
+) (*productv1.ProductScript, error) {
+	if err := ByID(tenantID, productID).validate(); err != nil {
+		return nil, err
+	}
+	if version <= 0 {
+		return nil, errors.New("productclient: 脚本版本号必须大于 0")
+	}
+	ctx, cancel := asService(ctx, resolveTimeout)
+	defer cancel()
+	return c.rpc.ResolveProductScript(ctx, &productv1.ResolveProductScriptRequest{
 		Product: productRef(tenantID, productID), Version: version,
 	})
 }
 
-// ResolveStorageSchema 返回产品最新的累积存储 schema（data-writer 的补偿路径，不缓存）。
+// ResolveStorageSchema 返回产品最新的累积存储 schema。data-writer 按版本在各副本缓存，
+// 配置版本升高或遇到未知属性时刷新，写入结构不符的补偿路径强制回源（ADR-0033 约定 7）。
 func (c *Client) ResolveStorageSchema(ctx context.Context, tenantID, productID uuid.UUID,
 ) (*productv1.StorageSchema, error) {
 	ctx, cancel := asService(ctx, resolveTimeout)
 	defer cancel()
-	return c.rpc.ResolveStorageSchema(ctx, &productv1.ResolveStorageSchemaRequest{
+	schema, err := c.rpc.ResolveStorageSchema(ctx, &productv1.ResolveStorageSchemaRequest{
 		Product: productRef(tenantID, productID),
 	})
+	return schema, classify(err)
 }
 
 // VerifyProductSignature 校验一型一密动态注册的签名（密钥不离开 product，待签名串由 product 拼接，不缓存）。

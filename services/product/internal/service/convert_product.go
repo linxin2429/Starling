@@ -80,7 +80,8 @@ func productToProto(p *biz.Product) *productv1.Product {
 		Name: ProductName(p.ID), ProductKey: p.ProductKey, DisplayName: p.DisplayName, Description: p.Description,
 		NodeType: enumKey(nodeTypes, p.NodeType), DataFormat: enumKey(dataFormats, p.DataFormat),
 		State: productStates[p.State], Access: accessToProto(p.Access), Runtime: runtimeToProto(p.Runtime),
-		ThingModelVersion: p.ThingModelVersion, CreateTime: timestamppb.New(p.CreatedAt),
+		ThingModelVersion: p.ThingModelVersion, ScriptVersion: p.ScriptVersion,
+		CreateTime: timestamppb.New(p.CreatedAt),
 		UpdateTime: timestamppb.New(p.UpdatedAt), Etag: aip.Etag(p.Revision),
 	}
 	if p.CategoryID != uuid.Nil {

@@ -11,11 +11,17 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/command/v1" // 注册 command proto 描述符
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"  // 注册 device proto 描述符
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"     // 注册 iam proto 描述符
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"     // 注册 pki proto 描述符
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1" // 注册 product proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/connector/v1" // 注册 connector proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"      // 注册 data proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"    // 注册 device proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"       // 注册 iam proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"       // 注册 pki proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/processor/v1" // 注册 processor proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"   // 注册 product proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1" // 注册 scheduler proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"    // 注册 script proto 描述符
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
@@ -29,6 +35,7 @@ var templateDigests = map[int]string{
 	4: "0d20dc5068365b28d531be2595ac461e60365abccc1f02579addb3b730887c70",
 	5: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead",
 	6: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead", // 只增加菜单操作「在线调试」，模板不变
+	7: "efbdb6da41a370dc33f3d4ce663d85632002827df775557dd3ac574a76dd6a8e",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -56,7 +63,10 @@ func TestTemplatesVersionDigest(t *testing.T) {
 }
 
 // catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
-var catalogPackages = []protoreflect.FullName{"iot.iam.v1", "iot.product.v1", "iot.device.v1", "iot.pki.v1"}
+var catalogPackages = []protoreflect.FullName{
+	"iot.iam.v1", "iot.product.v1", "iot.device.v1", "iot.pki.v1",
+	"iot.connector.v1", "iot.processor.v1", "iot.command.v1", "iot.data.v1", "iot.scheduler.v1", "iot.script.v1",
+}
 
 // protoPermissions 返回 catalogPackages 的 proto 中声明的权限码：外部方法与内部方法分开。
 func protoPermissions(t *testing.T) (external, internal []string) {
@@ -153,6 +163,67 @@ func TestMenusReconcileWithProto(t *testing.T) {
 		assert.NotContains(t, internal, p, "内部权限码不能出现在菜单上")
 	}
 	assert.NotContains(t, onMenus, menuReadExempt)
+}
+
+func TestProtoPermissionsScanScheduler(t *testing.T) {
+	t.Parallel()
+	external, internal := protoPermissions(t)
+	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:cancel"} {
+		assert.Contains(t, internal, code)
+		assert.NotContains(t, external, code)
+	}
+}
+
+func TestProtoPermissionsScanScript(t *testing.T) {
+	t.Parallel()
+	external, internal := protoPermissions(t)
+	for _, code := range []string{"script:rawData:decode", "script:rawData:encode", "script:payload:transform", "script:draftScript:run"} {
+		assert.Contains(t, internal, code)
+		assert.NotContains(t, external, code)
+	}
+}
+
+// TestDataPlaneCatalog 按每个对外权限检查模板，平台独占标记应沿目录继承到所有操作节点。
+func TestDataPlaneCatalog(t *testing.T) {
+	t.Parallel()
+	c := load(t)
+	external, _ := protoPermissions(t)
+	for code, parent := range map[string]string{
+		"device-session": "device-device", "device-command": "device-device", "device-broadcast": "device",
+		"platform-uplink-script-circuit": "platform", "platform-downlink-script-circuit": "platform",
+		"data-property": "data", "platform-ops-dlq-message": "platform-ops", "platform-ops-dlq-replay-task": "platform-ops",
+	} {
+		assert.Equal(t, parent, mustMenu(t, c, code).Parent, code)
+	}
+	viewer := []string{
+		"connector:deviceSession:read", "command:command:read",
+		"data:property:read", "data:eventLog:read", "data:statusLog:read",
+	}
+	for _, code := range external {
+		module, _, _ := strings.Cut(code, ":")
+		switch module {
+		case "connector", "processor", "command", "data":
+		default:
+			continue
+		}
+		dlq := strings.HasPrefix(code, "data:dlq")
+		platform := dlq || strings.Contains(code, ":scriptCircuit:")
+		assert.Equal(t, platform, c.MatchesPlatformOnly(code), code)
+		for _, tpl := range c.Templates() {
+			var want bool
+			switch tpl.Code {
+			case "platform_super_admin":
+				want = true
+			case "platform_operator":
+				want = dlq
+			case "tenant_admin":
+				want = !platform
+			case "tenant_viewer":
+				want = slices.Contains(viewer, code)
+			}
+			assert.Equal(t, want, authz.MustNewSet(tpl.Permissions...).AllowsCode(code), "%s %s", tpl.Code, code)
+		}
+	}
 }
 
 func TestTemplatesMatchProtoAndRules(t *testing.T) {

@@ -98,6 +98,9 @@ func newTasks(w *wireCtx, o taskOptions) (*tasks, error) {
 	store, err := lro.NewStore(migrations.TaskTable, w.writer, lro.StoreOptions{
 		Service: data.ServiceName, OnTerminal: hooks.OnTerminal, AfterTerminal: hooks.AfterTerminal, Clock: w.clock,
 		IDs: w.ids, Metrics: lro.NewMetrics(w.app.Metrics()), Logger: w.app.Logger(),
+		Publisher: w.publisher, Collections: map[string]string{
+			string(biz.TaskKindImport): biz.ImportTaskCollection, string(biz.TaskKindExport): biz.ExportTaskCollection,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("device: 创建任务存储: %w", err)

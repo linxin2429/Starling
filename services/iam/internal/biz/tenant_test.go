@@ -638,7 +638,7 @@ func TestTenantDisableEnable(t *testing.T) {
 	t.Run("停用", func(t *testing.T) {
 		t.Parallel()
 		e := newTenantEnv(t)
-		now := tenantNow
+		now := tenantNow.Add(-789 * time.Nanosecond)
 		updated := tenantWith(active, func(t *biz.Tenant) {
 			t.State, t.DisabledAt, t.SessionsNotBefore, t.Revision = biz.TenantDisabled, &now, &now, 4
 		})
@@ -649,8 +649,8 @@ func TestTenantDisableEnable(t *testing.T) {
 		assert.Same(t, updated, v.Tenant)
 		require.Equal(t, []biz.Event{{
 			TenantID: tenantA, AggregateID: tenantA.String(), AggregateVersion: 4,
-			Payload: biz.TenantStateChanged{Disabled: true, ChangeTime: tenantNow},
-		}}, e.rec.events, "ChangeTime 与 sessions_not_before 同为 now，aggregate_version 为新 revision")
+			Payload: biz.TenantStateChanged{Disabled: true, ChangeTime: now},
+		}}, e.rec.events, "ChangeTime 使用仓储实际返回的会话下限，aggregate_version 为新 revision")
 		require.Equal(t, []string{"tenant.disabled"}, e.auditActions())
 		a := e.rec.audits[0]
 		assert.Equal(t, []string{"state"}, a.ChangedFields)
@@ -739,6 +739,18 @@ func TestTenantDisableEnable(t *testing.T) {
 			assert.Empty(t, e.rec.events)
 		})
 	}
+
+	t.Run("停用后缺少会话下限则拒绝发出事件", func(t *testing.T) {
+		t.Parallel()
+		e := newTenantEnv(t)
+		invalid := tenantWith(disabled, func(t *biz.Tenant) { t.SessionsNotBefore = nil })
+		e.repo.EXPECT().LockTenantRow(gomock.Any(), tenantA).Return(active, nil)
+		e.repo.EXPECT().MarkTenantDisabled(gomock.Any(), tenantA, tenantNow).Return(invalid, nil)
+		_, err := e.uc.Disable(tenantOperator(t), tenantA, 0)
+		require.Equal(t, errorx.ReasonInternal, errorx.ReasonOf(err))
+		assert.Empty(t, e.rec.events)
+		assert.Empty(t, e.rec.audits)
+	})
 
 	t.Run("加锁失败与事件写入失败", func(t *testing.T) {
 		t.Parallel()

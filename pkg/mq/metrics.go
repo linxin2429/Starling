@@ -29,6 +29,8 @@ type Metrics struct {
 	handled        *prometheus.CounterVec
 	handlerSeconds *prometheus.HistogramVec
 	redelivered    *prometheus.CounterVec
+	replayed       *prometheus.CounterVec
+	paused         *prometheus.GaugeVec
 	dlq            *prometheus.CounterVec
 	ensureErrors   *prometheus.CounterVec
 	publishSeconds *prometheus.HistogramVec
@@ -71,6 +73,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		redelivered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "redelivered_messages_total",
 			Help: "重投消息数（投递次数大于 1）。",
+		}, []string{"consumer"}),
+		replayed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "replayed_messages_total",
+			Help: "带 Iot-Replay 头且首次投递的消息数。",
+		}, []string{"consumer"}),
+		paused: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: ns, Subsystem: sub, Name: "consumer_paused",
+			Help: "消费者是否暂停拉取（1 为暂停，0 为运行）。",
 		}, []string{"consumer"}),
 		dlq: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "dlq_messages_total",
@@ -124,6 +134,8 @@ func (m *Metrics) registerAll(reg prometheus.Registerer) {
 	m.handled = register(reg, m.handled)
 	m.handlerSeconds = register(reg, m.handlerSeconds)
 	m.redelivered = register(reg, m.redelivered)
+	m.replayed = register(reg, m.replayed)
+	m.paused = register(reg, m.paused)
 	m.dlq = register(reg, m.dlq)
 	m.ensureErrors = register(reg, m.ensureErrors)
 	m.publishSeconds = register(reg, m.publishSeconds)

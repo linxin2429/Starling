@@ -65,6 +65,14 @@ type Config struct {
 	TasksMaxBytes int64 `koanf:"tasks_max_bytes"`
 	// EventsMaxBytes 为每个 EVENTS 分区的容量上限（MQ-10）。
 	EventsMaxBytes int64 `koanf:"events_max_bytes"`
+	// UplinkMaxBytes 是每个上行分区的容量，真实与模拟上行共用。
+	UplinkMaxBytes int64 `koanf:"uplink_max_bytes"`
+	// TraceMaxBytes 是每个追踪分区的容量。
+	TraceMaxBytes int64 `koanf:"trace_max_bytes"`
+	// TimersMaxBytes 是定时器到期消息的容量。
+	TimersMaxBytes int64 `koanf:"timers_max_bytes"`
+	// ScriptRetryMaxBytes 是各脚本池共用的重试容量。
+	ScriptRetryMaxBytes int64 `koanf:"script_retry_max_bytes"`
 	// Health 为 health 子命令的探测目标。
 	Health healthcheck.Config `koanf:"health"`
 	// Migrate 为 migrate 子命令的透传配置。
@@ -76,17 +84,21 @@ func Default() Config {
 	natsCfg := mq.DefaultConfig()
 	natsCfg.Name = "iotctl"
 	return Config{
-		Env:               EnvDev,
-		KMS:               crypto.DefaultKMSConfig(),
-		TDengine:          tdx.DefaultConfig(),
-		NATS:              natsCfg,
-		StreamBudgetBytes: 8 << 30,
-		DomainMaxBytes:    2 << 30,
-		AuditMaxBytes:     1 << 30,
-		DLQMaxBytes:       512 << 20,
-		TasksMaxBytes:     512 << 20,
-		EventsMaxBytes:    512 << 20,
-		Health:            healthcheck.DefaultConfig(),
+		Env:                 EnvDev,
+		KMS:                 crypto.DefaultKMSConfig(),
+		TDengine:            tdx.DefaultConfig(),
+		NATS:                natsCfg,
+		StreamBudgetBytes:   10 << 30,
+		DomainMaxBytes:      2 << 30,
+		AuditMaxBytes:       2560 << 20,
+		DLQMaxBytes:         512 << 20,
+		TasksMaxBytes:       512 << 20,
+		EventsMaxBytes:      512 << 20,
+		UplinkMaxBytes:      32 << 20,
+		TraceMaxBytes:       16 << 20,
+		TimersMaxBytes:      32 << 20,
+		ScriptRetryMaxBytes: 64 << 20,
+		Health:              healthcheck.DefaultConfig(),
 	}
 }
 

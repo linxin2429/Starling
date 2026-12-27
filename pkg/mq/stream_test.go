@@ -21,7 +21,7 @@ func TestStandardStreams(t *testing.T) {
 		assert.Equal(t, jetstream.FileStorage, c.Storage)
 		assert.Equal(t, int64(1<<30), c.MaxBytes)
 	}
-	require.Len(t, cfgs, 3*2+7)
+	require.Len(t, cfgs, 3*2+9)
 	tests := []struct {
 		name      string
 		subjects  []string
@@ -30,7 +30,19 @@ func TestStandardStreams(t *testing.T) {
 		maxAge    time.Duration
 		dup       time.Duration
 	}{
-		{"UPLINK_1", []string{"iot.up.1"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 24 * time.Hour, 2 * time.Minute},
+		{
+			"UPLINK_1",
+			[]string{"iot.up.1", "iot.up.1.sim"},
+			jetstream.WorkQueuePolicy, jetstream.DiscardNew,
+			24 * time.Hour, 2 * time.Minute,
+		},
+		{
+			"SCRIPT_RETRY",
+			[]string{"iot.scriptretry.>"},
+			jetstream.WorkQueuePolicy, jetstream.DiscardNew,
+			24 * time.Hour, 2 * time.Minute,
+		},
+		{"TIMERS", []string{"timer.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 7 * day, 10 * time.Minute},
 		{"EVENTS_0", []string{"iot.evt.0.>"}, jetstream.InterestPolicy, jetstream.DiscardNew, 24 * time.Hour, 2 * time.Minute},
 		{"TRACE_1", []string{"iot.trace.1"}, jetstream.WorkQueuePolicy, jetstream.DiscardOld, 24 * time.Hour, 2 * time.Minute},
 		{"DOMAIN", []string{"dom.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, 7 * 24 * time.Hour, 10 * time.Minute},
@@ -64,7 +76,7 @@ func TestStandardStreams(t *testing.T) {
 	assert.Equal(t, []string{"UPLINK_0"}, UplinkStreamNames(0))
 	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1"}, EventsStreamNames(2))
 	assert.Equal(t, []string{"TRACE_0", "TRACE_1", "TRACE_2"}, TraceStreamNames(3))
-	assert.Len(t, StandardStreams(0, StreamOptions{}), 3+7)
+	assert.Len(t, StandardStreams(0, StreamOptions{}), 3+9)
 }
 
 func TestEnsureAndVerifyStreams(t *testing.T) {
@@ -126,4 +138,25 @@ func TestCheckStreamUpdate(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	require.ErrorIs(t, CheckStreamUpdate(canceled, js, want), context.Canceled)
+}
+
+func TestUplinkSimulationUpgrade(t *testing.T) {
+	t.Parallel()
+	js := newEnv(t).conn.js
+	ctx := t.Context()
+	want := UplinkStream(0, StreamOptions{})
+	old := want
+	old.Subjects = []string{UplinkSubject(0)}
+	require.NoError(t, EnsureStreams(ctx, js, old))
+	_, err := js.Publish(ctx, UplinkSubject(0), []byte("before"))
+	require.NoError(t, err)
+	require.ErrorIs(t, VerifyStreams(ctx, js, want), ErrStreamMismatch)
+	require.NoError(t, EnsureStreams(ctx, js, want))
+	require.NoError(t, VerifyStreams(ctx, js, want))
+	_, err = js.Publish(ctx, UplinkSimSubject(0), []byte("debug"))
+	require.NoError(t, err)
+	msgs := streamMsgs(t, js, want.Name)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, []byte("before"), msgs[0].Data)
+	assert.Equal(t, []byte("debug"), msgs[1].Data)
 }

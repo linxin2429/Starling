@@ -339,3 +339,66 @@ func TestInternalLatency(t *testing.T) {
 		t.Logf("%s：n=%d P50=%s P99=%s max=%s", c.name, n, samples[n/2], samples[n*99/100], samples[n-1])
 	}
 }
+
+// TestInternalCorruptedProduct 在真实事务和 gRPC 错误转换后验证，单产品损坏与依赖失败的处理不能混淆。
+func TestInternalCorruptedProduct(t *testing.T) {
+	f := newFlowEnv(t)
+	client := f.downstream(t, f.data)
+	tms := productv1.NewThingModelServiceClient(f.conn)
+	tests := []struct {
+		name, modify string
+		which        []string
+	}{
+		{"路由与产品不符", "UPDATE product SET product_key = 'mismatch' WHERE id = $1", []string{"config"}},
+		{"接入配置", `UPDATE product SET access_config = '{"authTypes":false}' WHERE id = $1`, nil},
+		{"运行配置", `UPDATE product SET runtime_config = '{"offlineDebounce":[]}' WHERE id = $1`, nil},
+		{"物模型摘要", "UPDATE product_tsl_version SET content = '{}' WHERE product_id = $1", []string{"model"}},
+		{"台账缺失", "DELETE FROM product_tsl_ledger WHERE product_id = $1", []string{"schema"}},
+		{"台账解码", `UPDATE product_tsl_ledger SET ledger = '{"version":"?"}' WHERE product_id = $1`, []string{"schema"}},
+		{"台账记录不符", "UPDATE product_tsl_ledger SET version = 2 WHERE product_id = $1", []string{"schema"}},
+		{"产品版本不符", "UPDATE product SET thing_model_version = 2 WHERE id = $1", []string{"schema"}},
+		{"枚举值", "UPDATE product SET data_format = 'invalid' WHERE id = $1", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tenant := idgen.New()
+			owner := f.user(t, tenant)
+			p, err := f.products.CreateProduct(owner, &productv1.CreateProductRequest{Product: &productv1.Product{
+				DisplayName: "测试产品", NodeType: productv1.NodeType_NODE_TYPE_DIRECT, Category: seedWaterPump,
+			}})
+			require.NoError(t, err)
+			pid := productIDOf(t, p)
+			_, err = tms.PublishThingModelDraft(owner, &productv1.PublishThingModelDraftRequest{
+				Name: p.GetName() + "/thingModelDraft",
+			})
+			require.NoError(t, err)
+			if tc.name == "枚举值" {
+				_, err = f.admin.Exec(ctx, "ALTER TABLE product DROP CONSTRAINT ck_product_data_format")
+				require.NoError(t, err)
+			}
+			_, err = f.admin.Exec(ctx, tc.modify, pid)
+			require.NoError(t, err)
+			_, configErr := client.ResolveProductConfig(ctx, productclient.ByProductKey(p.GetProductKey()))
+			_, modelErr := client.ResolveThingModel(ctx, tenant, pid, 1)
+			_, schemaErr := client.ResolveStorageSchema(ctx, tenant, pid)
+			for rpc, got := range map[string]error{"config": configErr, "model": modelErr, "schema": schemaErr} {
+				if tc.which != nil && !slices.Contains(tc.which, rpc) {
+					assert.NoError(t, got, rpc)
+					continue
+				}
+				require.Error(t, got, rpc)
+				assert.Equal(t, errorx.CodeInternal, errorx.CodeOf(got), rpc)
+				assert.Equal(t, "data_corrupted", errorx.From(got).Metadata()["cause"], rpc)
+				assert.Equal(t, pid.String(), errorx.From(got).Metadata()["product_id"], rpc)
+			}
+		})
+	}
+
+	// 让表暂时不可读，验证数据库层失败不带单产品损坏标记。
+	_, err := f.admin.Exec(t.Context(), "ALTER TABLE product RENAME TO unavailable_product")
+	require.NoError(t, err)
+	_, err = client.ResolveProductConfig(t.Context(), productclient.ByID(idgen.New(), idgen.New()))
+	require.Error(t, err)
+	assert.NotContains(t, errorx.From(err).Metadata(), "cause")
+}

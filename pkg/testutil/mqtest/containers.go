@@ -28,7 +28,7 @@ const (
 func StartNATS(tb testing.TB) string {
 	tb.Helper()
 	ctx := context.Background()
-	c, err := tcnats.Run(ctx, NATSImage, testcontainers.WithCmd("-js"))
+	c, err := tcnats.Run(ctx, NATSImage, testcontainers.WithCmd("-js"), testutil.NATSReady())
 	testcontainers.CleanupContainer(tb, c)
 	if err != nil {
 		tb.Fatalf("mqtest: 启动 NATS 容器: %v", err)

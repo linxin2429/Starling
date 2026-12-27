@@ -57,6 +57,11 @@ func TestCanonicalTemplate(t *testing.T) {
 			reason: ErrThingModelInvalid, rule: tsl.RuleValueSizeExceeded,
 		},
 		{
+			name:   "模板中的服务不可使用应答后缀",
+			model:  &tsl.Model{Services: []tsl.Service{{Identifier: "x_reply", Name: "设置", CallType: tsl.CallSync}}},
+			reason: ErrThingModelInvalid, rule: tsl.RuleReservedServiceIdentifier,
+		},
+		{
 			name: "累积行长超预算", model: &tsl.Model{Properties: textProps},
 			reason: ErrThingModelBudgetExceeded, rule: tsl.RuleBudgetExceeded,
 			metadata: map[string]string{

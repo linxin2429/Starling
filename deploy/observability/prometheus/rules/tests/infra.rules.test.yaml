@@ -35,3 +35,56 @@ tests:
             value: 1
           - labels: '{severity="warning", instance="redis-exporter:9121"}'
             value: 1
+
+  # TDengine 3.4.3.9，taosKeeper /metrics（TD-63）
+  # 短暂失联和磁盘恰好 80% 不告警，恢复后不再通知。
+  - interval: 15s
+    input_series:
+      - series: 'taos_cluster_info_dnodes_alive{cluster_id="one"}'
+        values: '3x4 2x48 3x12'
+      - series: 'taos_cluster_info_dnodes_total{cluster_id="one"}'
+        values: '3x64'
+      - series: 'taos_dnodes_info_disk_used{dnode_id="1"}'
+        values: '80x4 81x48 79x12'
+      - series: 'taos_dnodes_info_disk_total{dnode_id="1"}'
+        values: '100x64'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineDnodeDown|IotInfraTdengineDiskHigh"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineDnodeDown|IotInfraTdengineDiskHigh"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotInfraTdengineDnodeDown", severity="critical", service="infra"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineDnodeDown|IotInfraTdengineDiskHigh"})'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotInfraTdengineDnodeDown", severity="critical", service="infra"}'
+            value: 1
+          - labels: '{alertname="IotInfraTdengineDiskHigh", severity="warning", service="infra"}'
+            value: 1
+      - expr: 'count by (alertname, service, severity, team) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineDnodeDown|IotInfraTdengineDiskHigh"})'
+        eval_time: 14m
+        exp_samples: []
+
+  # 新集群无历史不告警。小规模翻倍与刚好增长 20% 不告警，只有满足两个条件的集群触发。
+  - interval: 1h
+    input_series:
+      - series: 'taos_cluster_info_tbs_total{cluster_id="a"}'
+        values: '10000x23 12001'
+      - series: 'taos_cluster_info_tbs_total{cluster_id="b"}'
+        values: '10000x23 12000'
+      - series: 'taos_cluster_info_tbs_total{cluster_id="c"}'
+        values: '4000x23 10000'
+      - series: 'taos_cluster_info_tbs_total{cluster_id="d"}'
+        values: '_x24 100000'
+    promql_expr_test:
+      - expr: 'count by (alertname, service, severity, team, cluster_id) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineSubtablesSurge"})'
+        eval_time: 23h
+        exp_samples: []
+      - expr: 'count by (alertname, service, severity, team, cluster_id) (ALERTS{alertstate="firing", alertname=~"IotInfraTdengineSubtablesSurge"})'
+        eval_time: 24h
+        exp_samples:
+          - labels: '{alertname="IotInfraTdengineSubtablesSurge", severity="warning", service="infra", cluster_id="a"}'
+            value: 1

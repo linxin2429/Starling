@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -35,6 +36,10 @@ const (
 
 // tracerName 是本包创建 span 使用的 Tracer 名称。
 const tracerName = "github.com/linxin2429/Starling/pkg/mq"
+
+// writeTimeout 是单次写套接字的上限。写入期间持有连接锁，服务端挂起而连接未断开时，全部发布都会等待它；
+// 超时后放弃该连接并重连到其他节点，使发布在调用方的时限内得到结果。
+const writeTimeout = 2 * time.Second
 
 // Conn 是 NATS 连接与 JetStream 上下文的封装，进程内共享一个实例。
 type Conn struct {
@@ -156,7 +161,8 @@ func Connect(ctx context.Context, cfg Config, opts ...Option) (*Conn, error) {
 	}
 	c.nc = nc
 	c.metrics.connected.Set(1)
-	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(cfg.AsyncMaxPending))
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(cfg.AsyncMaxPending),
+		jetstream.WithPublishAsyncTimeout(cfg.AsyncPublishTimeout))
 	if err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("mq: 初始化 JetStream: %w", err)
@@ -181,6 +187,8 @@ func (c *Conn) natsOptions() ([]nats.Option, error) {
 		nats.PingInterval(cfg.PingInterval),
 		nats.MaxPingsOutstanding(cfg.MaxPingsOut),
 		nats.DrainTimeout(cfg.DrainTimeout),
+		nats.FlusherTimeout(writeTimeout),
+		nats.ReconnectOnFlusherError(),
 		nats.RetryOnFailedConnect(false),
 		nats.DisconnectErrHandler(c.onDisconnect),
 		nats.ReconnectHandler(c.onReconnect),
@@ -283,6 +291,26 @@ func (c *Conn) onAsyncError(_ *nats.Conn, sub *nats.Subscription, err error) {
 	if event == eventSlowConsumer {
 		c.notify(ConnEvent{Kind: ConnSlowConsumer, Subject: subject})
 	}
+}
+
+// Flush 等待一次服务器往返，成功时此前在本连接上发起的 core 订阅均已生效。
+// 连接已断开或超时则返回错误，调用方应取消刚建立的订阅。ctx 没有截止时间时采用 PublishTimeout。
+func (c *Conn) Flush(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("mq: 等待服务器确认: %w", err)
+	}
+	if !c.nc.IsConnected() {
+		return fmt.Errorf("mq: 等待服务器确认: %w", nats.ErrDisconnected)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.PublishTimeout)
+		defer cancel()
+	}
+	if err := c.nc.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("mq: 等待服务器确认: %w", err)
+	}
+	return nil
 }
 
 // NATS 返回底层 core 连接（仅供本仓库的基础库使用，业务代码不得直接调用，MQ-02）。

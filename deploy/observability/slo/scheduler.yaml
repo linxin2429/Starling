@@ -1,0 +1,69 @@
+# scheduler 设计 §15，30 天错误预算。窗口与倍数见 prometheus/rules/scheduler.rules.yaml。
+version: "prometheus/v1"
+service: "scheduler"
+labels:
+  team: platform
+slos:
+  - name: "internal-availability"
+    objective: 99.95
+    description: "登记和取消方法未返回服务端错误的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[{{.window}}])) or vector(0))
+        total_query: >-
+          sum(rate(grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotSchedulerInternalAvailabilityBudgetBurn
+      labels:
+        service: scheduler
+      annotations:
+        runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "internal-latency"
+    objective: 99
+    description: "登记和取消调用在 100 ms 内完成的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[{{.window}}])) - sum(rate(grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService", le="0.1"}[{{.window}}]))
+        total_query: >-
+          sum(rate(grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService"}[{{.window}}]))
+    alerting:
+      name: IotSchedulerInternalLatencyBudgetBurn
+      labels:
+        service: scheduler
+      annotations:
+        runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-internal-latency-budget-burn.md"
+      page_alert:
+        labels:
+          severity: warning
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "fire-delay"
+    objective: 99
+    description: "到期定时器在 1 秒内取得发布确认的比例"
+    sli:
+      events:
+        error_query: >-
+          sum(rate(iot_scheduler_fire_delay_seconds_count[{{.window}}])) - sum(rate(iot_scheduler_fire_delay_seconds_bucket{le=~"1([.]0)?"}[{{.window}}]))
+        total_query: >-
+          sum(rate(iot_scheduler_fire_delay_seconds_count[{{.window}}]))
+    alerting:
+      name: IotSchedulerFireDelayHigh
+      labels:
+        service: scheduler
+      annotations:
+        runbook_url: "docs/ops/runbooks/scheduler/iot-scheduler-fire-delay-high.md"
+      page_alert:
+        labels:
+          severity: warning
+      ticket_alert:
+        labels:
+          severity: warning

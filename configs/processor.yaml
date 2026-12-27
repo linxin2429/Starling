@@ -1,0 +1,79 @@
+# processor 本地配置。NATS、Valkey 口令、入站公钥和服务私钥经 IOT_PROCESSOR_*_FILE 注入。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+
+grpc:
+  addr: ":9000"
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: processor
+  partitions: 8
+  async_max_pending: 4096
+
+cache:
+  addrs: ["valkey:6379"]
+  username: processor
+  dial_timeout: 500ms
+  read_timeout: 500ms
+  write_timeout: 500ms
+  max_retries: 1
+
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+  trusted_client_info_issuers: [apigw]
+service_token:
+  active: processordev1
+
+product:
+  target: dns:///product:9000
+  timeout: 2s
+product_cache:
+  max_entries: 20000
+  ttl: 5m
+  ttl_jitter: 0.1
+  negative_ttl: 30s
+  refresh_rate: 50
+validator_cache:
+  max_entries: 20000
+  max_bytes: 268435456
+scheduler:
+  target: dns:///scheduler:9000
+  timeout: 1s
+  max_attempts: 3
+
+# 新请求只路由至活跃池。移除池前先加入 draining_pools，保留其重试消费者。
+script:
+  pools:
+    p0: {target: "dns:///script-p0:9000", timeout: 2s, max_attempts: 1}
+    p1: {target: "dns:///script-p1:9000", timeout: 2s, max_attempts: 1}
+  dedicated: {}
+  draining_pools: []
+  max_in_flight_per_tenant: 2
+  max_in_flight_per_pool: 32
+script_override:
+  poll_interval: 5s
+
+breaker:
+  stream:
+    stall_timeout: 10s
+    min_free_ratio: 0.05
+  product:
+    failures: 5
+  pool:
+    failures: 5
+    probe_interval: 2s
+  scheduler:
+    failures: 3
+  valkey:
+    failures: 5

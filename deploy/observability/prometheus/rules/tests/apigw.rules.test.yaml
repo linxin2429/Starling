@@ -390,3 +390,46 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 0.1
+
+  # 同步等待设备的超时仍保留在分母，但只有这两条路由的 504 不消耗可用性预算。
+  - interval: 15s
+    input_series:
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:invokeService",code="504"}'
+        values: '0+100x40'
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:fetchProperties",code="504"}'
+        values: '0+100x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="IotApigwAvailabilityBudgetBurn"}
+        eval_time: 10m
+        exp_samples: []
+
+  - interval: 15s
+    input_series:
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:invokeService",code="503"}'
+        values: '0+1x40'
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:fetchProperties",code="503"}'
+        values: '0+1x40'
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:invokeService",code="504"}'
+        values: '0+98x40'
+    promql_expr_test:
+      - expr: round(service:apigw_api_errors:ratio_rate5m, 0.001)
+        eval_time: 10m
+        exp_samples:
+          - labels: '{service="apigw"}'
+            value: 0.02
+      - expr: count(ALERTS{alertstate="firing",alertname="IotApigwAvailabilityBudgetBurn"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  - interval: 15s
+    input_series:
+      - series: 'iot_http_requests_total{service="apigw",server="api",route="/api/v1/{device=devices/*}:setProperties",code="504"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing",alertname="IotApigwAvailabilityBudgetBurn"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 2

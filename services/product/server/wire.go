@@ -32,9 +32,11 @@ import (
 
 // 物模型限流器的名称（iot_ratelimit_requests_total 的 limiter 标签，设计第 15 节）与按租户的桶数上限。
 const (
-	limiterTSLCompute = "product_tsl_compute"
-	limiterTSLPublish = "product_tsl_publish"
-	limiterCapacity   = 10000
+	limiterScriptDraft   = "product_script_draft"
+	limiterScriptPublish = "product_script_publish"
+	limiterTSLCompute    = "product_tsl_compute"
+	limiterTSLPublish    = "product_tsl_publish"
+	limiterCapacity      = 10000
 )
 
 // wireCtx 是公共装配的结果，供各子领域的 register_<domain>.go 钩子使用。
@@ -67,6 +69,9 @@ type wireCtx struct {
 	// tslCompute 与 tslPublish 为物模型计算类操作与发布的按租户限流（每副本，D14，T3 使用）。
 	tslCompute biz.RateLimiter
 	tslPublish biz.RateLimiter
+	// 脚本发布同时消耗草稿与发布两个桶的额度。
+	scriptDraft   biz.RateLimiter
+	scriptPublish biz.RateLimiter
 
 	// authorizer 为 USER / APP 主体的鉴权器（iam 权限广播据此失效缓存）。
 	authorizer *authz.Authorizer
@@ -80,6 +85,7 @@ var registers = []func(w *wireCtx) ([]app.Component, error){
 	registerCategory,
 	registerProduct,
 	registerThingModel,
+	registerScript,
 	registerTopicClass,
 	registerInternal,
 }
@@ -135,6 +141,8 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	if err != nil {
 		return nil, err
 	}
+	w.scriptDraft = newTenantLimiter(rlMetrics, limiterScriptDraft, cfg.RateLimit.ScriptDraft, a.Clock())
+	w.scriptPublish = newTenantLimiter(rlMetrics, limiterScriptPublish, cfg.RateLimit.ScriptPublish, a.Clock())
 	w.tslCompute = newTenantLimiter(rlMetrics, limiterTSLCompute, cfg.RateLimit.TSLCompute, a.Clock())
 	w.tslPublish = newTenantLimiter(rlMetrics, limiterTSLPublish, cfg.RateLimit.TSLPublish, a.Clock())
 	return w, nil

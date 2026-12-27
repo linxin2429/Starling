@@ -41,8 +41,8 @@ func TestDocsEndpoints(t *testing.T) {
 		assert.True(t, ops[operationID(t, rt.RPC)], rt.RPC)
 		backendOps[rt.Backend]++
 	}
-	assert.Equal(t, map[string]int{"iam": 65, "product": 29, "device": 30, "pki": 5}, backendOps,
-		"聚合文档包含 product、device 与 pki 的全部路由")
+	assert.Equal(t, expectedBackendRoutes(), backendOps,
+		"聚合文档包含全部登记后端的路由")
 
 	r = e.do(t, http.MethodGet, service.DocsPrefix, "", nil)
 	require.Equal(t, http.StatusOK, r.status)

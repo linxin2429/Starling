@@ -289,7 +289,8 @@ func TestNewGatewayMuxValidation(t *testing.T) {
 	users, err := biz.NewAuthenticator(fakeVerifier{}, passGuard{})
 	require.NoError(t, err)
 	valid := GatewayConfig{
-		Routes: echoRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
+		BackendTimeouts: map[string]time.Duration{"t": 5 * time.Second},
+		Routes:          echoRoutes(t), Users: users, AccessKeys: fakeAccessKeys{}, Limiter: fakeLimiter{},
 		Metrics: &fakeMetrics{}, Clock: clock.Real(),
 	}
 	_, err = NewGatewayMux(valid)

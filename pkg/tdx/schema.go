@@ -418,44 +418,81 @@ func (c *Client) alterColumns(ctx context.Context, db, stable string, cols, tags
 
 // DescribeSuperTable 返回超级表的列与标签（DESCRIBE）；超级表不存在时返回 ErrSchemaMismatch。
 func (c *Client) DescribeSuperTable(ctx context.Context, db, stable string) (cols, tags []Column, err error) {
-	if err := ValidateIdent(db); err != nil {
-		return nil, nil, err
-	}
 	if err := ValidateIdent(stable); err != nil {
 		return nil, nil, err
 	}
-	err = c.queryRows(ctx, QueryMeta, "DESCRIBE "+qualified(db, stable), func(rows *sql.Rows) error {
+	rawCols, rawTags, err := c.DescribeSuperTableRaw(ctx, db, stable)
+	if err != nil {
+		return nil, nil, err
+	}
+	cols, err = parseColumns(rawCols)
+	if err != nil {
+		return nil, nil, err
+	}
+	tags, err = parseColumns(rawTags)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cols, tags, nil
+}
+
+// RawColumn 保留 DESCRIBE 的原始类型与长度，供结构核对识别平台不允许创建的列与标签。
+type RawColumn struct {
+	Name       string
+	Type       string
+	Length     int
+	PrimaryKey bool
+}
+
+func parseColumns(fields []RawColumn) ([]Column, error) {
+	cols := make([]Column, 0, len(fields))
+	for _, f := range fields {
+		ct, err := ParseColumnType(f.Type, f.Length)
+		if err != nil {
+			return nil, err
+		}
+		cols = append(cols, Column{Name: f.Name, Type: ct, PrimaryKey: f.PrimaryKey})
+	}
+	return cols, nil
+}
+
+// DescribeSuperTableRaw 读取 SuperTables 列出的原始结构（ADR-0046），不用于建表或生成 DDL。
+// 非平台命名的表仍需检查。库名按平台规则校验，表名按 TDengine 的反引号规则转义。
+func (c *Client) DescribeSuperTableRaw(ctx context.Context, db, stable string) (cols, tags []RawColumn, err error) {
+	if err := ValidateIdent(db); err != nil {
+		return nil, nil, err
+	}
+	if stable == "" || len(stable) > MaxTableNameLen || strings.ContainsRune(stable, 0) {
+		return nil, nil, ErrInvalidIdentifier
+	}
+	stmt := "DESCRIBE " + qualified(db, strings.ReplaceAll(stable, "`", "``"))
+	err = c.queryRows(ctx, QueryMeta, stmt, func(rows *sql.Rows) error {
 		names, err := rows.Columns()
 		if err != nil {
 			return err
 		}
+		// DESCRIBE 输出 field、type、length、note 以及若干压缩相关列；只取前四列。
+		if len(names) < 4 {
+			return ErrInvalidSchema.WithMessage("DESCRIBE 返回的字段不足")
+		}
+		var col RawColumn
+		var note string
+		dest := make([]any, len(names))
+		dest[0], dest[1], dest[2], dest[3] = &col.Name, &col.Type, &col.Length, &note
+		for i := 4; i < len(dest); i++ {
+			dest[i] = new(sql.RawBytes)
+		}
 		for rows.Next() {
-			// DESCRIBE 输出 field、type、length、note 以及若干压缩相关列；只取前四列。
-			var (
-				field, typ, note string
-				length           int
-			)
-			dest := make([]any, len(names))
-			dest[0], dest[1], dest[2], dest[3] = &field, &typ, &length, &note
-			for i := 4; i < len(dest); i++ {
-				dest[i] = new(sql.RawBytes)
-			}
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
-			ct, err := ParseColumnType(typ, length)
-			if err != nil {
-				return err
-			}
-			col := Column{Name: field, Type: ct}
-			switch strings.TrimSpace(note) {
-			case "TAG":
+			note = strings.TrimSpace(note)
+			col.PrimaryKey = note == "COMPOSITE KEY" || note == "PRIMARY KEY"
+			if note == "TAG" {
 				tags = append(tags, col)
-				continue
-			case "COMPOSITE KEY", "PRIMARY KEY":
-				col.PrimaryKey = true
+			} else {
+				cols = append(cols, col)
 			}
-			cols = append(cols, col)
 		}
 		return rows.Err()
 	})
@@ -495,6 +532,10 @@ func (c *Client) DropTables(ctx context.Context, db string, tables []string) err
 
 // ddl 执行一条 DDL 并记录指标与 span。
 func (c *Client) ddl(ctx context.Context, op, stmt string) error {
+	// leader 失去租约后停止提交后续 DDL。已发给驱动的语句仍可能生效，后继 leader 需幂等核对。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx, span := c.tracer.Start(ctx, "tdx.DDL", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("db.system.name", "tdengine"), attribute.String("tdx.ddl_op", op)))
 	defer span.End()

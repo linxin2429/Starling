@@ -56,7 +56,8 @@ type Config struct {
 	MaxIdleConns int `koanf:"max_idle_conns"`
 	// MaxActiveConns 为每个节点的最大活跃连接数，0 表示不限制。
 	MaxActiveConns int `koanf:"max_active_conns"`
-	// PoolTimeout 为连接池耗尽时等待空闲连接的超时，默认 ReadTimeout + 1s。
+	// PoolTimeout 为连接池耗尽时等待空闲连接的超时，默认 ReadTimeout + 1s；
+	// 使用 WithContextTimeout 时默认为 ReadTimeout 的 40%。
 	PoolTimeout time.Duration `koanf:"pool_timeout"`
 	// ConnMaxIdleTime 为空闲连接的最长保留时间，默认 30m。
 	ConnMaxIdleTime time.Duration `koanf:"conn_max_idle_time"`
@@ -240,13 +241,21 @@ type Client struct {
 }
 
 type settings struct {
-	name       string
-	registerer prometheus.Registerer
-	tracer     trace.TracerProvider
+	contextTimeout bool
+	name           string
+	registerer     prometheus.Registerer
+	tracer         trace.TracerProvider
 }
 
 // Option 定制 Open。
 type Option func(*settings)
+
+// WithContextTimeout 使每次网络读写使用调用方 ctx 的截止时间与客户端超时中更早的一个。
+// 连接池等待、退避与重试共享传入命令的 ctx。调用方应在整个操作外设置截止时间。
+// 等待连接的上限须明显短于 ctx 的时限：过载时若排队用完时限，命令一发出就超时，
+// 连接随之关闭重建，处理能力会持续下降。
+// 仅取消 ctx 不会打断已经阻塞的网络读写。非幂等写入应禁用自动重试，超时后按结果未知处理。
+func WithContextTimeout() Option { return func(s *settings) { s.contextTimeout = true } }
 
 // WithName 指定客户端名称，用作指标标签 pool 与检查项名称，默认 valkey。
 func WithName(name string) Option { return func(s *settings) { s.name = name } }
@@ -273,6 +282,10 @@ func Open(cfg Config, opts ...Option) (*Client, error) {
 	}
 	if s.tracer == nil {
 		s.tracer = otel.GetTracerProvider()
+	}
+	o.ContextTimeoutEnabled = s.contextTimeout
+	if s.contextTimeout && o.PoolTimeout == 0 {
+		o.PoolTimeout = o.ReadTimeout * 2 / 5
 	}
 	rdb := redis.NewUniversalClient(o)
 	// 不记录命令参数：value 中可能包含会话令牌等敏感数据。

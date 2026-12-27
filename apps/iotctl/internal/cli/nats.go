@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
@@ -24,7 +25,7 @@ func (a *app) natsCommand() *cobra.Command {
 	n := &natsCmd{a: a}
 	cmd := &cobra.Command{
 		Use:   "nats",
-		Short: "NATS JetStream 部署初始化：DOMAIN / AUDIT / DLQ / TASKS / EVENTS 与选主租约 bucket",
+		Short: "NATS JetStream 部署初始化：标准业务流与选主租约 bucket",
 	}
 	cmd.AddCommand(n.initCommand(), n.statusCommand())
 	return cmd
@@ -47,13 +48,17 @@ func (n *natsCmd) loadConfig(cmd *cobra.Command) (config.Config, error) {
 
 func streamPlan(cfg config.Config) natsinit.Plan {
 	return natsinit.Plan{
-		Partitions:     cfg.NATS.Partitions,
-		BudgetBytes:    cfg.StreamBudgetBytes,
-		DomainMaxBytes: cfg.DomainMaxBytes,
-		AuditMaxBytes:  cfg.AuditMaxBytes,
-		DLQMaxBytes:    cfg.DLQMaxBytes,
-		TasksMaxBytes:  cfg.TasksMaxBytes,
-		EventsMaxBytes: cfg.EventsMaxBytes,
+		Partitions:          cfg.NATS.Partitions,
+		BudgetBytes:         cfg.StreamBudgetBytes,
+		DomainMaxBytes:      cfg.DomainMaxBytes,
+		AuditMaxBytes:       cfg.AuditMaxBytes,
+		DLQMaxBytes:         cfg.DLQMaxBytes,
+		TasksMaxBytes:       cfg.TasksMaxBytes,
+		EventsMaxBytes:      cfg.EventsMaxBytes,
+		UplinkMaxBytes:      cfg.UplinkMaxBytes,
+		TraceMaxBytes:       cfg.TraceMaxBytes,
+		TimersMaxBytes:      cfg.TimersMaxBytes,
+		ScriptRetryMaxBytes: cfg.ScriptRetryMaxBytes,
 	}
 }
 
@@ -75,6 +80,8 @@ func (n *natsCmd) exec(cmd *cobra.Command, cfg config.Config,
 		status := "就绪"
 		if r.Err != nil {
 			status = "失败（原因见错误输出）"
+		} else if r.MaxBytes > 0 {
+			status += fmt.Sprintf(" MaxBytes=%d subjects=%s", r.MaxBytes, strings.Join(r.Subjects, ","))
 		}
 		if perr := printf(cmd.OutOrStdout(), "  %-6s %-12s %s\n", r.Kind, r.Name, status); perr != nil {
 			return fmt.Errorf("输出结果: %w", perr)

@@ -27,7 +27,11 @@ func registerDevice(w *wireCtx) ([]app.Component, error) {
 		BatchLimiter: w.batch, SecretLimiter: w.secret, QueryLimiter: w.queryLimiter, Metrics: metrics,
 		Quota: biz.DeviceQuota{DevicesPerTenant: w.cfg.Quota.DevicesPerTenant},
 	})
+	debug := biz.NewDebugUsecase(biz.DebugDeps{
+		Devices: uc, Products: w.products, Injector: data.NewDebugUplink(w.publisher, w.cfg.Partitions()),
+		Limiter: w.debug, Tx: w.tx, Auditor: w.auditor, Clock: w.clock, IDs: w.ids,
+	})
 	service.RegisterDeviceAudit(w.auditCodec)
-	devicev1.RegisterDeviceServiceServer(w.grpc.GRPC(), service.NewDeviceService(uc, w.pager))
+	devicev1.RegisterDeviceServiceServer(w.grpc.GRPC(), service.NewDeviceService(uc, debug, w.pager))
 	return nil, nil
 }

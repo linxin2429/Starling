@@ -44,6 +44,26 @@ func (w *AuditLogWriter) InsertAuditLog(ctx context.Context, r *biz.AuditRecord)
 	return res.RowsAffected == 1, nil
 }
 
+// InsertAuditLogs 实现 biz.AuditLogWriter。
+func (w *AuditLogWriter) InsertAuditLogs(ctx context.Context, rs []*biz.AuditRecord) (int, error) {
+	tx, err := w.d.tx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	rows := make([]auditLogModel, len(rs))
+	for i, r := range rs {
+		rows[i] = auditLogToRow(r)
+	}
+	res := tx.Clauses(auditLogConflict).Select(auditLogColumns).Create(&rows)
+	if res.Error != nil {
+		if auditRejected(res.Error) {
+			return 0, fmt.Errorf("%w: 成批写入 %d 条审计记录: %w", biz.ErrAuditRejected, len(rs), db.MapError(res.Error))
+		}
+		return 0, wrap("成批写入审计记录", res.Error)
+	}
+	return int(res.RowsAffected), nil
+}
+
 // AuditLogExists 实现 biz.AuditLogWriter。
 func (w *AuditLogWriter) AuditLogExists(ctx context.Context, tenantID, id uuid.UUID, createdAt time.Time,
 ) (bool, error) {

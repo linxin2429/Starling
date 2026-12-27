@@ -43,49 +43,48 @@ func (m *MockConnectivityRepo) EXPECT() *MockConnectivityRepoMockRecorder {
 	return m.recorder
 }
 
-// LockDevice mocks base method.
-func (m *MockConnectivityRepo) LockDevice(ctx context.Context, tenantID, deviceID uuid.UUID) (*time.Time, bool, error) {
+// LockDevices mocks base method.
+func (m *MockConnectivityRepo) LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID) (map[uuid.UUID]*time.Time, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "LockDevice", ctx, tenantID, deviceID)
-	ret0, _ := ret[0].(*time.Time)
-	ret1, _ := ret[1].(bool)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
+	ret := m.ctrl.Call(m, "LockDevices", ctx, tenantID, deviceIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]*time.Time)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
-// LockDevice indicates an expected call of LockDevice.
-func (mr *MockConnectivityRepoMockRecorder) LockDevice(ctx, tenantID, deviceID any) *gomock.Call {
+// LockDevices indicates an expected call of LockDevices.
+func (mr *MockConnectivityRepoMockRecorder) LockDevices(ctx, tenantID, deviceIDs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDevice", reflect.TypeOf((*MockConnectivityRepo)(nil).LockDevice), ctx, tenantID, deviceID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDevices", reflect.TypeOf((*MockConnectivityRepo)(nil).LockDevices), ctx, tenantID, deviceIDs)
 }
 
 // MergeConnectivity mocks base method.
-func (m *MockConnectivityRepo) MergeConnectivity(ctx context.Context, ev biz.StatusEvent) (bool, error) {
+func (m *MockConnectivityRepo) MergeConnectivity(ctx context.Context, tenantID uuid.UUID, evs []biz.StatusEvent) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MergeConnectivity", ctx, ev)
-	ret0, _ := ret[0].(bool)
+	ret := m.ctrl.Call(m, "MergeConnectivity", ctx, tenantID, evs)
+	ret0, _ := ret[0].([]uuid.UUID)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // MergeConnectivity indicates an expected call of MergeConnectivity.
-func (mr *MockConnectivityRepoMockRecorder) MergeConnectivity(ctx, ev any) *gomock.Call {
+func (mr *MockConnectivityRepoMockRecorder) MergeConnectivity(ctx, tenantID, evs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MergeConnectivity", reflect.TypeOf((*MockConnectivityRepo)(nil).MergeConnectivity), ctx, ev)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MergeConnectivity", reflect.TypeOf((*MockConnectivityRepo)(nil).MergeConnectivity), ctx, tenantID, evs)
 }
 
-// SetActivateTime mocks base method.
-func (m *MockConnectivityRepo) SetActivateTime(ctx context.Context, tenantID, deviceID uuid.UUID, t time.Time) error {
+// SetActivateTimes mocks base method.
+func (m *MockConnectivityRepo) SetActivateTimes(ctx context.Context, tenantID uuid.UUID, activations []biz.Activation) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetActivateTime", ctx, tenantID, deviceID, t)
+	ret := m.ctrl.Call(m, "SetActivateTimes", ctx, tenantID, activations)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// SetActivateTime indicates an expected call of SetActivateTime.
-func (mr *MockConnectivityRepoMockRecorder) SetActivateTime(ctx, tenantID, deviceID, t any) *gomock.Call {
+// SetActivateTimes indicates an expected call of SetActivateTimes.
+func (mr *MockConnectivityRepoMockRecorder) SetActivateTimes(ctx, tenantID, activations any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetActivateTime", reflect.TypeOf((*MockConnectivityRepo)(nil).SetActivateTime), ctx, tenantID, deviceID, t)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetActivateTimes", reflect.TypeOf((*MockConnectivityRepo)(nil).SetActivateTimes), ctx, tenantID, activations)
 }
 
 // MockConnectivityMetrics is a mock of ConnectivityMetrics interface.
@@ -113,13 +112,13 @@ func (m *MockConnectivityMetrics) EXPECT() *MockConnectivityMetricsMockRecorder 
 }
 
 // StatusEvent mocks base method.
-func (m *MockConnectivityMetrics) StatusEvent(result string) {
+func (m *MockConnectivityMetrics) StatusEvent(result string, state biz.ConnState) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "StatusEvent", result)
+	m.ctrl.Call(m, "StatusEvent", result, state)
 }
 
 // StatusEvent indicates an expected call of StatusEvent.
-func (mr *MockConnectivityMetricsMockRecorder) StatusEvent(result any) *gomock.Call {
+func (mr *MockConnectivityMetricsMockRecorder) StatusEvent(result, state any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StatusEvent", reflect.TypeOf((*MockConnectivityMetrics)(nil).StatusEvent), result)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StatusEvent", reflect.TypeOf((*MockConnectivityMetrics)(nil).StatusEvent), result, state)
 }

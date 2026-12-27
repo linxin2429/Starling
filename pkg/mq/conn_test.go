@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -265,4 +266,92 @@ func writeTestCert(t *testing.T, dir string) (caPath, certPath, keyPath string) 
 	require.NoError(t, os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
 	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
 	return certPath, certPath, keyPath
+}
+
+func TestFlushAndSubscription(t *testing.T) {
+	t.Parallel()
+	checkSubscription(t, newEnv(t))
+}
+
+func checkSubscription(t *testing.T, env *testEnv) {
+	t.Helper()
+	ctx := t.Context()
+	sender, err := nats.Connect(env.url)
+	require.NoError(t, err)
+	defer sender.Close()
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	received := 0
+	sub, err := env.conn.Subscribe(ctx, RealtimeFilter(tenantA), SubscribeOptions{PendingMsgs: 1}, func(context.Context, *Message) {
+		received++
+		if received == 1 {
+			close(started)
+			<-unblock
+		}
+	})
+	require.NoError(t, err)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, env.conn.Flush(canceled), context.Canceled)
+	require.NoError(t, env.conn.Flush(ctx))
+	subject := RealtimeSubject(tenantA, "prop")
+	require.NoError(t, sender.Publish(subject, nil))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Flush 后另一连接发布的首条消息未到达")
+	}
+	// 阻住处理器，等待全部消息到达后再排空，计数应等于实际丢弃条数。
+	const n = 10
+	for range n {
+		require.NoError(t, sender.Publish(subject, nil))
+	}
+	require.NoError(t, sender.Flush())
+	require.NoError(t, env.conn.Flush(ctx))
+	dropped, err := sub.Dropped()
+	require.NoError(t, err)
+	require.Positive(t, dropped)
+	require.NoError(t, sub.Drain())
+	select {
+	case <-sub.Closed():
+		t.Fatal("回调尚未返回，订阅不应关闭")
+	default:
+	}
+	release()
+	select {
+	case <-sub.Closed():
+		assert.Equal(t, n+1, dropped+received)
+	case <-time.After(5 * time.Second):
+		t.Fatal("未完成订阅排空")
+	}
+	_, err = sub.Dropped()
+	require.ErrorIs(t, err, nats.ErrBadSubscription)
+}
+
+// TestPublishDuringServerHang 覆盖服务端主机挂起（连接未断开、不再读取数据）：发送缓冲写满后，发布不得长期等待连接锁，
+// 应放弃该连接并重连到可用节点。
+func TestPublishDuringServerHang(t *testing.T) {
+	t.Parallel()
+	proxy := mqtest.NewProxy(t, strings.TrimPrefix(mqtest.RunServer(t), "nats://"))
+	env := newEnvAt(t, "nats://"+proxy.Addr())
+	require.NoError(t, EnsureStreams(t.Context(), env.conn.js, TasksStream(StreamOptions{})))
+	pub := NewPublisher(env.conn, PublisherOptions{Service: "svc"})
+
+	proxy.Hang()
+	body := make([]byte, 512<<10)
+	var longest time.Duration
+	for range 64 { // 共 32 MiB，超过两端的套接字缓冲
+		start := time.Now()
+		_ = env.conn.nc.Publish("fill", body) // 写超时或重连缓冲已满时返回错误，这里只关心耗时
+		longest = max(longest, time.Since(start))
+	}
+	assert.Less(t, longest, 2*writeTimeout, "单次发布等待套接字的时间")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := pub.Publish(ctx, taskEvent("iot.svc.job.ok.v1"))
+		assert.NoError(c, err)
+	}, 20*time.Second, 50*time.Millisecond, "重连后恢复发布")
 }

@@ -55,10 +55,17 @@ COMPOSE_SECRETS := $(COMPOSE_DIR)/data/secrets
 # secret 文件名=.env 变量名（文件内容为变量值，不含换行）
 COMPOSE_SECRET_VARS := \
 	obsdemo_api_token=IOT_DEMO_API_TOKEN \
+	tdengine_root_password=IOT_TDENGINE_ROOT_PASSWORD \
+	tdengine_writer_password=IOT_TDENGINE_WRITER_PASSWORD \
+	tdengine_reader_password=IOT_TDENGINE_READER_PASSWORD \
 	pg_superuser_password=IOT_PG_SUPERUSER_PASSWORD \
 	pg_app_password=IOT_PG_APP_PASSWORD \
 	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
 	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
+	valkey_connector_password=IOT_VALKEY_CONNECTOR_PASSWORD \
+	valkey_command_password=IOT_VALKEY_COMMAND_PASSWORD \
+	valkey_scheduler_password=IOT_VALKEY_SCHEDULER_PASSWORD \
+	valkey_data_writer_password=IOT_VALKEY_DATA_WRITER_PASSWORD \
 	valkey_iam_password=IOT_VALKEY_IAM_PASSWORD \
 	nats_iam_password=IOT_NATS_IAM_PASSWORD \
 	valkey_apigw_password=IOT_VALKEY_APIGW_PASSWORD \
@@ -81,25 +88,27 @@ COMPOSE_SECRET_VARS := \
 	s3_device_secret_key=IOT_S3_DEVICE_SECRET_KEY
 # 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
 # iamdev1 为用户令牌签名密钥。服务只挂载自己的签名私钥和可信签发方公钥；e2e 用相应私钥模拟下游调用。
-COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1
+COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam device product pki apigw iotctl
+DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
 # healthy，再用 run 逐个执行。被常驻服务以 service_completed_successfully 依赖的一次性服务（nats-init、iam-migrate、
 # iam-bootstrap、device-migrate、product-migrate、pki-pg-init、pki-migrate、pki-ca-init）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
-COMPOSE_INIT_SERVICES := tdengine-init s3-init
+# 只有 infra 单独运行时需要另起 tdengine-init。全栈由 tdengine-db-init 等待它。
+COMPOSE_INIT_SERVICES := s3-init
+compose_jobs = $(COMPOSE_INIT_SERVICES) $(if $(findstring --profile demo,$(1)),,tdengine-init)
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
 define compose_up
-	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); \
+	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); \
 	echo ">> 启动并等待 healthy：$$(echo $$services)"; \
 	$(COMPOSE) $(1) up -d --wait --wait-timeout $(UP_TIMEOUT) $$services
-	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(COMPOSE_INIT_SERVICES),-e $(s))); do \
+	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); do \
 		echo ">> 初始化：$$s"; $(COMPOSE) $(1) run --rm --no-TTY $$s; done
 endef
 
@@ -261,6 +270,8 @@ lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellc
 lint-helm: tools ## Helm 模板、迁移隔离及配置装载检查（需 helm）
 	@helm lint --strict deploy/helm/starling
 	@helm lint --strict deploy/helm/starling --set migrationAccessFor=p1
+	@helm lint --strict deploy/helm/starling --namespace databases --set readerAccessFor=p1,readerClientNamespace=iot
+	@helm lint --strict deploy/helm/starling --namespace databases --set writerAccessFor=p1,writerClientNamespace=iot
 	@cd test && golangci-lint run --build-tags helm ./helm && $(GO) test -race -shuffle=on -tags helm -count=1 ./helm
 
 .PHONY: lint-commits
@@ -303,7 +314,7 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 # 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
 # private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
-TEST_TARGETS := test test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+TEST_TARGETS := test test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
 $(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
@@ -313,18 +324,30 @@ $(TEST_TMPDIR):
 test: ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
 	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
 	@echo ">> test 工作区全部模块"; $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
-		-coverprofile=$(COVER_DIR)/workspace.out $(MODULE_PKGS)
+		-coverprofile=$(COVER_DIR)/workspace.out $(filter-out $(ROOT)/sdk/%,$(MODULE_PKGS))
+	@# SDK 的覆盖率按整个模块统计，-coverpkg=./... 只能限定到单个模块，因此单独执行
+	@for d in $(filter $(ROOT)/sdk/%,$(MODULE_DIRS)); do \
+		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
+		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverpkg=./... \
+			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
 	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
+
+# 保留上游 go.mod 的语言版本，仅固定执行测试的工具链。含 fuzz 种子，不把 fork 加入 go.work 或覆盖率统计。
+.PHONY: test-third-party
+test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
+	@echo ">> test third_party/mochi-mqtt"
+	@toolchain=$$($(GO) env GOVERSION); cd third_party/mochi-mqtt && \
+		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race -count=1 ./...
 
 .PHONY: test-scripts
 test-scripts: tools ## 脚本自测（scripts/*-test.sh）
 	@for f in scripts/*-test.sh; do "./$$f"; done
 
 .PHONY: cover-check
-cover-check: tools ## 覆盖率门禁（pkg ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
+cover-check: tools ## 覆盖率门禁（pkg / protocol / sdk ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
 	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
-		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' \
+		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule 'sdk/=$(COVER_PKG_MIN)' \
 		-rule 'services/*/internal/biz/=$(COVER_BIZ_MIN)' -rule 'apps/*/internal/biz/=$(COVER_BIZ_MIN)'
 
 # 同时读取单元测试与集成测试（存在时）的覆盖率，只由集成测试覆盖的 data 层代码也能计入
@@ -354,11 +377,11 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 # 耗时最长的 test 排在最前，最先开始
 .PHONY: ci
 ci: ## 本地等价 CI 门禁（提交前必跑）
-	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-scripts secrets
+	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-third-party test-scripts secrets
 	@$(MAKE) cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
-ci-e2e: ## GitHub 托管运行器上的 P1 全栈验收（本地复现见 docs/ops/p1-e2e.md）
+ci-e2e: ## GitHub 托管运行器上的 P1、P2 全栈验收（本地复现见 docs/ops/p1-e2e.md）
 	@./scripts/ci-e2e.sh run
 
 ci-e2e-clean: ## 回收本次 CI 作业创建的全栈环境
@@ -447,11 +470,8 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 		if [ -z "$${!var:-}" ]; then echo "✗ $(COMPOSE_ENV) 中 $$var 为空"; exit 1; fi; \
 		printf '%s' "$${!var}" >$(COMPOSE_SECRETS)/$$file; chmod 0644 $(COMPOSE_SECRETS)/$$file; \
 	done
-	@umask 077; file="$(COMPOSE_SECRETS)/nats-data-api.env"; \
-	if [ ! -s "$$file" ]; then \
-		pw=$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
-		printf 'IOT_NATS_DATA_API_PASSWORD=%s\n' "$$pw" >"$$file"; \
-	fi
+	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
+	@$(COMPOSE_DIR)/init-mqtt.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \
 		if [ -f $(COMPOSE_SECRETS)/keys/$$kid.key ] && [ -f $(COMPOSE_SECRETS)/keys/$$kid.pub ]; then continue; fi; \
@@ -547,8 +567,45 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_KEYS_DIR="$(CURDIR)/$(COMPOSE_SECRETS)/keys" IOT_E2E_PRODUCT_GRPC_ADDR="$$h:$${IOT_PRODUCT_GRPC_PORT}" \
 		IOT_E2E_DEVICE_GRPC_ADDR="$$h:$${IOT_DEVICE_GRPC_PORT}" IOT_E2E_PKI_GRPC_ADDR="$$h:$${IOT_PKI_GRPC_PORT}" \
 		IOT_E2E_PKI_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/pki/ca/trust-bundle.pem" IOT_E2E_S3_ENDPOINT="http://$$h:$${IOT_S3_PORT}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz"; \
+		IOT_E2E_MQTT_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/mqtt/trust.pem" \
+		IOT_E2E_PUSH_URL="http://$$h:$${IOT_PUSH_HTTP_PORT}" \
+		IOT_E2E_CONNECTOR1_MQTT_PORT="$${IOT_CONNECTOR1_MQTT_PORT}" IOT_E2E_CONNECTOR1_MQTTS_PORT="$${IOT_CONNECTOR1_MQTTS_PORT}" \
+		IOT_E2E_CONNECTOR1_WS_PORT="$${IOT_CONNECTOR1_WS_PORT}" IOT_E2E_CONNECTOR1_WSS_PORT="$${IOT_CONNECTOR1_WSS_PORT}" \
+		IOT_E2E_CONNECTOR2_MQTT_PORT="$${IOT_CONNECTOR2_MQTT_PORT}" IOT_E2E_CONNECTOR2_MQTTS_PORT="$${IOT_CONNECTOR2_MQTTS_PORT}" \
+		IOT_E2E_CONNECTOR2_WS_PORT="$${IOT_CONNECTOR2_WS_PORT}" IOT_E2E_CONNECTOR2_WSS_PORT="$${IOT_CONNECTOR2_WSS_PORT}" \
+		IOT_E2E_SCHEDULER_GRPC_ADDR="$$h:$${IOT_SCHEDULER_GRPC_PORT}" \
+		IOT_E2E_COMMAND_GRPC_ADDR="$$h:$${IOT_COMMAND_GRPC_PORT}" \
+		IOT_E2E_PROCESSOR_GRPC_ADDR="$$h:$${IOT_PROCESSOR_GRPC_PORT}" \
+		IOT_E2E_DATA_API_GRPC_ADDR="$$h:$${IOT_DATA_API_GRPC_PORT}" \
+		IOT_E2E_CONNECTOR1_GRPC_ADDR="$$h:$${IOT_CONNECTOR1_GRPC_PORT}" \
+		IOT_E2E_CONNECTOR2_GRPC_ADDR="$$h:$${IOT_CONNECTOR2_GRPC_PORT}" \
+		IOT_E2E_SCRIPT_P0_GRPC_ADDR="$$h:$${IOT_SCRIPT_P0_GRPC_PORT}" \
+		IOT_E2E_SCRIPT_P1_GRPC_ADDR="$$h:$${IOT_SCRIPT_P1_GRPC_PORT}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz,scheduler=http://$$h:$${IOT_SCHEDULER_ADMIN_PORT}/readyz,script-p0=http://$$h:$${IOT_SCRIPT_P0_ADMIN_PORT}/readyz,script-p1=http://$$h:$${IOT_SCRIPT_P1_ADMIN_PORT}/readyz,processor=http://$$h:$${IOT_PROCESSOR_ADMIN_PORT}/readyz,command=http://$$h:$${IOT_COMMAND_ADMIN_PORT}/readyz,data-api=http://$$h:$${IOT_DATA_API_ADMIN_PORT}/readyz,data-writer=http://$$h:$${IOT_DATA_WRITER_ADMIN_PORT}/readyz,connector-1=http://$$h:$${IOT_CONNECTOR1_ADMIN_PORT}/readyz,connector-2=http://$$h:$${IOT_CONNECTOR2_ADMIN_PORT}/readyz,push=http://$$h:$${IOT_PUSH_ADMIN_PORT}/readyz"; \
 	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
+
+##@ 本地压测
+
+.PHONY: load-up load load-down load-clean
+load-up: $(COMPOSE_ENV) ## 启动独立的三副本压测环境（须先停止日常环境）
+	@test/load/pipeline/environment.sh check
+	@$(MAKE) --no-print-directory env
+	@set -a; . ./$(COMPOSE_ENV); set +a; \
+	IMAGE_TAG="$${IOT_LOAD_PROJECT:-starling-load}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
+		./scripts/docker-build.sh $(DEMO_IMAGES)
+	@IOT_LOAD_TIMEOUT="$(UP_TIMEOUT)" IOT_LOAD_INIT_SERVICES="$(COMPOSE_INIT_SERVICES)" \
+		test/load/pipeline/environment.sh up
+
+load: $(COMPOSE_ENV) ## 执行本机压测与故障注入（SCENARIO=smoke 使用日常环境）
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/simulator ./apps/simulator/cmd/simulator
+	@GO="$(GO)" test/load/pipeline/environment.sh run
+
+load-down: $(COMPOSE_ENV) ## 停止压测项目并保留其数据卷
+	@test/load/pipeline/environment.sh down
+
+load-clean: $(COMPOSE_ENV) ## 清理压测卷、tmp/load/ 和演示租户的 smoke 应用密钥
+	@GO="$(GO)" test/load/pipeline/environment.sh clean
 
 ##@ 改动记录
 

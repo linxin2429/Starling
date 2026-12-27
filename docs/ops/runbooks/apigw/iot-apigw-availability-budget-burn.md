@@ -8,7 +8,7 @@
 | 负责人 | apigw 服务负责人 |
 | 值班组 | 平台值班组（本地开发环境不设值班，由使用者处理） |
 | 看板 | Grafana「IoT 平台 / API 网关 apigw」（UID `iot-apigw`）概览行 |
-| 关联 SLO | `deploy/observability/slo/apigw.yaml` 的 `api-availability`（北向非 5xx 占比 99.9%，30 天） |
+| 关联 SLO | `deploy/observability/slo/apigw.yaml` 的 `api-availability`（北向可用率 99.9%，30 天） |
 | 最后验证 | 未演练（2026-12-05 随 0044 编写；规则由 promtool 单测覆盖） |
 
 ## 1. 告警定义
@@ -45,7 +45,7 @@
     service: apigw
 ```
 
-记录规则 `service:apigw_api_errors:ratio_rate<窗口>` 为 `iot_http_requests_total{service="apigw", server="api"}` 中 `code=~"5.."` 的比例。
+记录规则 `service:apigw_api_errors:ratio_rate<窗口>` 为 `iot_http_requests_total{service="apigw", server="api"}` 中返回 5xx 的比例。只从分子排除 `:fetchProperties`、`:invokeService` 等待设备应答时的 504，分母保留所有请求。同步路由返回的 503 和其他路由的 504 仍计入。
 
 ## 2. 含义
 
@@ -56,8 +56,8 @@
 | 状态 | reason（访问日志 `error_reason`） | 常见原因 |
 |---|---|---|
 | 503 | `UNAVAILABLE`（`domain=apigw.iot`） | Valkey 状态读写失败或超过 200ms（fail closed）、租户状态表未同步、代租户审计发布失败、AK 回源不可用、未知租户回源超时 |
-| 503 | 后端 domain 的 `UNAVAILABLE` | iam 不可用或过载 |
-| 504 | `TIMEOUT` | 后端处理超过 `gateway.request_timeout`（5s） |
+| 503 | 后端 domain 的 `UNAVAILABLE` | 后端不可用或过载，按路由定位 |
+| 504 | `TIMEOUT` | 后端处理超过其截止时间（默认 5s）。command 两条同步路由的 504 多因设备未应答，排除后还须核对 command 的等待名额与可用性 |
 | 500 | `INTERNAL` | 实现缺陷，含出站调用缺少认证结果（同时有 [IotApigwOutboundTokenMissing](iot-apigw-outbound-token-missing.md)） |
 
 ## 3. 影响
@@ -94,7 +94,7 @@ flowchart TD
 1. **按路由与状态码定位**：
 
    ```promql
-   sum by (route, code) (rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[5m]))
+   sum by (route, code) (rate(iot_http_requests_total{service="apigw", server="api", code=~"5.."}[5m]) unless rate(iot_http_requests_total{service="apigw", server="api", code="504", route=~".+:(fetchProperties|invokeService)"}[5m]))
    sum by (op) (rate(iot_apigw_state_store_errors_total[5m]))
    sum by (auth, result) (rate(iot_apigw_auth_requests_total{result="unavailable"}[5m]))
    ```

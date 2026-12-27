@@ -30,7 +30,7 @@
 | G2 | 断线与否定确认不丢数据：进程存活期间，待发队列接收的上行在收到成功确认、永久拒绝或调用方取消之前不丢弃 | 随机断开、PUBACK 0x83、PUBACK 丢失、节点切换的组合注入下，服务端收到的 `id` 集合包含全部返回成功的 `id`；重发报文与首次逐字节相同，DUP=0，报文标识符重新分配；两个协议版本各积压 256 条后重连，全部得到确认且不触发平台限流；3.1.1 队列中有一条必被拒绝的报文时，其余全部送达 |
 | G3 | 下行按 `id` 去重：10 分钟内同一 `id` 重复下发，处理函数只执行一次，两次应答的 `code` 与 `data` 相同（透传应答由应用编码，只要求不重复执行）；启用文件存储时进程重启后同样成立 | 共享契约 §17.1 的契约测试；执行中重复、执行后重复、过期后重复、排队超限后重复、容量淘汰、写入「开始」后崩溃再启动各一个用例 |
 | G4 | `id` 为空的应答不结束任何待确认请求，只触发上行错误回调 | 共享契约 §17.1 的契约测试；同时有多条待确认请求时注入空 `id` 应答，全部请求仍等到自己的应答或超时 |
-| G5 | 单机产生 P2 基线负载：10 万连接 + 1 万 msg/s 持续 30 分钟，消息组成符合共享契约 §13.1 | simulator 单进程内存 ≤ 4 GiB、CPU ≤ 4 核；调度延迟 P99 ≤ 100 ms；实际发送速率为目标的 99%～101%；不满足时本次运行判为无效 |
+| G5 | 单机产生 P2 基线负载：10 万连接 + 1 万 msg/s 持续 30 分钟，消息组成符合共享契约 §13.1 | simulator 单进程内存 ≤ 4 GiB、CPU ≤ 4 核；调度延迟 P99 ≤ 100 ms；实际发送速率为目标的 99%～101%；不满足时本次运行判为无效。内存尚未达标，见 [0243](../0243-p2-merge-open-verification.md) A4 |
 | G6 | 零丢失可判定：按「设备 × 1 分钟窗口」分别核对属性行与事件行（共享契约 §12.7） | `simulator verify uplink` 对人为删除一行、增加一行、改变窗口的数据集都能指出设备、窗口与类别；基线运行缺失行为 0，属性多余行为 0，事件多余行不超过该窗口中 SDK 自身重发的行数；场景主动重发的事件多出一行即不通过 |
 | G7 | 无幽灵在线可判定：比较平台在线设备集合与 simulator 实际连接集合；按断开记录推算应有的 OFFLINE 条数 | `verify presence`、`verify offline` 覆盖共享契约 §12.7 的三种情形（kill connector、kill processor 或 scheduler、Valkey 故障）；检查时刻仍有设备在重连时不误报幽灵在线；断开到重连的间隔接近防抖时长（少 1 秒到多 2 秒之间）的不参与比较 |
 | G8 | 多实例分片：同一场景可由 n 个实例共同执行，合并后的记录与单实例等价 | 以 1 个与 4 个分片执行同一份 1000 设备场景，两次的设备集合、每台设备的消息类别序列相同；缺少分片或场景摘要不一致时 `report` 拒绝合并 |
@@ -448,7 +448,7 @@ flowchart LR
   Y["外部故障注入（test/load）"] -.-> D
 ```
 
-- **时间片**：周期 = 分组的设备数 ÷ 分组的目标速率。10 万设备、1 万 msg/s 时周期为 10 秒，分为 1000 个 10 毫秒的时间片，每片 100 台设备。每个时间片由一个 goroutine 依次为其中的设备生成报文，以 `WithCompletion` 提交给 SDK：未完成的报文只占队列内存，不占 goroutine。
+- **时间片**：周期 = 分组的设备数 ÷ 分组的目标速率。10 万设备、1 万 msg/s 时周期为 10 秒，分为 1000 个 10 毫秒的时间片，每片 100 台设备。一个调度协程按时间片为设备分配任务，通过有界队列交给固定数量的工作协程。同一设备始终由一个工作协程按次序生成报文，以 `WithCompletion` 提交给 SDK。未完成的报文只占队列内存，不占 goroutine。批量断开单独执行，沿用每台设备的实际断开时刻。
 - **消息类别**：由场景种子与设备序号初始化的伪随机序列按配比决定，同一场景每次运行、任意分片数下每台设备的序列相同。
 - **基线配比**（共享契约 §13.1）：
 
@@ -465,7 +465,7 @@ flowchart LR
   - 每行属性都带 `seq`（`long`），按设备从 1 递增。核对失败时用 `seq` 的缺口定位丢失的行。
 - **产品与列集合**：5 种压测产品类型（profile），属性数（含 `seq`）分别为 4、8、16、32（JSON）与 4（透传）。80% 的属性上报带全部属性，20% 只带一半，用于覆盖按列集合拆批（ADR-0019 约定）。透传产品 1 万台，占 10%。压测产品使用严格校验模式与默认离线防抖 5 秒。
 - **超长属性**：`json32` 另有一个存入 `prop_ext` 的长文本属性，只在场景设置 `load.ext_ratio` 时随属性上报携带，基线不启用；TDengine 停机场景用它验证 `prop_ext` 补写完整。
-- **调度延迟**：实际调用 SDK 的时刻减去时间片的计划时刻。它反映压测端是否过载，与平台时延分开记录。
+- **调度延迟**：实际调用 SDK 的时刻减去时间片的计划时刻，包含工作队列中的等待时间。它反映压测端是否过载，与平台时延分开记录。
 - **离线设备的时间片**：`load.offline` 为 `buffer`（默认）时照常产生报文，由 SDK 待发队列保存并在重连后发出，`ts` 为产生时刻；为 `skip` 时跳过。
 - **不再重连的设备**（`hold: never` 与 `stay_offline_ratio`）从停止时起不再产生报文。simulator 取消它们未完成的报文，未确认的计入 `unresolved`（第 6.11 节），收尾阶段不等待。
 
@@ -491,14 +491,15 @@ flowchart LR
 | 0x04 下行请求 | `down_raw` | 方法（1：1 属性设置、2 属性获取、3 服务）、服务序号（1）、参数 JSON | `protocolToRawData` 的输入为属性设置、属性获取与服务调用请求 |
 | 0x05 下行应答 | `down_raw_reply`；补足的应答用 `up_raw` | 方法（1）、服务序号（1）、`code`（2）、`data` JSON | 对应方法的应答，带 `id` 与 `code` |
 | 0x06 平台应答 | `up_raw_reply` | `code`（2） | `protocolToRawData` 的输入为平台应答 |
-| 0x7E 触发 | `up_raw` | 异常类别（1）、属性内容；类别 3 在两者之间另有循环次数（4），末尾可带填充 | 类别 1 死循环；2 超大分配；3 有界计算，执行给定次数的循环后与 0x01 相同，不读取填充；4 对长度 2^32 − 1 的数组执行 `forEach`；5 灾难性回溯正则 |
+| 0x7E 触发 | `up_raw` | 异常类别（1）、属性内容；类别 3 在两者之间另有计算量（4），末尾可带填充 | 类别 1 死循环；2 超大分配；3 有界计算，执行给定的计算量后与 0x01 相同，不读取填充；4 对长度 2^32 − 1 的数组执行 `forEach`；5 灾难性回溯正则 |
 
 - 帧长度与内容不符时解析脚本抛出异常（6801），类别 3 的填充除外。`WithRawID` 返回帧中的 `id`。
-- **有界计算帧**（场景中的 `busy`）的循环次数由目标耗时换算，解码与应答编码分别设置（第 11.3 节）：
-  - 应答编码的输入只有平台应答，因此编码也要耗时的帧在 `id` 末尾加 `_` 与循环次数的 base36 表示，`protocolToRawData` 见到这一后缀时先执行相同次数的循环。其他帧的 `id` 不含 `_`。这种帧只用于脚本隔离场景，它们不执行 `verify uplink`，不需要由 `seq` 推出 `id`。
+- **有界计算帧**（场景中的 `busy`）的计算量由目标耗时换算，解码与应答编码分别设置（第 11.3 节）：
+  - 目标耗时低于 10 ms 时，计算量是循环次数。不低于 10 ms 时，最高位置 1，其余各位是微秒数，脚本按 `Date.now()` 占用到时为止：循环次数在空载时校准，满载后同样的循环更慢，45 ms 会超过单条 50 ms 的上限而触发熔断。
+  - 应答编码的输入只有平台应答，因此编码也要耗时的帧在 `id` 末尾加 `_` 与计算量的 base36 表示，`protocolToRawData` 见到这一后缀时先执行相同的计算量。其他帧的 `id` 不含 `_`。这种帧只用于脚本隔离场景，它们不执行 `verify uplink`，不需要由 `seq` 推出 `id`。
   - processor 按解码与应答编码两次调用核算一个租户的处理能力（[processor 设计](processor.md)第 6.8 节），因此「单条耗时 X」的场景把两项都设为 X。
   - 每毫秒的循环次数取决于机器，由 `test/load` 在运行前实测：以解析脚本对目标池的 script-runner 调用 `RunDraftScript`（方式同第 17 节 e2e），执行循环次数固定的触发帧 20 次，取 `duration` 的中位数换算，经 `run --script-loops-per-ms` 传入。
-- simulator 的 Go 编解码与 JavaScript 解析脚本是同一格式的两份实现，以 `assets` 中的一组测试向量（入口函数、输入、期望输出，含长度不符的帧、带填充的帧与 `id` 带循环次数的应答编码）保持一致：前者由单元测试核对，后者只能在 script-runner 中执行（SEC-03），由 e2e 核对（第 17 节）。
+- simulator 的 Go 编解码与 JavaScript 解析脚本是同一格式的两份实现，以 `assets` 中的一组测试向量（入口函数、输入、期望输出，含长度不符的帧、带填充的帧、按时钟占用的帧与 `id` 带计算量的应答编码）保持一致：前者由单元测试核对，后者只能在 script-runner 中执行（SEC-03），由 e2e 核对（第 17 节）。
 - **应答判定**（SDK 不配对透传应答，由 simulator 完成）：
   - 能解出 `id` 的应答（0x06 帧，或平台在编码失败时改发的 JSON）按 `id` 配对，`code` 不是 200 时把对应的行计入 `rejected`。
   - `id` 为空的 JSON 应答（6800、6801、6802）没有说明对应哪条报文。候选有两类：要求应答、尚未收到应答的 `up_raw`，以及最近 60 秒内经 `up_raw` 写出的 0x05 帧（正常时没有应答，解码失败时才有）。唯一的候选是前一类时归到它并计入 `rejected`，是后一类时只计数；其他情况记为「未归属」，前一类候选涉及的窗口不参与上行核对，单独计数。连接断开后应答不会再到达，候选随之清空。
@@ -518,7 +519,7 @@ flowchart LR
 - 断开后按动作的 `hold` 决定何时重连：固定时长、区间内随机，或在本次运行中不再重连。simulator 结束该设备的 `Run`，到点再次调用 `Run`；上一次 `Run` 还在等待处理函数时，等它返回后再调用。
 - 同一设备两次主动断开至少间隔 120 秒，避开共享契约 §5.2 的已知偏差（防抖期内重连后又断开，之后定时器重投）。
 - `on_connection_lost` 指定设备遇到非主动断开时的行为：默认由 SDK 退避重连，`stay_offline_ratio` 给出改为停止、不再重连的设备比例（第 6.6 节「不再重连的设备」）。kill connector 的场景中该比例为 20%，用来验证回收；其余设备重连，用来验证数据不丢。
-- `resend` 动作（只用于 JSON 分组）在收到首次应答之后，用 `protocol/alink` 以相同的 `id`、`ts` 与参数编码出相同的字节，经 SDK 的 `Publish` 再发一次，验证平台去重（共享契约 §12.7「重投保持幂等」）。平台在发出首次应答之前已写入去重记录，这次重发必须命中，因此只记为 `replayed`，不放宽上行核对的上限（第 6.11 节）。补足的指令应答同样经 `Publish` 写出。
+- `resend` 动作（只用于 JSON 分组）在收到首次应答之后，用 `protocol/alink` 以相同的 `id`、`ts` 与参数编码出相同的字节，经 SDK 的 `Publish` 再发一次，验证平台去重（共享契约 §12.7「重投保持幂等」）。平台在发出首次应答之前已写入去重记录，这次重发必须命中。重发得到成功 PUBACK 后计入 `replayed`，失败或结果未知时运行无效。重发不放宽上行核对的上限（第 6.11 节）。补足的指令应答同样经 `Publish` 写出。
 
 ### 6.8 分片运行
 
@@ -618,15 +619,15 @@ sequenceDiagram
 - **查询语句**由 `pkg/tdx` 的查询构造器生成，每次 1 个租户的 1 个产品、5 个窗口。以 `json4` 在一个租户中的 12500 台设备为例：
 
   ```sql
-  SELECT tbname, _wstart, COUNT(*)
+  SELECT tbname, TIMETRUNCATE(`ts`, 1m), COUNT(*)
   FROM `iot_d90`.`prop_0190f3f07e3f7b219c4d5f6a7b8c9d0e`
   WHERE `tenant_id` = '0190f3f07e3f7b219c4d5f6a7b8c0001'
     AND `ts` >= '2026-12-22T08:00:00.000Z' AND `ts` < '2026-12-22T08:05:00.000Z'
-  PARTITION BY tbname INTERVAL(1m) FILL(NONE)
-  SLIMIT 12501 LIMIT 5
+  GROUP BY tbname, TIMETRUNCATE(`ts`, 1m)
+  LIMIT 62505
   ```
 
-  产品 ID 与租户 ID 用 32 位紧凑形式。子表名为 `{前缀}_{device32}`，去掉前缀即设备 ID。`SLIMIT` 取该租户该产品的设备数加 1，返回的分组数超过设备数时报错。
+  产品 ID 与租户 ID 用 32 位紧凑形式。子表名为 `{前缀}_{device32}`，去掉前缀即设备 ID。`LIMIT` 取（该租户该产品的设备数 + 1）× 窗口数，返回的子表数超过设备数时报错。每台设备在一个窗口最多一行，因此结果被截断时也一定包含多余的子表。按 `tbname` 与截断后的时间分组，TDengine 按文件顺序扫描一次；`PARTITION BY tbname INTERVAL` 会逐张子表扫描，1.25 万张子表、每张几行时要 70 秒以上（TD-44）。
 - 数据是异步写入的，核对前等待积压清空：有缺失时每 15 秒重查一次，最长等待时间由 `--wait` 给出（基线 5 分钟，TDengine 停机场景 15 分钟）。
 - 有缺失时输出定位信息：
   - 属性：由 `seq` 的缺口得到缺少的行，按 `uplink.jsonl` 的 `id_steps`、`id_rows` 推出所在报文的 `id`，再以（设备，运行区间，`device_message_id`）查 `msg_log`。没有记录为「没有进入 processor」，`code` 不是 200 为「处理失败」，`code` 为 200 为「没有写入」。
@@ -665,9 +666,10 @@ flowchart TB
 |---|---|---|
 | 不防抖的原因 | — | 1 |
 | 需要防抖 | 间隔 > D + 2 秒，或到检查时刻仍未重连且已超过 D + 2 秒 | 1 |
-| 需要防抖 | 间隔 < D − 1 秒 | 0 |
+| 需要防抖 | 间隔 < D − 1 秒，或到读库时刻仍未重连且不足 D − 1 秒 | 0 |
 | 需要防抖 | 其余 | 该设备不参与比较，单独计数 |
 
+- 读库时刻是本次查询完成的时刻，比检查时刻至少晚 2 秒。记录的时间是断开时间，防抖在这两个时刻之间到期时，查询结果已经含有这条记录，因此下沿按读库时刻计算。
 - 上沿比下沿多 1 秒：设备在防抖到期后 1 秒内重连时，平台是否产出 OFFLINE 取决于定时器的处理时刻（共享契约 §5.2 的容差）；两侧另各留 1 秒给 simulator 与平台的时刻偏差。重连时间取收到 CONNACK 的时刻（第 8.2 节），不取订阅完成的时刻。
 - 比较对象是 `status_log` 中 `state` 为 `offline`、时间在运行区间内的行。数据异步写入，少于预期时按 `--wait` 重查。
 - `--degraded` 传入注入前到检查时刻 `iot_processor_debounce_degraded_total` 按 `cause` 的增量，四个取值（`scheduler`、`quota`、`product_config`、`session_read`）都必须给出。`--fault` 指明注入的故障，决定哪种降级允许多产出 OFFLINE：
@@ -909,18 +911,19 @@ erDiagram
 
 | 文件 | 每行内容 |
 |---|---|
-| `run.json` | 启动时写出：`run_id`、场景名与 SHA-256 摘要、分片 `i/n`、运行区间 `start_ms` 与 `end_ms`、`phases[]`（名称、起止毫秒）、程序版本、主机、设备数。结束时补写：各项有效性检查与结论。不含凭据与配置原文 |
+| `run.json` | 启动时写入 `run_id`、场景名与 SHA-256 摘要、分片 `i/n`、运行区间 `start_ms` 与 `end_ms`、`phases[]`（名称、起止毫秒）、程序版本、主机、设备数及产品清单。`products[].needs_ext` 表示需要核对超长属性。结束时补写各项有效性检查与结论及抽样记录数 `samples`（省略为 0）。不含凭据与配置原文 |
 | `uplink.jsonl` | `device_id`、`product_id`、`tenant_id`、`kind`（`property` / `event` / `ext`）、`base_ms`（首个窗口起点）、`acked[]`、`unresolved[]`、`rejected[]`、`resent[]`、`replayed[]`（每窗口一项，含义见第 6.11 节）、`excluded[]`（因未归属的透传应答不参与核对的窗口序号）；`property` 行另有 `max_acked_seq`、`max_sent_seq`，以及 `id_prefix`、`id_steps[]`、`id_rows[]`：按入队顺序，每条含属性行的报文各一项，分别为 `id` 序号相对上一条的增量与属性行数，用于由 `seq` 推出 `id` |
 | `connections.jsonl` | `device_id`、`t_ms`、`event`（`up` / `down`）、`by`（`sim` / `server` / `network`）、`mode`（`graceful` / `reset` / `mute`，主动断开时）、`closed_by`（`mute` 时实际关闭连接的一方）、`final`（`down` 时：按 `hold: never` 或 `stay_offline_ratio` 不再重连）、`code`（原因码）、`target`（接入地址） |
-| `downlinks.jsonl` | 每个（设备，`id`）一行：`device_id`、`id`、`method`、`received`（收到次数）、`executed`（执行次数）、`code`、`first_ms`、`replied_ms` |
+| `downlinks.jsonl` | 每个（设备，`id`）一行：`device_id`、`id`、`method`、`received`（收到次数）、`executed`（执行次数）、`code`、`first_ms`、`second_ms`（第二次收到时记录）、`replied_ms` |
 | `commands.jsonl` | 北向下发：`id`（指令 `mid`，没有取得时为空）、`device_id`、类型、北向结果（第 6.10 节）、耗时毫秒 |
 | `samples.jsonl` | 抽样上行：`device_id`、`method`、`id`、`sent_ms`、`acked_ms`、`replied_ms`、`code`、行时间列表 |
 | `anomalies.jsonl` | 非 200 应答、否定确认、放弃的上行，上限 10 万行，超出只计数 |
-| `report.json` | 合计、按阶段与分组的成功率和时延分位数、有效性检查、`verify` 结论 |
+| `report.json` | 合计、按阶段与分组的成功率和时延分位数、有效性检查、`verify` 结论。`p2-script-alloc` 与 `p2-script-pool-down` 另有按阶段起点划分的每秒统计 `seconds[]`，以实际首次写出时间归入半开区间，供编排方按实际注入窗口核对成功率、应答时延和收到首个成功应答的时刻 |
 
 - 窗口计数在内存中为每设备 × 类别 × 窗口的定长数组，它与下行记录都在运行结束时一次写出。`run.json` 没有有效性结论表示运行未结束或异常退出，`report` 与 `verify uplink`、`downlink`、`latest` 拒绝执行；异常退出的运行作废。
 - `up` 的 `t_ms` 为收到成功 CONNACK 的时刻。平台在写出 CONNACK 之前登记会话，旧会话已清理时两者只差应答的传输时间；`down` 的取值见第 6.7 节。收到 CONNACK 后没有完成订阅就断开的连接同样写 `up` 与 `down`：平台已经产生这个会话的上线与断开。
 - 连接事件边运行边写，每秒刷新一次，供 `verify presence` 与 `verify offline` 在运行中读取。读取时忽略最后一条不完整的行。
+- `verify uplink`、`verify offline` 和 `verify downlink` 在运行目录的 `verify-<类别>.json` 中以 `rows_by_kind` 分别记录各类数据的预期与实际行数。TDengine 停机场景除了逐台核对 OFFLINE，也按成功建连次数核对 ONLINE。指令核对按产品和运行区间独立枚举归档，检查双向缺失、重复以及内容一致性。`repeated_ids` 统计设备重复收到的指令数。`repeated_executed_ids` 只计在本次运行中创建且前两次接收都在运行区间内、执行一次、应答 200、成功终结且归档唯一完整的指令。
 - 文件没有自动过期，由 `make load-clean` 删除；默认目录为仓库 `tmp/load/`。
 
 ## 9. 公开接口
@@ -943,7 +946,7 @@ func (c *Client) Pending() int // 尚未完成的上行条数
 func (c *Client) UpdateCredential(cred Credential) error
 
 // 上行：默认阻塞到完成、失败或 ctx 结束。可并发调用，可在 Run 之前调用。
-// 三个 Publish 方法只接受 WithCompletion，传入其他选项时返回错误。
+// 三个 Publish 方法接受 WithCompletion 与 WithPublicationID，传入其他选项时返回错误。
 func (c *Client) ReportProperties(ctx context.Context, props Properties, opts ...ReportOption) (*Receipt, error)
 func (c *Client) ReportEvent(ctx context.Context, eventID string, params any, opts ...ReportOption) (*Receipt, error)
 func (c *Client) ReportBatch(ctx context.Context, batch *Batch, opts ...ReportOption) (*Receipt, error)
@@ -962,7 +965,7 @@ func (c *Client) HandleBroadcast(h func(ctx context.Context, path string, payloa
 
 // Receipt 是一次上行的结果。
 type Receipt struct {
-    ID        string       // 报文 id；透传与自定义 Topic 为空
+    ID        string       // 报文 id；透传与自定义 Topic 默认留空
     Committed bool         // 平台已持久化
     Reply     *alink.Reply // 平台应答；不要求应答时为 nil
     Attempts  int          // 写出次数
@@ -996,6 +999,10 @@ func WithQoS0() ReportOption                 // 不入队，不等待确认与�
 // WithCompletion 使方法在入队后立即返回，此时 Receipt 只有 ID；入队失败直接返回错误，不调用 f。
 // 报文结束时调用一次 f，参数与阻塞调用的返回值相同。f 的限制与 Hooks 相同；不能与 WithQoS0 同用。
 func WithCompletion(f func(*Receipt, error)) ReportOption
+
+// WithPublicationID 只为 Publish、PublishRaw、PublishUser 关联本地回执与回调。
+// 标识由应用提供，不写入报文，不用于配对应答，也不改变 MQTT 的确认方式。
+func WithPublicationID(id string) ReportOption
 
 // PropertySet 是一次属性设置。参数保留原始 JSON，避免整数丢失精度。
 type PropertySet struct {
@@ -1037,7 +1044,7 @@ func WithRawErrorEncoder(f func(payload []byte, code int) (reply []byte, ok bool
 报文确认过一次之后，后续重发无论如何结束，`Committed` 都为真。
 
 - `State` 与全部上报方法并发安全。`Client` 不启动不受 `Run` 管理的 goroutine，`Run` 等处理函数全部返回后才返回（第 6.4 节）。
-- **回调**：`Hooks` 的字段都可以为空，同步调用，不得阻塞，也不得调用会等待结果的上报方法。应用据此接入自己的指标系统，SDK 不依赖 Prometheus 与 OpenTelemetry。
+- **回调**：`Hooks` 的字段都可以为空。回调在对应操作中同步执行，多个操作之间可能并发调用。回调须保证并发安全，不得阻塞，也不得调用会等待结果的上报方法。应用据此接入自己的指标系统，SDK 不依赖 Prometheus 与 OpenTelemetry。
 
   | 字段 | 参数 | 时机 |
   |---|---|---|
@@ -1045,7 +1052,8 @@ func WithRawErrorEncoder(f func(payload []byte, code int) (reply []byte, ok bool
   | `Disconnected` | `Disconnect{Online, AcceptedAt, By, Code, Err, Class, RetryIn}` | 断开或一次连接尝试失败。`Online` 为此前是否在线；`AcceptedAt` 含义同上，没有收到成功的 CONNACK 时为零值；`By` 为 `local`、`server`、`network`；`Class` 为第 6.2 节的分类；`RetryIn` 为下次重连前的等待 |
   | `Alert` | `Alert{Class, Code, Err}` | 进入长退避，或持续超限被断开 |
   | `SubscriptionRejected` | `filter string, code byte` | 自定义或广播过滤器被拒绝 |
-  | `UplinkAttempt` | `UplinkAttempt{Method, ID, Topic, Attempt, Bytes, Code, Duration, Err}` | 每次写出得到确认结果；`Duration` 为写出到确认 |
+  | `UplinkSending` | `id string, at time.Time` | 每次上报写入传输层前触发，含 QoS0 与重发，不含下行应答。`id` 为本地回执 ID，可以为空。`at` 与 `UplinkAttempt.SentAt` 一致。可借此归属先于 PUBACK 到达的透传应答，写出是否成功仍由后续回调反映 |
+  | `UplinkAttempt` | `UplinkAttempt{Method, ID, Topic, Attempt, Bytes, Code, SentAt, Duration, RetryCause, Err}` | 每次写出得到确认结果。`SentAt` 为开始写出的时刻，`Duration` 为写出到确认的耗时。`RetryCause` 首次写出为空，重发时为 `nack`、`disconnect`（含 PUBACK 超时）、`reply_timeout` 或 `reply_error` |
   | `UplinkDone` | `UplinkResult{Method, ID, Topic, Receipt, ReplyLatency, Err}` | 一条上行结束，下行应答在得到确认或被永久拒绝时同样触发；`ReplyLatency` 为最后一次写出到应答 |
   | `UplinkFault` | `UplinkFault{Method, Code, Msg, LastID, LastSent}` | 收到 `id` 为空的应答；后两项为该 method 最近一次写出的线索 |
   | `UplinkPaused` | `code byte, wait time.Duration` | 否定确认使队列暂停 |
@@ -1193,7 +1201,7 @@ SDK 与 simulator 不发布、不订阅 NATS，不定义事件。核对所依赖
 | `mqtt.server_name` | 空 | 对应 `TLS.ServerName`；为空时取接入地址的主机名 |
 | `mqtt.allow_insecure_transport` | `false` | 对应 `AllowInsecureTransport` |
 | `source.cidr` | `127.0.64.0/26` | 源地址池；为空时不绑定源地址 |
-| `memory_limit_bytes` | 4 GiB | 设为 Go 运行时软上限 |
+| `memory_limit_bytes` | 4 GiB | Go 运行时软上限。单机容量验收与压测环境显式设为 4093640704 字节（3904 MiB），以进程 RSS 峰值检查 4 GiB 目标 |
 
 账号以别名为键的映射表示，而不是列表：环境变量不能寻址列表元素。别名匹配 `^[a-z0-9]+(_[a-z0-9]+)*$`，环境变量中写大写。
 
@@ -1238,6 +1246,7 @@ phases:
 | `groups[].on_connection_lost.stay_offline_ratio` | 0 | 0～1，非主动断开后不再重连的设备比例 |
 | `groups[].weight` | 1 | 1～10，该组每台设备的上行速率相对其他组的倍数 |
 | `groups[].mix` | 同 `load.mix` | 该组自己的消息类别配比，格式与 `load.mix` 相同 |
+| `groups[].column_sets` | 省略 | DA-10 列集合验证。仅限 `json8` 纯属性分组，取 2～5。每台设备从 8 列开始，每次减少 1 列，达到指定集合数后循环。省略时仍按第 6.6 节的 80% 全列、20% 半列生成 |
 | `load.rate` | 0 | 全部设备合计的每秒上行数，按 `weight` 分到每台设备 |
 | `load.mix` | `rate` 大于 0 时必填 | `property`、`event`、`batch`、`reply` 的百分比，合计 100 |
 | `load.batch.time_groups`、`event_points` | 3、2 | 每条批量上报的属性时间组数与事件数 |
@@ -1276,7 +1285,7 @@ phases:
 |---|---|---|
 | `p2-baseline.yaml` | 10 万台，1 万条/秒，下行 100 条/秒 | 上例 |
 | `p2-connector-kill.yaml` | 同基线 | `expect_server_disconnect: true`；各组 `stay_offline_ratio: 0.2`；计量阶段 15 分钟 |
-| `p2-debounce-kill.yaml` | 1 万台 JSON，1000 条/秒，无下行 | 三种 `mode` 的 `disconnect` 各一组设备，`hold` 为 `{min: 1s, max: 20s}`，跨过默认防抖 5 秒；另有一组 `never` |
+| `p2-debounce-kill.yaml` | 1 万台 JSON，1000 条/秒，无下行 | 三种 `mode` 的 `disconnect` 各一组设备，`hold` 为 `{min: 1s, max: 20s}`，跨过默认防抖 5 秒；另有一组 `never`。`mute` 在预热结束前 25 秒开始，平台在稳态第 15～70 秒断开这些设备，跨过第 63 秒的故障注入；其余三组在稳态第 60 秒断开 |
 | `p2-redelivery.yaml` | 5000 台 JSON 与 500 台透传，550 条/秒，下行 10 条/秒 | JSON 分组 `resend`，`ratio: 0.2`；`reset` 断开 5% 的设备，`hold: 20s`，产生状态事件、定时器与上线补发；计量阶段 10 分钟 |
 | `p2-tdengine-outage.yaml` | 同基线 | `ext_ratio: 0.01`；`graceful` 断开 1% 的设备，`hold: 20s`；计量阶段 45 分钟，覆盖停机 30 分钟与恢复 |
 | `p2-script-loop.yaml` | 租户 A 的产品 X、Y 与租户 B 各 200 台透传，60 条/秒 | `same: [[a, b]]`；`before` 与 `fault` 两个计量阶段；`fault` 阶段对 X 启用 `loop`，触发概率为 1 |
@@ -1301,6 +1310,8 @@ phases:
 | paho.mqtt.golang（3.1.1） | 2 万 | 10 | 41.1 → 41.2 KB | 2000 条/秒：0.43 核 |
 
 10 万连接在约 10 秒内建立（并发 200，无认证），进程总内存约 1.9 GB。内存为进程 RSS 增量除以连接数。测量不含 SDK 自身状态、TLS 与应答接收，SDK-4 与 SIM-2 用实现代码复测。
+
+[SIM-2 单机复测](../0161-p2-simulator.md)采用独立的[回环对端](../../test/load/mochiserver/README.md)和 3904 MiB Go 内存软上限。10 万设备以每秒 1 万条运行 10 分钟，3 万台同时离线 123.983 秒并全部恢复。峰值 RSS 为 3859008 KiB（3.680 GiB），平均 CPU 为 1.34 核，计量期间约 1.54 核，调度延迟 P99 为 44.78 毫秒。这组数据只覆盖模拟器单进程。30 分钟的全链路基线另行验收。
 
 simulator 预算（10 万设备：9 万 MQTT 5、1 万 3.1.1，1 万 msg/s）：
 
@@ -1502,10 +1513,11 @@ test/integration/sdk/    SDK 与 mochi fork 的集成测试
 
   | 部分 | 叠加的内容 |
   |---|---|
-  | NATS | `nats` 改用 `deploy/nats/nats-cluster.conf`，并增加 `nats-2`、`nats-3`。该配置以 `include` 引入 `nats-server.conf`，用户与授权只在后者维护；另设节点名、`cluster` 段与 64 GB 的 `max_file_store`。`nats-init` 以三副本与压测容量建流。各服务仍连接 `nats:4222`，地址不变 |
+  | NATS | `nats` 改用 `deploy/nats/nats-cluster.conf`，并增加 `nats-2`、`nats-3`。该配置以 `include` 引入 `nats-server.conf`，用户与授权只在后者维护；另设节点名、`cluster` 段与 64 GiB 的 `max_file_store`。三个节点均通过完整的 `/healthz` 探针，且 `/jsz?streams=true` 表明元数据和已有流全部完成选主后，`nats-init` 以三副本与压测容量建流。集群关闭客户端地址通告，压测业务服务同时配置 `nats:4222`、`nats-2:4222` 和 `nats-3:4222` 三个入口，宿主网络经 compose 网关地址使用对应的三个宿主端口。每个节点配独立的 exporter，Prometheus 同时抓取三个目标后按 leader 统计每个流和消费者 |
   | connector | 4 个节点 `connector-load-1`～`4`，使用宿主网络，参数见下表；`connector-1`、`connector-2` 不启动。经容器端口映射时，全部连接在 connector 看来都来自网桥地址 |
-  | 副本数 | processor、command、scheduler、data-writer、data-api 与每个脚本池各 2 个，不映射宿主端口。device 2 个（[device 设计](device.md)第 12 节的部署规模，D-N-16 的判定以它为前提）：`device` 保留宿主端口，供宿主网络上的 connector 与 push 访问；增加的 `device-2` 以网络别名 `device` 加入，不映射宿主端口。其余服务 1 个 |
+  | 副本数 | processor、command、scheduler、data-writer、data-api 与每个脚本池各 2 个，不映射宿主端口。device 2 个（[device 设计](device.md)第 12 节的部署规模，D-N-16 的判定以它为前提）：`device` 保留宿主端口。`device-2` 以网络别名 `device` 加入，额外映射一个 gRPC 端口，与 `device` 的 gRPC 端口一样绑定回环和 compose 网关地址。四个接入节点均分到两台副本，避免认证全部落到同一实例。其余服务 1 个 |
   | 容量 | Valkey `maxmemory` 1 GiB，各服务的资源限额取其设计的 P2 压测值 |
+  | 并行度与 CPU 权重 | 单机同时运行压测端与全部服务，可运行线程远多于逻辑核。接入节点、网关与 taosAdapter 的 `GOMAXPROCS` 为 4，其余低负载服务与观测组件为 2；有 `GOMEMLIMIT` 的服务设 `GOGC=300`。`cpu_shares` 只在争用时生效：NATS 与 Valkey 8192，processor 4096，接入节点与 data 2048，观测组件 256～512，其余为默认值 |
 
   `connector-load-1`～`4` 共用宿主的网络命名空间，监听与依赖地址逐项设置（依赖端口取 `.env` 中映射到宿主的端口，下表为默认值）：
 
@@ -1516,8 +1528,9 @@ test/integration/sdk/    SDK 与 mochi fork 的集成测试
   | `mqtt.tls_addr`、`mqtt.ws_addr`、`mqtt.wss_addr` | 空串，关闭监听 |
   | `grpc.addr` | `127.0.0.1` 的 19021～19024，压测不调用管理 API |
   | `app.admin.addr` | compose 网关（`host-gateway`）对应的宿主地址，端口 19121～19124；健康检查使用同一地址 |
-  | `nats.servers`、`cache.addrs` | `nats://127.0.0.1:4222`、`127.0.0.1:6379` |
-  | `iam`、`product`、`device`、`pki` 的 `target` | `dns:///127.0.0.1` 的 19001、19003、19004、19005 |
+  | `nats.servers`、`cache.addrs` | compose 网关对应的宿主地址。三个 NATS 节点分别使用 4222、14222、24222 端口，Valkey 使用 6379 端口。访问该地址由内核 NAT 转发；访问 `127.0.0.1` 的映射端口须经用户态 `docker-proxy`，高负载时它会占满 CPU |
+  | `iam`、`product`、`pki` 的 `target` | `dns:///127.0.0.1` 的 19001、19003、19005 |
+  | `device.target` | 同一网关地址，节点 1、3 使用 19004 端口，节点 2、4 使用 19025 端口。本机静态分组不支持认证副本故障自动切换 |
   | `app.telemetry.endpoint` | `127.0.0.1:4317` |
 
 - **执行**：
@@ -1713,7 +1726,7 @@ SDK-1 的改动记录按 DEP-10 登记三个直接依赖：`github.com/eclipse/p
 ```markdown
 - 启动与切换：`make down` 停止日常环境（数据卷保留）→ `make load-up` → `make load SCENARIO=<场景名>` → `make load-down` → `make up` 恢复日常环境。压测环境是单独的 compose 项目 `starling-load`，数据卷与日常环境分开；`make load-clean` 删除它的数据卷与 `tmp/load/`。`smoke` 场景直接在日常环境执行。
 - simulator 在宿主机上运行。connector 使用 4 个宿主网络的节点 `connector-load-1`～`4`，每个节点一个 MQTT 端口（1883、11883、21883、31883，都低于内核的临时端口范围）；`connector-1`、`connector-2` 不启动：建会话与连接事件的速率按存活节点数均分。4 个节点使一个节点宕机后，其余节点在单节点上限（5 万连接）的 85% 以内仍能容纳 10 万连接。经 compose 端口映射时，connector 看到的全部连接来自网桥地址，会触发按来源 IP 的准入限速，端口代理进程也会成为瓶颈。
-- connector 节点只监听 MQTT（TCP）、gRPC 与管理端口，端口见第 5 节，依赖经映射到 127.0.0.1 的端口访问。
+- connector 节点只监听 MQTT（TCP）、gRPC 与管理端口，端口见第 5 节。NATS、Valkey、device 经 Docker 网桥网关地址访问，其余依赖经映射到 127.0.0.1 的端口访问。
 - 副本数：processor、command、scheduler、data-writer、data-api、device 与每个脚本池各 2 个，其余 1 个。device 按其设计的部署规模运行，状态尖峰（约 3400 条/秒）超过一个副本的处理能力；`device-2` 不映射宿主端口。
 - NATS 为三节点集群，流为三副本，由 `iotctl nats init` 指定副本数与压测容量。每个节点的 `max_file_store` 为 64 GB，三个节点按满载预留约 200 GB 磁盘。
 - 源地址池默认 `127.0.64.0/26`，Linux 的 loopback 网段不需要额外配置。

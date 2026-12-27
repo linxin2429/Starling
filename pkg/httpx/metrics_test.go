@@ -130,3 +130,29 @@ iot_http_requests_total{code="204",method="GET",route="/healthz",server="http"} 
 `
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), "iot_http_requests_total"))
 }
+
+func TestMetricsDurationSkipRoutes(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	routes := []string{"/sync", "/other"}
+	mw, err := httpx.Metrics(reg, "api", httpx.WithDurationSkipRoutes(routes...), httpx.WithDurationRouteWildcard())
+	require.NoError(t, err)
+	routes[0] = "/async" // 调用方后续修改列表不影响正在工作的中间件。
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpx.SetRoute(r.Context(), r.URL.Path)
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	do(t, h, http.MethodPost, "/sync", "", nil)
+	do(t, h, http.MethodPost, "/other", "", nil)
+	assert.Equal(t, 0, testutil.CollectAndCount(reg, "iot_http_request_duration_seconds"))
+	do(t, h, http.MethodPost, "/async", "", nil)
+	want := `
+# HELP iot_http_requests_total HTTP 请求总数。
+# TYPE iot_http_requests_total counter
+iot_http_requests_total{code="504",method="POST",route="/async",server="api"} 1
+iot_http_requests_total{code="504",method="POST",route="/other",server="api"} 1
+iot_http_requests_total{code="504",method="POST",route="/sync",server="api"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), "iot_http_requests_total"))
+	assert.Equal(t, 1, testutil.CollectAndCount(reg, "iot_http_request_duration_seconds"))
+}

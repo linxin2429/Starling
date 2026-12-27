@@ -47,7 +47,7 @@ type auditITEnv struct {
 func startAuditServer(t *testing.T) *auditITEnv {
 	t.Helper()
 	ctx := t.Context()
-	nc, err := tcnats.Run(ctx, pkgtestutil.NATSImage, testcontainers.WithCmd("-js"))
+	nc, err := tcnats.Run(ctx, pkgtestutil.NATSImage, testcontainers.WithCmd("-js"), pkgtestutil.NATSReady())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(nc) })
 	url, err := nc.ConnectionString(ctx)

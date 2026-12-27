@@ -24,7 +24,7 @@ sum(increase(iot_pki_operations_total{method="ResolveCertificateRevocationList",
 
 受影响的签发者无法提供新吊销列表。connector 取不到新列表时，使用该签发者证书的新连接逐次查询 pki 主库的绑定，已建会话保留并以绑定查询复核，设备仍可上线，但 pki 的绑定查询量随新建连接数上升。绑定查询也不可用时，这些新连接会被拒绝。
 
-KMS 故障会同时使 `/readyz` 的 `pki-issuer` 检查失败，副本被摘除后绑定查询也不可用，按 [IotPkiBindingAvailabilityBudgetBurn](iot-pki-binding-availability-budget-burn.md) 一并处置。
+KMS 故障只影响签发与 CRL 出具，持续 2 分钟时 [IotPkiSignerUnavailable](iot-pki-signer-unavailable.md) 同时触发。绑定查询与吊销仍可用，`/readyz` 不能判断 KMS 状态。
 
 ## 4. 严重级别与响应时限
 
@@ -32,13 +32,13 @@ critical 在 5 分钟内确认，30 分钟内争取缓解，立即通知服务�
 
 ## 5. 排查步骤
 
-对照告警的首次触发时间，在 Prometheus 查询。
+先按 `grpc_code` 区分调用方超时与签发失败。对照告警的首次触发时间，在 Prometheus 查询。
 
 ```promql
 sum by (grpc_code) (increase(grpc_server_handled_total{grpc_service="iot.pki.v1.InternalService",grpc_method="ResolveCertificateRevocationList"}[5m]))
 ```
 
-按签发者核查最后签署的编号与 nextUpdate。检查 KMS 可解封版本、平台池、计数器事务、列表容量与审计写入。
+`Canceled`、`DeadlineExceeded` 先核对 connector 的 CRL 调用时限是否为 10 秒，并检查并发调用与平台池排队。出现 `Unavailable` 时复核 `iot_pki_signer_ready`。按签发者核查最后签署的编号与 nextUpdate。检查 KMS 可解封版本、平台池、计数器事务、列表容量与审计写入。
 
 ## 6. 处置
 

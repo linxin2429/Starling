@@ -94,8 +94,11 @@ func TestDeviceToProto(t *testing.T) {
 			Location: &biz.Location{Longitude: 1, Latitude: 2, Altitude: 3, CoordinateSystem: biz.CoordBD09},
 		},
 		Enabled: true, ActivateTime: &activated, CredentialRevision: 2, Revision: 7,
-		Connectivity: &biz.Connectivity{State: biz.ConnSleeping, ChangeTime: convNow, Reason: "idle", Protocol: "lwm2m"},
-		CreatedAt:    convNow, UpdatedAt: convNow,
+		Connectivity: &biz.Connectivity{
+			State: biz.ConnSleeping, Epoch: 42, ChangeTime: convNow,
+			Reason: "idle", Protocol: "lwm2m",
+		},
+		CreatedAt: convNow, UpdatedAt: convNow,
 	}
 	got := deviceToProto(d)
 	assert.Equal(t, "devices/"+convID.String(), got.GetName())
@@ -103,6 +106,7 @@ func TestDeviceToProto(t *testing.T) {
 	assert.Equal(t, devicev1.Device_STATE_SLEEPING, got.GetState())
 	assert.Equal(t, devicev1.DeviceConnectivity_STATE_SLEEPING, got.GetConnectivity().GetState())
 	assert.Equal(t, "lwm2m", got.GetConnectivity().GetProtocol())
+	assert.Equal(t, int64(42), got.GetConnectivity().GetEpoch())
 	assert.Equal(t, commonv1.CoordinateSystem_COORDINATE_SYSTEM_BD09, got.GetLocation().GetCoordinateSystem())
 	assert.Equal(t, "departments/"+convOrg.String(), got.GetDepartment())
 	assert.Equal(t, `"7"`, got.GetEtag())

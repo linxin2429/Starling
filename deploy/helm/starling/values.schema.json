@@ -2,20 +2,43 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["migrationAccessFor", "environment", "image", "configRevision", "externalSecrets", "keyIDs", "autoscaling", "resources", "migrationResources", "peers", "monitorLabels"],
+  "required": [
+    "migrationAccessFor",
+    "environment",
+    "image",
+    "configRevision",
+    "externalSecrets",
+    "keyIDs",
+    "autoscaling",
+    "resources",
+    "migrationResources",
+    "peers",
+    "monitorLabels",
+    "readerAccessFor",
+    "readerClientNamespace",
+    "writerAccessFor",
+    "writerClientNamespace",
+    "writerJobName",
+    "writerBootstrap",
+    "dataPlanePriorityClass",
+    "ingress",
+    "connector",
+    "script",
+    "workloadResources",
+    "goMemoryLimit",
+    "workloadScaling",
+    "keda"
+  ],
   "properties": {
-    "migrationAccessFor": {
-      "type": "string",
-      "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$",
-      "maxLength": 40
-    },
+    "migrationAccessFor": { "$ref": "#/definitions/release" },
+    "writerBootstrap": { "type": "boolean" },
     "environment": {
       "enum": ["staging", "prod"]
     },
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "tag", "digests"],
+      "required": ["repository", "tag", "digests", "canary"],
       "properties": {
         "repository": {
           "type": "string",
@@ -26,6 +49,11 @@
           "pattern": "^[0-9A-Za-z_][0-9A-Za-z_.-]*$",
           "maxLength": 128
         },
+        "canary": {
+          "type": "object",
+          "propertyNames": { "pattern": "^(data-writer|script-[a-z0-9-]+)$" },
+          "additionalProperties": { "$ref": "#/definitions/digest" }
+        },
         "digests": {
           "type": "object",
           "additionalProperties": false,
@@ -34,7 +62,14 @@
             "product": { "$ref": "#/definitions/digest" },
             "device": { "$ref": "#/definitions/digest" },
             "pki": { "$ref": "#/definitions/digest" },
-            "apigw": { "$ref": "#/definitions/digest" }
+            "apigw": { "$ref": "#/definitions/digest" },
+            "scheduler": { "$ref": "#/definitions/digest" },
+            "processor": { "$ref": "#/definitions/digest" },
+            "command": { "$ref": "#/definitions/digest" },
+            "connector": { "$ref": "#/definitions/digest" },
+            "script": { "$ref": "#/definitions/digest" },
+            "data": { "$ref": "#/definitions/digest" },
+            "push": { "$ref": "#/definitions/digest" }
           }
         }
       }
@@ -62,7 +97,7 @@
     "keyIDs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector"],
+      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector", "command", "processor", "script", "push"],
       "properties": {
         "jwt": { "$ref": "#/definitions/kid" },
         "refresh": { "$ref": "#/definitions/kid" },
@@ -71,7 +106,11 @@
         "device": { "$ref": "#/definitions/kid" },
         "pki": { "$ref": "#/definitions/kid" },
         "data": { "$ref": "#/definitions/kid" },
-        "connector": { "$ref": "#/definitions/kid" }
+        "connector": { "$ref": "#/definitions/kid" },
+        "command": { "$ref": "#/definitions/kid" },
+        "processor": { "$ref": "#/definitions/kid" },
+        "script": { "$ref": "#/definitions/kid" },
+        "push": { "$ref": "#/definitions/kid" }
       }
     },
     "additionalKeyIDs": {
@@ -82,43 +121,13 @@
         "refresh": { "$ref": "#/definitions/kidList" }
       }
     },
-    "autoscaling": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["minReplicas", "maxReplicas", "cpuUtilization"],
-      "properties": {
-        "minReplicas": {
-          "type": "integer",
-          "minimum": 2
-        },
-        "maxReplicas": {
-          "type": "integer",
-          "minimum": 2
-        },
-        "cpuUtilization": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100
-        }
-      }
-    },
+    "autoscaling": { "$ref": "#/definitions/hpa" },
     "resources": { "$ref": "#/definitions/resources" },
     "migrationResources": { "$ref": "#/definitions/resources" },
     "peers": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "dns",
-        "otel",
-        "postgres",
-        "pool",
-        "valkey",
-        "nats",
-        "transit",
-        "s3",
-        "gateway",
-        "prometheus"
-      ],
+      "required": ["dns", "otel", "postgres", "pool", "valkey", "nats", "transit", "s3", "gateway", "prometheus", "tdengineReader", "tdengineWriter"],
       "properties": {
         "dns": { "$ref": "#/definitions/peer" },
         "otel": { "$ref": "#/definitions/peer" },
@@ -129,7 +138,9 @@
         "transit": { "$ref": "#/definitions/peer" },
         "s3": { "$ref": "#/definitions/peer" },
         "gateway": { "$ref": "#/definitions/source" },
-        "prometheus": { "$ref": "#/definitions/source" }
+        "prometheus": { "$ref": "#/definitions/source" },
+        "tdengineReader": { "$ref": "#/definitions/adapter" },
+        "tdengineWriter": { "$ref": "#/definitions/adapter" }
       }
     },
     "monitorLabels": {
@@ -143,6 +154,143 @@
       "additionalProperties": {
         "type": "string",
         "maxLength": 63
+      }
+    },
+    "readerAccessFor": { "$ref": "#/definitions/release" },
+    "readerClientNamespace": { "$ref": "#/definitions/optionalLabel" },
+    "writerAccessFor": { "$ref": "#/definitions/release" },
+    "writerClientNamespace": { "$ref": "#/definitions/optionalLabel" },
+    "writerJobName": { "$ref": "#/definitions/optionalLabel" },
+    "dataPlanePriorityClass": { "$ref": "#/definitions/optionalLabel" },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "realtime", "className", "host", "tlsSecretName", "idleTimeoutSeconds"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "realtime": { "type": "boolean" },
+        "className": { "$ref": "#/definitions/label" },
+        "host": { "$ref": "#/definitions/host" },
+        "tlsSecretName": { "$ref": "#/definitions/label" },
+        "idleTimeoutSeconds": { "type": "integer", "minimum": 90, "maximum": 86400 }
+      }
+    },
+    "connector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tlsSecretName", "policyConfigMapName", "plaintextTCP", "plaintextWS", "waitReplicas", "terminationGracePeriodSeconds", "targetConnections"],
+      "properties": {
+        "tlsSecretName": { "$ref": "#/definitions/label" },
+        "policyConfigMapName": { "$ref": "#/definitions/label" },
+        "plaintextTCP": { "type": "boolean" },
+        "plaintextWS": { "type": "boolean" },
+        "waitReplicas": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "terminationGracePeriodSeconds": { "type": "integer", "minimum": 180, "maximum": 86400 },
+        "targetConnections": { "type": "integer", "minimum": 1, "maximum": 50000 }
+      }
+    },
+    "script": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pools", "dedicated", "standbyPools", "drainingPools"],
+      "properties": {
+        "pools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/pool" }
+        },
+        "dedicated": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "not": { "const": "00000000-0000-0000-0000-000000000000" }
+          },
+          "additionalProperties": { "$ref": "#/definitions/pool" }
+        },
+        "standbyPools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/pool" }
+        },
+        "drainingPools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/pool" }
+        }
+      }
+    },
+    "workloadResources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheduler", "processor", "command", "connector", "data-api", "data-writer", "push", "script"],
+      "properties": {
+        "scheduler": { "$ref": "#/definitions/resources" },
+        "processor": { "$ref": "#/definitions/resources" },
+        "command": { "$ref": "#/definitions/resources" },
+        "connector": { "$ref": "#/definitions/resources" },
+        "data-api": { "$ref": "#/definitions/resources" },
+        "data-writer": { "$ref": "#/definitions/resources" },
+        "push": { "$ref": "#/definitions/resources" },
+        "script": { "$ref": "#/definitions/resources" }
+      }
+    },
+    "goMemoryLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "processor", "data-api", "data-writer", "connector", "script", "push"],
+      "properties": {
+        "command": { "$ref": "#/definitions/heap" },
+        "processor": { "$ref": "#/definitions/heap" },
+        "data-api": { "$ref": "#/definitions/heap" },
+        "data-writer": { "$ref": "#/definitions/heap" },
+        "connector": { "$ref": "#/definitions/heap" },
+        "script": { "$ref": "#/definitions/heap" },
+        "push": { "$ref": "#/definitions/heap" }
+      }
+    },
+    "workloadScaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connector", "data-api", "script", "processor", "command", "data-writer"],
+      "properties": {
+        "connector": { "$ref": "#/definitions/connectorScaling" },
+        "data-api": { "$ref": "#/definitions/dataScaling" },
+        "script": { "$ref": "#/definitions/hpa" },
+        "processor": { "$ref": "#/definitions/consumerScaling" },
+        "command": { "$ref": "#/definitions/consumerScaling" },
+        "data-writer": { "$ref": "#/definitions/consumerScaling" }
+      }
+    },
+    "keda": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["monitoringEndpoint", "account", "useHttps", "lagThreshold"],
+      "properties": {
+        "monitoringEndpoint": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*:[1-9][0-9]{0,4}$",
+          "maxLength": 259
+        },
+        "account": {
+          "type": "string",
+          "pattern": "^[$A-Za-z0-9_-]+$",
+          "maxLength": 128
+        },
+        "useHttps": { "type": "boolean" },
+        "lagThreshold": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["processor-uplink", "data-writer-tdengine", "data-writer-latest", "command-reply", "command-status", "command-timer"],
+          "properties": {
+            "processor-uplink": { "$ref": "#/definitions/lag" },
+            "data-writer-tdengine": { "$ref": "#/definitions/lag" },
+            "data-writer-latest": { "$ref": "#/definitions/lag" },
+            "command-reply": { "$ref": "#/definitions/lag" },
+            "command-status": { "$ref": "#/definitions/lag" },
+            "command-timer": { "$ref": "#/definitions/lag" }
+          }
+        }
       }
     }
   },
@@ -206,11 +354,88 @@
       "properties": {
         "name": { "$ref": "#/definitions/label" },
         "namespace": { "$ref": "#/definitions/label" },
-        "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "release": {
+      "type": "string",
+      "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 40
+    },
+    "optionalLabel": {
+      "type": "string",
+      "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$",
+      "maxLength": 63
+    },
+    "host": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$",
+      "maxLength": 253
+    },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "namespace", "port", "hosts"],
+      "properties": {
+        "name": { "$ref": "#/definitions/label" },
+        "namespace": { "$ref": "#/definitions/label" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "hosts": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/host" }
         }
+      }
+    },
+    "pool": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "maxLength": 32
+    },
+    "heap": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(MiB|GiB)$",
+      "maxLength": 16
+    },
+    "lag": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "hpa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minReplicas", "maxReplicas", "cpuUtilization"],
+      "properties": {
+        "minReplicas": { "type": "integer", "minimum": 2 },
+        "maxReplicas": { "type": "integer", "minimum": 2 },
+        "cpuUtilization": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "consumerScaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minReplicas", "maxReplicas"],
+      "properties": {
+        "minReplicas": { "type": "integer", "minimum": 2, "maximum": 4 },
+        "maxReplicas": { "type": "integer", "minimum": 2, "maximum": 4 }
+      }
+    },
+    "dataScaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minReplicas", "maxReplicas", "cpuUtilization"],
+      "properties": {
+        "minReplicas": { "type": "integer", "minimum": 2, "maximum": 4 },
+        "maxReplicas": { "type": "integer", "minimum": 2, "maximum": 4 },
+        "cpuUtilization": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "connectorScaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minReplicas", "maxReplicas", "cpuUtilization"],
+      "properties": {
+        "minReplicas": { "type": "integer", "minimum": 2, "maximum": 5 },
+        "maxReplicas": { "type": "integer", "minimum": 2, "maximum": 5 },
+        "cpuUtilization": { "type": "integer", "minimum": 1, "maximum": 100 }
       }
     }
   }

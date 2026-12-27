@@ -14,9 +14,19 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/event/v1/envelope.proto";
 
+// MessageTraceBatch 是同一处理批次中租户与分区都相同的一组报文追踪（ADR-0047）。
+// ce-type 为 iot.device.message.traced.v2，生产方为 processor，ce-time 为第一条的 receive_time。
+// ce-id 与 Nats-Msg-Id 由全部 mid 确定性派生，只有一条时等于它的 mid。
+message MessageTraceBatch {
+  // 按处理次序排列。编码后超过 64 KiB 时拆成多条消息，单条追踪自身超过时单独成为一条消息。
+  repeated MessageTrace traces = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1024
+  }];
+}
+
 // MessageTrace 是一条 PUBLISH 上行信封的处理记录，写入 msg_log，供「按 mid 查全链路」使用。
-// ce-type 为 iot.device.message.traced.v1，生产方为 processor：每条 UPLINK_KIND_PUBLISH 信封处理结束时发一条，
-// 包括校验失败、去重命中与模拟注入的信封。ce-id 与 Nats-Msg-Id 为被追踪信封的 mid，ce-time 为 receive_time。
+// 每条 UPLINK_KIND_PUBLISH 信封处理结束时产生一条，包括校验失败、去重命中与模拟注入的信封，随 MessageTraceBatch 发布。
 // msg_log 主键为 (ts = receive_time, mid)，同一信封重投时整行覆盖。
 message MessageTrace {
   // 被追踪信封的 mid（UUIDv7），与 ce-id 相同。
