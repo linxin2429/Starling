@@ -454,6 +454,10 @@ func eventSamples() map[string]eventSample {
 					},
 				},
 			}),
+		"iot.pki.tenant_ca.changed.v1": serviceSample("pki.tenant_ca.changed", "tenant_ca", sampleTenantCAID, 3,
+			&pkiv1.TenantCaChangedPayload{
+				TenantCaId: sampleTenantCAID, Revision: 3, Change: pkiv1.TenantCaChangedPayload_CHANGE_PRODUCTS_CHANGED,
+			}),
 		"iot.pki.certificate.revoked.v1": domainSample("pki.certificate.revoked", "certificate", 2,
 			&pkiv1.CertificateRevokedPayload{
 				CertificateId: sampleTenantID, DeviceId: sampleUserID, IssuerId: samplePlatformID,
@@ -476,6 +480,7 @@ func eventSamples() map[string]eventSample {
 			}),
 		"iot.device.import.step_scheduled.v1": taskStepSample("import"),
 		"iot.device.export.step_scheduled.v1": taskStepSample("export"),
+		"iot.ota.verify.step_scheduled.v1":    taskStepSample("verify"),
 		"iot.device.status.changed.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_STATUS,
 			func(ev *eventv1.DeviceEvent) {
 				ev.Payload = &eventv1.DeviceEvent_Connectivity{Connectivity: &eventv1.ConnectivityChange{
@@ -486,6 +491,10 @@ func eventSamples() map[string]eventSample {
 	}
 	maps.Copy(samples, dataPlaneSamples())
 	maps.Copy(samples, p3EventSamples())
+	maps.Copy(samples, p4DataPlaneSamples())
+	maps.Copy(samples, jobEventSamples())
+	maps.Copy(samples, purgeEventSamples())
+	maps.Copy(samples, p4IAMEventSamples())
 	return samples
 }
 

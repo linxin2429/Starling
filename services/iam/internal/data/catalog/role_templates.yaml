@@ -3,9 +3,10 @@
 # 目录同步只在租户库中的 catalog_version 小于本值时重写内置角色（旧版本副本不会回退）。
 # 权限模式不支持排除，只读类模板逐模块列举，不得写 *:*:<动作> 这类跨模块通配。
 # command 的脚本熔断和 data 的死信管理归平台专用，租户模板不得使用模块级通配。
-# 普通租户模板逐资源列举业务模块权限，不写 product:*:*（会匹配平台专用的品类写权限码）、device:*:* 或 pki:*:*（会匹配内部权限码）
+# 普通租户模板逐资源列举业务模块权限，不写 product:*:*（会匹配平台专用的品类写权限码）、device:*:*、pki:*:* 或 ota:*:*（会匹配内部权限码）
 # 与 <模块>:*:read（Pattern.Covers 要求通配段对通配段，tenant_admin 的逐资源通配覆盖不了资源段为通配的模式）。
-catalog_version: 8
+# 第 9 版在各模板末尾追加权限，保留原有授权检查的报错顺序。
+catalog_version: 9
 templates:
   - code: platform_super_admin
     scope: platform
@@ -17,21 +18,36 @@ templates:
   - code: platform_operator
     scope: platform
     name: {zh: 平台运营, en: "Platform operator"}
-    description: {zh: 租户、套餐、平台品类与死信管理（不能代租户操作）, en: "Manages tenants, plans, platform categories and dead letters without tenant impersonation"}
+    description: {zh: 平台总览、租户与用量、套餐、平台品类与死信管理（不能代租户操作）, en: "Manages tenants, plans, categories and dead letters and views platform usage without tenant impersonation"}
     data_scope: all
     assignable: true
-    permissions: ["iam:tenant:*", "iam:plan:read", "iam:menu:read", "product:category:*", "data:dlqMessage:*", "data:dlqReplayTask:*"]
+    permissions:
+      - iam:tenant:*
+      - iam:plan:read
+      - iam:menu:read
+      - product:category:*
+      - data:dlqMessage:*
+      - data:dlqReplayTask:*
+      - iam:tenantPurge:read
+      - iam:platformOverview:read
+      - data:tenantUsage:read
   - code: platform_auditor
     scope: platform
     name: {zh: 平台审计员, en: "Platform auditor"}
-    description: {zh: 查看平台审计日志与登录日志（含平台人员代租户操作的副本）, en: "Reads platform audit and login logs"}
+    description: {zh: 查看和导出平台审计与登录日志，核对租户清理进度, en: "Reads and exports platform audit and login logs and checks tenant purge status"}
     data_scope: all
     assignable: true
-    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+    permissions:
+      - iam:auditLog:read
+      - iam:loginLog:read
+      - iam:menu:read
+      - iam:auditLogExportTask:*
+      - iam:loginLogExportTask:*
+      - iam:tenantPurge:read
   - code: tenant_admin
     scope: tenant
     name: {zh: 系统管理员, en: "System administrator"}
-    description: {zh: 租户内的用户、组织、角色、应用、会话、产品、设备、设备证书和指令管理，数据查询与导出、规则、告警和通知管理，受目标可管理性约束，不能管理安全管理员与审计管理员, en: "Manages users, organization, roles, apps, sessions, products, devices, device certificates and commands, data queries and exports, rules, alarms and notifications"}
+    description: {zh: 管理租户内的用户、身份源、角色、资源授权与设备运维等业务，不能管理安全管理员与审计管理员, en: "Manages tenant users, identity providers, roles, resource grants and business operations, excluding security officers and auditors"}
     data_scope: all
     assignable: true
     permissions:
@@ -114,10 +130,29 @@ templates:
       - rule:subscription:*
       - rule:subscriptionGroup:*
       - rule:version:read
+      - iam:userImportTask:*
+      - iam:identityProvider:*
+      - iam:resourceGrant:*
+      - device:topology:*
+      - device:deviceShadow:*
+      - device:productConfig:*
+      - device:deviceFile:*
+      - pki:tenantCa:*
+      - command:job:*
+      - ota:package:*
+      - ota:deviceModule:read
+      - ota:signingKey:read
+      - data:deviceLog:read
+      - data:jobLog:read
+      - data:otaLog:read
+      - data:messageReplayTask:*
+      - data:usage:read
+      - data:statistics:read
+      - data:dashboard:*
   - code: tenant_security_admin
     scope: tenant
     name: {zh: 安全管理员, en: "Security administrator"}
-    description: {zh: 安全策略、会话处置、账号解锁与登录日志, en: "Manages security policy, sessions and account lockouts"}
+    description: {zh: 管理安全策略、会话、账号解锁和三员任免，查阅身份源与资源授权，查看和导出登录日志, en: "Manages security policy, sessions, account lockouts and officer appointments, reviews identity providers and resource grants, and exports login logs"}
     data_scope: all
     assignable: true
     permissions:
@@ -128,17 +163,26 @@ templates:
       - iam:user:forceLogout
       - iam:loginLog:read
       - iam:menu:read
+      - iam:officer:*
+      - iam:identityProvider:read
+      - iam:resourceGrant:read
+      - iam:loginLogExportTask:*
   - code: tenant_auditor
     scope: tenant
     name: {zh: 审计管理员, en: "Auditor"}
-    description: {zh: 查看审计日志与登录日志, en: "Reads audit and login logs"}
+    description: {zh: 查看和导出审计日志与登录日志, en: "Reads and exports audit and login logs"}
     data_scope: all
     assignable: true
-    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+    permissions:
+      - iam:auditLog:read
+      - iam:loginLog:read
+      - iam:menu:read
+      - iam:auditLogExportTask:*
+      - iam:loginLogExportTask:*
   - code: tenant_viewer
     scope: tenant
     name: {zh: 只读用户, en: "Viewer"}
-    description: {zh: 本部门及下级范围内的只读访问（不含审计与登录日志）, en: "Read-only access within own department subtree"}
+    description: {zh: 本部门及下级范围内的只读访问，不含审计、登录、设备日志或文件下载, en: "Read-only access within own department subtree, excluding audit, login and device logs and file downloads"}
     data_scope: department_and_below
     assignable: true
     permissions:
@@ -161,3 +205,17 @@ templates:
       - data:property:read
       - data:eventLog:read
       - data:statusLog:read
+      - device:topology:read
+      - device:deviceShadow:read
+      - device:productConfig:read
+      - device:deviceFile:read
+      - pki:tenantCa:read
+      - command:job:read
+      - ota:package:read
+      - ota:deviceModule:read
+      - ota:signingKey:read
+      - data:jobLog:read
+      - data:otaLog:read
+      - data:usage:read
+      - data:statistics:read
+      - data:dashboard:read

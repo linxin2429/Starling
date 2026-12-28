@@ -59,7 +59,7 @@ func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 		DoAndReturn(epochAdvanced).AnyTimes()
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
 		Versions: biz.NewVersions(versionRepo, nil, nil, nil, nil),
-		Tx:       snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader, nil),
+		Tx:       snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader),
 		Templates: biz.NewCatalogSyncer(snapshotTx{}, cat, e.reader, e.builtin, nil, auditor, idgen.V7{}, nil),
 		Roles:     e.roles, Users: e.users, Passwords: biz.NewPasswords(hasher, weak), Sealer: mock.NewMockPIISealer(ctrl),
 		Bounds: biz.DefaultPolicyBounds(), Events: events, Auditor: auditor, Clock: clock.NewFake(tenantTestNow),

@@ -13,12 +13,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	rulev1 "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"
 	"github.com/linxin2429/Starling/test/internal/p3routes"
 )
 
 // 生成的 Unimplemented 服务可以通过编译和描述符枚举。逐个核对服务接收者及其组合成员
 // 实际声明的方法和注册调用，避免遗漏一个 RPC 时权限拒绝用例仍全部通过。
 func TestP3Handlers(t *testing.T) {
+	pending := pendingInternalMethods()
 	byDomain := map[string]*handlers{}
 	for _, route := range p3routes.All() {
 		h := byDomain[route.Domain]
@@ -31,8 +37,50 @@ func TestP3Handlers(t *testing.T) {
 			require.True(t, h.registered[service], "服务未注册")
 			owner := h.implementations[service]
 			require.NotEmpty(t, owner, "缺少服务实现")
-			require.True(t, h.concrete(owner, string(route.Method.Name())), "%s 仅继承缺省方法", owner)
+			implemented := h.concrete(owner, string(route.Method.Name()))
+			if pending[route.RPC] {
+				require.True(t, route.Internal)
+				require.False(t, implemented, "%s 已实现，请从待接入清单移除", route.RPC)
+				delete(pending, route.RPC)
+				return
+			}
+			require.True(t, implemented, "%s 仅继承缺省方法", owner)
 		})
+	}
+	require.Empty(t, pending, "待接入方法必须出现在已登记服务的描述符中")
+}
+
+// pendingInternalMethods 枚举批次 1 只声明契约的方法。所有方法仍须通过授权矩阵和网关隔离检查。
+// 对应服务接入具体实现时移除登记，随后按相同规则核对处理器。
+func pendingInternalMethods() map[string]bool {
+	return map[string]bool{
+		commandv1.InternalService_BatchGetTenantUsage_FullMethodName:        true,
+		commandv1.InternalService_ReportJobExecutions_FullMethodName:        true,
+		devicev1.InternalService_AuthorizeDeviceRegistration_FullMethodName: true,
+		devicev1.InternalService_BatchGetDeviceGateways_FullMethodName:      true,
+		devicev1.InternalService_BatchGetDeviceStatus_FullMethodName:        true,
+		devicev1.InternalService_BatchGetTenantUsage_FullMethodName:         true,
+		devicev1.InternalService_BatchResolveSubDevices_FullMethodName:      true,
+		devicev1.InternalService_BuildConfigPush_FullMethodName:             true,
+		devicev1.InternalService_CheckAttachedProducts_FullMethodName:       true,
+		devicev1.InternalService_GetRuleShadowWrite_FullMethodName:          true,
+		devicev1.InternalService_ListTenantDeviceIds_FullMethodName:         true,
+		devicev1.InternalService_ProvisionDevice_FullMethodName:             true,
+		devicev1.InternalService_RegisterDevice_FullMethodName:              true,
+		devicev1.InternalService_ReportPurge_FullMethodName:                 true,
+		devicev1.InternalService_ResolvePurge_FullMethodName:                true,
+		devicev1.InternalService_SummarizeDevices_FullMethodName:            true,
+		devicev1.InternalService_WriteJobShadow_FullMethodName:              true,
+		devicev1.InternalService_WriteRuleShadow_FullMethodName:             true,
+		iamv1.InternalService_BatchGetTenantQuotas_FullMethodName:           true,
+		iamv1.InternalService_BatchGetTenantUsage_FullMethodName:            true,
+		iamv1.InternalService_ReportPurge_FullMethodName:                    true,
+		iamv1.InternalService_ResolvePurge_FullMethodName:                   true,
+		iamv1.InternalService_ResolveResourceGrants_FullMethodName:          true,
+		productv1.InternalService_BatchGetTenantUsage_FullMethodName:        true,
+		productv1.InternalService_ReportPurge_FullMethodName:                true,
+		productv1.InternalService_ResolvePurge_FullMethodName:               true,
+		rulev1.InternalService_BatchGetTenantUsage_FullMethodName:           true,
 	}
 }
 

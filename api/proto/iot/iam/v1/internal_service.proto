@@ -5,9 +5,13 @@ package iot.iam.v1;
 import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
 import "google/api/field_info.proto";
+import "google/api/resource.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/purge.proto";
+import "iot/common/v1/usage.proto";
 import "iot/iam/v1/app_service.proto";
+import "iot/iam/v1/resource_grant_service.proto";
 import "iot/iam/v1/tenant_service.proto";
 import "iot/iam/v1/types.proto";
 
@@ -20,7 +24,34 @@ import "iot/iam/v1/types.proto";
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 service InternalService {
-  // BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+  // BatchGetTenantUsage 仅供 data 采样。返回 users_per_tenant、apps_per_tenant，包含已停用的用户和应用。
+  // 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenantUsage:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchGetTenantQuotas 从主库读取每个已知租户的全部有效限额，不经本地缓存。
+  // 调用方仅限 device、product、connector、processor、rule、command、ota、data、pki。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc BatchGetTenantQuotas(BatchGetTenantQuotasRequest) returns (BatchGetTenantQuotasResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenantQuota:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data、device 调用。
+  // device 只允许复核 device:device:read 和 device:deviceShadow:update，rule 增加后者。
+  // command 增加 command:job:create、device:productConfig:publish、device:deviceShadow:update、ota:package:deploy。
   // 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
   // 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -108,6 +139,164 @@ service InternalService {
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
   }
+
+  // ResolvePurge 供租户清理参与方（product、pki、command、data、rule、alarm、notify、ota、device、scheduler）回源核实范围、阶段与轮次。
+  // 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ResolvePurge(iot.common.v1.ResolvePurgeRequest) returns (iot.common.v1.ResolvePurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:purge:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ReportPurge 供相同的租户清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+  // 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ReportPurge(iot.common.v1.ReportPurgeRequest) returns (iot.common.v1.ReportPurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:purge:report"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveResourceGrants 仅供 device 解析当前主体的有效授权或反查分组是否仍被引用。两个模式互斥。
+  // 主体查询可缓存至最早到期时间与五分钟中的较早者。反查不缓存。两者均在同一快照取得授权版本。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveResourceGrants(ResolveResourceGrantsRequest) returns (ResolveResourceGrantsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:resourceGrant:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// BatchGetTenantQuotasRequest 指定本次读取的租户。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//     api-linter: core::0231::request-names-field=disabled
+//     api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 限额是内部核对数据，按租户 UUID 读取，没有独立资源名或共同父资源。 --)
+message BatchGetTenantQuotasRequest {
+  // 1～100 个不重复的租户 UUID。
+  repeated string tenant_ids = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// BatchGetTenantQuotasResponse 按 tenant_id 关联请求，不存在的租户不返回。
+message BatchGetTenantQuotasResponse {
+  // 每个租户最多一项。
+  repeated TenantQuota quotas = 1 [(buf.validate.field).repeated.max_items = 100];
+}
+
+// TenantQuota 是某个租户在指定修订的有效限额快照。
+message TenantQuota {
+  // 租户 UUID。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 套餐资源名，如 plans/standard，与 Tenant.plan 一致。
+  string plan = 2 [
+    (google.api.resource_reference).type = "iam.iot/Plan",
+    (buf.validate.field).string.pattern = "^plans/[a-z][a-z0-9_]{1,31}$"
+  ];
+  // 全部配额键的有效限额，已包含租户覆盖值。
+  map<string, int64> quotas = 3 [(buf.validate.field).map = {
+    min_pairs: 17
+    max_pairs: 17
+    keys: {
+      string: {pattern: "^[a-z][a-z0-9_]*$"}
+    }
+    values: {
+      int64: {
+        gt: 0
+        lte: 1000000000000000
+      }
+    }
+  }];
+  // 租户修订，与 dom.iam.tenant.updated 的 aggregate_version 同源。
+  int64 revision = 4 [(buf.validate.field).int64.gt = 0];
+}
+
+// ResolveResourceGrantsRequest 在指定租户内按主体或资源查询未过期的授权。
+message ResolveResourceGrantsRequest {
+  option (buf.validate.message).cel = {
+    id: "resolve_resource_grants.mode"
+    message: "指定主体和资源类型，或单独指定 1～10 个资源名"
+    expression: "this.resource_names.size() == 0 ? this.subject != '' && this.resource_type == 'device.iot/DeviceGroup' : this.subject == '' && this.role_codes.size() == 0 && this.resource_type == ''"
+  };
+  // 受信任的调用方主体所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 主体查询时必填，格式 user:<uuid> 或 app:<uuid>。应用只通过角色取得授权。
+  string subject = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^(user|app):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 目标主体的角色编码，最多 50 个。
+  repeated string role_codes = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {pattern: "^[a-z][a-z0-9_]{1,63}$"}
+      }
+    }
+  ];
+  // 主体查询时必填，固定为 device.iot/DeviceGroup。
+  string resource_type = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.const = "device.iot/DeviceGroup",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 反查的静态分组资源名，按请求顺序逐项答复。
+  repeated string resource_names = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).repeated = {
+      max_items: 10
+      unique: true
+      items: {
+        string: {pattern: "^deviceGroups/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+}
+
+// ResolveResourceGrantsResponse 包含同一快照内的授权及版本，旧版本不得覆盖新版本。
+message ResolveResourceGrantsResponse {
+  // 主体及其角色命中的未过期授权，反查时为空。
+  repeated ResourceGrant grants = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 反查模式下与 resource_names 同序、等长，表示资源是否仍被有效授权引用。
+  repeated bool referenced = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 10
+  ];
+  // 租户资源授权版本，创建、撤销及清理过期授权时递增。
+  int64 resource_grant_version = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
 }
 
 // ResolveRolePermissionsRequest 查询角色权限的请求。
@@ -221,9 +410,15 @@ message ListTenantStatesResponse {
 
 // TenantState 是一个租户的状态快照。
 message TenantState {
+  option (buf.validate.message).cel = {
+    id: "tenant_state.purge_disabled"
+    message: "注销期间和注销完成后，状态快照必须保持停用以兼容旧调用方"
+    expression: "this.state == 2 || (this.purge_phase == 0 && this.state in [0, 1])"
+  };
+
   // 租户 ID（UUID 标准形式）。
   string tenant_id = 1;
-  // 租户状态。
+  // 申请注销、清除中和已注销均以 STATE_DISABLED 返回，旧调用方仍会拒绝访问。
   Tenant.State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 设备数据保留档位。
   StorageTier storage_tier = 3;
@@ -231,6 +426,14 @@ message TenantState {
   int64 aggregate_version = 4;
   // 租户授权代次，停用时递增，重新启用不会归还。
   int64 tenant_epoch = 5;
+  // 注销阶段，0 未申请、1 冷静期、2 清除中、3 已注销。后台对账须跳过阶段不小于 2 的租户。
+  int32 purge_phase = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 3
+    }
+  ];
 }
 
 // GrantEpochs 是同一份原始授权绑定的三个独立代次。任何代次变化都使旧授权失效。

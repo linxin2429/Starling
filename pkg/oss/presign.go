@@ -2,6 +2,9 @@ package oss
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -24,18 +27,31 @@ const (
 	maxMetadataBytes      = 2048
 )
 
-// PutURLOptions 是预签名 PUT 的参数。ContentLength、ContentType 与 Metadata 都签入 URL：
+// PutURLOptions 是预签名 PUT 的参数。ContentLength、ContentType、SHA256 与 Metadata 都签入 URL：
 // 客户端上传时必须原样携带 PresignedRequest.Headers，缺少或改动任一个都会因签名不符被存储拒绝。
 type PutURLOptions struct {
 	// ContentLength 为上传内容的确切字节数，必须为正数。
 	ContentLength int64
 	// ContentType 为上传内容的 Content-Type，不能为空。
 	ContentType string
+	// SHA256 为上传内容的 SHA-256（64 位小写十六进制）。为空时不要求上传摘要。
+	// 设备直接使用返回的 X-Amz-Checksum-Sha256 头（Base64），不自行转换。
+	SHA256 string
 	// Metadata 为用户元数据（作为 x-amz-meta-<键> 签入），例如签发者 creator。
 	// 键为小写字母、数字与连字符（1～64 字节，以字母或数字开头）；值为可打印 ASCII（≤ 256 字节，首尾不含空格）。
 	Metadata map[string]string
-	// Expires 为有效期，取值 (0, 7 天]。
+	// Expires 为有效期，取值 [1 秒, 7 天]，向下取整到秒。
 	Expires time.Duration
+}
+
+// GetURLOptions 是预签名 GET 的参数。非空响应头覆盖值参与签名，不改变对象本身的元数据。
+type GetURLOptions struct {
+	// Expires 为有效期，取值 [1 秒, 7 天]，向下取整到秒。
+	Expires time.Duration
+	// ContentDisposition 覆盖下载响应的 Content-Disposition。非 ASCII 文件名应按 RFC 5987 编码。
+	ContentDisposition string
+	// ContentType 覆盖下载响应的 Content-Type。
+	ContentType string
 }
 
 // PresignedRequest 是预签名请求。URL 含签名，等同于短期凭据：
@@ -81,9 +97,17 @@ func (b *Bucket) PresignPut(ctx context.Context, key Key, opts PutURLOptions) (P
 			ContentLength: aws.Int64(opts.ContentLength),
 			ContentType:   aws.String(opts.ContentType),
 		}
+		if opts.SHA256 != "" {
+			checksum, err := checksumHeader(opts.SHA256)
+			if err != nil {
+				return err
+			}
+			in.ChecksumSHA256 = &checksum
+		}
 		if len(opts.Metadata) > 0 {
 			in.Metadata = opts.Metadata
 		}
+		opts.Expires = opts.Expires.Truncate(time.Second)
 		at := b.c.signingTime()
 		out, err := b.c.presign.PresignPutObject(ctx, in, s3.WithPresignExpires(opts.Expires), b.c.signAt(at))
 		if err != nil {
@@ -95,23 +119,57 @@ func (b *Bucket) PresignPut(ctx context.Context, key Key, opts PutURLOptions) (P
 	return req, err
 }
 
-// PresignGet 签发下载 key 的预签名 GET，expires 取值 (0, 7 天]。不检查对象是否存在。
+// checksumHeader 将设备协议的十六进制摘要转换为 S3 要求的 Base64。
+func checksumHeader(digest string) (string, error) {
+	var raw [sha256.Size]byte
+	if len(digest) != hex.EncodedLen(len(raw)) || strings.ToLower(digest) != digest {
+		return "", errorx.Internal(errorx.ReasonInternal, "预签名 PUT 的 SHA-256 必须为 64 位小写十六进制")
+	}
+	if _, err := hex.Decode(raw[:], []byte(digest)); err != nil {
+		return "", errorx.Internal(errorx.ReasonInternal, "预签名 PUT 的 SHA-256 包含非十六进制字符")
+	}
+	return base64.StdEncoding.EncodeToString(raw[:]), nil
+}
+
+// PresignGet 签发下载 key 的预签名 GET，expires 取值 [1 秒, 7 天]，向下取整到秒。不检查对象是否存在。
 func (b *Bucket) PresignGet(ctx context.Context, key Key, expires time.Duration) (PresignedRequest, error) {
+	return b.PresignGetWithOptions(ctx, key, GetURLOptions{Expires: expires})
+}
+
+// PresignGetWithOptions 签发可覆盖下载响应头的预签名 GET，不检查对象是否存在。
+func (b *Bucket) PresignGetWithOptions(ctx context.Context, key Key, opts GetURLOptions) (PresignedRequest, error) {
+	return b.presignGet(ctx, key, b.c.clock.Now(), opts)
+}
+
+func (b *Bucket) presignGet(ctx context.Context, key Key, at time.Time, opts GetURLOptions) (PresignedRequest, error) {
 	var req PresignedRequest
 	err := b.do(ctx, "presign_get", func(ctx context.Context) error {
 		if err := checkKey(key); err != nil {
 			return err
 		}
-		if err := validateExpires(expires); err != nil {
+		if err := validateExpires(opts.Expires); err != nil {
 			return err
 		}
-		at := b.c.signingTime()
+		if at.IsZero() {
+			return errorx.Internal(errorx.ReasonInternal, "预签名 GET 的签名时间不能为空")
+		}
+		at = at.UTC().Truncate(time.Second)
+		opts.Expires = opts.Expires.Truncate(time.Second)
+		if !printableASCII(opts.ContentDisposition) || !printableASCII(opts.ContentType) {
+			return errorx.Internal(errorx.ReasonInternal, "预签名 GET 的响应头只能含可打印 ASCII 字符")
+		}
 		in := &s3.GetObjectInput{Bucket: aws.String(b.name), Key: aws.String(key.s)}
-		out, err := b.c.presign.PresignGetObject(ctx, in, s3.WithPresignExpires(expires), b.c.signAt(at))
+		if opts.ContentDisposition != "" {
+			in.ResponseContentDisposition = &opts.ContentDisposition
+		}
+		if opts.ContentType != "" {
+			in.ResponseContentType = &opts.ContentType
+		}
+		out, err := b.c.presign.PresignGetObject(ctx, in, s3.WithPresignExpires(opts.Expires), b.c.signAt(at))
 		if err != nil {
 			return err
 		}
-		req = presigned(out.Method, out.URL, out.SignedHeader, at.Add(expires))
+		req = presigned(out.Method, out.URL, out.SignedHeader, at.Add(opts.Expires))
 		return nil
 	})
 	return req, err
@@ -130,8 +188,8 @@ func presigned(method, url string, signed http.Header, expiresAt time.Time) Pres
 }
 
 func validateExpires(d time.Duration) error {
-	if d <= 0 || d > MaxPresignExpires {
-		return errorx.Internal(errorx.ReasonInternal, "预签名有效期必须在 (0, 7 天] 之间")
+	if d < time.Second || d > MaxPresignExpires {
+		return errorx.Internal(errorx.ReasonInternal, "预签名有效期必须在 1 秒到 7 天之间")
 	}
 	return nil
 }

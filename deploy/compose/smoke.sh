@@ -752,6 +752,7 @@ admin_secret=$AWS_SECRET_ACCESS_KEY
 tenant=019ba570-0000-7000-8000-000000000001
 key="smoke/$(date +%s)-$$.txt"
 device=$tenant/device/exports/$key
+file=$tenant/device/files/$key
 alarm=$tenant/alarm/export/$key
 aggregate=$tenant/data/aggregate-stage/$key
 rollup=$tenant/data/rollup/$key
@@ -761,7 +762,8 @@ cleanup_s3() {
   for k in "$device" "$alarm" "$aggregate" "$rollup"; do
     aws s3api delete-object --bucket iot-exports --key "$k" >/dev/null
   done
-  aws s3api delete-object --bucket iot-files --key "$key" >/dev/null
+  aws s3api delete-object --bucket iot-files --key "$file" >/dev/null
+  aws s3api delete-object --bucket iot-edge --key "$key" >/dev/null
 }
 trap cleanup_s3 EXIT
 
@@ -781,38 +783,67 @@ roundtrip() {
   aws s3api put-object --bucket "$1" --key "$2" --body ./smoke.txt >/dev/null
   read_object "$1" "$2"
 }
+# 授权只覆盖租户下的服务路径，不允许在桶根目录或其他服务目录列举。
+check_list() {
+  listed=$(aws s3api list-objects-v2 --bucket "$1" --prefix "$tenant/$2/" --max-keys 1 --no-paginate \
+    --query 'Contents[0].Key' --output text)
+  case "$listed" in
+    "$tenant/$2/"*) ;;
+    *) echo "FAIL $AWS_ACCESS_KEY_ID 未列出本服务对象"; exit 1 ;;
+  esac
+  deny_s3 list-objects-v2 --bucket "$1"
+  deny_s3 list-objects-v2 --bucket "$1" --prefix "$tenant/$3/"
+}
 deny_stage() {
   deny_s3 get-object --bucket iot-exports --key "$aggregate" ./smoke.denied
   deny_s3 put-object --bucket iot-exports --key "$aggregate" --body ./smoke.txt
   deny_s3 list-objects-v2 --bucket iot-exports --prefix "$tenant/data/aggregate-stage/"
 }
+deny_device_files() {
+  deny_s3 get-object --bucket iot-files --key "$file" ./smoke.denied
+  deny_s3 put-object --bucket iot-files --key "$file" --body ./smoke.txt
+  deny_s3 list-objects-v2 --bucket iot-files --prefix "$tenant/device/"
+}
+
+export AWS_ACCESS_KEY_ID="$IOT_S3_DEVICE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_DEVICE_SECRET_KEY"
+roundtrip iot-files "$file"
+check_list iot-files device alarm
 
 export AWS_ACCESS_KEY_ID=iot-data-api AWS_SECRET_ACCESS_KEY="$IOT_S3_DATA_API_SECRET_KEY"
+deny_device_files
 roundtrip iot-exports "$aggregate"
 roundtrip iot-exports "$rollup"
-deny_s3 list-objects-v2 --bucket iot-exports
+check_list iot-exports data device
 export AWS_ACCESS_KEY_ID=iot-data-writer AWS_SECRET_ACCESS_KEY="$IOT_S3_DATA_WRITER_SECRET_KEY"
+deny_device_files
 read_object iot-exports "$rollup"
-deny_s3 put-object --bucket iot-exports --key "$rollup" --body ./smoke.txt
-deny_stage
+read_object iot-exports "$aggregate"
+roundtrip iot-exports "$aggregate"
+check_list iot-exports data alarm
 
 export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
-roundtrip iot-files "$key"
+roundtrip iot-edge "$key"
+deny_device_files
 deny_s3 create-bucket --bucket "iot-smoke-$$"
 deny_stage
 export AWS_ACCESS_KEY_ID="$IOT_S3_DEVICE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_DEVICE_SECRET_KEY"
 roundtrip iot-exports "$device"
-deny_s3 get-object --bucket iot-files --key "$key" ./smoke.denied
-deny_s3 put-object --bucket iot-files --key "$key" --body ./smoke.txt
-deny_s3 list-objects-v2 --bucket iot-files --prefix "$key"
+check_list iot-exports device alarm
+deny_s3 get-object --bucket iot-edge --key "$key" ./smoke.denied
+deny_s3 put-object --bucket iot-edge --key "$key" --body ./smoke.txt
+deny_s3 list-objects-v2 --bucket iot-edge --prefix "$key"
+deny_s3 put-object --bucket iot-files --key "$tenant/alarm/$key" --body ./smoke.txt
 deny_stage
+echo "ok   设备文件按身份和路径隔离"
 
 export AWS_ACCESS_KEY_ID=iot-alarm AWS_SECRET_ACCESS_KEY="$IOT_S3_ALARM_SECRET_KEY"
+deny_device_files
 roundtrip iot-exports "$alarm"
+check_list iot-exports alarm device
 deny_stage
 deny_s3 get-object --bucket iot-exports --key "$device" ./smoke.denied
 aws s3api delete-object --bucket iot-exports --key "$alarm" >/dev/null
-echo "ok   导出桶路径隔离、聚合暂存私有、降采样 writer 仅读"
+echo "ok   导出桶按服务前缀读写和列举，data-writer 可以清理全部 data 对象"
 SH
 }
 

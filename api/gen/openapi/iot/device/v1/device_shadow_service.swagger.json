@@ -1,0 +1,184 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceShadowService",
+      "description": "DeviceShadowService 管理每台设备唯一的影子（设备协议第 6 章）。读写先核对设备数据范围或资源授权，\n设备不可见时返回 DEVICE_NOT_FOUND。影子独立于物模型，写入成功只表示保存期望，设备可离线。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices/{device}/shadow": {
+      "get": {
+        "summary": "GetDeviceShadow 读取当前文档。要求 READ 范围。设备从未写过影子时返回版本 0 的空文档。",
+        "operationId": "DeviceShadowService_GetDeviceShadow",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceShadow"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceShadowService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/shadow:mergeDesired": {
+      "post": {
+        "summary": "MergeDeviceShadowDesired 按顶层键合并期望值，要求 CONTROL 范围。键可含点号，不能用 FieldMask 表达。\n与已上报值相同的键自动移除，合并后超过 16 KiB 返回 DEVICE_SHADOW_TOO_LARGE。\n只审计键名与前后版本，不记录取值。",
+        "operationId": "DeviceShadowService_MergeDeviceShadowDesired",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceShadow"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceShadowService.MergeDeviceShadowDesiredBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceShadowService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.device.v1.DeviceShadow": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 devices/{device}/shadow。"
+        },
+        "desired": {
+          "type": "object",
+          "title": "尚未达成的期望值。键名与结构见设备协议 §6.1。",
+          "readOnly": true
+        },
+        "reported": {
+          "type": "object",
+          "title": "设备最近上报的值。键名与结构见设备协议 §6.1。",
+          "readOnly": true
+        },
+        "desiredUpdateTimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "title": "期望值各顶层键的最近写入时间。",
+          "readOnly": true
+        },
+        "reportedUpdateTimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "title": "已上报值各顶层键的最近接收时间。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "string",
+          "format": "int64",
+          "title": "内容变化时递增，清空文档不重置。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次写入时间，版本为 0 时可为空。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "从影子版本生成的不透明乐观锁标记。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceShadow 是设备的单例子资源。期望与上报值均为设备自定义的 JSON 对象，\n规范化后合计至多 16 KiB，各至多 128 个键，嵌套至多 6 层。敏感取值不写日志和审计。"
+    },
+    "iot.device.v1.DeviceShadowService.MergeDeviceShadowDesiredBody": {
+      "type": "object",
+      "properties": {
+        "desired": {
+          "type": "object",
+          "title": "设备自定义期望值（设备协议 §6.1），顶层 null 删除该键，对象与数组整体替换。\n键名 1～64 字节，不含控制字符。绝对值超过 2^53−1 的数字须作为字符串提交。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "可选的并发控制标记。与当前版本不符时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，由客户端生成 UUIDv4。"
+        }
+      },
+      "title": "MergeDeviceShadowDesiredRequest 请求合并指定的期望键。",
+      "required": [
+        "desired"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

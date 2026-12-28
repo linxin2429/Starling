@@ -38,5 +38,20 @@ func catalog() map[*errorx.Error]string {
 		biz.ErrAttempts:          "The command reached its retry limit",
 		biz.ErrRuleRevoked:       "The rule authorization is no longer valid",
 		biz.ErrRuleUnsafe:        "The target has not been approved for rule commands",
+
+		biz.ErrJobNotFound:           "Job not found",
+		biz.ErrJobStateConflict:      "The operation is not allowed in the current job state",
+		biz.ErrJobTargetInvalid:      "The job target is invalid",
+		biz.ErrJobTargetTooLarge:     "The job exceeds the device limit",
+		biz.ErrJobReferenceNotReady:  "The upgrade package or configuration is not ready",
+		biz.ErrJobContinuousConflict: "This product module already has a continuous upgrade job",
+		biz.ErrJobUploadNotReady:     "The target upload is unavailable",
+		biz.ErrJobDisabled:           "Jobs are disabled",
+		biz.ErrJobConfigPushConflict: "This product already has an unfinished configuration push job",
+		biz.ErrJobCanceled:           "The job was canceled",
+		biz.ErrJobEnded:              "The job reached its scheduled end time",
+		biz.ErrJobTargetUnavailable:  "The target device is no longer available",
+		biz.ErrDeviceDeleted:         "The device was deleted",
+		biz.ErrAlreadyApplied:        "The device already runs the target version",
 	}
 }

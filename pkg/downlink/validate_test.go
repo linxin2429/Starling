@@ -128,12 +128,12 @@ func TestUncertainHandlerResultIsNeverReportedAsFailure(t *testing.T) {
 			return &eventv1.DeliveryAck{Result: written}
 		}
 	}, ServeOptions{Workers: 1})
-	client := NewClient(conn, ClientOptions{Timeout: 100 * time.Millisecond})
+	client := NewClient(conn, ClientOptions{Service: "command", Timeout: 100 * time.Millisecond})
 	for range 2 {
 		_, err := client.Send(t.Context(), testNode, message(command))
 		require.ErrorIs(t, err, ErrAckTimeout)
 	}
-	ack, err := NewClient(conn, ClientOptions{}).Send(t.Context(), testNode, message(command))
+	ack, err := NewClient(conn, ClientOptions{Service: "command"}).Send(t.Context(), testNode, message(command))
 	require.NoError(t, err)
 	require.Equal(t, written, ack.Result)
 }
@@ -158,7 +158,7 @@ func TestServeStartupErrors(t *testing.T) {
 	sub := serve(t, conn, testNode, h, ServeOptions{Registerer: reg})
 	_, err = Serve(t.Context(), conn, "other", h, ServeOptions{Registerer: reg})
 	require.Error(t, err)
-	_, err = NewClient(conn, ClientOptions{}).Send(t.Context(), "other", message(command))
+	_, err = NewClient(conn, ClientOptions{Service: "command"}).Send(t.Context(), "other", message(command))
 	require.ErrorIs(t, err, ErrNoResponders)
 	counter := sub.dropCounter()
 	require.NoError(t, sub.Drain(t.Context()))

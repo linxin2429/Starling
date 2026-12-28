@@ -73,4 +73,16 @@ enum DataErrorReason {
 
   // 该产品已有汇总策略。
   DATA_ERROR_REASON_DATA_ROLLUP_POLICY_EXISTS = 51 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+
+  // 重算任务不存在或不可见。
+  DATA_ERROR_REASON_DATA_MESSAGE_REPLAY_TASK_NOT_FOUND = 52 [(iot.common.v1.error_code) = NOT_FOUND];
+
+  // 重算任务已成功或失败，不能取消。
+  DATA_ERROR_REASON_DATA_MESSAGE_REPLAY_TASK_FINISHED = 53;
+
+  // 所选范围内没有保存的报文原文，请先开启产品调试。
+  DATA_ERROR_REASON_DATA_MESSAGE_REPLAY_SOURCE_EMPTY = 54;
+
+  // 重算候选报文数超过上限。metadata 为 limit 和 count。
+  DATA_ERROR_REASON_DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED = 55 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
 }

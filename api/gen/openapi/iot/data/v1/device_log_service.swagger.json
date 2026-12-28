@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "DeviceLogService",
-      "description": "DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文与连接日志（设计文档第 6.6 节）。\n全部方法只查一台设备，按（时间, mid）游标分页（TD-43），按时间倒序或正序；对象级授权与公共错误同 PropertyService。\n事件与上下线按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。\n指令流水由 command 服务提供查询，本服务只在全链路查询中引用（MessageTraceService）。"
+      "description": "DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文、连接、设备日志、批量任务与升级记录。\n全部方法只查一台设备，按（时间, mid）游标分页（TD-43），按时间倒序或正序；对象级授权与公共错误同 PropertyService。\n事件、上下线、设备日志、任务与升级记录按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。\n指令流水由 command 服务提供查询，本服务只在全链路查询中引用（MessageTraceService）。"
     }
   ],
   "consumes": [
@@ -79,6 +79,96 @@
               "SORT_DIRECTION_ASCENDING"
             ],
             "default": "SORT_DIRECTION_UNSPECIFIED"
+          }
+        ],
+        "tags": [
+          "DeviceLogService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/deviceLogs": {
+      "get": {
+        "summary": "ListDeviceLogs 按记录时间查询一台设备上报的日志，内容由设备填写，可能包含敏感信息。",
+        "operationId": "DeviceLogService_ListDeviceLogs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDeviceLogsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "起始时间（含），不早于保留期。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时间（不含），必须晚于 start_time。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "sortDirection",
+            "description": "排序方向，未指定时按时间倒序。\n\n - SORT_DIRECTION_UNSPECIFIED: 未指定，按 DESCENDING 处理。\n - SORT_DIRECTION_DESCENDING: 时间倒序。\n - SORT_DIRECTION_ASCENDING: 时间正序。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "SORT_DIRECTION_UNSPECIFIED",
+              "SORT_DIRECTION_DESCENDING",
+              "SORT_DIRECTION_ASCENDING"
+            ],
+            "default": "SORT_DIRECTION_UNSPECIFIED"
+          },
+          {
+            "name": "level",
+            "description": "按设备协议日志级别精确匹配，省略时不限级别。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "module",
+            "description": "按模块名精确匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "code",
+            "description": "按日志码精确匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -169,6 +259,82 @@
         ]
       }
     },
+    "/api/v1/devices/{device}/jobLogs": {
+      "get": {
+        "summary": "ListJobLogs 按尝试结束时间查询一台设备的任务执行记录，每次已结束的尝试单独一条。",
+        "operationId": "DeviceLogService_ListJobLogs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListJobLogsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "起始时间（含），不早于保留期。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时间（不含），必须晚于 start_time。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "sortDirection",
+            "description": "排序方向，未指定时按时间倒序。\n\n - SORT_DIRECTION_UNSPECIFIED: 未指定，按 DESCENDING 处理。\n - SORT_DIRECTION_DESCENDING: 时间倒序。\n - SORT_DIRECTION_ASCENDING: 时间正序。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "SORT_DIRECTION_UNSPECIFIED",
+              "SORT_DIRECTION_DESCENDING",
+              "SORT_DIRECTION_ASCENDING"
+            ],
+            "default": "SORT_DIRECTION_UNSPECIFIED"
+          },
+          {
+            "name": "job",
+            "description": "可选的任务资源名，格式 jobs/{job}。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceLogService"
+        ]
+      }
+    },
     "/api/v1/devices/{device}/messageLogs": {
       "get": {
         "summary": "ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。默认只有处理异常与在线调试注入的报文，条件见 MessageLog；\n成功的报文没有记录，属性与事件以属性历史、事件流水为准。自定义 Topic 的成功上行没有任何记录，确认是否收到须先开启产品的\nruntime.debug_enabled。记录可能含报文原文（产品开启调试或 code 不是 200 时）。",
@@ -238,6 +404,82 @@
             "in": "query",
             "required": false,
             "type": "boolean"
+          }
+        ],
+        "tags": [
+          "DeviceLogService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/otaLogs": {
+      "get": {
+        "summary": "ListOtaLogs 按变化时间查询一台设备的模块版本变更和升级占用结束记录。",
+        "operationId": "DeviceLogService_ListOtaLogs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListOtaLogsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "起始时间（含），不早于保留期。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时间（不含），必须晚于 start_time。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "sortDirection",
+            "description": "排序方向，未指定时按时间倒序。\n\n - SORT_DIRECTION_UNSPECIFIED: 未指定，按 DESCENDING 处理。\n - SORT_DIRECTION_DESCENDING: 时间倒序。\n - SORT_DIRECTION_ASCENDING: 时间正序。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "SORT_DIRECTION_UNSPECIFIED",
+              "SORT_DIRECTION_DESCENDING",
+              "SORT_DIRECTION_ASCENDING"
+            ],
+            "default": "SORT_DIRECTION_UNSPECIFIED"
+          },
+          {
+            "name": "module",
+            "description": "按固件模块名精确匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -378,6 +620,11 @@
         "keepalive": {
           "type": "string",
           "title": "协商后的 Keep Alive，只在连接建立时有值。"
+        },
+        "gateway": {
+          "type": "string",
+          "title": "网关设备的资源名 devices/{device}，直连时为空。",
+          "readOnly": true
         }
       },
       "title": "ConnectionLog 是一条连接事件。"
@@ -395,6 +642,50 @@
       "default": "KIND_UNSPECIFIED",
       "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_CONNECTED: 连接建立。\n - KIND_CONNECT_REJECTED: 连接被拒绝。\n - KIND_DISCONNECTED: 连接断开。\n - KIND_PUBLISH_REJECTED: 发布被拒绝（按窗口聚合）。\n - KIND_SUBSCRIBE_REJECTED: 订阅被拒绝（按窗口聚合）。",
       "title": "Kind 是连接事件种类。"
+    },
+    "iot.data.v1.DeviceLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "单条日志的标识，不能用于 GetMessageTrace，定位原报文请按 receive_time 查询报文日志。"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time",
+          "title": "修正后的记录时间。"
+        },
+        "timeCorrected": {
+          "type": "boolean",
+          "title": "设备时间是否因越界而修正。"
+        },
+        "receiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "平台接收报文的时间。"
+        },
+        "level": {
+          "type": "string",
+          "title": "设备上报的级别，ERROR、WARN、INFO 或 DEBUG。"
+        },
+        "module": {
+          "type": "string",
+          "title": "模块名。"
+        },
+        "code": {
+          "type": "string",
+          "title": "日志码。"
+        },
+        "traceId": {
+          "type": "string",
+          "title": "设备定义的追踪 ID。"
+        },
+        "content": {
+          "type": "string",
+          "title": "原始日志内容。"
+        }
+      },
+      "title": "DeviceLog 是一条设备日志，平台不解析日志正文。"
     },
     "iot.data.v1.EventLog": {
       "type": "object",
@@ -436,6 +727,95 @@
       },
       "title": "EventLog 是一条设备事件。"
     },
+    "iot.data.v1.JobLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "本次尝试的归档 mid。"
+        },
+        "job": {
+          "type": "string",
+          "title": "所属任务，格式 jobs/{job}。"
+        },
+        "execution": {
+          "type": "string",
+          "title": "逐设备执行，格式 jobs/{job}/executions/{execution}。"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "int32",
+          "title": "从 1 开始的尝试序号。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.data.v1.JobLog.Type",
+          "title": "操作类型。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.JobLog.State",
+          "title": "本次尝试的结束状态。",
+          "readOnly": true
+        },
+        "progress": {
+          "type": "integer",
+          "format": "int32",
+          "title": "仅任务文档与升级操作可能返回，未报告时缺省。"
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "结束原因。"
+        },
+        "commandMid": {
+          "type": "string",
+          "title": "属性设置或服务调用的指令 mid。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "执行创建时间。"
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次尝试的发送时间，未写出时为空。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次尝试的结束时间。"
+        }
+      },
+      "title": "JobLog 是一次任务执行尝试的归档，当前执行状态以 command 为准。"
+    },
+    "iot.data.v1.JobLog.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_TIMED_OUT",
+        "STATE_REJECTED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_SUCCEEDED: 成功，包括已经满足目标版本。\n - STATE_FAILED: 失败。\n - STATE_TIMED_OUT: 超时。\n - STATE_REJECTED: 设备拒绝。\n - STATE_CANCELED: 取消或跳过。",
+      "title": "State 沿用 command.JobExecution.State 的终态编号。排队与进行中不归档。"
+    },
+    "iot.data.v1.JobLog.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_PROPERTY_SET",
+        "TYPE_SERVICE_INVOKE",
+        "TYPE_MESSAGE",
+        "TYPE_CONFIG_PUSH",
+        "TYPE_SHADOW_UPDATE",
+        "TYPE_OTA_UPGRADE"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_PROPERTY_SET: 设置属性。\n - TYPE_SERVICE_INVOKE: 调用服务。\n - TYPE_MESSAGE: 发送任务文档。\n - TYPE_CONFIG_PUSH: 推送配置。\n - TYPE_SHADOW_UPDATE: 写入影子期望值。\n - TYPE_OTA_UPGRADE: 升级固件。",
+      "title": "Type 是本次操作的种类。"
+    },
     "iot.data.v1.ListConnectionLogsResponse": {
       "type": "object",
       "properties": {
@@ -453,6 +833,24 @@
         }
       },
       "title": "ListConnectionLogsResponse 列出连接事件的响应。"
+    },
+    "iot.data.v1.ListDeviceLogsResponse": {
+      "type": "object",
+      "properties": {
+        "deviceLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.DeviceLog"
+          },
+          "title": "当前页的记录。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListDeviceLogsResponse 列出设备日志的响应。"
     },
     "iot.data.v1.ListEventLogsResponse": {
       "type": "object",
@@ -472,6 +870,24 @@
       },
       "title": "ListEventLogsResponse 列出设备事件的响应。"
     },
+    "iot.data.v1.ListJobLogsResponse": {
+      "type": "object",
+      "properties": {
+        "jobLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.JobLog"
+          },
+          "title": "当前页的记录。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListJobLogsResponse 列出任务执行流水的响应。"
+    },
     "iot.data.v1.ListMessageLogsResponse": {
       "type": "object",
       "properties": {
@@ -489,6 +905,24 @@
         }
       },
       "title": "ListMessageLogsResponse 列出报文处理记录的响应。"
+    },
+    "iot.data.v1.ListOtaLogsResponse": {
+      "type": "object",
+      "properties": {
+        "otaLogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.OtaLog"
+          },
+          "title": "当前页的记录。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示没有更多数据。"
+        }
+      },
+      "title": "ListOtaLogsResponse 列出模块版本与升级流水的响应。"
     },
     "iot.data.v1.ListStatusLogsResponse": {
       "type": "object",
@@ -592,9 +1026,100 @@
           "type": "integer",
           "format": "int32",
           "title": "被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。"
+        },
+        "gateway": {
+          "type": "string",
+          "title": "网关设备的资源名 devices/{device}，直连时为空。",
+          "readOnly": true
         }
       },
       "title": "MessageLog 是一条上行报文的处理记录。满足以下任一条件的报文才有记录：code 不是 200；reason 或 dropped 非空；duplicate 或\nsimulated 为 true；处理时产品已开启 runtime.debug_enabled。"
+    },
+    "iot.data.v1.OtaLog": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "归档 mid。"
+        },
+        "eventTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变化发生的时间。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "模块的单调递增修订号。"
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.data.v1.OtaLog.Kind",
+          "title": "记录种类。"
+        },
+        "module": {
+          "type": "string",
+          "title": "模块名。"
+        },
+        "previousVersion": {
+          "type": "string",
+          "title": "变化前版本，首次报告为空。"
+        },
+        "version": {
+          "type": "string",
+          "title": "当前实际版本，可能与目标不同。"
+        },
+        "targetVersion": {
+          "type": "string",
+          "title": "目标版本，仅占用结束时填写。"
+        },
+        "job": {
+          "type": "string",
+          "title": "所属任务，格式 jobs/{job}，仅占用结束时填写。"
+        },
+        "execution": {
+          "type": "string",
+          "title": "逐设备执行资源名，仅占用结束时填写。"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "int32",
+          "title": "尝试序号，纯版本变化时为 0。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.OtaLog.State",
+          "title": "升级结果，纯版本变化时为 STATE_UNSPECIFIED。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "失败原因。"
+        }
+      },
+      "title": "OtaLog 是一次模块版本变化或升级占用结束的归档，版本保留设备原文。"
+    },
+    "iot.data.v1.OtaLog.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_VERSION_CHANGED",
+        "KIND_UPGRADE_FINISHED"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_VERSION_CHANGED: 模块版本变化。\n - KIND_UPGRADE_FINISHED: 升级占用结束，可能伴随版本变化。",
+      "title": "Kind 是记录种类。"
+    },
+    "iot.data.v1.OtaLog.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_EXPIRED",
+        "STATE_RELEASED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 仅版本变化。\n - STATE_SUCCEEDED: 成功。\n - STATE_FAILED: 失败。\n - STATE_EXPIRED: 占用过期。\n - STATE_RELEASED: 释放占用。",
+      "title": "State 是升级结束状态。"
     },
     "iot.data.v1.SortDirection": {
       "type": "string",

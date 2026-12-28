@@ -2,11 +2,12 @@ syntax = "proto3";
 
 package iot.pki.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
 // CertificateRevokedPayload 是 dom.pki.certificate.revoked 的领域载荷，封装于 iot.event.v1.DomainEvent。
 // aggregate_type 为 certificate，aggregate_id 为证书 ID，aggregate_version 为吊销后的 revision。
-// 仅触发连接侧绑定失效与 CRL 刷新。不得凭未核实的重放消息修改设备身份或签发证书。
+// 仅触发连接侧绑定失效、会话断开与按需 CRL 刷新。不得凭未核实的重放消息修改设备身份或签发证书。
 message CertificateRevokedPayload {
   // 证书 ID。
   string certificate_id = 1;
@@ -14,8 +15,50 @@ message CertificateRevokedPayload {
   string device_id = 2;
   // 叶证书 DER 的 SHA-256，64 位小写十六进制。
   string fingerprint_sha256 = 3;
-  // 中间 CA 标识。
+  // 签发 CA 标识。
   string issuer_id = 4;
   // 吊销时间。
   google.protobuf.Timestamp revoke_time = 5;
+  // 旧消息省略时按 manual 处理。只有人工吊销需要刷新平台 CRL。
+  string reason = 6 [
+    (buf.validate.field).string = {
+      in: [
+        "manual",
+        "superseded",
+        "device_deleted",
+        "ca_deleted",
+        "ca_crl"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TenantCaChangedPayload 是 dom.pki.tenant_ca.changed 的领域载荷，封装于 iot.event.v1.DomainEvent。
+// aggregate_type 为 tenant_ca，aggregate_id 为 CA ID，aggregate_version 为 revision。
+// connector 须按 ID 重新读取信任集合，不得凭广播内容直接信任证书。
+message TenantCaChangedPayload {
+  // Change 只描述影响信任集合的变化。待验证的 CA 不发布事件。
+  enum Change {
+    // 未指定。
+    CHANGE_UNSPECIFIED = 0;
+    // 通过持有证明或重新启用。
+    CHANGE_ENABLED = 1;
+    // 停止新建绑定，保留已有绑定。
+    CHANGE_DISABLED = 2;
+    // 允许接入的产品集合变化。
+    CHANGE_PRODUCTS_CHANGED = 3;
+    // 已从信任集合移除。
+    CHANGE_DELETED = 4;
+  }
+
+  // 租户 CA ID。
+  string tenant_ca_id = 1 [(buf.validate.field).string.uuid = true];
+  // 当前信任配置版本。
+  int64 revision = 2 [(buf.validate.field).int64.gt = 0];
+  // 变化类型。
+  Change change = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
 }

@@ -1,0 +1,281 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DeviceFileService",
+      "description": "DeviceFileService 管理单台设备已上传的文件。文件由设备上传，未经扫描，不提供预览。\n读取与签发下载地址按设备数据范围或 READ 资源授权判定，删除只使用数据范围。\n设备不可见返回 DEVICE_NOT_FOUND，文件不属于该设备或不可见返回 DEVICE_FILE_NOT_FOUND。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices/{device}/files": {
+      "get": {
+        "summary": "ListDeviceFiles 按创建时间倒序列出上传完成的文件。支持按 purpose 精确过滤。",
+        "operationId": "DeviceFileService_ListDeviceFiles",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListDeviceFilesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，0 取 50，最多 200。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的 next_page_token，绑定设备与过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "精确过滤用途，例如 purpose=\"log\"。用途仅含小写字母、数字、下划线和连字符，1～32 字节。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceFileService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/files/{file}": {
+      "get": {
+        "summary": "GetDeviceFile 读取文件元数据，不返回下载地址。",
+        "operationId": "DeviceFileService_GetDeviceFile",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceFile"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceFileService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDeviceFile 删除独立的不可变文件，删除后不可见，对象由清理任务回收。",
+        "operationId": "DeviceFileService_DeleteDeviceFile",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceFileService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/files/{file}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateDeviceFileDownloadUrl 签发 15 分钟有效的下载地址。文件由设备上传，未经扫描，\n强制作为 application/octet-stream 附件下载。仅审计地址的签发，地址不可回放。",
+        "operationId": "DeviceFileService_GenerateDeviceFileDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.GenerateDeviceFileDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceFileService.GenerateDeviceFileDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceFileService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.device.v1.DeviceFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 devices/{device}/files/{file}。"
+        },
+        "fileName": {
+          "type": "string",
+          "title": "设备指定的文件名，1～255 字节。",
+          "readOnly": true
+        },
+        "purpose": {
+          "type": "string",
+          "title": "文件用途，缺省为 other。",
+          "readOnly": true
+        },
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "文件大小，单位字节。",
+          "readOnly": true
+        },
+        "sha256": {
+          "type": "string",
+          "title": "文件 SHA-256 的小写十六进制表示。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上传会话创建时间。",
+          "readOnly": true
+        },
+        "readyTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "完成上传且核对成功的时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "文件保留期的截止时间，默认保留 30 天。",
+          "readOnly": true
+        }
+      },
+      "title": "DeviceFile 是上传已完成的设备文件。文件名由设备提供，未经扫描，不可作为可信路径使用。"
+    },
+    "iot.device.v1.DeviceFileService.GenerateDeviceFileDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，由客户端生成 UUIDv4。重复提交不回放下载地址。"
+        }
+      },
+      "title": "GenerateDeviceFileDownloadUrlRequest 请求下载设备文件。"
+    },
+    "iot.device.v1.GenerateDeviceFileDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "预签名 GET URL，不进入审计与日志。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下载地址的到期时间。"
+        }
+      },
+      "title": "GenerateDeviceFileDownloadUrlResponse 返回文件下载凭据。"
+    },
+    "iot.device.v1.ListDeviceFilesResponse": {
+      "type": "object",
+      "properties": {
+        "deviceFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.DeviceFile"
+          },
+          "title": "仅包含上传已完成的文件。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListDeviceFilesResponse 返回当前页的设备文件。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

@@ -32,11 +32,28 @@ func parseID(value string) uuid.UUID {
 }
 
 func validHeaders(msg *mq.Message, eventType, service string) bool {
-	return msg.Type() == eventType && msg.Source() == mq.SourceOf(service) &&
+	return msg.Type() == eventType && len(msg.Header[mq.HeaderSource]) == 1 && msg.Source() == mq.SourceOf(service) &&
 		msg.Header.Get(mq.HeaderSpecVersion) == mq.SpecVersion &&
 		msg.Header.Get(mq.HeaderContentType) == mq.ContentTypeProto &&
 		msg.Header.Get(mq.HeaderMsgID) == msg.ID() && parseID(msg.ID()) != uuid.Nil &&
-		parseID(msg.Header.Get(mq.HeaderTenant)) != uuid.Nil && !msg.Time().IsZero()
+		msg.Tenant() != uuid.Nil && !msg.Time().IsZero()
+}
+
+// allowsService 与 P4 共享契约 §5 的来源表一致。发送、接收两端独立核对。
+func allowsService(kind eventv1.DownlinkKind, service string) bool {
+	switch kind {
+	case eventv1.DownlinkKind_DOWNLINK_KIND_PROPERTY_SET, eventv1.DownlinkKind_DOWNLINK_KIND_PROPERTY_GET,
+		eventv1.DownlinkKind_DOWNLINK_KIND_SERVICE_INVOKE, eventv1.DownlinkKind_DOWNLINK_KIND_CUSTOM,
+		eventv1.DownlinkKind_DOWNLINK_KIND_RAW:
+		return service == "command"
+	case eventv1.DownlinkKind_DOWNLINK_KIND_NOTIFY:
+		return service == "command" || service == "device"
+	case eventv1.DownlinkKind_DOWNLINK_KIND_SYSTEM_REPLY:
+		return service == "processor" || service == "device" || service == "command" ||
+			service == "ota" || service == "pki"
+	default:
+		return false
+	}
 }
 
 func routeOf(msg *eventv1.DownlinkMessage) route {
@@ -75,7 +92,8 @@ func validDevice(msg *eventv1.DownlinkMessage, kind route) bool {
 	if kind == systemReply {
 		return msg.ConnectionId != "" && msg.Qos == 0
 	}
-	return msg.ConnectionId == ""
+	// 保留自定义 Topic 的 QoS0 单播，其他指令与通知要求 QoS1。
+	return msg.ConnectionId == "" && (msg.Qos == 1 || msg.Kind == eventv1.DownlinkKind_DOWNLINK_KIND_CUSTOM)
 }
 
 func validAck(ack *eventv1.DeliveryAck, fanout bool) bool {

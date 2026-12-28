@@ -1,0 +1,276 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/device/v1/device_group_service.proto";
+import "iot/device/v1/types.proto";
+
+// DeviceTargetGroup 是 Jobs 在目标预检时向操作人员展示的分组定义，与目标首页来自同一快照。
+message DeviceTargetGroup {
+  // 分组显示名。
+  string display_name = 1;
+  // 静态或动态分组。
+  DeviceGroup.Type kind = 2;
+  // 动态组规范化后的设备检索条件，静态组为空。
+  string filter = 3;
+  // 创建者标识，格式为 user:<ID> 或 app:<ID>。
+  string creator = 4;
+}
+
+// RuleShadowGrant 是原规则发布者的授权快照。device 经 IAM 复核三个代次、全部数据范围与必需权限。
+message RuleShadowGrant {
+  // 直接授权的用户 ID。
+  string authorizer_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 租户代次。
+  int64 tenant_epoch = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 主体代次。
+  int64 principal_epoch = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 权限代次。
+  int64 grant_epoch = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 原授权的权限码，不允许通配符。device 复核设备读取与影子修改权限，其余权限由 rule 核对。
+  repeated string required_permissions = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 2
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z][a-zA-Z0-9]*:[a-z][a-zA-Z0-9]*:[a-z][a-zA-Z0-9]*$"
+          max_bytes: 128
+        }
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "rule_shadow_grant.permissions"
+      message: "缺少设备读取或影子修改权限"
+      expression: "'device:device:read' in this && 'device:deviceShadow:update' in this"
+    }
+  ];
+  // 原始来源与目标的成员段清单 SHA-256 摘要。
+  bytes membership_digest = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+}
+
+// WriteRuleShadowRequest 以固定授权和因果信息请求写入单台设备的期望值。
+message WriteRuleShadowRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 来源规则 ID。
+  string rule_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 发布的规则版本 ID。
+  string version_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 动作 ID，重试必须保持不变。已写入同一动作时核对设备 ID 与规范化内容。
+  string action_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 目标设备 ID。
+  string device_id = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 规范化的期望值 JSON 对象，至多 16 KiB。禁止记录原文。
+  bytes desired = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 16384
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 动作的原始截止时间，超过此时间且未写入时返回 DEVICE_SHADOW_WRITE_EXPIRED。
+  google.protobuf.Timestamp deadline_time = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 原始可信事实 ID。
+  string root_mid = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 直接输入事实 ID。
+  string causation_mid = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 本次动作派生后的联动跳数。
+  int32 hop = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 8
+    }
+  ];
+  // 动作的原始授权。
+  RuleShadowGrant grant = 11 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// GetRuleShadowWriteRequest 请求按租户和动作 ID 查询写入结果。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部幂等记录只按租户和原动作 ID 查询，不建北向资源名。 --)
+message GetRuleShadowWriteRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原动作 ID。
+  string action_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// RuleShadowWrite 是规则动作首次写入期望后的结果，不证明设备端已执行。
+message RuleShadowWrite {
+  // 设备 ID。
+  string device_id = 1;
+  // 写入后的影子版本。
+  int64 version = 2;
+  // 写入是否使内容变化。
+  bool changed = 3;
+  // 首次写入时间。
+  google.protobuf.Timestamp write_time = 4;
+}
+
+// WriteJobShadowRequest 在一个租户、一个任务内按设备批量合并期望值。
+message WriteJobShadowRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 任务 ID。
+  string job_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 授权人当前数据范围，与 ResolveDeviceTargets 相同。任务不使用单独的资源授权。
+  TargetScope scope = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "write_job_shadow_request.data_scope_only"
+      message: "批量任务只能使用数据范围，不能携带单独的资源授权"
+      expression: "this.subject == '' && this.role_codes.size() == 0 && this.action == 0"
+    }
+  ];
+  // 整批共用的期望值 JSON 对象，至多 16 KiB。格式不合法时整批拒绝。
+  bytes desired = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 16384
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 1～200 台设备。重试使用各自原有的执行 ID。
+  repeated JobShadowItem items = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 200
+    },
+    (buf.validate.field).cel = {
+      id: "write_job_shadow_request.unique_executions"
+      message: "执行 ID 和设备 ID 在批内不能重复"
+      expression: "this.map(i, i.execution_id).unique() && this.map(i, i.device_id).unique()"
+    }
+  ];
+}
+
+// JobShadowItem 表示一个由任务发起的影子写入。
+message JobShadowItem {
+  // 任务执行 ID，也是本次写入的幂等标识。
+  string execution_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 目标设备 ID。
+  string device_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// WriteJobShadowResponse 逐台报告写入结果，部分失败不影响其余设备。
+message WriteJobShadowResponse {
+  // 每个请求项有且只有一个结果，顺序与请求一致。
+  repeated JobShadowResult results = 1 [(buf.validate.field).repeated.max_items = 200];
+}
+
+// JobShadowResult 是一台设备的写入结果。
+message JobShadowResult {
+  // 任务执行 ID。
+  string execution_id = 1;
+  // 写入后的版本。
+  int64 version = 2;
+  // 写入是否使内容变化。
+  bool changed = 3;
+  // 成功为空。不可见或已删除为 DEVICE_NOT_FOUND，合并后超限为 DEVICE_SHADOW_TOO_LARGE。
+  string error_reason = 4;
+}
+
+// BuildConfigPushRequest 为指定产品和配置版本构造可复用的推送参数。
+message BuildConfigPushRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品 ID。
+  string product_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 配置 ID，须属于该产品的当前生效版本。
+  string config_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// BuildConfigPushResponse 在刷新时间前供同一配置的执行共用。
+message BuildConfigPushResponse {
+  // thing/config/push 的 params JSON 原文，含预签名地址，禁止写日志或审计。
+  bytes params_json = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 下载地址的到期时间。
+  google.protobuf.Timestamp url_expire_time = 2;
+  // 到此时必须重新调用。取当前时间加 60 秒与下载地址到期前 10 分钟中的较早者。
+  google.protobuf.Timestamp refresh_time = 3;
+  // 配置文件大小，单位字节。
+  int32 size_bytes = 4;
+}

@@ -8,7 +8,7 @@ package productv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -784,7 +784,7 @@ var File_iot_product_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
-	"%iot/product/v1/internal_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a$iot/product/v1/product_service.proto\x1a\x1ciot/product/v1/storage.proto\x1a(iot/product/v1/topic_class_service.proto\x1a\x1aiot/product/v1/types.proto\"d\n" +
+	"%iot/product/v1/internal_service.proto\x12\x0eiot.product.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/purge.proto\x1a\x19iot/common/v1/usage.proto\x1a$iot/product/v1/product_service.proto\x1a\x1ciot/product/v1/storage.proto\x1a(iot/product/v1/topic_class_service.proto\x1a\x1aiot/product/v1/types.proto\"d\n" +
 	"\n" +
 	"ProductRef\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12+\n" +
@@ -847,8 +847,10 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\aversion\x18\x01 \x01(\x03R\aversion\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12#\n" +
 	"\rsource_sha256\x18\x03 \x01(\tR\fsourceSha256\x12=\n" +
-	"\fpublish_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vpublishTime2\xf3\x05\n" +
-	"\x0fInternalService\x12\x8c\x01\n" +
+	"\fpublish_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vpublishTime2\xfb\b\n" +
+	"\x0fInternalService\x12\x91\x01\n" +
+	"\x13BatchGetTenantUsage\x12).iot.common.v1.BatchGetTenantUsageRequest\x1a*.iot.common.v1.BatchGetTenantUsageResponse\"#\xc2\xf3\x18\x1f\n" +
+	"\x18product:tenantUsage:read\"\x01\x03(\x01\x12\x8c\x01\n" +
 	"\x14ResolveProductConfig\x12+.iot.product.v1.ResolveProductConfigRequest\x1a\x1d.iot.product.v1.ProductConfig\"(\xc2\xf3\x18$\n" +
 	"\x1dproduct:productConfig:resolve\"\x01\x03(\x01\x12\x8f\x01\n" +
 	"\x11ResolveThingModel\x12(.iot.product.v1.ResolveThingModelRequest\x1a).iot.product.v1.ResolveThingModelResponse\"%\xc2\xf3\x18!\n" +
@@ -858,7 +860,11 @@ const file_iot_product_v1_internal_service_proto_rawDesc = "" +
 	"\x16VerifyProductSignature\x12-.iot.product.v1.VerifyProductSignatureRequest\x1a..iot.product.v1.VerifyProductSignatureResponse\"'\xc2\xf3\x18#\n" +
 	"\x1cproduct:productSecret:verify\"\x01\x03(\x01\x12\x8c\x01\n" +
 	"\x14ResolveProductScript\x12+.iot.product.v1.ResolveProductScriptRequest\x1a\x1d.iot.product.v1.ProductScript\"(\xc2\xf3\x18$\n" +
-	"\x1dproduct:productScript:resolve\"\x01\x03(\x01B\xc8\x01\n" +
+	"\x1dproduct:productScript:resolve\"\x01\x03(\x01\x12y\n" +
+	"\fResolvePurge\x12\".iot.common.v1.ResolvePurgeRequest\x1a#.iot.common.v1.ResolvePurgeResponse\" \xc2\xf3\x18\x1c\n" +
+	"\x15product:purge:resolve\"\x01\x03(\x01\x12w\n" +
+	"\vReportPurge\x12!.iot.common.v1.ReportPurgeRequest\x1a\".iot.common.v1.ReportPurgeResponse\"!\xc2\xf3\x18\x1d\n" +
+	"\x14product:purge:report\x18\x01\"\x01\x03(\x01B\xc8\x01\n" +
 	"\x12com.iot.product.v1B\x14InternalServiceProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/product/v1;productv1\xa2\x02\x03IPX\xaa\x02\x0eIot.Product.V1\xca\x02\x0eIot\\Product\\V1\xe2\x02\x1aIot\\Product\\V1\\GPBMetadata\xea\x02\x10Iot::Product::V1b\x06proto3"
 
 var (
@@ -893,7 +899,13 @@ var file_iot_product_v1_internal_service_proto_goTypes = []any{
 	(*TopicClass)(nil),                     // 15: iot.product.v1.TopicClass
 	(*timestamppb.Timestamp)(nil),          // 16: google.protobuf.Timestamp
 	(*DynamicRegistration)(nil),            // 17: iot.product.v1.DynamicRegistration
-	(*StorageSchema)(nil),                  // 18: iot.product.v1.StorageSchema
+	(*v1.BatchGetTenantUsageRequest)(nil),  // 18: iot.common.v1.BatchGetTenantUsageRequest
+	(*v1.ResolvePurgeRequest)(nil),         // 19: iot.common.v1.ResolvePurgeRequest
+	(*v1.ReportPurgeRequest)(nil),          // 20: iot.common.v1.ReportPurgeRequest
+	(*v1.BatchGetTenantUsageResponse)(nil), // 21: iot.common.v1.BatchGetTenantUsageResponse
+	(*StorageSchema)(nil),                  // 22: iot.product.v1.StorageSchema
+	(*v1.ResolvePurgeResponse)(nil),        // 23: iot.common.v1.ResolvePurgeResponse
+	(*v1.ReportPurgeResponse)(nil),         // 24: iot.common.v1.ReportPurgeResponse
 }
 var file_iot_product_v1_internal_service_proto_depIdxs = []int32{
 	0,  // 0: iot.product.v1.ResolveProductConfigRequest.product:type_name -> iot.product.v1.ProductRef
@@ -909,18 +921,24 @@ var file_iot_product_v1_internal_service_proto_depIdxs = []int32{
 	17, // 10: iot.product.v1.VerifyProductSignatureResponse.dynamic_registration:type_name -> iot.product.v1.DynamicRegistration
 	0,  // 11: iot.product.v1.ResolveProductScriptRequest.product:type_name -> iot.product.v1.ProductRef
 	16, // 12: iot.product.v1.ProductScript.publish_time:type_name -> google.protobuf.Timestamp
-	1,  // 13: iot.product.v1.InternalService.ResolveProductConfig:input_type -> iot.product.v1.ResolveProductConfigRequest
-	3,  // 14: iot.product.v1.InternalService.ResolveThingModel:input_type -> iot.product.v1.ResolveThingModelRequest
-	5,  // 15: iot.product.v1.InternalService.ResolveStorageSchema:input_type -> iot.product.v1.ResolveStorageSchemaRequest
-	6,  // 16: iot.product.v1.InternalService.VerifyProductSignature:input_type -> iot.product.v1.VerifyProductSignatureRequest
-	8,  // 17: iot.product.v1.InternalService.ResolveProductScript:input_type -> iot.product.v1.ResolveProductScriptRequest
-	2,  // 18: iot.product.v1.InternalService.ResolveProductConfig:output_type -> iot.product.v1.ProductConfig
-	4,  // 19: iot.product.v1.InternalService.ResolveThingModel:output_type -> iot.product.v1.ResolveThingModelResponse
-	18, // 20: iot.product.v1.InternalService.ResolveStorageSchema:output_type -> iot.product.v1.StorageSchema
-	7,  // 21: iot.product.v1.InternalService.VerifyProductSignature:output_type -> iot.product.v1.VerifyProductSignatureResponse
-	9,  // 22: iot.product.v1.InternalService.ResolveProductScript:output_type -> iot.product.v1.ProductScript
-	18, // [18:23] is the sub-list for method output_type
-	13, // [13:18] is the sub-list for method input_type
+	18, // 13: iot.product.v1.InternalService.BatchGetTenantUsage:input_type -> iot.common.v1.BatchGetTenantUsageRequest
+	1,  // 14: iot.product.v1.InternalService.ResolveProductConfig:input_type -> iot.product.v1.ResolveProductConfigRequest
+	3,  // 15: iot.product.v1.InternalService.ResolveThingModel:input_type -> iot.product.v1.ResolveThingModelRequest
+	5,  // 16: iot.product.v1.InternalService.ResolveStorageSchema:input_type -> iot.product.v1.ResolveStorageSchemaRequest
+	6,  // 17: iot.product.v1.InternalService.VerifyProductSignature:input_type -> iot.product.v1.VerifyProductSignatureRequest
+	8,  // 18: iot.product.v1.InternalService.ResolveProductScript:input_type -> iot.product.v1.ResolveProductScriptRequest
+	19, // 19: iot.product.v1.InternalService.ResolvePurge:input_type -> iot.common.v1.ResolvePurgeRequest
+	20, // 20: iot.product.v1.InternalService.ReportPurge:input_type -> iot.common.v1.ReportPurgeRequest
+	21, // 21: iot.product.v1.InternalService.BatchGetTenantUsage:output_type -> iot.common.v1.BatchGetTenantUsageResponse
+	2,  // 22: iot.product.v1.InternalService.ResolveProductConfig:output_type -> iot.product.v1.ProductConfig
+	4,  // 23: iot.product.v1.InternalService.ResolveThingModel:output_type -> iot.product.v1.ResolveThingModelResponse
+	22, // 24: iot.product.v1.InternalService.ResolveStorageSchema:output_type -> iot.product.v1.StorageSchema
+	7,  // 25: iot.product.v1.InternalService.VerifyProductSignature:output_type -> iot.product.v1.VerifyProductSignatureResponse
+	9,  // 26: iot.product.v1.InternalService.ResolveProductScript:output_type -> iot.product.v1.ProductScript
+	23, // 27: iot.product.v1.InternalService.ResolvePurge:output_type -> iot.common.v1.ResolvePurgeResponse
+	24, // 28: iot.product.v1.InternalService.ReportPurge:output_type -> iot.common.v1.ReportPurgeResponse
+	21, // [21:29] is the sub-list for method output_type
+	13, // [13:21] is the sub-list for method input_type
 	13, // [13:13] is the sub-list for extension type_name
 	13, // [13:13] is the sub-list for extension extendee
 	0,  // [0:13] is the sub-list for field type_name

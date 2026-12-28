@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"buf.build/go/protovalidate"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
@@ -438,6 +440,15 @@ func validRequests() map[string]proto.Message {
 			TopicClass: &productv1.TopicClass{Name: topic, Description: "x"},
 		},
 		productv1.TopicClassService_DeleteTopicClass_FullMethodName: &productv1.DeleteTopicClassRequest{Name: topic},
+		productv1.InternalService_BatchGetTenantUsage_FullMethodName: &commonv1.BatchGetTenantUsageRequest{
+			TenantIds: []string{id},
+		},
+		productv1.InternalService_ResolvePurge_FullMethodName: &commonv1.ResolvePurgeRequest{
+			TenantId: id, PurgeId: idgen.New().String(),
+		},
+		productv1.InternalService_ReportPurge_FullMethodName: &commonv1.ReportPurgeRequest{
+			TenantId: id, PurgeId: idgen.New().String(), Round: 1, State: commonv1.ReportPurgeRequest_STATE_RUNNING,
+		},
 		productv1.InternalService_ResolveProductConfig_FullMethodName: &productv1.ResolveProductConfigRequest{
 			Key: &productv1.ResolveProductConfigRequest_ProductKey{ProductKey: "a1B2c3D4e5F"},
 		},
@@ -521,9 +532,24 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			req, ok := reqs[method]
 			require.True(t, ok, "缺少请求")
+			require.NoError(t, protovalidate.Validate(req), "请求须通过契约校验")
 			internal := strings.HasPrefix(method, "/iot.product.v1.InternalService/")
 			assert.Equal(t, errorx.CodeUnauthenticated, e.call(t, "", method, req), "无令牌")
 			if internal {
+				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, app, method, req), "应用主体")
+				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
+				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
+				switch method {
+				case productv1.InternalService_BatchGetTenantUsage_FullMethodName,
+					productv1.InternalService_ResolvePurge_FullMethodName,
+					productv1.InternalService_ReportPurge_FullMethodName:
+					// 批次 1 仅发布契约，启用前所有服务都应收到明确拒绝，不能到达未实现的处理器。
+					for _, signer := range append([]*testutil.Signer{e.apigw, e.device, e.data, e.script}, e.otherCallers...) {
+						token := signer.Token(t, &principal.Principal{Type: principal.TypeService, ID: signer.Verifier.Service})
+						assert.Equal(t, errorx.CodePermissionDenied, e.call(t, token, method, req), signer.Verifier.Service)
+					}
+					return
+				}
 				caller := e.internalCaller(method)
 				svc := caller.Token(t, &principal.Principal{Type: principal.TypeService, ID: caller.Verifier.Service})
 				assertPassed(t, method, e.call(t, svc, method, req), "白名单调用方")
@@ -536,9 +562,6 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 					script := e.script.Token(t, &principal.Principal{Type: principal.TypeService, ID: "script"})
 					assert.Equal(t, errorx.CodePermissionDenied, e.call(t, script, method, req), "脚本服务只可读取源码")
 				}
-				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, app, method, req), "应用主体")
-				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
-				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
 				return
 			}
 			assertPassed(t, method, e.call(t, admin, method, req), "有权限的用户")

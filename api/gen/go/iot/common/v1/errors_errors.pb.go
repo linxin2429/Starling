@@ -40,6 +40,10 @@ func (x CommonErrorReason) Reason() string {
 		return "METHOD_NOT_ALLOWED"
 	case CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE:
 		return "REQUEST_BODY_TOO_LARGE"
+	case CommonErrorReason_COMMON_ERROR_REASON_PURGE_NOT_FOUND:
+		return "PURGE_NOT_FOUND"
+	case CommonErrorReason_COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH:
+		return "PURGE_ROUND_MISMATCH"
 	default:
 		return "UNKNOWN"
 	}
@@ -82,6 +86,10 @@ func (x CommonErrorReason) Code() int32 {
 		return 12 // UNIMPLEMENTED
 	case CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE:
 		return 3 // INVALID_ARGUMENT
+	case CommonErrorReason_COMMON_ERROR_REASON_PURGE_NOT_FOUND:
+		return 5 // NOT_FOUND
+	case CommonErrorReason_COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH:
+		return 10 // ABORTED
 	default:
 		return 13 // INTERNAL
 	}

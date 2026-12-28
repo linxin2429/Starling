@@ -28,8 +28,10 @@ var (
 	ErrInvalidAck = errors.New("downlink: 回执无效")
 )
 
-// ClientOptions 设置请求时限。
+// ClientOptions 设置发布服务与请求时限。
 type ClientOptions struct {
+	// Service 是调用服务名，用于填写 ce-source。未指定或不允许发送该类别时，发布返回 ErrInvalidMessage。
+	Service string
 	// Timeout 为单节点回执超时，默认 2 秒。调用方提供更短的截止时间时以调用方为准。
 	Timeout time.Duration
 }
@@ -37,6 +39,7 @@ type ClientOptions struct {
 // Client 是并发安全的下行客户端，不持有连接的关闭权。
 type Client struct {
 	pub     *mq.Publisher
+	service string
 	clock   clock.Clock
 	timeout time.Duration
 }
@@ -47,7 +50,8 @@ func NewClient(conn *mq.Conn, opts ClientOptions) *Client {
 		opts.Timeout = 2 * time.Second
 	}
 	return &Client{
-		pub:     mq.NewPublisher(conn, mq.PublisherOptions{Service: "command"}),
+		pub:     mq.NewPublisher(conn, mq.PublisherOptions{Service: opts.Service}),
+		service: opts.Service,
 		clock:   conn.Clock(),
 		timeout: opts.Timeout,
 	}
@@ -74,7 +78,7 @@ func (c *Client) Reply(ctx context.Context, node string, msg *eventv1.DownlinkMe
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ev.Subject, ev.Source = mq.DownSubject(node), mq.SourceOf("processor")
+	ev.Subject = mq.DownSubject(node)
 	if err := c.pub.PublishCore(ctx, ev); err != nil {
 		return fmt.Errorf("downlink: 发布系统应答: %w", err)
 	}
@@ -121,7 +125,7 @@ func (c *Client) Broadcast(ctx context.Context, nodes []string, msg *eventv1.Dow
 }
 
 func (c *Client) event(msg *eventv1.DownlinkMessage, kind route) (mq.Event, error) {
-	if !validRequest(msg, kind) {
+	if !allowsService(msg.GetKind(), c.service) || !validRequest(msg, kind) {
 		return mq.Event{}, ErrInvalidMessage
 	}
 	data, err := proto.Marshal(msg)

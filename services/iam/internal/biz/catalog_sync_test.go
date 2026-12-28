@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
 )
@@ -72,7 +73,10 @@ func TestSyncTenantUpdatesBuiltinRoles(t *testing.T) {
 	e.repo.EXPECT().LockTenantSetting(gomock.Any(), tenantA).Return(&biz.TenantSetting{TenantID: tenantA, CatalogVersion: 1}, nil)
 	e.tenants.EXPECT().GetTenant(gomock.Any(), tenantA).Return(&biz.Tenant{ID: tenantA}, nil)
 	e.roles.EXPECT().ListBuiltinRoles(gomock.Any(), tenantA).Return([]biz.BuiltinRole{
-		{ID: adminID, Code: "tenant_admin", TemplateCode: "tenant_admin"},
+		{
+			ID: adminID, Code: "tenant_admin", TemplateCode: "tenant_admin", DataScope: biz.DataScopeAll,
+			Permissions: []string{"iam:user:*", "iam:role:read"},
+		},
 	}, nil)
 	e.roles.EXPECT().UpdateBuiltinRole(gomock.Any(), tenantA, adminID, "名", "", biz.DataScopeAll).Return(nil)
 	e.roles.EXPECT().ReplaceRolePermissions(gomock.Any(), tenantA, adminID, []string{"iam:user:*"}).Return(nil)
@@ -192,4 +196,50 @@ func TestRoleResolver(t *testing.T) {
 	repo.EXPECT().GetTenantSetting(ctx, tenantA).Return(nil, biz.ErrTenantNotFound)
 	_, _, err = r.Resolve(ctx, tenantA, "ops")
 	require.ErrorIs(t, err, biz.ErrTenantNotFound)
+}
+
+func TestSyncTenantAuthorizationChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		admin      []string
+		viewer     biz.DataScope
+		invalidate bool
+	}{
+		{"纯增权", []string{"iam:user:read"}, biz.DataScopeDepartmentAndBelow, false},
+		{"原权限已被通配覆盖", []string{"iam:user:*", "iam:user:read"}, biz.DataScopeDepartmentAndBelow, false},
+		{"通配收窄", []string{"iam:*:*"}, biz.DataScopeDepartmentAndBelow, true},
+		{"数据范围改变", []string{"iam:user:*"}, biz.DataScopeAll, true},
+		{"两个角色同时收窄也只失效一次", []string{"iam:*:*"}, biz.DataScopeAll, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSyncEnv(t, 9)
+			e.repo.EXPECT().LockTenantSetting(gomock.Any(), tenantA).
+				Return(&biz.TenantSetting{TenantID: tenantA, CatalogVersion: 8}, nil)
+			e.tenants.EXPECT().GetTenant(gomock.Any(), tenantA).Return(&biz.Tenant{ID: tenantA}, nil)
+			e.roles.EXPECT().ListBuiltinRoles(gomock.Any(), tenantA).Return([]biz.BuiltinRole{
+				{ID: idgen.New(), TemplateCode: "tenant_admin", DataScope: biz.DataScopeAll, Permissions: tc.admin},
+				{ID: idgen.New(), TemplateCode: "tenant_viewer", DataScope: tc.viewer, Permissions: []string{"iam:user:read"}},
+			}, nil)
+			e.roles.EXPECT().UpdateBuiltinRole(gomock.Any(), tenantA, gomock.Any(), "名", "", gomock.Any()).Times(2)
+			e.roles.EXPECT().ReplaceRolePermissions(gomock.Any(), tenantA, gomock.Any(), gomock.Any()).Times(2)
+			e.roles.EXPECT().SetCatalogVersion(gomock.Any(), tenantA, 9)
+			e.repo.EXPECT().BumpPermVersion(gomock.Any(), tenantA).
+				Return(&biz.TenantSetting{TenantID: tenantA, PermVersion: 5}, nil)
+			if tc.invalidate {
+				e.repo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochGrant, tenantA).
+					DoAndReturn(epochAdvanced)
+			}
+			updated, err := e.s.SyncTenant(t.Context(), tenantA)
+			require.NoError(t, err)
+			assert.True(t, updated)
+			assert.Len(t, e.events.events, 1)
+			if tc.invalidate {
+				assert.Len(t, e.audit.epochs, 1)
+			} else {
+				assert.Empty(t, e.audit.epochs)
+			}
+		})
+	}
 }

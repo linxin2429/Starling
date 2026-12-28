@@ -102,7 +102,7 @@ func TestInternalResolveAccessKey(t *testing.T) {
 	sealer := mock.NewMockSecretSealer(ctrl)
 	svc := NewInternalService(nil)
 	svc.SetAccessKeys(biz.NewAccessKeyResolver(biz.AccessKeyResolverDeps{
-		Tx: snapshotTx{}, Tenants: tenants, Features: biz.NewFeatureGate(cat, tenants, nil), Apps: apps, Keys: keys,
+		Tx: snapshotTx{}, Tenants: tenants, Features: biz.NewFeatureGate(cat, tenants), Apps: apps, Keys: keys,
 		Roles: roles, Users: users, Departments: deps, Sealer: sealer, Composer: biz.NewDataScopeComposer(nil),
 		Clock: clock.NewFake(appSvcNow),
 	}))

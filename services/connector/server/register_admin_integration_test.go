@@ -115,7 +115,8 @@ func newAdminStack(t *testing.T) adminStack {
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
 	b := &adminBackend{current: session.Session{
 		TenantID: idgen.New(), ProductID: idgen.New(), DeviceID: idgen.New(), Node: "node-1", Revision: 8,
-		Epoch: 7, ConnectionID: "connection-7", MQTTVersion: "5", ConnectTime: time.UnixMilli(12345678).UTC(),
+		Epoch: 7, ConnectionID: managementPK + "." + managementDN + "#7",
+		MQTTVersion: "5", ConnectTime: time.UnixMilli(12345678).UTC(),
 	}, started: make(chan biz.Control, 16), outcomes: make(chan biz.Outcome, 16)}
 	opts := productclient.DefaultOptions()
 	opts.MaxEntries, opts.MaxNegativeEntries, opts.MaxThingModels = 10, 10, 10

@@ -1,0 +1,163 @@
+# 内置角色模板（iam 设计文档第 9.5 节）：内置角色的 code 等于模板编码，权限由平台目录同步写入各租户的 role_permission。
+# catalog_version 单调递增：模板内容（含权限与数据范围）有任何变化都必须递增，catalog_test.go 以「版本 → 内容摘要」登记表校验；
+# 目录同步只在租户库中的 catalog_version 小于本值时重写内置角色（旧版本副本不会回退）。
+# 权限模式不支持排除，只读类模板逐模块列举，不得写 *:*:<动作> 这类跨模块通配。
+# command 的脚本熔断和 data 的死信管理归平台专用，租户模板不得使用模块级通配。
+# 普通租户模板逐资源列举业务模块权限，不写 product:*:*（会匹配平台专用的品类写权限码）、device:*:* 或 pki:*:*（会匹配内部权限码）
+# 与 <模块>:*:read（Pattern.Covers 要求通配段对通配段，tenant_admin 的逐资源通配覆盖不了资源段为通配的模式）。
+catalog_version: 8
+templates:
+  - code: platform_super_admin
+    scope: platform
+    name: {zh: 平台超级管理员, en: "Platform super administrator"}
+    description: {zh: 平台全部权限（padm 旁路）；只由 iam bootstrap 产生，不能经任何 API 分配, en: "All platform permissions; created only by iam bootstrap"}
+    data_scope: all
+    assignable: false
+    permissions: ["*"]
+  - code: platform_operator
+    scope: platform
+    name: {zh: 平台运营, en: "Platform operator"}
+    description: {zh: 租户、套餐、平台品类与死信管理（不能代租户操作）, en: "Manages tenants, plans, platform categories and dead letters without tenant impersonation"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:tenant:*", "iam:plan:read", "iam:menu:read", "product:category:*", "data:dlqMessage:*", "data:dlqReplayTask:*"]
+  - code: platform_auditor
+    scope: platform
+    name: {zh: 平台审计员, en: "Platform auditor"}
+    description: {zh: 查看平台审计日志与登录日志（含平台人员代租户操作的副本）, en: "Reads platform audit and login logs"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+  - code: tenant_admin
+    scope: tenant
+    name: {zh: 系统管理员, en: "System administrator"}
+    description: {zh: 租户内的用户、组织、角色、应用、会话、产品、设备、设备证书和指令管理，数据查询与导出、规则、告警和通知管理，受目标可管理性约束，不能管理安全管理员与审计管理员, en: "Manages users, organization, roles, apps, sessions, products, devices, device certificates and commands, data queries and exports, rules, alarms and notifications"}
+    data_scope: all
+    assignable: true
+    permissions:
+      - iam:user:*
+      - iam:department:*
+      - iam:role:*
+      - iam:app:*
+      - iam:accessKey:*
+      - iam:session:*
+      - iam:menu:read
+      - iam:securityPolicy:read
+      - product:product:*
+      - product:thingModel:*
+      - product:topicClass:*
+      - product:script:*
+      - product:category:read
+      - device:device:*
+      - device:deviceGroup:*
+      - device:deviceImportTask:*
+      - device:deviceExportTask:*
+      - pki:deviceCertificate:*
+      - connector:deviceSession:*
+      - command:command:*
+      - command:property:*
+      - command:service:*
+      - command:message:*
+      - command:broadcast:*
+      - data:property:read
+      - data:eventLog:read
+      - data:statusLog:read
+      - data:messageLog:read
+      - data:connectionLog:read
+      - data:messageTrace:read
+      - data:dataExportTask:*
+      - data:deviceState:read
+      - data:rollupPolicy:*
+      - alarm:alarm:*
+      - alarm:alarmExportTask:*
+      - alarm:alarmNotification:retry
+      - alarm:alarmPolicy:*
+      - alarm:alarmSilence:*
+      - alarm:alarmTemplate:*
+      - alarm:onCallGroup:create
+      - alarm:onCallGroup:delete
+      - alarm:onCallGroup:publish
+      - alarm:onCallGroup:read
+      - alarm:onCallGroup:update
+      - alarm:security:read
+      - notify:announcement:*
+      - notify:channel:*
+      - notify:channelTest:read
+      - notify:contact:*
+      - notify:delivery:read
+      - notify:notification:read
+      - notify:route:*
+      - notify:template:*
+      - rule:action:retry
+      - rule:binding:*
+      - rule:component:read
+      - rule:diagnostic:*
+      - rule:execution:read
+      - rule:publishTask:*
+      - rule:recomputeTask:*
+      - rule:release:read
+      - rule:rule:*
+      - rule:sink:activateCredential
+      - rule:sink:create
+      - rule:sink:delete
+      - rule:sink:disable
+      - rule:sink:enable
+      - rule:sink:publish
+      - rule:sink:read
+      - rule:sink:reconcile
+      - rule:sink:resetCircuit
+      - rule:sink:revokeCredential
+      - rule:sink:stageCredential
+      - rule:sink:testConnection
+      - rule:sink:update
+      - rule:sink:use
+      - rule:subscription:*
+      - rule:subscriptionGroup:*
+      - rule:version:read
+  - code: tenant_security_admin
+    scope: tenant
+    name: {zh: 安全管理员, en: "Security administrator"}
+    description: {zh: 安全策略、会话处置、账号解锁与登录日志, en: "Manages security policy, sessions and account lockouts"}
+    data_scope: all
+    assignable: true
+    permissions:
+      - iam:securityPolicy:*
+      - iam:session:*
+      - iam:user:read
+      - iam:user:unlock
+      - iam:user:forceLogout
+      - iam:loginLog:read
+      - iam:menu:read
+  - code: tenant_auditor
+    scope: tenant
+    name: {zh: 审计管理员, en: "Auditor"}
+    description: {zh: 查看审计日志与登录日志, en: "Reads audit and login logs"}
+    data_scope: all
+    assignable: true
+    permissions: ["iam:auditLog:read", "iam:loginLog:read", "iam:menu:read"]
+  - code: tenant_viewer
+    scope: tenant
+    name: {zh: 只读用户, en: "Viewer"}
+    description: {zh: 本部门及下级范围内的只读访问（不含审计与登录日志）, en: "Read-only access within own department subtree"}
+    data_scope: department_and_below
+    assignable: true
+    permissions:
+      - iam:user:read
+      - iam:department:read
+      - iam:role:read
+      - iam:menu:read
+      - product:product:read
+      - product:thingModel:read
+      - product:topicClass:read
+      - product:script:read
+      - product:category:read
+      - device:device:read
+      - device:deviceGroup:read
+      - device:deviceImportTask:read
+      - device:deviceExportTask:read
+      - pki:deviceCertificate:read
+      - connector:deviceSession:read
+      - command:command:read
+      - data:property:read
+      - data:eventLog:read
+      - data:statusLog:read

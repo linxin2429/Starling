@@ -178,9 +178,9 @@ func (c *Calendar) change(ctx context.Context, change *CronChange) (CronResult, 
 		return CronResult{}, err
 	}
 	var result committedChange
-	p := &reservation{account: account{tenant: change.TenantID, owner: change.Owner}}
+	p := c.quota.begin(account{tenant: change.TenantID, owner: change.Owner})
 	for range 3 {
-		err = c.opts.Tx.InTx(ctx, p.tenant, func(ctx context.Context) error {
+		err = c.opts.Tx.InTx(ctx, change.TenantID, func(ctx context.Context) error {
 			c.quota.finish(ctx, p, false)
 			var err error
 			result, err = c.writeChange(ctx, change, first, p)
@@ -284,7 +284,7 @@ func (s *CronSchedule) result(outcome Outcome) CronResult {
 
 func (c *Calendar) saveChange(ctx context.Context, w *CronWrite, p *reservation) error {
 	if w.CapacityDelta > 0 {
-		ok, err := c.quota.take(ctx, p)
+		ok, err := p.Take(ctx, c.opts.Quota)
 		if err != nil {
 			return err
 		}

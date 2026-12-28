@@ -109,7 +109,7 @@ func TestTenantCreateFromProto(t *testing.T) {
 	t.Parallel()
 	in := &iamv1.Tenant{
 		Code: "acme", DisplayName: "Acme", Plan: "plans/standard", StorageTier: iamv1.StorageTier_STORAGE_TIER_D90,
-		FeatureOverrides: map[string]bool{"totp": true},
+		FeatureOverrides: map[string]bool{"oidc": true},
 		InitialAdmin: &iamv1.Tenant_InitialAdmin{
 			Username: "admin", DisplayName: "管理员", Password: "Str0ng-Secret!x", Email: "a@example.com",
 		},
@@ -118,7 +118,7 @@ func TestTenantCreateFromProto(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, biz.TenantCreate{
 		Code: "acme", DisplayName: "Acme", PlanCode: "standard", StorageTier: biz.StorageTierD90,
-		FeatureOverrides: map[string]bool{"totp": true},
+		FeatureOverrides: map[string]bool{"oidc": true},
 		Admin: &biz.TenantAdmin{
 			Username: "admin", DisplayName: "管理员", Password: "Str0ng-Secret!x", Email: "a@example.com",
 		},

@@ -1,0 +1,250 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// DeviceRequest 是 processor 交给业务属主的原始设备请求，主题类型为 req.<name>（ADR-0056）。
+// 属主从已核对的 DeviceEvent 取租户与设备，按原 Topic 推导应答 Topic，只能回复原连接。
+message DeviceRequest {
+  // 原始上行 Topic。
+  string topic = 1 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 256
+  }];
+  // 从 Topic 推导的方法，影子取报文的动作名。
+  string method = 2 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 128
+  }];
+  // 报文 id。只有 OTA 版本与进度上报允许缺省。
+  string device_message_id = 3 [(buf.validate.field).string.max_bytes = 64];
+  // params 的 JSON 原始字节，缺省时填 {}。可能含签名或证书请求，不得记入日志或追踪。
+  bytes params = 4 [
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 262144
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // sys.ack 未禁止应答且 Topic 有应答时为 true。
+  bool want_ack = 5;
+  // 原连接所在的接入节点，格式与 UplinkEnvelope 相同。
+  string node = 6 [
+    (buf.validate.field).string.pattern = "^[a-z0-9_-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 节点内唯一的原连接 ID。
+  string connection_id = 7 [(buf.validate.field).string.max_bytes = 128];
+  // 原连接的会话代次。
+  int64 epoch = 8 [(buf.validate.field).int64.gte = 0];
+  // 仅 cert/renew 可填写，取自认证后的 auth.certificate，缺失时由 pki 拒绝。
+  string certificate_fingerprint = 9 [
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "device_request.reply"
+    message: "OTA 版本与进度上报不应答，其他请求须带报文 id"
+    expression: "(this.topic.startsWith('/ota/device/inform/') || this.topic.startsWith('/ota/device/progress/')) ? !this.want_ack : this.device_message_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "device_request.certificate"
+    message: "仅证书轮换请求可携带认证指纹"
+    expression: "this.certificate_fingerprint == '' || this.topic.endsWith('/thing/cert/renew')"
+  };
+}
+
+// DeviceLogReport 是一条完整的设备日志报文，ce-type 为 iot.device.log.reported.v1。
+message DeviceLogReport {
+  // 保持报文次序。每条记录的 mid 由报文 mid 和从 0 起的下标派生。
+  repeated DeviceLogEntry entries = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 40
+  }];
+}
+
+// DeviceLogEntry 是设备填写的一条日志，平台不解释内容。
+message DeviceLogEntry {
+  // 记录时间。采用接收时间时加上条目下标的毫秒数，保留原始顺序。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 设备日志的标准时间字段固定为 time，与查询响应 DeviceLog 一致。 --)
+  google.protobuf.Timestamp time = 1 [(buf.validate.field).required = true];
+  // 设备给出的时间是否因越界而被修正。省略时间时为 false。
+  bool time_corrected = 2;
+  // 日志级别。
+  DeviceLogLevel level = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 模块名。
+  string module = 4 [(buf.validate.field).string.max_bytes = 64];
+  // 设备定义的日志码。
+  string code = 5 [(buf.validate.field).string.max_bytes = 64];
+  // 设备定义的关联 ID。
+  string trace_id = 6 [(buf.validate.field).string.max_bytes = 64];
+  // 日志正文，原样记录。
+  string content = 7 [(buf.validate.field).string = {
+    min_bytes: 1
+    max_bytes: 4096
+  }];
+}
+
+// JobExecutionRecord 是 command 在一次执行尝试结束时固化的不可变归档。每次尝试只有一条，
+// mid 为 idgen.Derive(execution_id, attempt)。设备的 status_details 只保留在 command。
+message JobExecutionRecord {
+  // Type 是本次操作的种类。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // 设置属性。
+    TYPE_PROPERTY_SET = 1;
+    // 调用服务。
+    TYPE_SERVICE_INVOKE = 2;
+    // 发送任务文档。
+    TYPE_MESSAGE = 3;
+    // 推送配置。
+    TYPE_CONFIG_PUSH = 4;
+    // 写入影子期望值。
+    TYPE_SHADOW_UPDATE = 5;
+    // 升级固件。
+    TYPE_OTA_UPGRADE = 6;
+  }
+  // State 沿用 command.JobExecution.State 的终态编号。排队与进行中不归档。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    reserved 1, 2;
+    // 成功，包括已经满足目标版本。
+    STATE_SUCCEEDED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 超时。
+    STATE_TIMED_OUT = 5;
+    // 设备拒绝。
+    STATE_REJECTED = 6;
+    // 取消或跳过。
+    STATE_CANCELED = 7;
+  }
+  // 任务 ID。
+  string job_id = 1 [(buf.validate.field).string.uuid = true];
+  // 执行 ID。
+  string execution_id = 2 [(buf.validate.field).string.uuid = true];
+  // 从 1 开始的尝试序号，首次与最多 5 次重试。
+  int32 attempt = 3 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 6
+  }];
+  // 操作类型。
+  Type type = 4 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 本次尝试的结果。
+  State state = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 仅任务文档与升级任务可带进度。0 表示显式报告了 0%，缺失表示没有报告。
+  optional int32 progress = 6 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 100
+  }];
+  // 结束原因，已是目标版本时为 ALREADY_APPLIED。
+  string error_reason = 7 [(buf.validate.field).string.max_bytes = 63];
+  // 属性设置或服务调用生成的指令 mid。
+  string command_mid = 8 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 执行创建时间。
+  google.protobuf.Timestamp create_time = 9 [(buf.validate.field).required = true];
+  // 本次尝试开始发送的时间，未写出时为空。
+  google.protobuf.Timestamp start_time = 10;
+  // 结束时间，作为 job_log 的时间主键，重投不变。
+  google.protobuf.Timestamp end_time = 11 [(buf.validate.field).required = true];
+
+  option (buf.validate.message).cel = {
+    id: "job_execution_record.operation"
+    message: "仅任务文档与升级可带进度，仅属性设置与服务调用可带指令 mid"
+    expression: "(!has(this.progress) || this.type in [3, 6]) && (this.command_mid == '' || this.type in [1, 2])"
+  };
+}
+
+// OtaModuleRecord 是 ota 经 outbox 发布的一次模块版本变化或升级占用结束的归档。
+// 两者同时发生只发一条，设备服务按 revision 更新默认模块的版本副本。
+message OtaModuleRecord {
+  // Result 是升级占用的结束结果。
+  enum Result {
+    // 仅报告版本变化，无占用结束。
+    RESULT_UNSPECIFIED = 0;
+    // 上报已达目标版本。
+    RESULT_SUCCEEDED = 1;
+    // 升级失败。
+    RESULT_FAILED = 2;
+    // 占用已过期。
+    RESULT_EXPIRED = 3;
+    // 未判定结果即释放占用。
+    RESULT_RELEASED = 4;
+  }
+
+  // 模块名，未指定时由来源服务规范化为 default。
+  string module = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._-]{1,64}$"];
+  // 设备内该模块的单调递增修订号。
+  int64 revision = 2 [(buf.validate.field).int64.gt = 0];
+  // 当前实际运行版本，保留设备上报的可打印 ASCII 原文。
+  string version = 3 [(buf.validate.field).string.pattern = "^[!-~]{1,64}$"];
+  // 变化前版本，首次上报时为空。
+  string previous_version = 4 [(buf.validate.field).string.pattern = "^[!-~]{0,64}$"];
+  // 以下任务、执行、尝试次数、目标版本仅在占用结束时填写。
+  string job_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 对应的逐设备执行 ID。
+  string execution_id = 6 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 该执行的尝试序号。
+  int32 attempt = 7 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 6
+  }];
+  // 升级目标版本。
+  string target_version = 8 [(buf.validate.field).string.pattern = "^[!-~]{0,64}$"];
+  // 有值时为升级占用结束，无值时为纯版本变化。
+  Result result = 9 [(buf.validate.field).enum.defined_only = true];
+  // 失败原因，纯版本变化时为空。
+  string error_reason = 10 [(buf.validate.field).string.max_bytes = 64];
+
+  option (buf.validate.message).cel = {
+    id: "ota_module_record.execution"
+    message: "占用结束时须携带完整的任务、执行及目标版本，仅版本变化时不携带"
+    expression:
+      "this.result == 0 ? "
+      "this.job_id == '' && this.execution_id == '' && this.attempt == 0 && this.target_version == '' && this.error_reason == '' : "
+      "this.job_id != '' && this.execution_id != '' && this.attempt > 0 && this.target_version != ''"
+  };
+}
+
+// DeviceLogLevel 与设备协议第 7 章的日志级别一致。
+enum DeviceLogLevel {
+  // 未指定，不可上报。
+  DEVICE_LOG_LEVEL_UNSPECIFIED = 0;
+  // 错误。
+  DEVICE_LOG_LEVEL_ERROR = 1;
+  // 警告。
+  DEVICE_LOG_LEVEL_WARN = 2;
+  // 信息。
+  DEVICE_LOG_LEVEL_INFO = 3;
+  // 调试。
+  DEVICE_LOG_LEVEL_DEBUG = 4;
+}

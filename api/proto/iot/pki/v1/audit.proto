@@ -2,7 +2,9 @@ syntax = "proto3";
 
 package iot.pki.v1;
 
-// CertificateAuditSummary 供 audit.pki.certificate.{issued,generated,revoked} 记录证书变更。
+import "google/protobuf/timestamp.proto";
+
+// CertificateAuditSummary 供 audit.pki.certificate.{issued,generated,revoked,renewed,bound} 记录证书变更。
 // 操作者和租户由审计信封记录。摘要不包含密钥、CSR、叶证书、证书链或签名请求原文。
 message CertificateAuditSummary {
   // 证书 ID。
@@ -15,4 +17,42 @@ message CertificateAuditSummary {
   string fingerprint_sha256 = 4;
   // 是否已吊销。
   bool revoked = 5;
+  // 吊销时的原因。
+  string revoke_reason = 6;
+  // 叶证书序列号，小写十六进制。
+  string serial_number = 7;
+  // 轮换时被替换的旧证书 ID。
+  string replaces_certificate_id = 8;
+  // 发起本次操作的来源 IP。
+  string source_ip = 9;
+  // JITP 绑定前设备是否已存在。
+  bool device_existed = 10;
+}
+
+// TenantCaAuditSummary 记录租户 CA 的登记、更新、验证、启停、删除及 CRL 导入，不含验证码、证书或 CRL 原文。
+message TenantCaAuditSummary {
+  // 租户 CA ID。
+  string tenant_ca_id = 1;
+  // CA 证书 DER 的 SHA-256。
+  string fingerprint_sha256 = 2;
+  // CA 证书主体名称。
+  string subject = 3;
+  // 允许接入的产品 ID。
+  repeated string product_ids = 4;
+  // 最近导入的 CRL 编号，十进制字符串。
+  string crl_number = 5;
+}
+
+// CertificateScanAuditSummary 记录跨租户任务 audit.pki.certificate.swept 与 audit.pki.tenant_ca.listed。
+message CertificateScanAuditSummary {
+  // 清扫或读取的范围。
+  string scope = 1;
+  // 起始时间。
+  google.protobuf.Timestamp start_time = 2;
+  // 结束时间。
+  google.protobuf.Timestamp end_time = 3;
+  // 处理条数。
+  int64 total_count = 4;
+  // 失败条数。
+  int64 failed_count = 5;
 }

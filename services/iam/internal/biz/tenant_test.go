@@ -120,7 +120,7 @@ func TestTenantGetAndList(t *testing.T) {
 func tenantCreateInput() biz.TenantCreate {
 	return biz.TenantCreate{
 		Code: "acme", DisplayName: "Acme 公司", PlanCode: "standard",
-		FeatureOverrides: map[string]bool{"totp": true},
+		FeatureOverrides: map[string]bool{"oidc": true},
 		Admin: &biz.TenantAdmin{
 			Username: " Admin ", DisplayName: "管理员", Password: tenantStrongPassword, Email: " Admin@Example.com ",
 		},
@@ -146,12 +146,12 @@ func TestTenantCreate(t *testing.T) {
 
 	want := &biz.Tenant{
 		ID: id, Code: "acme", DisplayName: "Acme 公司", State: biz.TenantActive, PlanCode: "standard",
-		StorageTier: biz.StorageTierD90, FeatureOverrides: map[string]bool{"totp": true}, Revision: 1,
+		StorageTier: biz.StorageTierD90, FeatureOverrides: map[string]bool{"oidc": true}, Revision: 1,
 		CreatedAt: tenantNow, UpdatedAt: tenantNow,
 	}
-	assert.Equal(t, want, e.inserted, "档位取套餐默认值；预留功能可存")
+	assert.Equal(t, want, e.inserted, "档位取套餐默认值，功能覆盖随租户保存")
 	assert.Equal(t, want, v.Tenant)
-	assert.Equal(t, []string{biz.FeatureOpenAPI}, v.Features, "预留功能未经平台开关打开时不生效")
+	assert.Equal(t, []string{"oidc", biz.FeatureOpenAPI}, v.Features, "套餐默认值叠加租户覆盖")
 
 	assert.Equal(t, e.bounds.Defaults, e.policy, "存完整的默认安全策略")
 	assert.NotZero(t, e.policy.Password.MaxAge)
@@ -184,7 +184,7 @@ func TestTenantCreate(t *testing.T) {
 		TenantID: id, AggregateID: id.String(), AggregateVersion: 1,
 		Payload: biz.TenantCreated{
 			Code: "acme", DisplayName: "Acme 公司", PlanCode: "standard", StorageTier: biz.StorageTierD90,
-			Features: []string{biz.FeatureOpenAPI},
+			Features: []string{"oidc", biz.FeatureOpenAPI},
 		},
 	}, e.rec.events[0])
 	assert.Equal(t, biz.Event{

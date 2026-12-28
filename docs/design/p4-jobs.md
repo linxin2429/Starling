@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。实施目标，表、proto 与代码尚未变更 |
+| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。批次 1 已交付 [JB-1](../0275-p4-job-contracts.md) 契约，迁移与任务执行见后续批次 |
 | 负责人及评审 | 指令与批量任务维护团队 / 架构组与 ota、device、data、iam 维护者 |
 | 日期与状态 | 2026-12-28，设计已确定 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §6「command」、[P4 共享契约](p4-contracts.md) §3、§4.3、§6、§7、§9、§11，[设备协议](../protocol/device-protocol-v1.md) §8.6，[command 设计](command.md) |

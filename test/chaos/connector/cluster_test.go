@@ -69,7 +69,7 @@ func (l *lab) session(t *testing.T, d connector.Device) session.Session {
 	t.Helper()
 	fields, err := l.db.HGetAll(t.Context(), session.Key(d.ProductKey, d.Name)).Result()
 	require.NoError(t, err)
-	state, err := session.Decode(fields)
+	state, err := (session.DeviceKey{ProductKey: d.ProductKey, DeviceName: d.Name}).Decode(fields)
 	require.NoError(t, err)
 	return state
 }

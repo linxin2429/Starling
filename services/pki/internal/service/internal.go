@@ -50,11 +50,21 @@ func (s *Service) ResolveCertificateRevocationList(ctx context.Context,
 // RegisterMessages 注册与 PKI 领域错误对应的英文消息。
 func RegisterMessages(c *errorx.Catalog) {
 	c.Register(errorx.LangEnUS, map[string]string{
-		biz.ErrNotFound.Reason():       "Certificate not found",
-		biz.ErrDeviceNotFound.Reason(): "Device not found",
-		biz.ErrDisabled.Reason():       "The device is disabled",
-		biz.ErrCSR.Reason():            "Invalid certificate signing request",
-		biz.ErrValidity.Reason():       "Certificate validity exceeds the issuance policy",
-		biz.ErrIssuer.Reason():         "Issuer not found",
+		biz.ErrNotFound.Reason():             "Certificate not found",
+		biz.ErrDeviceNotFound.Reason():       "Device not found",
+		biz.ErrDisabled.Reason():             "The device is disabled",
+		biz.ErrCSR.Reason():                  "Invalid certificate signing request",
+		biz.ErrValidity.Reason():             "Certificate validity exceeds the issuance policy",
+		biz.ErrIssuer.Reason():               "Issuer not found",
+		biz.ErrTenantCANotFound.Reason():     "Tenant CA not found",
+		biz.ErrTenantCAStateInvalid.Reason(): "The tenant CA state does not allow this operation",
+		biz.ErrTenantCAInvalid.Reason():      "Invalid tenant CA certificate",
+		biz.ErrTenantCADuplicated.Reason():   "This CA is already registered for the tenant",
+		biz.ErrVerificationFailed.Reason():   "Invalid proof of tenant CA ownership",
+		biz.ErrVerificationExpired.Reason():  "The tenant CA verification code has expired",
+		biz.ErrCRLInvalid.Reason():           "Invalid certificate revocation list",
+		biz.ErrProductNotAllowed.Reason():    "The tenant CA does not allow this product",
+		biz.ErrCertificateRevoked.Reason():   "The certificate has been revoked",
+		biz.ErrCertificateBound.Reason():     "The certificate or serial number is already bound",
 	})
 }

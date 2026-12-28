@@ -8,7 +8,7 @@ package commandv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -26,6 +26,63 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+// Outcome 是本次回报的处理结论。
+type JobExecutionReportResult_Outcome int32
+
+const (
+	// 未指定。
+	JobExecutionReportResult_OUTCOME_UNSPECIFIED JobExecutionReportResult_Outcome = 0
+	// 已应用，或该次尝试已按相同结果结算。
+	JobExecutionReportResult_OUTCOME_APPLIED JobExecutionReportResult_Outcome = 1
+	// 尝试次数不匹配，或该次尝试已经结束且结果冲突。
+	JobExecutionReportResult_OUTCOME_CONFLICT JobExecutionReportResult_Outcome = 2
+	// 执行不存在、租户不符、任务不匹配或不是升级任务。
+	JobExecutionReportResult_OUTCOME_NOT_FOUND JobExecutionReportResult_Outcome = 3
+)
+
+// Enum value maps for JobExecutionReportResult_Outcome.
+var (
+	JobExecutionReportResult_Outcome_name = map[int32]string{
+		0: "OUTCOME_UNSPECIFIED",
+		1: "OUTCOME_APPLIED",
+		2: "OUTCOME_CONFLICT",
+		3: "OUTCOME_NOT_FOUND",
+	}
+	JobExecutionReportResult_Outcome_value = map[string]int32{
+		"OUTCOME_UNSPECIFIED": 0,
+		"OUTCOME_APPLIED":     1,
+		"OUTCOME_CONFLICT":    2,
+		"OUTCOME_NOT_FOUND":   3,
+	}
+)
+
+func (x JobExecutionReportResult_Outcome) Enum() *JobExecutionReportResult_Outcome {
+	p := new(JobExecutionReportResult_Outcome)
+	*p = x
+	return p
+}
+
+func (x JobExecutionReportResult_Outcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (JobExecutionReportResult_Outcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_command_v1_internal_service_proto_enumTypes[0].Descriptor()
+}
+
+func (JobExecutionReportResult_Outcome) Type() protoreflect.EnumType {
+	return &file_iot_command_v1_internal_service_proto_enumTypes[0]
+}
+
+func (x JobExecutionReportResult_Outcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use JobExecutionReportResult_Outcome.Descriptor instead.
+func (JobExecutionReportResult_Outcome) EnumDescriptor() ([]byte, []int) {
+	return file_iot_command_v1_internal_service_proto_rawDescGZIP(), []int{11, 0}
+}
 
 // RuleCommandGrant 是具有全部数据范围的直接用户对本条控制动作的授权上界。租户和发布版本由外层请求绑定。
 // 不包含令牌，服务端与规则原意图逐字段匹配，再经 IAM 强复核原代次和所需权限。
@@ -963,11 +1020,278 @@ func (x *GetRuleCommandResponse) GetCreateTime() *timestamppb.Timestamp {
 	return nil
 }
 
+// ReportJobExecutionsRequest 在一个租户内回报最多 100 台设备的升级判定。
+type ReportJobExecutionsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 来自已核实设备身份的租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 每次回报以执行 ID 与尝试次数定位，结果与请求同序。
+	Reports       []*JobExecutionReport `protobuf:"bytes,2,rep,name=reports,proto3" json:"reports,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportJobExecutionsRequest) Reset() {
+	*x = ReportJobExecutionsRequest{}
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportJobExecutionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportJobExecutionsRequest) ProtoMessage() {}
+
+func (x *ReportJobExecutionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportJobExecutionsRequest.ProtoReflect.Descriptor instead.
+func (*ReportJobExecutionsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_command_v1_internal_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ReportJobExecutionsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ReportJobExecutionsRequest) GetReports() []*JobExecutionReport {
+	if x != nil {
+		return x.Reports
+	}
+	return nil
+}
+
+// JobExecutionReport 是 ota 对一次升级尝试的进度或终态判定。
+type JobExecutionReport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 升级任务 ID。
+	JobId string `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	// 逐设备执行 ID。
+	ExecutionId string `protobuf:"bytes,2,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
+	// 尝试次数，从 1 开始，最多重试 5 次。
+	Attempt int32 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// 只接受 IN_PROGRESS、SUCCEEDED 和 FAILED。超时、取消与重试归 command 判定。
+	// (-- api-linter: core::0216::state-field-output-only=disabled
+	//     aip.dev/not-precedent: 内部回报以 ota 判定的状态作为输入，执行资源本身的状态仍为只读。 --)
+	State JobExecution_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.command.v1.JobExecution_State" json:"state,omitempty"`
+	// 设备进度百分比，成功为 100，未收到进度或失败时为 0。
+	Progress int32 `protobuf:"varint,5,opt,name=progress,proto3" json:"progress,omitempty"`
+	// 非空时为错误码文档中的 reason。
+	ErrorReason string `protobuf:"bytes,6,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	// 状态详情的 JSON 对象原文，最多 4 KiB，服务端校验结构后原样保存。
+	StatusDetails string `protobuf:"bytes,7,opt,name=status_details,json=statusDetails,proto3" json:"status_details,omitempty"`
+	// ota 得出该判定的时刻。
+	OccurTime     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobExecutionReport) Reset() {
+	*x = JobExecutionReport{}
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobExecutionReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobExecutionReport) ProtoMessage() {}
+
+func (x *JobExecutionReport) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobExecutionReport.ProtoReflect.Descriptor instead.
+func (*JobExecutionReport) Descriptor() ([]byte, []int) {
+	return file_iot_command_v1_internal_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *JobExecutionReport) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
+func (x *JobExecutionReport) GetExecutionId() string {
+	if x != nil {
+		return x.ExecutionId
+	}
+	return ""
+}
+
+func (x *JobExecutionReport) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *JobExecutionReport) GetState() JobExecution_State {
+	if x != nil {
+		return x.State
+	}
+	return JobExecution_STATE_UNSPECIFIED
+}
+
+func (x *JobExecutionReport) GetProgress() int32 {
+	if x != nil {
+		return x.Progress
+	}
+	return 0
+}
+
+func (x *JobExecutionReport) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *JobExecutionReport) GetStatusDetails() string {
+	if x != nil {
+		return x.StatusDetails
+	}
+	return ""
+}
+
+func (x *JobExecutionReport) GetOccurTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.OccurTime
+	}
+	return nil
+}
+
+// ReportJobExecutionsResponse 按 reports 的顺序逐项返回结论。单项冲突不影响其他项。
+type ReportJobExecutionsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每个回报恰好对应一条处理结果。
+	Results       []*JobExecutionReportResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportJobExecutionsResponse) Reset() {
+	*x = ReportJobExecutionsResponse{}
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportJobExecutionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportJobExecutionsResponse) ProtoMessage() {}
+
+func (x *ReportJobExecutionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportJobExecutionsResponse.ProtoReflect.Descriptor instead.
+func (*ReportJobExecutionsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_command_v1_internal_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ReportJobExecutionsResponse) GetResults() []*JobExecutionReportResult {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+// JobExecutionReportResult 只说明本次判定是否被应用，不能用于查阅其他任务。
+type JobExecutionReportResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 请求中的执行 ID。
+	ExecutionId string `protobuf:"bytes,1,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
+	// 处理结论。
+	Outcome       JobExecutionReportResult_Outcome `protobuf:"varint,2,opt,name=outcome,proto3,enum=iot.command.v1.JobExecutionReportResult_Outcome" json:"outcome,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobExecutionReportResult) Reset() {
+	*x = JobExecutionReportResult{}
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobExecutionReportResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobExecutionReportResult) ProtoMessage() {}
+
+func (x *JobExecutionReportResult) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_command_v1_internal_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobExecutionReportResult.ProtoReflect.Descriptor instead.
+func (*JobExecutionReportResult) Descriptor() ([]byte, []int) {
+	return file_iot_command_v1_internal_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *JobExecutionReportResult) GetExecutionId() string {
+	if x != nil {
+		return x.ExecutionId
+	}
+	return ""
+}
+
+func (x *JobExecutionReportResult) GetOutcome() JobExecutionReportResult_Outcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return JobExecutionReportResult_OUTCOME_UNSPECIFIED
+}
+
 var File_iot_command_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_command_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
-	"%iot/command/v1/internal_service.proto\x12\x0eiot.command.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a$iot/command/v1/command_service.proto\x1a\x1fiot/common/v1/annotations.proto\"\xae\x05\n" +
+	"%iot/command/v1/internal_service.proto\x12\x0eiot.command.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a$iot/command/v1/command_service.proto\x1a\x18iot/command/v1/job.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/usage.proto\"\xae\x05\n" +
 	"\x10RuleCommandGrant\x121\n" +
 	"\rauthorizer_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\fauthorizerId\x12.\n" +
 	"\ftenant_epoch\x18\x02 \x01(\x03B\v\xe2A\x01\x02\xbaH\x04\"\x02 \x00R\vtenantEpoch\x124\n" +
@@ -1078,12 +1402,43 @@ const file_iot_command_v1_internal_service_proto_rawDesc = "" +
 	"\banswered\x18\r \x01(\bR\banswered\x12;\n" +
 	"\vcreate_time\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"createTimeB\x14\n" +
-	"\x12_terminal_revision2\xa8\x02\n" +
-	"\x0fInternalService\x12\x8d\x01\n" +
+	"\x12_terminal_revision\"\x95\x01\n" +
+	"\x1aReportJobExecutionsRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12L\n" +
+	"\areports\x18\x02 \x03(\v2\".iot.command.v1.JobExecutionReportB\x0e\xe2A\x01\x02\xbaH\a\x92\x01\x04\b\x01\x10dR\areports\"\x91\x05\n" +
+	"\x12JobExecutionReport\x12#\n" +
+	"\x06job_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x05jobId\x12/\n" +
+	"\fexecution_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\vexecutionId\x12'\n" +
+	"\aattempt\x18\x03 \x01(\x05B\r\xe2A\x01\x02\xbaH\x06\x1a\x04\x18\x06(\x01R\aattempt\x12L\n" +
+	"\x05state\x18\x04 \x01(\x0e2\".iot.command.v1.JobExecution.StateB\x12\xe2A\x01\x02\xbaH\v\x82\x01\b\x10\x01\x18\x02\x18\x03\x18\x04R\x05state\x12)\n" +
+	"\bprogress\x18\x05 \x01(\x05B\r\xe2A\x01\x01\xbaH\x06\x1a\x04\x18d(\x00R\bprogress\x12O\n" +
+	"\ferror_reason\x18\x06 \x01(\tB,\xe2A\x01\x01\xbaH%\xd8\x01\x01r 2\x1e^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$R\verrorReason\x127\n" +
+	"\x0estatus_details\x18\a \x01(\tB\x10\xe2A\x01\x01\xbaH\x05r\x03(\x80 \xd8\xf3\x18\x01R\rstatusDetails\x12E\n" +
+	"\n" +
+	"occur_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\toccurTime:\xb1\x01\xbaH\xad\x01\x1a\xaa\x01\n" +
+	"\x1djob_execution_report.progress\x123升级成功时进度须为 100，失败时须为 0\x1aT(this.state != 3 || this.progress == 100) && (this.state != 4 || this.progress == 0)\"m\n" +
+	"\x1bReportJobExecutionsResponse\x12N\n" +
+	"\aresults\x18\x01 \x03(\v2(.iot.command.v1.JobExecutionReportResultB\n" +
+	"\xbaH\a\x92\x01\x04\b\x01\x10dR\aresults\"\x85\x02\n" +
+	"\x18JobExecutionReportResult\x12+\n" +
+	"\fexecution_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\vexecutionId\x12V\n" +
+	"\aoutcome\x18\x02 \x01(\x0e20.iot.command.v1.JobExecutionReportResult.OutcomeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\aoutcome\"d\n" +
+	"\aOutcome\x12\x17\n" +
+	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x13\n" +
+	"\x0fOUTCOME_APPLIED\x10\x01\x12\x14\n" +
+	"\x10OUTCOME_CONFLICT\x10\x02\x12\x15\n" +
+	"\x11OUTCOME_NOT_FOUND\x10\x032\xd5\x04\n" +
+	"\x0fInternalService\x12\x91\x01\n" +
+	"\x13BatchGetTenantUsage\x12).iot.common.v1.BatchGetTenantUsageRequest\x1a*.iot.common.v1.BatchGetTenantUsageResponse\"#\xc2\xf3\x18\x1f\n" +
+	"\x18command:tenantUsage:read\"\x01\x03(\x01\x12\x8d\x01\n" +
 	"\x10IssueRuleCommand\x12'.iot.command.v1.IssueRuleCommandRequest\x1a(.iot.command.v1.IssueRuleCommandResponse\"&\xc2\xf3\x18\"\n" +
 	"\x19command:ruleCommand:issue\x18\x01\"\x01\x03(\x01\x12\x84\x01\n" +
 	"\x0eGetRuleCommand\x12%.iot.command.v1.GetRuleCommandRequest\x1a&.iot.command.v1.GetRuleCommandResponse\"#\xc2\xf3\x18\x1f\n" +
-	"\x18command:ruleCommand:read\"\x01\x03(\x01B\xc8\x01\n" +
+	"\x18command:ruleCommand:read\"\x01\x03(\x01\x12\x96\x01\n" +
+	"\x13ReportJobExecutions\x12*.iot.command.v1.ReportJobExecutionsRequest\x1a+.iot.command.v1.ReportJobExecutionsResponse\"&\xc2\xf3\x18\"\n" +
+	"\x1bcommand:jobExecution:report\"\x01\x03(\x01B\xc8\x01\n" +
 	"\x12com.iot.command.v1B\x14InternalServiceProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/command/v1;commandv1\xa2\x02\x03ICX\xaa\x02\x0eIot.Command.V1\xca\x02\x0eIot\\Command\\V1\xe2\x02\x1aIot\\Command\\V1\\GPBMetadata\xea\x02\x10Iot::Command::V1b\x06proto3"
 
 var (
@@ -1098,53 +1453,71 @@ func file_iot_command_v1_internal_service_proto_rawDescGZIP() []byte {
 	return file_iot_command_v1_internal_service_proto_rawDescData
 }
 
-var file_iot_command_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_iot_command_v1_internal_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_command_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_iot_command_v1_internal_service_proto_goTypes = []any{
-	(*RuleCommandGrant)(nil),         // 0: iot.command.v1.RuleCommandGrant
-	(*RuleSet)(nil),                  // 1: iot.command.v1.RuleSet
-	(*RuleInvoke)(nil),               // 2: iot.command.v1.RuleInvoke
-	(*RuleMessage)(nil),              // 3: iot.command.v1.RuleMessage
-	(*IssueRuleCommandRequest)(nil),  // 4: iot.command.v1.IssueRuleCommandRequest
-	(*GetRuleCommandRequest)(nil),    // 5: iot.command.v1.GetRuleCommandRequest
-	(*IssueRuleCommandResponse)(nil), // 6: iot.command.v1.IssueRuleCommandResponse
-	(*GetRuleCommandResponse)(nil),   // 7: iot.command.v1.GetRuleCommandResponse
-	(*structpb.Struct)(nil),          // 8: google.protobuf.Struct
-	(*durationpb.Duration)(nil),      // 9: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil),    // 10: google.protobuf.Timestamp
-	(Command_State)(0),               // 11: iot.command.v1.Command.State
+	(JobExecutionReportResult_Outcome)(0),  // 0: iot.command.v1.JobExecutionReportResult.Outcome
+	(*RuleCommandGrant)(nil),               // 1: iot.command.v1.RuleCommandGrant
+	(*RuleSet)(nil),                        // 2: iot.command.v1.RuleSet
+	(*RuleInvoke)(nil),                     // 3: iot.command.v1.RuleInvoke
+	(*RuleMessage)(nil),                    // 4: iot.command.v1.RuleMessage
+	(*IssueRuleCommandRequest)(nil),        // 5: iot.command.v1.IssueRuleCommandRequest
+	(*GetRuleCommandRequest)(nil),          // 6: iot.command.v1.GetRuleCommandRequest
+	(*IssueRuleCommandResponse)(nil),       // 7: iot.command.v1.IssueRuleCommandResponse
+	(*GetRuleCommandResponse)(nil),         // 8: iot.command.v1.GetRuleCommandResponse
+	(*ReportJobExecutionsRequest)(nil),     // 9: iot.command.v1.ReportJobExecutionsRequest
+	(*JobExecutionReport)(nil),             // 10: iot.command.v1.JobExecutionReport
+	(*ReportJobExecutionsResponse)(nil),    // 11: iot.command.v1.ReportJobExecutionsResponse
+	(*JobExecutionReportResult)(nil),       // 12: iot.command.v1.JobExecutionReportResult
+	(*structpb.Struct)(nil),                // 13: google.protobuf.Struct
+	(*durationpb.Duration)(nil),            // 14: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil),          // 15: google.protobuf.Timestamp
+	(Command_State)(0),                     // 16: iot.command.v1.Command.State
+	(JobExecution_State)(0),                // 17: iot.command.v1.JobExecution.State
+	(*v1.BatchGetTenantUsageRequest)(nil),  // 18: iot.common.v1.BatchGetTenantUsageRequest
+	(*v1.BatchGetTenantUsageResponse)(nil), // 19: iot.common.v1.BatchGetTenantUsageResponse
 }
 var file_iot_command_v1_internal_service_proto_depIdxs = []int32{
-	8,  // 0: iot.command.v1.RuleSet.properties:type_name -> google.protobuf.Struct
-	9,  // 1: iot.command.v1.RuleSet.ttl:type_name -> google.protobuf.Duration
-	8,  // 2: iot.command.v1.RuleInvoke.params:type_name -> google.protobuf.Struct
-	9,  // 3: iot.command.v1.RuleInvoke.timeout:type_name -> google.protobuf.Duration
-	9,  // 4: iot.command.v1.RuleInvoke.ttl:type_name -> google.protobuf.Duration
-	9,  // 5: iot.command.v1.RuleMessage.ttl:type_name -> google.protobuf.Duration
-	10, // 6: iot.command.v1.IssueRuleCommandRequest.issue_time:type_name -> google.protobuf.Timestamp
-	10, // 7: iot.command.v1.IssueRuleCommandRequest.expire_time:type_name -> google.protobuf.Timestamp
-	0,  // 8: iot.command.v1.IssueRuleCommandRequest.grant:type_name -> iot.command.v1.RuleCommandGrant
-	1,  // 9: iot.command.v1.IssueRuleCommandRequest.set:type_name -> iot.command.v1.RuleSet
-	2,  // 10: iot.command.v1.IssueRuleCommandRequest.invoke:type_name -> iot.command.v1.RuleInvoke
-	3,  // 11: iot.command.v1.IssueRuleCommandRequest.message:type_name -> iot.command.v1.RuleMessage
-	11, // 12: iot.command.v1.IssueRuleCommandResponse.state:type_name -> iot.command.v1.Command.State
-	10, // 13: iot.command.v1.IssueRuleCommandResponse.finish_time:type_name -> google.protobuf.Timestamp
-	10, // 14: iot.command.v1.IssueRuleCommandResponse.sent_time:type_name -> google.protobuf.Timestamp
-	10, // 15: iot.command.v1.IssueRuleCommandResponse.delivered_time:type_name -> google.protobuf.Timestamp
-	10, // 16: iot.command.v1.IssueRuleCommandResponse.create_time:type_name -> google.protobuf.Timestamp
-	11, // 17: iot.command.v1.GetRuleCommandResponse.state:type_name -> iot.command.v1.Command.State
-	10, // 18: iot.command.v1.GetRuleCommandResponse.finish_time:type_name -> google.protobuf.Timestamp
-	10, // 19: iot.command.v1.GetRuleCommandResponse.sent_time:type_name -> google.protobuf.Timestamp
-	10, // 20: iot.command.v1.GetRuleCommandResponse.delivered_time:type_name -> google.protobuf.Timestamp
-	10, // 21: iot.command.v1.GetRuleCommandResponse.create_time:type_name -> google.protobuf.Timestamp
-	4,  // 22: iot.command.v1.InternalService.IssueRuleCommand:input_type -> iot.command.v1.IssueRuleCommandRequest
-	5,  // 23: iot.command.v1.InternalService.GetRuleCommand:input_type -> iot.command.v1.GetRuleCommandRequest
-	6,  // 24: iot.command.v1.InternalService.IssueRuleCommand:output_type -> iot.command.v1.IssueRuleCommandResponse
-	7,  // 25: iot.command.v1.InternalService.GetRuleCommand:output_type -> iot.command.v1.GetRuleCommandResponse
-	24, // [24:26] is the sub-list for method output_type
-	22, // [22:24] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	13, // 0: iot.command.v1.RuleSet.properties:type_name -> google.protobuf.Struct
+	14, // 1: iot.command.v1.RuleSet.ttl:type_name -> google.protobuf.Duration
+	13, // 2: iot.command.v1.RuleInvoke.params:type_name -> google.protobuf.Struct
+	14, // 3: iot.command.v1.RuleInvoke.timeout:type_name -> google.protobuf.Duration
+	14, // 4: iot.command.v1.RuleInvoke.ttl:type_name -> google.protobuf.Duration
+	14, // 5: iot.command.v1.RuleMessage.ttl:type_name -> google.protobuf.Duration
+	15, // 6: iot.command.v1.IssueRuleCommandRequest.issue_time:type_name -> google.protobuf.Timestamp
+	15, // 7: iot.command.v1.IssueRuleCommandRequest.expire_time:type_name -> google.protobuf.Timestamp
+	1,  // 8: iot.command.v1.IssueRuleCommandRequest.grant:type_name -> iot.command.v1.RuleCommandGrant
+	2,  // 9: iot.command.v1.IssueRuleCommandRequest.set:type_name -> iot.command.v1.RuleSet
+	3,  // 10: iot.command.v1.IssueRuleCommandRequest.invoke:type_name -> iot.command.v1.RuleInvoke
+	4,  // 11: iot.command.v1.IssueRuleCommandRequest.message:type_name -> iot.command.v1.RuleMessage
+	16, // 12: iot.command.v1.IssueRuleCommandResponse.state:type_name -> iot.command.v1.Command.State
+	15, // 13: iot.command.v1.IssueRuleCommandResponse.finish_time:type_name -> google.protobuf.Timestamp
+	15, // 14: iot.command.v1.IssueRuleCommandResponse.sent_time:type_name -> google.protobuf.Timestamp
+	15, // 15: iot.command.v1.IssueRuleCommandResponse.delivered_time:type_name -> google.protobuf.Timestamp
+	15, // 16: iot.command.v1.IssueRuleCommandResponse.create_time:type_name -> google.protobuf.Timestamp
+	16, // 17: iot.command.v1.GetRuleCommandResponse.state:type_name -> iot.command.v1.Command.State
+	15, // 18: iot.command.v1.GetRuleCommandResponse.finish_time:type_name -> google.protobuf.Timestamp
+	15, // 19: iot.command.v1.GetRuleCommandResponse.sent_time:type_name -> google.protobuf.Timestamp
+	15, // 20: iot.command.v1.GetRuleCommandResponse.delivered_time:type_name -> google.protobuf.Timestamp
+	15, // 21: iot.command.v1.GetRuleCommandResponse.create_time:type_name -> google.protobuf.Timestamp
+	10, // 22: iot.command.v1.ReportJobExecutionsRequest.reports:type_name -> iot.command.v1.JobExecutionReport
+	17, // 23: iot.command.v1.JobExecutionReport.state:type_name -> iot.command.v1.JobExecution.State
+	15, // 24: iot.command.v1.JobExecutionReport.occur_time:type_name -> google.protobuf.Timestamp
+	12, // 25: iot.command.v1.ReportJobExecutionsResponse.results:type_name -> iot.command.v1.JobExecutionReportResult
+	0,  // 26: iot.command.v1.JobExecutionReportResult.outcome:type_name -> iot.command.v1.JobExecutionReportResult.Outcome
+	18, // 27: iot.command.v1.InternalService.BatchGetTenantUsage:input_type -> iot.common.v1.BatchGetTenantUsageRequest
+	5,  // 28: iot.command.v1.InternalService.IssueRuleCommand:input_type -> iot.command.v1.IssueRuleCommandRequest
+	6,  // 29: iot.command.v1.InternalService.GetRuleCommand:input_type -> iot.command.v1.GetRuleCommandRequest
+	9,  // 30: iot.command.v1.InternalService.ReportJobExecutions:input_type -> iot.command.v1.ReportJobExecutionsRequest
+	19, // 31: iot.command.v1.InternalService.BatchGetTenantUsage:output_type -> iot.common.v1.BatchGetTenantUsageResponse
+	7,  // 32: iot.command.v1.InternalService.IssueRuleCommand:output_type -> iot.command.v1.IssueRuleCommandResponse
+	8,  // 33: iot.command.v1.InternalService.GetRuleCommand:output_type -> iot.command.v1.GetRuleCommandResponse
+	11, // 34: iot.command.v1.InternalService.ReportJobExecutions:output_type -> iot.command.v1.ReportJobExecutionsResponse
+	31, // [31:35] is the sub-list for method output_type
+	27, // [27:31] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_iot_command_v1_internal_service_proto_init() }
@@ -1153,6 +1526,7 @@ func file_iot_command_v1_internal_service_proto_init() {
 		return
 	}
 	file_iot_command_v1_command_service_proto_init()
+	file_iot_command_v1_job_proto_init()
 	file_iot_command_v1_internal_service_proto_msgTypes[3].OneofWrappers = []any{}
 	file_iot_command_v1_internal_service_proto_msgTypes[4].OneofWrappers = []any{
 		(*IssueRuleCommandRequest_Set)(nil),
@@ -1166,13 +1540,14 @@ func file_iot_command_v1_internal_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_command_v1_internal_service_proto_rawDesc), len(file_iot_command_v1_internal_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   8,
+			NumEnums:      1,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_iot_command_v1_internal_service_proto_goTypes,
 		DependencyIndexes: file_iot_command_v1_internal_service_proto_depIdxs,
+		EnumInfos:         file_iot_command_v1_internal_service_proto_enumTypes,
 		MessageInfos:      file_iot_command_v1_internal_service_proto_msgTypes,
 	}.Build()
 	File_iot_command_v1_internal_service_proto = out.File

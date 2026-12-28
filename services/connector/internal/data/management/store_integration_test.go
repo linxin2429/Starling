@@ -151,7 +151,8 @@ func testRegistry(t *testing.T, s *Store) {
 	require.ErrorIs(t, err, admin.ErrUnavailable)
 	v := session.Session{
 		TenantID: d.TenantID, ProductID: d.ProductID, DeviceID: d.DeviceID,
-		Node: "node-1", Epoch: 42, Revision: 2, ConnectionID: "connect-42", MQTTVersion: "5", ConnectTime: time.UnixMilli(42).UTC(),
+		Node: "node-1", Epoch: 42, Revision: 2, ConnectionID: "testpk001.sensor-1#42",
+		MQTTVersion: "5", ConnectTime: time.UnixMilli(42).UTC(),
 	}
 	require.NoError(t, s.client.HSet(ctx, key, session.Encode(v)).Err())
 	got, err := s.Lookup(ctx, d)

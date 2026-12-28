@@ -14,6 +14,7 @@ type BuiltinRole struct {
 	Code         string
 	TemplateCode string
 	DataScope    DataScope
+	Permissions  []string
 }
 
 // NewBuiltinRole 是待创建的内置角色。
@@ -27,7 +28,7 @@ type NewBuiltinRole struct {
 
 // BuiltinRoleRepo 是内置角色的仓储（data 实现，必须在租户事务内调用）。
 type BuiltinRoleRepo interface {
-	// ListBuiltinRoles 返回租户的全部内置角色。
+	// ListBuiltinRoles 返回租户的全部内置角色，含实际生效的权限和数据范围。
 	ListBuiltinRoles(ctx context.Context, tenantID uuid.UUID) ([]BuiltinRole, error)
 	// InsertBuiltinRole 创建内置角色（template_code = code）；编码已被自定义角色占用时返回 ErrRoleCodeDuplicated。
 	InsertBuiltinRole(ctx context.Context, tenantID uuid.UUID, r NewBuiltinRole) error
@@ -72,22 +73,31 @@ func NewCatalogSyncer(tx Transactor, cat *Catalog, tenants TenantReader, roles B
 	}
 }
 
-// ApplyTemplates 按当前目录写入租户的内置角色：补建缺失的角色，重写已有内置角色的显示名、数据范围与权限。
-// 返回涉及的角色编码。必须在租户事务内调用（CreateTenant、bootstrap 与 SyncTenant 共用）。
+// ApplyTemplates 在开通租户的事务中按当前目录写入内置角色，返回角色编码。
+// 已有租户升级使用 SyncTenant，同时处理权限版本与长期授权。
 func (s *CatalogSyncer) ApplyTemplates(ctx context.Context, tenantID uuid.UUID, platform bool) ([]string, error) {
+	codes, _, err := s.applyTemplates(ctx, tenantID, platform)
+	return codes, err
+}
+
+// applyTemplates 在覆盖旧角色前核对授权连续性。租户可能跨版本升级，以库中实际权限为准。
+func (s *CatalogSyncer) applyTemplates(ctx context.Context, tenantID uuid.UUID, platform bool) (
+	codes []string, reduced bool, err error,
+) {
 	existing, err := s.roles.ListBuiltinRoles(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	byTemplate := make(map[string]BuiltinRole, len(existing))
 	for _, r := range existing {
 		byTemplate[r.TemplateCode] = r
 	}
-	var codes []string
 	templates := s.catalog.TemplatesFor(platform)
+	codes = make([]string, 0, len(templates))
 	for i := range templates {
 		tpl := &templates[i]
-		roleID := byTemplate[tpl.Code].ID
+		old := byTemplate[tpl.Code]
+		roleID := old.ID
 		if roleID == uuid.Nil {
 			roleID = s.ids.New()
 			err = s.roles.InsertBuiltinRole(ctx, tenantID, NewBuiltinRole{
@@ -95,25 +105,28 @@ func (s *CatalogSyncer) ApplyTemplates(ctx context.Context, tenantID uuid.UUID, 
 				DataScope: tpl.DataScope,
 			})
 		} else {
+			if old.DataScope != tpl.DataScope || permissionsReduced(old.Permissions, tpl.Permissions) {
+				reduced = true
+			}
 			err = s.roles.UpdateBuiltinRole(ctx, tenantID, roleID, tpl.Name.Zh, tpl.Description.Zh, tpl.DataScope)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("写入内置角色 %s: %w", tpl.Code, err)
+			return nil, false, fmt.Errorf("写入内置角色 %s: %w", tpl.Code, err)
 		}
 		if err := s.roles.ReplaceRolePermissions(ctx, tenantID, roleID, tpl.Permissions); err != nil {
-			return nil, fmt.Errorf("写入内置角色 %s 的权限: %w", tpl.Code, err)
+			return nil, false, fmt.Errorf("写入内置角色 %s 的权限: %w", tpl.Code, err)
 		}
 		codes = append(codes, tpl.Code)
 	}
 	if err := s.roles.SetCatalogVersion(ctx, tenantID, s.catalog.Version()); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	slices.Sort(codes)
-	return codes, nil
+	return codes, reduced, nil
 }
 
 // SyncTenant 同步一个租户：租户级串行（tenant_setting FOR UPDATE）下，库中版本更小时写入内置角色、递增 perm_version、
-// 发布 permission.changed（REASON_ROLE_TEMPLATE_CHANGED）并记审计。返回是否发生了更新。
+// 发布 permission.changed 并记审计。只有内置角色的权限减少或数据范围改变时才推进 grant_epoch。返回是否更新。
 func (s *CatalogSyncer) SyncTenant(ctx context.Context, tenantID uuid.UUID) (bool, error) {
 	updated := false
 	err := s.tx.InTx(ctx, tenantID, func(ctx context.Context) error {
@@ -129,17 +142,19 @@ func (s *CatalogSyncer) SyncTenant(ctx context.Context, tenantID uuid.UUID) (boo
 		if err != nil {
 			return err
 		}
-		codes, err := s.ApplyTemplates(ctx, tenantID, tenant.IsPlatform)
+		codes, reduced, err := s.applyTemplates(ctx, tenantID, tenant.IsPlatform)
 		if err != nil {
 			return err
 		}
 		if _, err := s.versions.BumpPerm(ctx, tenantID, PermReasonRoleTemplateChanged, codes); err != nil {
 			return err
 		}
-		// 旧目录来源可跨多个版本，不能从当前模板推断原权限的连续性。
-		if err := s.versions.invalidateShared(ctx, s.auditor, tenantID,
-			PermReasonRoleTemplateChanged.String()); err != nil {
-			return err
+		// 纯增权仍需刷新权限缓存，但保留已核准的规则、订阅和任务的授权代次。
+		if reduced {
+			if err := s.versions.invalidateShared(ctx, s.auditor, tenantID,
+				PermReasonRoleTemplateChanged.String()); err != nil {
+				return err
+			}
 		}
 		updated = true
 		return s.auditor.Record(ctx, AuditEntry{

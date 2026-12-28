@@ -27,9 +27,11 @@ func TestCallerAuthorizerPreinitsDenials(t *testing.T) {
 
 	methods := internalMethods()
 	assert.ElementsMatch(t, []string{
+		"/iot.product.v1.InternalService/BatchGetTenantUsage",
 		"/iot.product.v1.InternalService/ResolveProductConfig", "/iot.product.v1.InternalService/ResolveThingModel",
 		"/iot.product.v1.InternalService/ResolveStorageSchema", "/iot.product.v1.InternalService/VerifyProductSignature",
 		"/iot.product.v1.InternalService/ResolveProductScript",
+		"/iot.product.v1.InternalService/ResolvePurge", "/iot.product.v1.InternalService/ReportPurge",
 	}, methods)
 	// 白名单与 unknown 对应全部内部方法，均为 result="denied" 且值为 0
 	n, err := promtestutil.GatherAndCount(reg, "iot_product_internal_calls_total")

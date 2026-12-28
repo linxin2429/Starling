@@ -9,12 +9,26 @@ import "google/protobuf/timestamp.proto";
 import "iot/alarm/v1/types.proto";
 import "iot/command/v1/internal_service.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/usage.proto";
 import "iot/rule/v1/definition.proto";
 import "iot/rule/v1/sink.proto";
 
 // InternalService 由 rule-eval 提供。仅接受独立签发的服务身份、登记的方法和租户作用域。
 // 调用方按业务键核对事实，未取得明确结论时不可派生新的副作用。
 service InternalService {
+  // BatchGetTenantUsage 仅供 data 采样。返回 rules_per_tenant、subscriptions_per_tenant，规则数不含受管规则。
+  // 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:tenantUsage:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // UpsertManagedRule 受理 alarm 提供的下一修订。同修订同摘要复用已有发布，不同摘要报冲突。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     api-linter: core::0136::response-message-name=disabled

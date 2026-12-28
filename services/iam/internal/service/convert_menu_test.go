@@ -45,7 +45,7 @@ func menuSvcService(t *testing.T) (*MenuService, context.Context) {
 	tenants.EXPECT().GetTenant(gomock.Any(), tenant).Return(&biz.Tenant{ID: tenant, PlanCode: "basic"}, nil).AnyTimes()
 	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
-	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil)), pager)
+	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants)), pager)
 	ctx := principal.WithPrincipal(context.Background(), &principal.Principal{
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: tenant.String(),
 	})
@@ -167,7 +167,7 @@ func TestMenuServiceTenantError(t *testing.T) {
 	tenants.EXPECT().GetTenant(gomock.Any(), gomock.Any()).Return(nil, biz.ErrTenantNotFound).Times(2)
 	pager, err := pagination.NewPager("0123456789abcdef0123456789abcdef", "")
 	require.NoError(t, err)
-	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil)), pager)
+	svc := NewMenuService(biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants)), pager)
 	ctx := principal.WithPrincipal(context.Background(), &principal.Principal{
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: uuid.NewString(),
 	})

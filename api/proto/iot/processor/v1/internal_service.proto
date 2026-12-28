@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package iot.processor.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/event/v1/device_event.proto";
+
+// InternalService 只接受白名单内 data 的服务主体，供 data-writer 重算留存的上行报文。
+service InternalService {
+  // RenderUplink 按当前物模型和脚本解码，不发布、不应答，不读写去重窗口、计划、限速、配额或追踪。
+  // 只重算属性、事件、批量与透传上行，其他 Topic 逐项返回 501。调用时限 10 秒。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供内部只读计算，不暴露 HTTP 路由。 --)
+  rpc RenderUplink(RenderUplinkRequest) returns (RenderUplinkResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "processor:uplink:render"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// RenderUplinkRequest 只接受一个租户内已授权的设备报文。
+message RenderUplinkRequest {
+  // Item 来自未被裁剪的真实报文，保留原先的身份、时间和字节。
+  message Item {
+    // 原信封 mid，用于确定性派生各事件的 mid。
+    string mid = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.uuid = true
+    ];
+    // 原产品 ID。
+    string product_id = 2 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.uuid = true
+    ];
+    // 原设备 ID，子设备报文按子设备自身计。
+    string device_id = 3 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.uuid = true
+    ];
+    // 原始上行 Topic。
+    string topic = 4 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string = {
+        min_bytes: 1
+        max_bytes: 256
+      }
+    ];
+    // 原信封的接收时间。
+    google.protobuf.Timestamp receive_time = 5 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).required = true
+    ];
+    // 未截断的原文，最长 16 KiB，禁止记录到日志。空报文也交给处理器逐项判定。
+    bytes payload = 6 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).bytes.max_len = 16384,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+  }
+
+  // 原报文所属的租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 按接收时间与 mid 升序排列，调用方每次最多发送 1 MiB 原文。
+  repeated Item items = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+}
+
+// RenderUplinkResponse 是与请求同序的非空前缀。调用方须逐项核对返回事件的租户、产品和设备。
+message RenderUplinkResponse {
+  // Result 是一条原始报文的处理结果。
+  message Result {
+    // 设备协议结果码，非 200 时不返回任何事件。
+    int32 code = 1 [(buf.validate.field).int32.gt = 0];
+    // 简短的失败原因，不含原文。
+    string reason = 2 [(buf.validate.field).string.max_bytes = 64];
+    // 只返回属性与事件，没有来源坐标或实时资格，禁止发布到 EVENTS。
+    // (-- api-linter: core::0215::foreign-type-reference=disabled
+    //     aip.dev/not-precedent: 重算与实时处理共用同一个标准化事件模型，避免写入时丢失类型和时间。 --)
+    repeated iot.event.v1.DeviceEvent events = 3 [(buf.validate.field).repeated.max_items = 500];
+    option (buf.validate.message).cel = {
+      id: "render_uplink.events"
+      message: "只有成功结果可以携带无来源证明和实时资格的属性或事件"
+      expression:
+        "(this.code == 200 || size(this.events) == 0) && this.events.all(e, "
+        "(e.type == 2 && has(e.event)) || (e.type == 1 && has(e.property) && "
+        "e.property.source_seq == 0 && e.property.source_epoch == '' && !has(e.property.source_partition) && "
+        "e.property.points.all(p, !has(p.rule_eligible))))"
+    };
+  }
+  // 编码大小将超过 3 MiB 时提前结束，调用方从第一个未返回项继续。
+  repeated Result results = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 100
+  }];
+}

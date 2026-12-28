@@ -423,7 +423,9 @@ type ConnectionTrace struct {
 	// P2 的 MQTT 直连为 secret 或 x509；认证前被拒绝而无法确定时为空。
 	AuthMethod string `protobuf:"bytes,16,opt,name=auth_method,json=authMethod,proto3" json:"auth_method,omitempty"`
 	// 平台实际采用的 Keep Alive，只在 CONNECTED 时填写；设备取值越界时为截断后的值（30～1200 秒，协议 §11.2）。
-	Keepalive     *durationpb.Duration `protobuf:"bytes,17,opt,name=keepalive,proto3" json:"keepalive,omitempty"`
+	Keepalive *durationpb.Duration `protobuf:"bytes,17,opt,name=keepalive,proto3" json:"keepalive,omitempty"`
+	// 子设备上下线、代理发布或订阅被拒绝时，填写网关设备 ID。直连时为空。
+	GatewayId     string `protobuf:"bytes,18,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -577,6 +579,13 @@ func (x *ConnectionTrace) GetKeepalive() *durationpb.Duration {
 	return nil
 }
 
+func (x *ConnectionTrace) GetGatewayId() string {
+	if x != nil {
+		return x.GatewayId
+	}
+	return ""
+}
+
 var File_iot_event_v1_trace_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_trace_proto_rawDesc = "" +
@@ -611,7 +620,7 @@ const file_iot_event_v1_trace_proto_rawDesc = "" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\bprotocol\x12\x1c\n" +
 	"\tsimulated\x18\x13 \x01(\bR\tsimulated\x12\x1c\n" +
 	"\tduplicate\x18\x14 \x01(\bR\tduplicate\x12+\n" +
-	"\adropped\x18\x15 \x03(\tB\x11\xbaH\x0e\x92\x01\v\x10\xf4\x03\"\x06r\x04\x10\x01(aR\adropped\"\xbf\x06\n" +
+	"\adropped\x18\x15 \x03(\tB\x11\xbaH\x0e\x92\x01\v\x10\xf4\x03\"\x06r\x04\x10\x01(aR\adropped\"\xeb\x06\n" +
 	"\x0fConnectionTrace\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x02id\x12A\n" +
 	"\x04kind\x18\x02 \x01(\x0e2!.iot.event.v1.ConnectionTraceKindB\n" +
@@ -639,7 +648,9 @@ const file_iot_event_v1_trace_proto_rawDesc = "" +
 	"\x05count\x18\x0f \x01(\x05B\a\xbaH\x04\x1a\x02(\x01R\x05count\x12N\n" +
 	"\vauth_method\x18\x10 \x01(\tB-\xbaH*\xd8\x01\x01r%R\x06secretR\x04x509R\x04jitpR\x03pskR\x05tokenR\x03subR\n" +
 	"authMethod\x12G\n" +
-	"\tkeepalive\x18\x11 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\xff\xff\x032\x00R\tkeepalive*\x8f\x02\n" +
+	"\tkeepalive\x18\x11 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\xff\xff\x032\x00R\tkeepalive\x12*\n" +
+	"\n" +
+	"gateway_id\x18\x12 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tgatewayId*\x8f\x02\n" +
 	"\x13ConnectionTraceKind\x12%\n" +
 	"!CONNECTION_TRACE_KIND_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fCONNECTION_TRACE_KIND_CONNECTED\x10\x01\x12*\n" +

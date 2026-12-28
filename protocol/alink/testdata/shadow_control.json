@@ -1,0 +1,1 @@
+{"id":"0190f3f0-8f40-7c32-ad5e-60718293a4b5","version":"1.0","ts":1731045600000,"method":"control","params":{"state":{"desired":{"color":"red","brightness":80}},"metadata":{"desired":{"color":{"timestamp":1731045600000},"brightness":{"timestamp":1731045500000}}},"version":12}}

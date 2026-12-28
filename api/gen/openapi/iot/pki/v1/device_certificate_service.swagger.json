@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "DeviceCertificateService",
-      "description": "DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。\n签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。\n证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。"
+      "description": "DeviceCertificateService 管理平台中间 CA 与租户 CA 签发的设备客户端证书。租户与数据范围来自认证主体。\n签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。\n证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。"
     }
   ],
   "consumes": [
@@ -19,7 +19,7 @@
   "paths": {
     "/api/v1/deviceCertificates": {
       "get": {
-        "summary": "ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，\n例如 product_key=\"a1B2c3D4e5F\" AND device_name=\"pump-001\"。非 ALL 范围必须指定该组合。\n过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。",
+        "summary": "ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，\n例如 product_key=\"a1B2c3D4e5F\" AND device_name=\"pump-001\"。非 ALL 范围必须指定该组合。\n还可按 issuer_id 的等值条件筛选某个 CA 签发的设备证书。\n过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。",
         "operationId": "DeviceCertificateService_ListDeviceCertificates",
         "responses": {
           "200": {
@@ -55,7 +55,7 @@
           },
           {
             "name": "filter",
-            "description": "同时指定 product_key 和 device_name 的等值条件。仅 ALL 可以省略。",
+            "description": "支持 issuer_id 和 product_key、device_name 组合的等值过滤。仅 ALL 可省略产品与设备组合。",
             "in": "query",
             "required": false,
             "type": "string"
@@ -221,7 +221,7 @@
         },
         "issuerId": {
           "type": "string",
-          "title": "签发中间 CA 的 ID（UUID）。",
+          "title": "平台中间 CA 或租户 CA 的 ID（UUID）。",
           "readOnly": true
         },
         "certificatePem": {
@@ -231,7 +231,7 @@
         },
         "caChainPem": {
           "type": "string",
-          "title": "PEM 证书链，依次为中间 CA 和根 CA。",
+          "title": "平台证书的 PEM 证书链依次为中间 CA 和根 CA。租户证书只返回直接签发者的 CA 证书。",
           "readOnly": true
         },
         "state": {
@@ -272,9 +272,47 @@
         "etag": {
           "type": "string",
           "title": "并发令牌。自然过期不递增版本。"
+        },
+        "issuerType": {
+          "$ref": "#/definitions/iot.pki.v1.DeviceCertificate.IssuerType",
+          "title": "证书签发方。",
+          "readOnly": true
+        },
+        "replaces": {
+          "type": "string",
+          "title": "轮换签发时被替换的旧证书资源名。",
+          "readOnly": true
+        },
+        "firstUseTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "轮换证书首次用于成功建立会话的时间。",
+          "readOnly": true
+        },
+        "retireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "后继证书首次使用后，本证书宽限期的结束时间。",
+          "readOnly": true
+        },
+        "revokeReason": {
+          "type": "string",
+          "title": "吊销原因，取 manual、superseded、device_deleted、ca_deleted 或 ca_crl。未吊销时为空。",
+          "readOnly": true
         }
       },
       "title": "DeviceCertificate 是设备的公开证书及不可变的签发绑定。"
+    },
+    "iot.pki.v1.DeviceCertificate.IssuerType": {
+      "type": "string",
+      "enum": [
+        "ISSUER_TYPE_UNSPECIFIED",
+        "ISSUER_TYPE_PLATFORM",
+        "ISSUER_TYPE_TENANT"
+      ],
+      "default": "ISSUER_TYPE_UNSPECIFIED",
+      "description": "- ISSUER_TYPE_UNSPECIFIED: 旧版本未设置，按平台中间 CA 处理。\n - ISSUER_TYPE_PLATFORM: 平台中间 CA。\n - ISSUER_TYPE_TENANT: 租户登记的 CA。",
+      "title": "IssuerType 表示证书签发方。"
     },
     "iot.pki.v1.DeviceCertificate.State": {
       "type": "string",

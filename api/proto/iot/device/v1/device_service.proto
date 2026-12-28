@@ -58,8 +58,8 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 // 的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，
 // 同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。
 // request_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。
-// 对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，
-// 需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。
+// 对认证可见的变化（创建、禁用、启用、重置密钥、删除、归属变化）在同一事务内经 outbox 发布 dom.device.device.changed，
+// 需要断开连接的变化（禁用、重置密钥、删除、解除与改挂）另发布 dom.device.device.access_revoked（ADR-0035）。
 service DeviceService {
   // GetDevice 获取单个设备。设备不可见返回 DEVICE_NOT_FOUND。
   rpc GetDevice(GetDeviceRequest) returns (Device) {
@@ -308,6 +308,57 @@ service DeviceService {
       ]
     };
   }
+
+  // ListSubDevices 按设备 ID 升序列出网关下对调用方可见的子设备，按 READ 动作核对资源授权。
+  // 网关不可见返回 DEVICE_NOT_FOUND，节点类型不符返回 DEVICE_NOT_GATEWAY。
+  rpc ListSubDevices(ListSubDevicesRequest) returns (ListSubDevicesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/subDevices"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "device:topology:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // AttachSubDevices 以整批事务挂载子设备。重复挂载到同一网关不改变归属，禁用设备可以挂载。
+  // 网关与成员均须在调用方数据范围内，任一不可见返回 DEVICE_NOT_FOUND。不允许直接改挂（DEVICE_ALREADY_ATTACHED），
+  // 节点类型不符返回 DEVICE_NOT_GATEWAY 或 DEVICE_NOT_SUB_DEVICE，超过 sub_devices_per_gateway 返回 QUOTA_EXCEEDED。
+  rpc AttachSubDevices(AttachSubDevicesRequest) returns (AttachSubDevicesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:attachSubDevices"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:topology:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DetachSubDevices 以整批事务解除归属，网关与子设备的可见性和节点类型检查同 AttachSubDevices。
+  // 未挂载在该网关的成员视为已解除，禁用设备可以解除。只断开被解除的旧子设备会话。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 解除关系不删除设备，按网关契约返回空响应。 --)
+  rpc DetachSubDevices(DetachSubDevicesRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*}:detachSubDevices"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:topology:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
 }
 
 // Device 是租户内某个产品下的设备。
@@ -406,6 +457,29 @@ message Device {
   // 乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret
   // 带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。
   string etag = 14 [(google.api.field_behavior) = OPTIONAL];
+  // 默认模块最近上报的固件版本，未上报时为空。
+  string firmware_version = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 所属网关资源名 devices/{device}，未挂载或调用方不可见该网关时为空。
+  string gateway = 16 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 挂载到当前网关的时间，未挂载时为空。
+  google.protobuf.Timestamp attach_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备自行上报的标签，键值合计至多 4096 字节，独立于用户标签。只在 GetDevice 返回，
+  // ListDevices 不返回以控制响应大小。支持 reported_tags.<key> 检索，权限与告警范围应使用用户标签。
+  map<string, string> reported_tags = 18 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map = {
+      max_pairs: 100
+      keys: {
+        string: {pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}
+      }
+      values: {
+        string: {max_bytes: 256}
+      }
+    }
+  ];
 }
 
 // GetDeviceRequest 获取设备的请求。
@@ -712,4 +786,105 @@ message DebugDeviceRequest {
 message DebugDeviceResponse {
   // 模拟上行的消息 ID（UUIDv7），在报文日志、消息全链路与实时推送中标识本次注入。
   string mid = 1;
+}
+
+// ListSubDevicesRequest 查询一个网关下的子设备。
+message ListSubDevicesRequest {
+  // 网关设备资源名。
+  // (-- api-linter: core::0132::resource-reference-type=disabled
+  //     api-linter: core::0132::request-parent-valid-reference=disabled
+  //     aip.dev/not-precedent: 网关与子设备共用顶层资源 devices/{device}，parent 表示可变归属，不改变资源名。 --)
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，默认 50，最大 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 500
+    }
+  ];
+  // 上一页返回的 next_page_token。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListSubDevicesResponse 是一页可见子设备。
+message ListSubDevicesResponse {
+  // 按设备 ID 升序排列。
+  // (-- api-linter: core::0158::response-plural-first-field=disabled
+  //     aip.dev/not-precedent: 子设备沿用 Device 类型，集合名与网关下 subDevices 路径一致。 --)
+  repeated Device sub_devices = 1;
+  // 下一页令牌，空表示没有下一页。
+  string next_page_token = 2;
+  // 该网关下调用方可见的子设备总数。
+  int32 total_size = 3;
+}
+
+// AttachSubDevicesRequest 批量挂载子设备。
+message AttachSubDevicesRequest {
+  // 网关设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 子设备资源名，1～100 个，不可重复。
+  repeated string sub_devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AttachSubDevicesResponse 是挂载后的子设备列表。
+message AttachSubDevicesResponse {
+  // 设备状态与归属，顺序与请求一致。
+  repeated Device sub_devices = 1;
+}
+
+// DetachSubDevicesRequest 批量解除挂载子设备。
+message DetachSubDevicesRequest {
+  // 网关设备资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 子设备资源名，1～100 个，不可重复。
+  repeated string sub_devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }

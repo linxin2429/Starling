@@ -14,6 +14,7 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	fieldmaskpb "google.golang.org/protobuf/types/known/fieldmaskpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -583,12 +584,1184 @@ func (*RevokeAccountSessionResponse) Descriptor() ([]byte, []int) {
 	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{8}
 }
 
+// AccountMfa 本人的验证器绑定状态。
+// (-- api-linter: core::0123::resource-name-components-alternate=disabled
+//
+//	api-linter: core::0123::resource-pattern-singular=disabled
+//	aip.dev/not-precedent: account/mfa 是本人的固定单例子资源，路径不包含账号标识。 --)
+type AccountMfa struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 资源名，固定为 account/mfa。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 是否已绑定验证器。
+	Enrolled bool `protobuf:"varint,2,opt,name=enrolled,proto3" json:"enrolled,omitempty"`
+	// 确认绑定时间，尚未绑定时为空。
+	EnrollTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=enroll_time,json=enrollTime,proto3" json:"enroll_time,omitempty"`
+	// 剩余的一次性恢复码数量。
+	RemainingRecoveryCodeCount int32 `protobuf:"varint,4,opt,name=remaining_recovery_code_count,json=remainingRecoveryCodeCount,proto3" json:"remaining_recovery_code_count,omitempty"`
+	// 现行安全策略是否要求本人启用第二步。
+	Enforced      bool `protobuf:"varint,5,opt,name=enforced,proto3" json:"enforced,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccountMfa) Reset() {
+	*x = AccountMfa{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountMfa) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountMfa) ProtoMessage() {}
+
+func (x *AccountMfa) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccountMfa.ProtoReflect.Descriptor instead.
+func (*AccountMfa) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AccountMfa) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AccountMfa) GetEnrolled() bool {
+	if x != nil {
+		return x.Enrolled
+	}
+	return false
+}
+
+func (x *AccountMfa) GetEnrollTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EnrollTime
+	}
+	return nil
+}
+
+func (x *AccountMfa) GetRemainingRecoveryCodeCount() int32 {
+	if x != nil {
+		return x.RemainingRecoveryCodeCount
+	}
+	return 0
+}
+
+func (x *AccountMfa) GetEnforced() bool {
+	if x != nil {
+		return x.Enforced
+	}
+	return false
+}
+
+// GetAccountMfaRequest 读取本人验证器状态。
+type GetAccountMfaRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 资源名，固定为 account/mfa。
+	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAccountMfaRequest) Reset() {
+	*x = GetAccountMfaRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAccountMfaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAccountMfaRequest) ProtoMessage() {}
+
+func (x *GetAccountMfaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAccountMfaRequest.ProtoReflect.Descriptor instead.
+func (*GetAccountMfaRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetAccountMfaRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// StartAccountMfaEnrollmentRequest 初始化本人的验证器。
+type StartAccountMfaEnrollmentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartAccountMfaEnrollmentRequest) Reset() {
+	*x = StartAccountMfaEnrollmentRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartAccountMfaEnrollmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartAccountMfaEnrollmentRequest) ProtoMessage() {}
+
+func (x *StartAccountMfaEnrollmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartAccountMfaEnrollmentRequest.ProtoReflect.Descriptor instead.
+func (*StartAccountMfaEnrollmentRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *StartAccountMfaEnrollmentRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *StartAccountMfaEnrollmentRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// StartAccountMfaEnrollmentResponse 本人的验证器密钥，仅本次向客户端交付。
+type StartAccountMfaEnrollmentResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 验证器密钥，20 字节随机值的无填充 base32 编码。
+	Secret string `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	// 包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。
+	OtpauthUri    string `protobuf:"bytes,2,opt,name=otpauth_uri,json=otpauthUri,proto3" json:"otpauth_uri,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartAccountMfaEnrollmentResponse) Reset() {
+	*x = StartAccountMfaEnrollmentResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartAccountMfaEnrollmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartAccountMfaEnrollmentResponse) ProtoMessage() {}
+
+func (x *StartAccountMfaEnrollmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartAccountMfaEnrollmentResponse.ProtoReflect.Descriptor instead.
+func (*StartAccountMfaEnrollmentResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *StartAccountMfaEnrollmentResponse) GetSecret() string {
+	if x != nil {
+		return x.Secret
+	}
+	return ""
+}
+
+func (x *StartAccountMfaEnrollmentResponse) GetOtpauthUri() string {
+	if x != nil {
+		return x.OtpauthUri
+	}
+	return ""
+}
+
+// CompleteAccountMfaEnrollmentRequest 确认本人绑定。
+type CompleteAccountMfaEnrollmentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 新验证器生成的 6 位动态验证码。
+	Code string `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteAccountMfaEnrollmentRequest) Reset() {
+	*x = CompleteAccountMfaEnrollmentRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteAccountMfaEnrollmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteAccountMfaEnrollmentRequest) ProtoMessage() {}
+
+func (x *CompleteAccountMfaEnrollmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteAccountMfaEnrollmentRequest.ProtoReflect.Descriptor instead.
+func (*CompleteAccountMfaEnrollmentRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *CompleteAccountMfaEnrollmentRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *CompleteAccountMfaEnrollmentRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// CompleteAccountMfaEnrollmentResponse 绑定成功后交付的恢复码。
+type CompleteAccountMfaEnrollmentResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+	RecoveryCodes []string `protobuf:"bytes,1,rep,name=recovery_codes,json=recoveryCodes,proto3" json:"recovery_codes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteAccountMfaEnrollmentResponse) Reset() {
+	*x = CompleteAccountMfaEnrollmentResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteAccountMfaEnrollmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteAccountMfaEnrollmentResponse) ProtoMessage() {}
+
+func (x *CompleteAccountMfaEnrollmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteAccountMfaEnrollmentResponse.ProtoReflect.Descriptor instead.
+func (*CompleteAccountMfaEnrollmentResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *CompleteAccountMfaEnrollmentResponse) GetRecoveryCodes() []string {
+	if x != nil {
+		return x.RecoveryCodes
+	}
+	return nil
+}
+
+// DisableAccountMfaRequest 停用本人的验证器。
+type DisableAccountMfaRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// 当前验证器的 6 位动态验证码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableAccountMfaRequest) Reset() {
+	*x = DisableAccountMfaRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableAccountMfaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableAccountMfaRequest) ProtoMessage() {}
+
+func (x *DisableAccountMfaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableAccountMfaRequest.ProtoReflect.Descriptor instead.
+func (*DisableAccountMfaRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *DisableAccountMfaRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *DisableAccountMfaRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *DisableAccountMfaRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// RegenerateAccountRecoveryCodesRequest 重新生成本人的恢复码。
+type RegenerateAccountRecoveryCodesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// 当前验证器的 6 位动态验证码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegenerateAccountRecoveryCodesRequest) Reset() {
+	*x = RegenerateAccountRecoveryCodesRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegenerateAccountRecoveryCodesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegenerateAccountRecoveryCodesRequest) ProtoMessage() {}
+
+func (x *RegenerateAccountRecoveryCodesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegenerateAccountRecoveryCodesRequest.ProtoReflect.Descriptor instead.
+func (*RegenerateAccountRecoveryCodesRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *RegenerateAccountRecoveryCodesRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *RegenerateAccountRecoveryCodesRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *RegenerateAccountRecoveryCodesRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// DisableAccountMfaResponse 已停用本人的验证器。
+type DisableAccountMfaResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableAccountMfaResponse) Reset() {
+	*x = DisableAccountMfaResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableAccountMfaResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableAccountMfaResponse) ProtoMessage() {}
+
+func (x *DisableAccountMfaResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableAccountMfaResponse.ProtoReflect.Descriptor instead.
+func (*DisableAccountMfaResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{17}
+}
+
+// RegenerateAccountRecoveryCodesResponse 重新生成的恢复码。
+type RegenerateAccountRecoveryCodesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+	RecoveryCodes []string `protobuf:"bytes,1,rep,name=recovery_codes,json=recoveryCodes,proto3" json:"recovery_codes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegenerateAccountRecoveryCodesResponse) Reset() {
+	*x = RegenerateAccountRecoveryCodesResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegenerateAccountRecoveryCodesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegenerateAccountRecoveryCodesResponse) ProtoMessage() {}
+
+func (x *RegenerateAccountRecoveryCodesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegenerateAccountRecoveryCodesResponse.ProtoReflect.Descriptor instead.
+func (*RegenerateAccountRecoveryCodesResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RegenerateAccountRecoveryCodesResponse) GetRecoveryCodes() []string {
+	if x != nil {
+		return x.RecoveryCodes
+	}
+	return nil
+}
+
+// ListAccountIdentitiesRequest 列出本人已关联的外部身份。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//
+//	aip.dev/not-precedent: 本人身份关联只从登录会话选取账号，禁止提交目标用户。 --)
+type ListAccountIdentitiesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每页条数，默认和上限均为 5。
+	PageSize int32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上页返回的 next_page_token。
+	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAccountIdentitiesRequest) Reset() {
+	*x = ListAccountIdentitiesRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAccountIdentitiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAccountIdentitiesRequest) ProtoMessage() {}
+
+func (x *ListAccountIdentitiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAccountIdentitiesRequest.ProtoReflect.Descriptor instead.
+func (*ListAccountIdentitiesRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ListAccountIdentitiesRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListAccountIdentitiesRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+// ListAccountIdentitiesResponse 本人的身份源关联，最多 5 项。
+type ListAccountIdentitiesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人已关联的外部身份。
+	// (-- api-linter: core::0132::response-unknown-fields=disabled
+	//     aip.dev/not-precedent: 关联列表是外部身份的只读投影，沿用 URL 中的集合名 identities。 --)
+	Identities []*UserIdentity `protobuf:"bytes,1,rep,name=identities,proto3" json:"identities,omitempty"`
+	// 下一页令牌，末页为空。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAccountIdentitiesResponse) Reset() {
+	*x = ListAccountIdentitiesResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAccountIdentitiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAccountIdentitiesResponse) ProtoMessage() {}
+
+func (x *ListAccountIdentitiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAccountIdentitiesResponse.ProtoReflect.Descriptor instead.
+func (*ListAccountIdentitiesResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ListAccountIdentitiesResponse) GetIdentities() []*UserIdentity {
+	if x != nil {
+		return x.Identities
+	}
+	return nil
+}
+
+func (x *ListAccountIdentitiesResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// StartAccountIdentityLinkRequest 发起本人 OIDC 身份关联。
+type StartAccountIdentityLinkRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// 本人已启用第二步时须提供动态验证码。
+	MfaCode string `protobuf:"bytes,2,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartAccountIdentityLinkRequest) Reset() {
+	*x = StartAccountIdentityLinkRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartAccountIdentityLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartAccountIdentityLinkRequest) ProtoMessage() {}
+
+func (x *StartAccountIdentityLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartAccountIdentityLinkRequest.ProtoReflect.Descriptor instead.
+func (*StartAccountIdentityLinkRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *StartAccountIdentityLinkRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *StartAccountIdentityLinkRequest) GetMfaCode() string {
+	if x != nil {
+		return x.MfaCode
+	}
+	return ""
+}
+
+func (x *StartAccountIdentityLinkRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *StartAccountIdentityLinkRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// StartAccountIdentityLinkResponse 跳转授权所需的绑定信息。
+type StartAccountIdentityLinkResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 带 state、nonce 与 PKCE 挑战值的授权地址。
+	AuthorizationUrl string `protobuf:"bytes,1,opt,name=authorization_url,json=authorizationUrl,proto3" json:"authorization_url,omitempty"`
+	// 当前浏览器会话保存的随机绑定值，回调时原样提交。
+	BrowserBinding string `protobuf:"bytes,2,opt,name=browser_binding,json=browserBinding,proto3" json:"browser_binding,omitempty"`
+	// 状态的到期时间，自签发起 10 分钟。
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartAccountIdentityLinkResponse) Reset() {
+	*x = StartAccountIdentityLinkResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartAccountIdentityLinkResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartAccountIdentityLinkResponse) ProtoMessage() {}
+
+func (x *StartAccountIdentityLinkResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartAccountIdentityLinkResponse.ProtoReflect.Descriptor instead.
+func (*StartAccountIdentityLinkResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *StartAccountIdentityLinkResponse) GetAuthorizationUrl() string {
+	if x != nil {
+		return x.AuthorizationUrl
+	}
+	return ""
+}
+
+func (x *StartAccountIdentityLinkResponse) GetBrowserBinding() string {
+	if x != nil {
+		return x.BrowserBinding
+	}
+	return ""
+}
+
+func (x *StartAccountIdentityLinkResponse) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
+// CompleteAccountIdentityLinkRequest 在原会话中完成本人关联。
+type CompleteAccountIdentityLinkRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 发起授权时生成的单次状态，含租户路由信息。
+	State string `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	// 身份源返回的单次授权码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 发起授权的浏览器会话持有的绑定值。
+	BrowserBinding string `protobuf:"bytes,3,opt,name=browser_binding,json=browserBinding,proto3" json:"browser_binding,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteAccountIdentityLinkRequest) Reset() {
+	*x = CompleteAccountIdentityLinkRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteAccountIdentityLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteAccountIdentityLinkRequest) ProtoMessage() {}
+
+func (x *CompleteAccountIdentityLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteAccountIdentityLinkRequest.ProtoReflect.Descriptor instead.
+func (*CompleteAccountIdentityLinkRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *CompleteAccountIdentityLinkRequest) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *CompleteAccountIdentityLinkRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *CompleteAccountIdentityLinkRequest) GetBrowserBinding() string {
+	if x != nil {
+		return x.BrowserBinding
+	}
+	return ""
+}
+
+func (x *CompleteAccountIdentityLinkRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// CompleteAccountIdentityLinkResponse 本人的关联结果。
+type CompleteAccountIdentityLinkResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 新关联的 OIDC 身份。
+	Identity      *UserIdentity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteAccountIdentityLinkResponse) Reset() {
+	*x = CompleteAccountIdentityLinkResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteAccountIdentityLinkResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteAccountIdentityLinkResponse) ProtoMessage() {}
+
+func (x *CompleteAccountIdentityLinkResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteAccountIdentityLinkResponse.ProtoReflect.Descriptor instead.
+func (*CompleteAccountIdentityLinkResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *CompleteAccountIdentityLinkResponse) GetIdentity() *UserIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+// LinkAccountLdapIdentityRequest 关联本人的目录账号，两个口令分别用于本地和目录校验。
+type LinkAccountLdapIdentityRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+	Password string `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	// 本人已启用第二步时须提供动态验证码。
+	MfaCode string `protobuf:"bytes,2,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 目录登录名。
+	Username string `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
+	// 目录口令，不能为空。
+	LdapPassword string `protobuf:"bytes,5,opt,name=ldap_password,json=ldapPassword,proto3" json:"ldap_password,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,6,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkAccountLdapIdentityRequest) Reset() {
+	*x = LinkAccountLdapIdentityRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkAccountLdapIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkAccountLdapIdentityRequest) ProtoMessage() {}
+
+func (x *LinkAccountLdapIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkAccountLdapIdentityRequest.ProtoReflect.Descriptor instead.
+func (*LinkAccountLdapIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetMfaCode() string {
+	if x != nil {
+		return x.MfaCode
+	}
+	return ""
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetLdapPassword() string {
+	if x != nil {
+		return x.LdapPassword
+	}
+	return ""
+}
+
+func (x *LinkAccountLdapIdentityRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// LinkAccountLdapIdentityResponse 本人的关联结果。
+type LinkAccountLdapIdentityResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 新关联的 LDAP 身份。
+	Identity      *UserIdentity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkAccountLdapIdentityResponse) Reset() {
+	*x = LinkAccountLdapIdentityResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkAccountLdapIdentityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkAccountLdapIdentityResponse) ProtoMessage() {}
+
+func (x *LinkAccountLdapIdentityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkAccountLdapIdentityResponse.ProtoReflect.Descriptor instead.
+func (*LinkAccountLdapIdentityResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *LinkAccountLdapIdentityResponse) GetIdentity() *UserIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+// UnlinkAccountIdentityRequest 解除本人的身份关联。
+type UnlinkAccountIdentityRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 本人口令。
+	Password string `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	// 本人已启用第二步时须提供动态验证码。
+	MfaCode string `protobuf:"bytes,3,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnlinkAccountIdentityRequest) Reset() {
+	*x = UnlinkAccountIdentityRequest{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnlinkAccountIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnlinkAccountIdentityRequest) ProtoMessage() {}
+
+func (x *UnlinkAccountIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnlinkAccountIdentityRequest.ProtoReflect.Descriptor instead.
+func (*UnlinkAccountIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *UnlinkAccountIdentityRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *UnlinkAccountIdentityRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *UnlinkAccountIdentityRequest) GetMfaCode() string {
+	if x != nil {
+		return x.MfaCode
+	}
+	return ""
+}
+
+func (x *UnlinkAccountIdentityRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// UnlinkAccountIdentityResponse 本人的关联已解除。
+type UnlinkAccountIdentityResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnlinkAccountIdentityResponse) Reset() {
+	*x = UnlinkAccountIdentityResponse{}
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnlinkAccountIdentityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnlinkAccountIdentityResponse) ProtoMessage() {}
+
+func (x *UnlinkAccountIdentityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_account_service_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnlinkAccountIdentityResponse.ProtoReflect.Descriptor instead.
+func (*UnlinkAccountIdentityResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_account_service_proto_rawDescGZIP(), []int{28}
+}
+
 var File_iot_iam_v1_account_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_account_service_proto_rawDesc = "" +
 	"\n" +
 	" iot/iam/v1/account_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1diot/iam/v1/menu_service.proto\x1a iot/iam/v1/session_service.proto\x1a\x16iot/iam/v1/types.proto\x1a\x1diot/iam/v1/user_service.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xe0\x03\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1diot/iam/v1/menu_service.proto\x1a iot/iam/v1/session_service.proto\x1a\x16iot/iam/v1/types.proto\x1a\x1diot/iam/v1/user_service.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xe0\x03\n" +
 	"\aAccount\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12*\n" +
 	"\x04user\x18\x02 \x01(\v2\x10.iot.iam.v1.UserB\x04\xe2A\x01\x01R\x04user\x12/\n" +
@@ -638,14 +1811,129 @@ const file_iot_iam_v1_account_service_proto_rawDesc = "" +
 	"\x0fiam.iot/Session\xbaH0r.2,^users/[0-9a-f-]{36}/sessions/[0-9a-f-]{36}$R\asession\x126\n" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x1e\n" +
-	"\x1cRevokeAccountSessionResponse2\xa7\x06\n" +
+	"\x1cRevokeAccountSessionResponse\"\xbe\x02\n" +
+	"\n" +
+	"AccountMfa\x12\x18\n" +
+	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12 \n" +
+	"\benrolled\x18\x02 \x01(\bB\x04\xe2A\x01\x03R\benrolled\x12A\n" +
+	"\venroll_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"enrollTime\x12P\n" +
+	"\x1dremaining_recovery_code_count\x18\x04 \x01(\x05B\r\xe2A\x01\x03\xbaH\x06\x1a\x04\x18\n" +
+	"(\x00R\x1aremainingRecoveryCodeCount\x12 \n" +
+	"\benforced\x18\x05 \x01(\bB\x04\xe2A\x01\x03R\benforced:=\xeaA:\n" +
+	"\x12iam.iot/AccountMfa\x12\vaccount/mfa*\vaccountMfas2\n" +
+	"accountMfa\"Y\n" +
+	"\x14GetAccountMfaRequest\x12A\n" +
+	"\x04name\x18\x01 \x01(\tB-\xe2A\x01\x02\xfaA\x14\n" +
+	"\x12iam.iot/AccountMfa\xbaH\x0fr\r\n" +
+	"\vaccount/mfaR\x04name\"\x8d\x01\n" +
+	" StartAccountMfaEnrollmentRequest\x121\n" +
+	"\bpassword\x18\x01 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
+	"\xd8\x01\x01r\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x85\x01\n" +
+	"!StartAccountMfaEnrollmentResponse\x125\n" +
+	"\x06secret\x18\x01 \x01(\tB\x1d\xe2A\x01\x03\xbaH\x12r\x102\x0e^[A-Z2-7]{32}$\xd8\xf3\x18\x01R\x06secret\x12)\n" +
+	"\votpauth_uri\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\n" +
+	"otpauthUri\"\x8c\x01\n" +
+	"#CompleteAccountMfaEnrollmentRequest\x12-\n" +
+	"\x04code\x18\x01 \x01(\tB\x19\xe2A\x01\x02\xbaH\x0er\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\x04code\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"w\n" +
+	"$CompleteAccountMfaEnrollmentResponse\x12O\n" +
+	"\x0erecovery_codes\x18\x01 \x03(\tB(\xe2A\x01\x03\xbaH\x1d\x92\x01\x1a\b\n" +
+	"\x10\n" +
+	"\x18\x01\"\x12r\x102\x0e^[A-Z2-7]{16}$\xd8\xf3\x18\x01R\rrecoveryCodes\"\xb4\x01\n" +
+	"\x18DisableAccountMfaRequest\x121\n" +
+	"\bpassword\x18\x01 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
+	"\xd8\x01\x01r\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x12-\n" +
+	"\x04code\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x0er\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\x04code\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xc1\x01\n" +
+	"%RegenerateAccountRecoveryCodesRequest\x121\n" +
+	"\bpassword\x18\x01 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
+	"\xd8\x01\x01r\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x12-\n" +
+	"\x04code\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x0er\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\x04code\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x1b\n" +
+	"\x19DisableAccountMfaResponse\"y\n" +
+	"&RegenerateAccountRecoveryCodesResponse\x12O\n" +
+	"\x0erecovery_codes\x18\x01 \x03(\tB(\xe2A\x01\x03\xbaH\x1d\x92\x01\x1a\b\n" +
+	"\x10\n" +
+	"\x18\x01\"\x12r\x102\x0e^[A-Z2-7]{16}$\xd8\xf3\x18\x01R\rrecoveryCodes\"u\n" +
+	"\x1cListAccountIdentitiesRequest\x12(\n" +
+	"\tpage_size\x18\x01 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80 R\tpageToken\"\x95\x01\n" +
+	"\x1dListAccountIdentitiesResponse\x12F\n" +
+	"\n" +
+	"identities\x18\x01 \x03(\v2\x18.iot.iam.v1.UserIdentityB\f\xe2A\x01\x03\xbaH\x05\x92\x01\x02\x10\x05R\n" +
+	"identities\x12,\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\rnextPageToken\"\xdc\x02\n" +
+	"\x1fStartAccountIdentityLinkRequest\x121\n" +
+	"\bpassword\x18\x01 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
+	"\xd8\x01\x01r\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x127\n" +
+	"\bmfa_code\x18\x02 \x01(\tB\x1c\xe2A\x01\x01\xbaH\x11\xd8\x01\x01r\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\amfaCode\x12\x94\x01\n" +
+	"\bprovider\x18\x03 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xcf\x01\n" +
+	" StartAccountIdentityLinkResponse\x125\n" +
+	"\x11authorization_url\x18\x01 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x10authorizationUrl\x121\n" +
+	"\x0fbrowser_binding\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x0ebrowserBinding\x12A\n" +
+	"\vexpire_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"expireTime\"\xeb\x01\n" +
+	"\"CompleteAccountIdentityLinkRequest\x12(\n" +
+	"\x05state\x18\x01 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\x02\xd8\xf3\x18\x01R\x05state\x12&\n" +
+	"\x04code\x18\x02 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80 \xd8\xf3\x18\x01R\x04code\x12;\n" +
+	"\x0fbrowser_binding\x18\x03 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\x02\xd8\xf3\x18\x01R\x0ebrowserBinding\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"a\n" +
+	"#CompleteAccountIdentityLinkResponse\x12:\n" +
+	"\bidentity\x18\x01 \x01(\v2\x18.iot.iam.v1.UserIdentityB\x04\xe2A\x01\x03R\bidentity\"\xc0\x03\n" +
+	"\x1eLinkAccountLdapIdentityRequest\x121\n" +
+	"\bpassword\x18\x01 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
+	"\xd8\x01\x01r\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x127\n" +
+	"\bmfa_code\x18\x02 \x01(\tB\x1c\xe2A\x01\x01\xbaH\x11\xd8\x01\x01r\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\amfaCode\x12\x94\x01\n" +
+	"\bprovider\x18\x03 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x12*\n" +
+	"\busername\x18\x04 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x01R\busername\x127\n" +
+	"\rldap_password\x18\x05 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\b\xd8\xf3\x18\x01R\fldapPassword\x126\n" +
+	"\n" +
+	"request_id\x18\x06 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"]\n" +
+	"\x1fLinkAccountLdapIdentityResponse\x12:\n" +
+	"\bidentity\x18\x01 \x01(\v2\x18.iot.iam.v1.UserIdentityB\x04\xe2A\x01\x03R\bidentity\"\xd7\x02\n" +
+	"\x1cUnlinkAccountIdentityRequest\x12\x94\x01\n" +
+	"\bprovider\x18\x01 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x12/\n" +
+	"\bpassword\x18\x02 \x01(\tB\x13\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x127\n" +
+	"\bmfa_code\x18\x03 \x01(\tB\x1c\xe2A\x01\x01\xbaH\x11\xd8\x01\x01r\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\amfaCode\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x1f\n" +
+	"\x1dUnlinkAccountIdentityResponse2\xd5\x13\n" +
 	"\x0eAccountService\x12n\n" +
 	"\n" +
 	"GetAccount\x12\x1d.iot.iam.v1.GetAccountRequest\x1a\x13.iot.iam.v1.Account\",\xdaA\x04name\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x18\x12\x16/api/v1/{name=account}\x12\x96\x01\n" +
 	"\rUpdateAccount\x12 .iot.iam.v1.UpdateAccountRequest\x1a\x13.iot.iam.v1.Account\"N\xdaA\x13account,update_mask\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\aaccount2\x1e/api/v1/{account.name=account}\x12\xc4\x01\n" +
 	"\x15ChangeAccountPassword\x12(.iot.iam.v1.ChangeAccountPasswordRequest\x1a).iot.iam.v1.ChangeAccountPasswordResponse\"V\xdaA\x1aname,password,new_password\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=account}:changePassword\x12\x8f\x01\n" +
 	"\x13ListAccountSessions\x12&.iot.iam.v1.ListAccountSessionsRequest\x1a'.iot.iam.v1.ListAccountSessionsResponse\"'\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x1a\x12\x18/api/v1/account/sessions\x12\xb2\x01\n" +
-	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSessionB\xf8\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x14RevokeAccountSession\x12'.iot.iam.v1.RevokeAccountSessionRequest\x1a(.iot.iam.v1.RevokeAccountSessionResponse\"G\xdaA\fname,session\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/{name=account}:revokeSession\x12{\n" +
+	"\rGetAccountMfa\x12 .iot.iam.v1.GetAccountMfaRequest\x1a\x16.iot.iam.v1.AccountMfa\"0\xdaA\x04name\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x1c\x12\x1a/api/v1/{name=account/mfa}\x12\xb1\x01\n" +
+	"\x19StartAccountMfaEnrollment\x12,.iot.iam.v1.StartAccountMfaEnrollmentRequest\x1a-.iot.iam.v1.StartAccountMfaEnrollmentResponse\"7\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02(:\x01*\"#/api/v1/account/mfa:startEnrollment\x12\xbd\x01\n" +
+	"\x1cCompleteAccountMfaEnrollment\x12/.iot.iam.v1.CompleteAccountMfaEnrollmentRequest\x1a0.iot.iam.v1.CompleteAccountMfaEnrollmentResponse\":\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/account/mfa:completeEnrollment\x12\x91\x01\n" +
+	"\x11DisableAccountMfa\x12$.iot.iam.v1.DisableAccountMfaRequest\x1a%.iot.iam.v1.DisableAccountMfaResponse\"/\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02 :\x01*\"\x1b/api/v1/account/mfa:disable\x12\xc8\x01\n" +
+	"\x1eRegenerateAccountRecoveryCodes\x121.iot.iam.v1.RegenerateAccountRecoveryCodesRequest\x1a2.iot.iam.v1.RegenerateAccountRecoveryCodesResponse\"?\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x020:\x01*\"+/api/v1/account/mfa:regenerateRecoveryCodes\x12\x97\x01\n" +
+	"\x15ListAccountIdentities\x12(.iot.iam.v1.ListAccountIdentitiesRequest\x1a).iot.iam.v1.ListAccountIdentitiesResponse\")\xc2\xf3\x18\x03\"\x01\x01\x82\xd3\xe4\x93\x02\x1c\x12\x1a/api/v1/account/identities\x12\xaf\x01\n" +
+	"\x18StartAccountIdentityLink\x12+.iot.iam.v1.StartAccountIdentityLinkRequest\x1a,.iot.iam.v1.StartAccountIdentityLinkResponse\"8\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/account/identities:startLink\x12\xbb\x01\n" +
+	"\x1bCompleteAccountIdentityLink\x12..iot.iam.v1.CompleteAccountIdentityLinkRequest\x1a/.iot.iam.v1.CompleteAccountIdentityLinkResponse\";\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02,:\x01*\"'/api/v1/account/identities:completeLink\x12\xab\x01\n" +
+	"\x17LinkAccountLdapIdentity\x12*.iot.iam.v1.LinkAccountLdapIdentityRequest\x1a+.iot.iam.v1.LinkAccountLdapIdentityResponse\"7\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02(:\x01*\"#/api/v1/account/identities:linkLdap\x12\xa3\x01\n" +
+	"\x15UnlinkAccountIdentity\x12(.iot.iam.v1.UnlinkAccountIdentityRequest\x1a).iot.iam.v1.UnlinkAccountIdentityResponse\"5\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/account/identities:unlinkB\xf8\x04\x92A\xc9\x03\x12\x16\n" +
 	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
 	"\xed\x01\n" +
 	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
@@ -671,45 +1959,92 @@ func file_iot_iam_v1_account_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_account_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_iot_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_iot_iam_v1_account_service_proto_goTypes = []any{
-	(*Account)(nil),                       // 0: iot.iam.v1.Account
-	(*GetAccountRequest)(nil),             // 1: iot.iam.v1.GetAccountRequest
-	(*UpdateAccountRequest)(nil),          // 2: iot.iam.v1.UpdateAccountRequest
-	(*ChangeAccountPasswordRequest)(nil),  // 3: iot.iam.v1.ChangeAccountPasswordRequest
-	(*ChangeAccountPasswordResponse)(nil), // 4: iot.iam.v1.ChangeAccountPasswordResponse
-	(*ListAccountSessionsRequest)(nil),    // 5: iot.iam.v1.ListAccountSessionsRequest
-	(*ListAccountSessionsResponse)(nil),   // 6: iot.iam.v1.ListAccountSessionsResponse
-	(*RevokeAccountSessionRequest)(nil),   // 7: iot.iam.v1.RevokeAccountSessionRequest
-	(*RevokeAccountSessionResponse)(nil),  // 8: iot.iam.v1.RevokeAccountSessionResponse
-	(*User)(nil),                          // 9: iot.iam.v1.User
-	(DataScope)(0),                        // 10: iot.iam.v1.DataScope
-	(*Menu)(nil),                          // 11: iot.iam.v1.Menu
-	(*fieldmaskpb.FieldMask)(nil),         // 12: google.protobuf.FieldMask
-	(*Session)(nil),                       // 13: iot.iam.v1.Session
+	(*Account)(nil),                                // 0: iot.iam.v1.Account
+	(*GetAccountRequest)(nil),                      // 1: iot.iam.v1.GetAccountRequest
+	(*UpdateAccountRequest)(nil),                   // 2: iot.iam.v1.UpdateAccountRequest
+	(*ChangeAccountPasswordRequest)(nil),           // 3: iot.iam.v1.ChangeAccountPasswordRequest
+	(*ChangeAccountPasswordResponse)(nil),          // 4: iot.iam.v1.ChangeAccountPasswordResponse
+	(*ListAccountSessionsRequest)(nil),             // 5: iot.iam.v1.ListAccountSessionsRequest
+	(*ListAccountSessionsResponse)(nil),            // 6: iot.iam.v1.ListAccountSessionsResponse
+	(*RevokeAccountSessionRequest)(nil),            // 7: iot.iam.v1.RevokeAccountSessionRequest
+	(*RevokeAccountSessionResponse)(nil),           // 8: iot.iam.v1.RevokeAccountSessionResponse
+	(*AccountMfa)(nil),                             // 9: iot.iam.v1.AccountMfa
+	(*GetAccountMfaRequest)(nil),                   // 10: iot.iam.v1.GetAccountMfaRequest
+	(*StartAccountMfaEnrollmentRequest)(nil),       // 11: iot.iam.v1.StartAccountMfaEnrollmentRequest
+	(*StartAccountMfaEnrollmentResponse)(nil),      // 12: iot.iam.v1.StartAccountMfaEnrollmentResponse
+	(*CompleteAccountMfaEnrollmentRequest)(nil),    // 13: iot.iam.v1.CompleteAccountMfaEnrollmentRequest
+	(*CompleteAccountMfaEnrollmentResponse)(nil),   // 14: iot.iam.v1.CompleteAccountMfaEnrollmentResponse
+	(*DisableAccountMfaRequest)(nil),               // 15: iot.iam.v1.DisableAccountMfaRequest
+	(*RegenerateAccountRecoveryCodesRequest)(nil),  // 16: iot.iam.v1.RegenerateAccountRecoveryCodesRequest
+	(*DisableAccountMfaResponse)(nil),              // 17: iot.iam.v1.DisableAccountMfaResponse
+	(*RegenerateAccountRecoveryCodesResponse)(nil), // 18: iot.iam.v1.RegenerateAccountRecoveryCodesResponse
+	(*ListAccountIdentitiesRequest)(nil),           // 19: iot.iam.v1.ListAccountIdentitiesRequest
+	(*ListAccountIdentitiesResponse)(nil),          // 20: iot.iam.v1.ListAccountIdentitiesResponse
+	(*StartAccountIdentityLinkRequest)(nil),        // 21: iot.iam.v1.StartAccountIdentityLinkRequest
+	(*StartAccountIdentityLinkResponse)(nil),       // 22: iot.iam.v1.StartAccountIdentityLinkResponse
+	(*CompleteAccountIdentityLinkRequest)(nil),     // 23: iot.iam.v1.CompleteAccountIdentityLinkRequest
+	(*CompleteAccountIdentityLinkResponse)(nil),    // 24: iot.iam.v1.CompleteAccountIdentityLinkResponse
+	(*LinkAccountLdapIdentityRequest)(nil),         // 25: iot.iam.v1.LinkAccountLdapIdentityRequest
+	(*LinkAccountLdapIdentityResponse)(nil),        // 26: iot.iam.v1.LinkAccountLdapIdentityResponse
+	(*UnlinkAccountIdentityRequest)(nil),           // 27: iot.iam.v1.UnlinkAccountIdentityRequest
+	(*UnlinkAccountIdentityResponse)(nil),          // 28: iot.iam.v1.UnlinkAccountIdentityResponse
+	(*User)(nil),                                   // 29: iot.iam.v1.User
+	(DataScope)(0),                                 // 30: iot.iam.v1.DataScope
+	(*Menu)(nil),                                   // 31: iot.iam.v1.Menu
+	(*fieldmaskpb.FieldMask)(nil),                  // 32: google.protobuf.FieldMask
+	(*Session)(nil),                                // 33: iot.iam.v1.Session
+	(*timestamppb.Timestamp)(nil),                  // 34: google.protobuf.Timestamp
+	(*UserIdentity)(nil),                           // 35: iot.iam.v1.UserIdentity
 }
 var file_iot_iam_v1_account_service_proto_depIdxs = []int32{
-	9,  // 0: iot.iam.v1.Account.user:type_name -> iot.iam.v1.User
-	10, // 1: iot.iam.v1.Account.data_scope:type_name -> iot.iam.v1.DataScope
-	11, // 2: iot.iam.v1.Account.menus:type_name -> iot.iam.v1.Menu
+	29, // 0: iot.iam.v1.Account.user:type_name -> iot.iam.v1.User
+	30, // 1: iot.iam.v1.Account.data_scope:type_name -> iot.iam.v1.DataScope
+	31, // 2: iot.iam.v1.Account.menus:type_name -> iot.iam.v1.Menu
 	0,  // 3: iot.iam.v1.UpdateAccountRequest.account:type_name -> iot.iam.v1.Account
-	12, // 4: iot.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
-	13, // 5: iot.iam.v1.ListAccountSessionsResponse.sessions:type_name -> iot.iam.v1.Session
-	1,  // 6: iot.iam.v1.AccountService.GetAccount:input_type -> iot.iam.v1.GetAccountRequest
-	2,  // 7: iot.iam.v1.AccountService.UpdateAccount:input_type -> iot.iam.v1.UpdateAccountRequest
-	3,  // 8: iot.iam.v1.AccountService.ChangeAccountPassword:input_type -> iot.iam.v1.ChangeAccountPasswordRequest
-	5,  // 9: iot.iam.v1.AccountService.ListAccountSessions:input_type -> iot.iam.v1.ListAccountSessionsRequest
-	7,  // 10: iot.iam.v1.AccountService.RevokeAccountSession:input_type -> iot.iam.v1.RevokeAccountSessionRequest
-	0,  // 11: iot.iam.v1.AccountService.GetAccount:output_type -> iot.iam.v1.Account
-	0,  // 12: iot.iam.v1.AccountService.UpdateAccount:output_type -> iot.iam.v1.Account
-	4,  // 13: iot.iam.v1.AccountService.ChangeAccountPassword:output_type -> iot.iam.v1.ChangeAccountPasswordResponse
-	6,  // 14: iot.iam.v1.AccountService.ListAccountSessions:output_type -> iot.iam.v1.ListAccountSessionsResponse
-	8,  // 15: iot.iam.v1.AccountService.RevokeAccountSession:output_type -> iot.iam.v1.RevokeAccountSessionResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	32, // 4: iot.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
+	33, // 5: iot.iam.v1.ListAccountSessionsResponse.sessions:type_name -> iot.iam.v1.Session
+	34, // 6: iot.iam.v1.AccountMfa.enroll_time:type_name -> google.protobuf.Timestamp
+	35, // 7: iot.iam.v1.ListAccountIdentitiesResponse.identities:type_name -> iot.iam.v1.UserIdentity
+	34, // 8: iot.iam.v1.StartAccountIdentityLinkResponse.expire_time:type_name -> google.protobuf.Timestamp
+	35, // 9: iot.iam.v1.CompleteAccountIdentityLinkResponse.identity:type_name -> iot.iam.v1.UserIdentity
+	35, // 10: iot.iam.v1.LinkAccountLdapIdentityResponse.identity:type_name -> iot.iam.v1.UserIdentity
+	1,  // 11: iot.iam.v1.AccountService.GetAccount:input_type -> iot.iam.v1.GetAccountRequest
+	2,  // 12: iot.iam.v1.AccountService.UpdateAccount:input_type -> iot.iam.v1.UpdateAccountRequest
+	3,  // 13: iot.iam.v1.AccountService.ChangeAccountPassword:input_type -> iot.iam.v1.ChangeAccountPasswordRequest
+	5,  // 14: iot.iam.v1.AccountService.ListAccountSessions:input_type -> iot.iam.v1.ListAccountSessionsRequest
+	7,  // 15: iot.iam.v1.AccountService.RevokeAccountSession:input_type -> iot.iam.v1.RevokeAccountSessionRequest
+	10, // 16: iot.iam.v1.AccountService.GetAccountMfa:input_type -> iot.iam.v1.GetAccountMfaRequest
+	11, // 17: iot.iam.v1.AccountService.StartAccountMfaEnrollment:input_type -> iot.iam.v1.StartAccountMfaEnrollmentRequest
+	13, // 18: iot.iam.v1.AccountService.CompleteAccountMfaEnrollment:input_type -> iot.iam.v1.CompleteAccountMfaEnrollmentRequest
+	15, // 19: iot.iam.v1.AccountService.DisableAccountMfa:input_type -> iot.iam.v1.DisableAccountMfaRequest
+	16, // 20: iot.iam.v1.AccountService.RegenerateAccountRecoveryCodes:input_type -> iot.iam.v1.RegenerateAccountRecoveryCodesRequest
+	19, // 21: iot.iam.v1.AccountService.ListAccountIdentities:input_type -> iot.iam.v1.ListAccountIdentitiesRequest
+	21, // 22: iot.iam.v1.AccountService.StartAccountIdentityLink:input_type -> iot.iam.v1.StartAccountIdentityLinkRequest
+	23, // 23: iot.iam.v1.AccountService.CompleteAccountIdentityLink:input_type -> iot.iam.v1.CompleteAccountIdentityLinkRequest
+	25, // 24: iot.iam.v1.AccountService.LinkAccountLdapIdentity:input_type -> iot.iam.v1.LinkAccountLdapIdentityRequest
+	27, // 25: iot.iam.v1.AccountService.UnlinkAccountIdentity:input_type -> iot.iam.v1.UnlinkAccountIdentityRequest
+	0,  // 26: iot.iam.v1.AccountService.GetAccount:output_type -> iot.iam.v1.Account
+	0,  // 27: iot.iam.v1.AccountService.UpdateAccount:output_type -> iot.iam.v1.Account
+	4,  // 28: iot.iam.v1.AccountService.ChangeAccountPassword:output_type -> iot.iam.v1.ChangeAccountPasswordResponse
+	6,  // 29: iot.iam.v1.AccountService.ListAccountSessions:output_type -> iot.iam.v1.ListAccountSessionsResponse
+	8,  // 30: iot.iam.v1.AccountService.RevokeAccountSession:output_type -> iot.iam.v1.RevokeAccountSessionResponse
+	9,  // 31: iot.iam.v1.AccountService.GetAccountMfa:output_type -> iot.iam.v1.AccountMfa
+	12, // 32: iot.iam.v1.AccountService.StartAccountMfaEnrollment:output_type -> iot.iam.v1.StartAccountMfaEnrollmentResponse
+	14, // 33: iot.iam.v1.AccountService.CompleteAccountMfaEnrollment:output_type -> iot.iam.v1.CompleteAccountMfaEnrollmentResponse
+	17, // 34: iot.iam.v1.AccountService.DisableAccountMfa:output_type -> iot.iam.v1.DisableAccountMfaResponse
+	18, // 35: iot.iam.v1.AccountService.RegenerateAccountRecoveryCodes:output_type -> iot.iam.v1.RegenerateAccountRecoveryCodesResponse
+	20, // 36: iot.iam.v1.AccountService.ListAccountIdentities:output_type -> iot.iam.v1.ListAccountIdentitiesResponse
+	22, // 37: iot.iam.v1.AccountService.StartAccountIdentityLink:output_type -> iot.iam.v1.StartAccountIdentityLinkResponse
+	24, // 38: iot.iam.v1.AccountService.CompleteAccountIdentityLink:output_type -> iot.iam.v1.CompleteAccountIdentityLinkResponse
+	26, // 39: iot.iam.v1.AccountService.LinkAccountLdapIdentity:output_type -> iot.iam.v1.LinkAccountLdapIdentityResponse
+	28, // 40: iot.iam.v1.AccountService.UnlinkAccountIdentity:output_type -> iot.iam.v1.UnlinkAccountIdentityResponse
+	26, // [26:41] is the sub-list for method output_type
+	11, // [11:26] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_account_service_proto_init() }
@@ -727,7 +2062,7 @@ func file_iot_iam_v1_account_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_account_service_proto_rawDesc), len(file_iot_iam_v1_account_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 阶段与状态 | P4，设计已确定，2026-12-28。实施目标，正式 proto、迁移、清单与服务代码尚未变更 |
+| 阶段与状态 | 2026-12-29，[批次 1](p4.md#51-批次)已提供 proto、契约样例、共享库及第 9 版权限目录。上线顺序与开关见第 10 节 |
 | 使用者 | API、共享库、各服务、运维与测试负责人。新增一种请求、内部方法、消费者或配额时从本文双向核对 |
 | 基线 | `main` 的 `62fcc7b9`，[P2 数据面契约](data-plane.md)、[P3 共享契约](p3-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) |
 | 决策 | [0055](../adr/0055-gateway-topology-and-sub-sessions.md)～[0067](../adr/0067-cascading-purge.md)，见 [ADR 索引](../adr/README.md) |

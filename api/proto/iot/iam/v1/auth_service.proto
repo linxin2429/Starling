@@ -5,9 +5,11 @@ package iot.iam.v1;
 import "buf/validate/validate.proto";
 import "google/api/annotations.proto";
 import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
 import "google/api/resource.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/identity_provider_service.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 
 // OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
@@ -63,7 +65,7 @@ service AuthService {
     option (iot.common.v1.auth) = {allow_anonymous: true};
   }
 
-  // Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。
+  // Login 以「租户编码 + 登录名 + 口令」登录，需要第二步时只返回挑战，完成全部认证后才签发令牌。
   // 匿名理由：登录本身就是取得身份的过程。
   // (-- api-linter: core::0136::verb-noun=disabled
   //     aip.dev/not-precedent: Login / Logout 是认证领域的通用术语，加名词反而含义不清。 --)
@@ -86,6 +88,7 @@ service AuthService {
   // 错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、
   // USER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；
   // 平台租户未配置白名单）、RATE_LIMITED（每会话限额）。
+  // 现行策略要求第二步而会话未完成时返回 MFA_REQUIRED，须重新登录。
   // 会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。
   rpc RefreshToken(RefreshTokenRequest) returns (RefreshTokenResponse) {
     option (google.api.http) = {
@@ -114,10 +117,106 @@ service AuthService {
   // 匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：
   // 限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、
   // 登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。
+  // 已绑定验证器的用户还需提交 mfa_code，否则返回 MFA_REQUIRED。首次强制绑定时返回挑战。
   // 只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。
   rpc ChangeExpiredPassword(ChangeExpiredPasswordRequest) returns (ChangeExpiredPasswordResponse) {
     option (google.api.http) = {
       post: "/api/v1/auth:changeExpiredPassword"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // VerifyLoginMfa 核对动态验证码或一次性恢复码。匿名理由：挑战期间尚无会话。
+  // 挑战过期、次数耗尽或来源变化返回 MFA_CHALLENGE_INVALID，验证码或恢复码已用过返回 MFA_CODE_INVALID。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :verifyMfa。 --)
+  rpc VerifyLoginMfa(VerifyLoginMfaRequest) returns (VerifyLoginMfaResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:verifyMfa"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // StartLoginMfaEnrollment 为尚未绑定且必须绑定的用户生成验证器密钥。匿名理由：绑定完成前不签发令牌。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :startMfaEnrollment。 --)
+  rpc StartLoginMfaEnrollment(StartLoginMfaEnrollmentRequest) returns (StartLoginMfaEnrollmentResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:startMfaEnrollment"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // CompleteLoginMfaEnrollment 用验证码确认绑定并完成登录。匿名理由：挑战代替尚未签发的访问令牌。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :completeMfaEnrollment。 --)
+  rpc CompleteLoginMfaEnrollment(CompleteLoginMfaEnrollmentRequest) returns (CompleteLoginMfaEnrollmentResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:completeMfaEnrollment"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // GetLoginOptions 列出租户已启用的身份源，不存在的租户返回空列表。匿名理由：登录前选择方式。
+  // (-- api-linter: core::0131::http-uri-name=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 登录前按租户编码查询可用认证方式，没有可引用的目标资源。 --)
+  rpc GetLoginOptions(GetLoginOptionsRequest) returns (LoginOptions) {
+    option (google.api.http) = {get: "/api/v1/auth:loginOptions"};
+    option (iot.common.v1.auth) = {allow_anonymous: true};
+  }
+
+  // StartOidcLogin 开始 OIDC 授权码登录，回调地址只取部署配置。匿名理由：尚无本地会话。
+  rpc StartOidcLogin(StartOidcLoginRequest) returns (StartOidcLoginResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:startOidcLogin"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // CompleteOidcLogin 核对单次状态和浏览器绑定，成功后返回令牌或挑战。匿名理由：用于浏览器登录回调。
+  // 换码失败后须重新发起登录，不能重放同一授权码。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 外部登录与本地登录复用 LoginResponse，以相同语义返回令牌或挑战。 --)
+  rpc CompleteOidcLogin(CompleteOidcLoginRequest) returns (LoginResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:completeOidcLogin"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      allow_anonymous: true
+      audit: true
+    };
+  }
+
+  // LoginWithLdap 仅向指定目录校验凭据，成功后返回令牌或挑战。匿名理由：尚未取得本地身份。
+  // 空口令直接拒绝。目录不可用返回 IDENTITY_PROVIDER_UNAVAILABLE。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     api-linter: core::0136::prepositions=disabled
+  //     aip.dev/not-precedent: LDAP 独立入口沿用登录语义，复用 LoginResponse 以区分挑战与会话。 --)
+  rpc LoginWithLdap(LoginWithLdapRequest) returns (LoginResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/auth:loginWithLdap"
       body: "*"
     };
     option (iot.common.v1.auth) = {
@@ -150,7 +249,7 @@ message AuthTokens {
     (google.api.field_behavior) = OUTPUT_ONLY,
     (google.api.resource_reference).type = "iam.iot/Session"
   ];
-  // 口令过期时间；为空表示口令不过期。客户端可据此提前提醒用户改密。
+  // 口令过期时间。外部登录或口令不过期时为空。客户端可据此提前提醒用户改密。
   google.protobuf.Timestamp password_expire_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
@@ -203,14 +302,23 @@ message LoginRequest {
   // 验证码答案（大小写不敏感）。
   string captcha_answer = 5 [
     (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
     (buf.validate.field).string.max_len = 16
   ];
 }
 
 // LoginResponse 登录响应。
 message LoginResponse {
+  option (buf.validate.message).cel = {
+    id: "login.result"
+    message: "登录必须且只能返回令牌或挑战之一"
+    expression: "has(this.tokens) != has(this.mfa_challenge)"
+  };
+
   // 签发的令牌对。
   AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 需要完成第二步时只返回挑战，不创建会话。
+  MfaChallenge mfa_challenge = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // RefreshTokenRequest 刷新令牌的请求。
@@ -280,12 +388,340 @@ message ChangeExpiredPasswordRequest {
   // 验证码答案。
   string captcha_answer = 6 [
     (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
     (buf.validate.field).string.max_len = 16
+  ];
+  // 已绑定验证器时提供当前 6 位动态验证码。
+  string mfa_code = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
 }
 
 // ChangeExpiredPasswordResponse 过期改密并登录的响应。
 message ChangeExpiredPasswordResponse {
+  option (buf.validate.message).cel = {
+    id: "change_expired_password.result"
+    message: "登录必须且只能返回令牌或挑战之一"
+    expression: "has(this.tokens) != has(this.mfa_challenge)"
+  };
+
   // 改密成功后签发的令牌对。
   AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 需要完成第二步时只返回挑战，不创建会话。
+  MfaChallenge mfa_challenge = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// MfaChallenge 登录第二步，绑定当前来源和凭据。有效期为 300 秒，最多尝试 5 次。
+message MfaChallenge {
+  // Method 可用于完成第二步的方式。
+  enum Method {
+    // 未指定。
+    METHOD_UNSPECIFIED = 0;
+    // 验证器的动态验证码。
+    METHOD_TOTP = 1;
+    // 一次性恢复码。
+    METHOD_RECOVERY_CODE = 2;
+  }
+
+  // 不透明挑战令牌，后续步骤原样提交，不能代替访问令牌。
+  string challenge_token = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$"
+  ];
+  // 可用方式。连续失败 20 次后仅允许恢复码。
+  repeated Method methods = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated = {
+      max_items: 2
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 须先调用 StartLoginMfaEnrollment 并完成绑定。
+  bool enrollment_required = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 挑战的到期时间。
+  google.protobuf.Timestamp expire_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// VerifyLoginMfaRequest 提交验证码或恢复码。
+message VerifyLoginMfaRequest {
+  // 本次登录挑战的令牌。
+  string challenge_token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$"
+  ];
+  // 本次使用的验证方式，二选一。
+  oneof proof {
+    option (buf.validate.oneof).required = true;
+    // 验证器当前的 6 位动态验证码。
+    string code = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+      (buf.validate.field).string.pattern = "^[0-9]{6}$"
+    ];
+    // 一次性恢复码，16 位大写 base32。
+    string recovery_code = 3 [
+      (google.api.field_behavior) = OPTIONAL,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+      (buf.validate.field).string.pattern = "^[A-Z2-7]{16}$"
+    ];
+  }
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// VerifyLoginMfaResponse 第二步验证成功的结果。
+message VerifyLoginMfaResponse {
+  // 完成认证后签发的令牌对。
+  AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// StartLoginMfaEnrollmentRequest 开始绑定本次登录挑战的验证器。
+message StartLoginMfaEnrollmentRequest {
+  // 本次登录挑战的令牌。
+  string challenge_token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// StartLoginMfaEnrollmentResponse 验证器初始化材料，不得记录或缓存。
+message StartLoginMfaEnrollmentResponse {
+  // 验证器密钥，20 字节随机值的无填充 base32 编码。
+  string secret = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[A-Z2-7]{32}$"
+  ];
+  // 包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。
+  string otpauth_uri = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// CompleteLoginMfaEnrollmentRequest 确认验证器绑定。
+message CompleteLoginMfaEnrollmentRequest {
+  // 本次登录挑战的令牌。
+  string challenge_token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$"
+  ];
+  // 新验证器生成的 6 位动态验证码。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CompleteLoginMfaEnrollmentResponse 绑定成功并建立会话。
+message CompleteLoginMfaEnrollmentResponse {
+  // 完成认证后签发的令牌对。
+  AuthTokens tokens = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+  repeated string recovery_codes = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).repeated = {
+      min_items: 10
+      max_items: 10
+      unique: true
+      items: {
+        string: {pattern: "^[A-Z2-7]{16}$"}
+      }
+    }
+  ];
+}
+
+// GetLoginOptionsRequest 查询登录方式。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 匿名查询以租户编码选择公开登录方式，登录前没有租户资源名。 --)
+message GetLoginOptionsRequest {
+  // 登录租户编码。
+  string tenant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$"
+  ];
+}
+
+// LoginOptions 登录前公开的身份源信息，不包含端点、客户端或目录配置。
+message LoginOptions {
+  // Provider 单个已启用的身份源。
+  message Provider {
+    // 身份源 UUID，可构造资源名 identityProviders/{id}。
+    string id = 1 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).string.uuid = true
+    ];
+    // 认证协议。
+    IdentityProvider.Type type = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 身份源显示名。
+    string display_name = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // 当前可用的身份源，每个租户最多 5 个。
+  repeated Provider providers = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 5
+  ];
+}
+
+// StartOidcLoginRequest 发起 OIDC 授权。
+message StartOidcLoginRequest {
+  // 登录租户编码。
+  string tenant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$"
+  ];
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// StartOidcLoginResponse 当前浏览器使用的授权信息。
+message StartOidcLoginResponse {
+  // 带 state、nonce 与 PKCE 挑战值的授权地址。
+  string authorization_url = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 当前浏览器会话保存的随机绑定值，回调时原样提交。
+  string browser_binding = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 状态的到期时间，自签发起 10 分钟。
+  google.protobuf.Timestamp expire_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CompleteOidcLoginRequest 提交 OIDC 回调。
+message CompleteOidcLoginRequest {
+  // 发起授权时生成的单次状态，含租户路由信息。
+  string state = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 身份源返回的单次授权码。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 4096
+    }
+  ];
+  // 发起授权的浏览器会话持有的绑定值。
+  string browser_binding = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// LoginWithLdapRequest 通过独立的 LDAP 入口登录，沿用登录锁定和验证码策略。
+message LoginWithLdapRequest {
+  // 登录租户编码。
+  string tenant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{1,31}$"
+  ];
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 目录登录名。
+  string username = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 目录口令，不能为空。
+  string password = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    }
+  ];
+  // 需要图形验证码时提交 GenerateCaptcha 返回的标识。
+  string captcha_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 图形验证码答案。
+  string captcha_answer = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.max_len = 16
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }

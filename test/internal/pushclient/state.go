@@ -93,6 +93,10 @@ func statusOrder(v devicev1.DeviceConnectivity_State) int {
 }
 
 func newerTask(u, prev *pushv1.TaskUpdate) bool {
+	// 批量任务可以从暂停恢复到排队或运行，持续纳入目标时进度也会下降，按同一任务的更新时间取新。
+	if u.GetService() == "command" && u.GetKind() == "job" {
+		return u.GetUpdateTime().AsTime().After(prev.GetUpdateTime().AsTime())
+	}
 	switch prev.GetState() {
 	case eventv1.TaskUpdate_STATE_RUNNING:
 		if u.GetState() == eventv1.TaskUpdate_STATE_RUNNING {

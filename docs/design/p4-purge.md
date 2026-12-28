@@ -5,7 +5,7 @@
 | 范围 | 新增共享库 `pkg/purge`。编排服务 `device`、`product`、`iam`，参与服务 `data`、`command`、`alarm`、`rule`、`pki`、`ota`、`notify`、`scheduler`。`processor` 增加一项核对，`pkg/oss`、`pkg/tdx` 增加按前缀与按标签删除 |
 | 负责人 / 评审人 | 平台组 / 架构组 |
 | 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[PG4-01](../0278-p4-purge-contracts.md)、[PG4-06](../0284-p4-purge-object-storage.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0067](../adr/0067-cascading-purge.md)，部分取代 [ADR-0006](../adr/0006-postgresql-per-service-with-rls.md) |
 | 上游 | [共享契约](p4-contracts.md)、[总体设计](../architecture/platform-design.md) §5.1、§5.5 与 §6、[PostgreSQL 规范](../standards/database-postgresql.md)、[TDengine 规范](../standards/database-tdengine.md) |
 | 相邻专题 | [设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[设备凭据](p4-credentials.md)、[IAM](p4-iam.md)、[配额与计量](p4-quota.md)、[数据面](p4-dataplane.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |
@@ -955,6 +955,8 @@ message ReportPurgeRequest {
   repeated PurgeItem items = 5;
   // BLOCKED 必填，大写蛇形，≤ 63 字节。
   string error_reason = 6;
+  // 可选的幂等请求 ID，重试同一次上报时沿用（API-80、API-83）。
+  string request_id = 7;
 }
 
 message ReportPurgeResponse {}

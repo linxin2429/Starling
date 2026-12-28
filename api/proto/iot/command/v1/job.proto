@@ -1,0 +1,873 @@
+syntax = "proto3";
+
+package iot.command.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// Job 是面向设备群的一次批量操作（ADR-0061）。创建时冻结操作与选择条件，运行时只允许暂停、恢复和取消。
+// 同一台设备只产生一条执行记录，重试沿用该记录。任务状态、统计和放行进度按同一快照返回。
+message Job {
+  option (google.api.resource) = {
+    type: "command.iot/Job"
+    pattern: "jobs/{job}"
+    singular: "job"
+    plural: "jobs"
+  };
+  option (buf.validate.message).cel = {
+    id: "job.product"
+    message: "属性、服务、配置、升级操作及产品、设备名、CSV 目标必须指定产品"
+    expression: "this.product != '' || !(has(this.property_set) || has(this.service_invoke) || has(this.config_push) || has(this.ota_upgrade) || has(this.product_scope) || has(this.device_names) || has(this.target_upload))"
+  };
+  option (buf.validate.message).cel = {
+    id: "job.config_product"
+    message: "配置必须属于任务指定的产品"
+    expression: "!has(this.config_push) || this.config_push.config.startsWith(this.product + '/configs/')"
+  };
+  option (buf.validate.message).cel = {
+    id: "job.continuous"
+    message: "持续型任务只支持检索条件、分组或产品目标，不可设置阶段"
+    expression: "this.selection != 2 || (!(has(this.device_ids) || has(this.device_names) || has(this.target_upload)) && (!has(this.rollout) || this.rollout.stages.size() == 0))"
+  };
+  option (buf.validate.message).cel = {
+    id: "job.ota_in_flight"
+    message: "升级任务必须指定在途上限"
+    expression: "!has(this.ota_upgrade) || (has(this.rollout) && has(this.rollout.max_in_flight))"
+  };
+  option (buf.validate.message).cel = {
+    id: "job.ota_verify"
+    message: "验证任务只允许一次性指定 1～20 个设备 ID，不可设置阶段或时间窗口，在途上限不得超过 20"
+    expression: "!has(this.ota_upgrade) || this.ota_upgrade.purpose != 2 || (has(this.device_ids) && this.device_ids.device_ids.size() <= 20 && this.selection != 2 && (!has(this.schedule) || !has(this.schedule.window)) && has(this.rollout) && this.rollout.stages.size() == 0 && this.rollout.max_in_flight <= 20)"
+  };
+
+  // Type 是操作种类，对应 operation 的六个分支。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // 按当前物模型设置属性。
+    TYPE_PROPERTY_SET = 1;
+    // 异步调用物模型服务。
+    TYPE_SERVICE_INVOKE = 2;
+    // 发送作业文档，由设备上报结果。
+    TYPE_MESSAGE = 3;
+    // 推送产品当前生效的配置。
+    TYPE_CONFIG_PUSH = 4;
+    // 写入影子期望值，设备可以离线。
+    TYPE_SHADOW_UPDATE = 5;
+    // 通知升级，由 ota 判定结果。
+    TYPE_OTA_UPGRADE = 6;
+  }
+
+  // TargetKind 是创建时指定的目标种类。
+  enum TargetKind {
+    // 未指定。
+    TARGET_KIND_UNSPECIFIED = 0;
+    // 设备检索条件。
+    TARGET_KIND_FILTER = 1;
+    // 设备分组。
+    TARGET_KIND_GROUP = 2;
+    // 产品下的全部设备。
+    TARGET_KIND_PRODUCT = 3;
+    // 设备 ID 列表。
+    TARGET_KIND_DEVICE_IDS = 4;
+    // 设备名列表。
+    TARGET_KIND_DEVICE_NAMES = 5;
+    // 已上传的 CSV 文件。
+    TARGET_KIND_CSV = 6;
+  }
+
+  // Selection 控制任务开始后是否继续纳入新目标。
+  enum Selection {
+    // 未指定。
+    SELECTION_UNSPECIFIED = 0;
+    // 一次性，开始时展开目标。
+    SELECTION_SNAPSHOT = 1;
+    // 持续型，后续匹配的设备也加入，已加入的设备不重复执行。
+    SELECTION_CONTINUOUS = 2;
+  }
+
+  // State 是任务级状态。任务完成时，逐台执行仍可能有失败或取消。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待计划开始。
+    STATE_SCHEDULED = 1;
+    // 展开目标，尚未放行。
+    STATE_RESOLVING = 2;
+    // 运行中。
+    STATE_RUNNING = 3;
+    // 已暂停，仍接收在途执行的结果。
+    STATE_PAUSED = 4;
+    // 取消中。
+    STATE_CANCELING = 5;
+    // 任务完成，终态。
+    STATE_COMPLETED = 6;
+    // 已取消，终态。
+    STATE_CANCELED = 7;
+    // 目标展开失败，终态。
+    STATE_FAILED = 8;
+  }
+
+  // PauseReason 记录进入暂停状态的直接原因。
+  enum PauseReason {
+    // 未暂停。
+    PAUSE_REASON_UNSPECIFIED = 0;
+    // 人工暂停。
+    PAUSE_REASON_USER = 1;
+    // 本轮失败率达到阈值。
+    PAUSE_REASON_FAILURE_RATE = 2;
+    // 人工放行的阶段已结束。
+    PAUSE_REASON_STAGE_COMPLETED = 3;
+    // 授权失效。
+    PAUSE_REASON_AUTHORIZATION_REVOKED = 4;
+    // 物模型、配置或升级包等操作依据失效。
+    PAUSE_REASON_OPERATION_INVALID = 5;
+    // 持续型任务的目标不再合法。
+    PAUSE_REASON_TARGET_INVALID = 6;
+  }
+
+  // 资源名，格式 jobs/{job}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务显示名，1～256 字节。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 产品资源名，格式 products/{product}。只有作业文档或影子操作可跨产品。
+  string product = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 操作，创建时六选一。列表只返回 type。操作正文不进入日志或审计。
+  oneof operation {
+    // 属性设置，另需 command:property:set。
+    JobPropertySet property_set = 4 [(google.api.field_behavior) = OPTIONAL];
+    // 服务调用，另需 command:service:invoke。
+    JobServiceInvoke service_invoke = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 作业通知，另需 command:message:send。
+    JobMessage message = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 配置推送，另需 device:productConfig:publish。
+    JobConfigPush config_push = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 写影子，另需 device:deviceShadow:update。
+    JobShadowUpdate shadow_update = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 固件升级，另需 ota:package:deploy。
+    JobOtaUpgrade ota_upgrade = 9 [(google.api.field_behavior) = OPTIONAL];
+  }
+  // 目标，创建时六选一。列表只返回 target_kind。
+  oneof target {
+    // 设备检索 DSL。持续型任务的条件及动态分组不得引用 state、activate_time、firmware_version。
+    string filter = 10 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 1024
+      }
+    ];
+    // 设备分组，按展开时的定义求值。
+    string group = 11 [
+      (google.api.field_behavior) = OPTIONAL,
+      (google.api.resource_reference).type = "device.iot/DeviceGroup",
+      (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f-]{36}$"
+    ];
+    // 选择 product 下的全部设备，必须为 true。
+    bool product_scope = 12 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).bool.const = true
+    ];
+    // 显式指定的设备 ID。
+    JobDeviceIds device_ids = 13 [(google.api.field_behavior) = OPTIONAL];
+    // product 下的设备名。
+    JobDeviceNames device_names = 14 [(google.api.field_behavior) = OPTIONAL];
+    // 本人已上传的 CSV 资源名。
+    string target_upload = 15 [
+      (google.api.field_behavior) = OPTIONAL,
+      (google.api.resource_reference).type = "command.iot/JobTargetUpload",
+      (buf.validate.field).string.pattern = "^jobTargetUploads/[0-9a-f-]{36}$"
+    ];
+  }
+  // 缺省为一次性。持续型仅支持检索、分组或产品目标。
+  optional Selection selection = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 调度与执行窗口，缺省立即开始。
+  JobSchedule schedule = 17 [(google.api.field_behavior) = OPTIONAL];
+  // 放行、重试与超时策略。
+  JobRollout rollout = 18 [(google.api.field_behavior) = OPTIONAL];
+  // 失败率暂停策略。
+  JobFailurePolicy failure_policy = 19 [(google.api.field_behavior) = OPTIONAL];
+  // 根据 operation 推导的操作种类。
+  Type type = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 根据 target 推导的目标种类。
+  TargetKind target_kind = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务状态。
+  State state = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 暂停原因，只在 PAUSED 时有值。
+  PauseReason pause_reason = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作失效或目标无效时的错误原因。
+  string error_reason = 24 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建或预检时的目标快照，供调用方核实实际选择的分组。
+  JobTargetSummary target_summary = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前执行统计。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 沿用 Jobs 契约第 7.1 节约定的统计字段名。 --)
+  JobStats statistics = 26 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前放行进度与最近一次熔断的快照。
+  JobRolloutStatus rollout_status = 27 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前授权人，格式 user:<ID> 或 app:<ID>，恢复后为恢复者。
+  string authorizer = 28 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者，格式 user:<ID> 或 app:<ID>。
+  string creator = 29 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 30 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次开始展开的实际时间。
+  google.protobuf.Timestamp start_time = 31 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进入终态的时间。
+  google.protobuf.Timestamp finish_time = 32 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间，供客户端合并实时提示。
+  google.protobuf.Timestamp update_time = 33 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobPropertySet 按产品当前的物模型校验可写属性。
+message JobPropertySet {
+  // 待写入的属性，取值类型由物模型定义。超出安全整数范围时使用十进制字符串。
+  google.protobuf.Struct properties = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "job_property_set.properties"
+      message: "属性数量必须为 1～200 个"
+      expression: "this.size() >= 1 && this.size() <= 200"
+    }
+  ];
+}
+
+// JobServiceInvoke 以异步方式调用设备服务，等待时间由 execution_timeout 控制。
+message JobServiceInvoke {
+  // 服务标识符，模块服务使用 {module}:{identifier}。
+  string service_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 129
+    }
+  ];
+  // 物模型定义的输入参数。
+  google.protobuf.Struct input = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).cel = {
+      id: "job_service_invoke.input"
+      message: "输入参数不得超过 50 个"
+      expression: "this.size() <= 50"
+    }
+  ];
+}
+
+// JobMessage 通过 thing/job/notify 通知设备，设备以 thing/job/update 回报结果。
+message JobMessage {
+  // 业务约定的作业文档，创建时校验 JSON 编码不超过 32 KiB。
+  google.protobuf.Struct job_document = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// JobConfigPush 推送一个当前生效的产品配置，同一产品只允许一个未结束的配置推送。
+message JobConfigPush {
+  // 配置资源名，产品须与任务一致。
+  string config = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/ProductConfig",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}/configs/[0-9a-f-]{36}$"
+  ];
+}
+
+// JobShadowUpdate 只保证期望值写入成功，无需设备在线。
+message JobShadowUpdate {
+  // 与物模型独立的影子期望值，1～128 个顶层键，创建时校验 JSON 编码不超过 16 KiB。
+  google.protobuf.Struct desired = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "job_shadow_update.desired"
+      message: "影子期望值必须有 1～128 个顶层键"
+      expression: "this.size() >= 1 && this.size() <= 128"
+    }
+  ];
+}
+
+// JobOtaUpgrade 指定升级包及通知参数。创建任务时核对包的产品、状态和可用下载方式。
+message JobOtaUpgrade {
+  // Purpose 决定是验证升级包，还是部署已验证的升级包。
+  enum Purpose {
+    // 未指定。
+    PURPOSE_UNSPECIFIED = 0;
+    // 正式部署。
+    PURPOSE_DEPLOY = 1;
+    // 用少量设备验证。
+    PURPOSE_VERIFY = 2;
+  }
+  // DownloadProtocol 是设备下载固件的方式。
+  enum DownloadProtocol {
+    // 未指定。
+    DOWNLOAD_PROTOCOL_UNSPECIFIED = 0;
+    // 预签名 HTTPS 地址。
+    DOWNLOAD_PROTOCOL_HTTPS = 1;
+    // MQTT 分片。
+    DOWNLOAD_PROTOCOL_MQTT = 2;
+  }
+
+  // 升级包资源名，格式 otaPackages/{ota_package}。
+  string ota_package = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f-]{36}$"
+  ];
+  // 用途，默认正式部署。
+  optional Purpose purpose = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 是否允许降级或升级无法比较的版本。
+  bool allow_downgrade = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 源版本白名单，逐字节匹配设备已上报的版本，空列表表示不限制。
+  repeated string source_versions = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      items: {
+        string: {pattern: "^[!-~]{1,64}$"}
+      }
+    }
+  ];
+  // 默认使用 HTTPS。
+  optional DownloadProtocol download_protocol = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 下载凭据的最短有效期，默认 24 小时，范围 1～167 小时。
+  google.protobuf.Duration url_ttl = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 601200}
+    }
+  ];
+  // 设备与业务约定的升级扩展对象，默认空对象，创建时校验 JSON 编码不超过 4 KiB。
+  google.protobuf.Struct ext_data = 7 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// JobDeviceIds 是明确的设备 ID 集合。
+message JobDeviceIds {
+  // 1～1000 个不重复的设备 ID。
+  repeated string device_ids = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      items: {
+        string: {uuid: true}
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "job_device_ids.unique"
+      message: "设备 ID 不能重复"
+      expression: "this.map(id, id.lowerAscii()).unique()"
+    }
+  ];
+}
+
+// JobDeviceNames 是同一个产品下的设备名集合。
+message JobDeviceNames {
+  // 1～1000 个不重复的设备名，遵循设备协议第 2.1 节。
+  repeated string device_names = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      unique: true
+      items: {
+        string: {pattern: "^[A-Za-z0-9_@:-]{4,64}$"}
+      }
+    }
+  ];
+}
+
+// JobSchedule 指定任务的计划时间，已在途的执行可以在计划结束后继续到各自截止。
+message JobSchedule {
+  option (buf.validate.message).cel = {
+    id: "job_schedule.range"
+    message: "结束时间须在开始后 30 分钟至 365 天之间"
+    expression: "!has(this.start_time) || !has(this.end_time) || (this.end_time - this.start_time >= duration('30m') && this.end_time - this.start_time <= duration('8760h'))"
+  };
+  // 缺省立即开始，创建时校验最晚为 365 天后。CSV 目标最晚为 5 天后。
+  google.protobuf.Timestamp start_time = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 开始后 30 分钟～365 天。缺省时一次性任务执行 7 天，升级验证执行 1 天，持续型任务不限。
+  google.protobuf.Timestamp end_time = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 限制放行与重试的时段，不中断正在进行的执行。
+  JobWindow window = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// JobWindow 是按指定时区解释的每周执行窗口。
+message JobWindow {
+  option (buf.validate.message).cel = {
+    id: "job_window.minutes"
+    message: "起止分钟不能相同"
+    expression: "this.start_minute != this.end_minute"
+  };
+  // 周日为 0，周六为 6，空列表表示每天。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与执行窗口采用的周内日期 days_of_week 口径一致。 --)
+  repeated int32 days_of_week = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 7
+      unique: true
+      items: {
+        int32: {
+          gte: 0
+          lte: 6
+        }
+      }
+    }
+  ];
+  // 从当地午夜开始的分钟数，含起点。
+  optional int32 start_minute = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // 不含终点，小于 start_minute 表示跨午夜。
+  optional int32 end_minute = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // IANA 时区名称，服务端按支持的时区目录核对。
+  string time_zone = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+}
+
+// JobRollout 描述任务的放行上限。实际速率还受平台共享限速约束。
+message JobRollout {
+  // 每分钟放行数，重试也占用额度，默认 1000。
+  optional int32 rate_per_minute = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 10000
+    }
+  ];
+  // 放行中及已通知未结束的设备数上限，普通任务默认 5000。升级任务必填，验证任务最多 20。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: in_flight 是 Jobs 在途上限的既定术语，见 ADR-0061。 --)
+  optional int32 max_in_flight = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 20000
+    }
+  ];
+  // 单个网关在本任务中的在途设备数上限，默认 16。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与任务整体的 max_in_flight 配套，区分网关内的在途上限。 --)
+  optional int32 max_in_flight_per_gateway = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 200
+    }
+  ];
+  // 每次尝试的时限，1 分钟～7 天，默认 1 小时。
+  google.protobuf.Duration execution_timeout = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 60}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 首次尝试以外允许重试的次数，默认 0。
+  int32 max_retries = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 5
+    }
+  ];
+  // 最多 10 阶段，累计值必须按同一单位严格递增，最后一个阶段完成后放开全部设备。
+  repeated JobStage stages = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 10,
+    (buf.validate.field).cel = {
+      id: "job_rollout.stages"
+      message: "各阶段的累计台数或累计百分比必须使用同一单位且严格递增"
+      expression: "[1,2,3,4,5,6,7,8,9].all(i, this.size() <= i || (has(this[i-1].count) && this[i].count > this[i-1].count) || (has(this[i-1].percent) && this[i].percent > this[i-1].percent))"
+    }
+  ];
+}
+
+// JobStage 指定一个累计目标，以及本阶段收尾后的推进方式。
+message JobStage {
+  // Advance 是通过观察期后进入下一阶段的方式。
+  enum Advance {
+    // 未指定。
+    ADVANCE_UNSPECIFIED = 0;
+    // 自动推进。
+    ADVANCE_AUTO = 1;
+    // 暂停，待人工恢复。
+    ADVANCE_MANUAL = 2;
+  }
+
+  // 计量方式二选一。
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    // 累计放行的设备台数。
+    int32 count = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 1000000
+      }
+    ];
+    // 累计百分比，换算成台数后向上取整且至少为 1。
+    int32 percent = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 1
+        lte: 100
+      }
+    ];
+  }
+  // 推进方式。
+  Advance advance = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 本阶段已放行设备结束后额外观察的时长，不超过 24 小时，默认不等待。
+  google.protobuf.Duration observe_duration = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 86400}
+    }
+  ];
+}
+
+// JobFailurePolicy 按本轮内每台设备的最近结果计算失败率。
+message JobFailurePolicy {
+  // 达到此百分比时暂停，默认 20。
+  optional int32 failure_threshold_percent = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 100
+    }
+  ];
+  // 判定所需的最少样本数，默认 10。阶段收尾时有样本即判定。
+  optional int32 min_finished = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 10000
+    }
+  ];
+}
+
+// JobTargetSummary 显示调用人在创建或预检时可见的目标，实际执行仍须再次授权。
+message JobTargetSummary {
+  // 预检时匹配的设备数。
+  int64 device_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 达到预检分页上限时为 true，此时 device_count 只是下界。
+  bool device_count_truncated = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 指定分组时的定义快照，调用方可据此识别同名或近似名称的分组。
+  JobGroupSnapshot group = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobGroupSnapshot 记录目标预检时查到的分组定义。
+message JobGroupSnapshot {
+  // Kind 是分组成员确定方式。
+  enum Kind {
+    // 未指定。
+    KIND_UNSPECIFIED = 0;
+    // 静态成员。
+    KIND_STATIC = 1;
+    // 按条件动态选取。
+    KIND_DYNAMIC = 2;
+  }
+  // 分组显示名。
+  string display_name = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 分组类型。
+  Kind kind = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动态分组使用的设备检索条件。
+  string filter = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 分组创建者。
+  string creator = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobStats 按设备计数。重试不会产生新的设备，剔除的目标不计入 total。
+message JobStats {
+  option (buf.validate.message).cel = {
+    id: "job_stats.subsets"
+    message: "等待上线属于排队中，已是目标版本属于成功"
+    expression: "this.waiting_online <= this.queued && this.already_applied <= this.succeeded"
+  };
+  option (buf.validate.message).cel = {
+    id: "job_stats.total"
+    message: "逐台状态总和必须等于设备总数"
+    expression: "this.total == this.queued + this.in_progress + this.succeeded + this.failed + this.timed_out + this.rejected + this.canceled"
+  };
+  // 设备总数。
+  int64 total = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 排队中的设备数，包括等待上线、可放行、待重试及放行中。
+  int64 queued = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 排队设备中等待上线的数量。
+  int64 waiting_online = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 进行中的设备数，不含放行中。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 对应执行状态 STATE_IN_PROGRESS 的同名计数。 --)
+  int64 in_progress = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 成功的设备数，包括已是目标版本的设备。
+  int64 succeeded = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 失败的设备数。
+  int64 failed = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 超时的设备数。
+  int64 timed_out = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 拒绝执行的设备数。
+  int64 rejected = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 已取消的设备数。
+  int64 canceled = 9 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 成功设备中原本已是目标版本的数量，升级验证时不能当作实际升级成功。
+  int64 already_applied = 10 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 展开时剔除的设备数。
+  int64 excluded = 11 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// JobRolloutStatus 与任务状态在同一快照读取。进入新阶段或人工恢复时评估轮次加一。
+message JobRolloutStatus {
+  // 当前阶段，从 0 开始，等于 stages 的长度时已放开全部设备。
+  int32 stage_index = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已占用放行名额的设备数。
+  int64 released_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前在途数，包括放行中及进行中。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与 max_in_flight 配套，区分已放行和在途的设备数。 --)
+  int64 in_flight_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前评估轮次，从 1 开始。
+  int32 evaluation_round = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本轮评估的设备数。
+  int64 evaluated_count = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本轮评估中最近一次结果为失败、超时或拒绝的设备数。
+  int64 evaluated_failed_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次达到失败率阈值时的快照，未触发时为空。
+  JobFailureTrip last_trip = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobFailureTrip 记录触发暂停时的计数，不随后续在途结果变化。
+message JobFailureTrip {
+  // 当时的评估设备数。
+  int64 evaluated_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当时的评估失败设备数。
+  int64 evaluated_failed_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当时已放行的设备数。
+  int64 released_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当时的在途设备数。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与 max_in_flight 配套，区分已放行和在途的设备数。 --)
+  int64 in_flight_count = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 触发时间。
+  google.protobuf.Timestamp trip_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobExecution 是一项任务对单台设备的执行明细，显示最近一次尝试。
+message JobExecution {
+  option (google.api.resource) = {
+    type: "command.iot/JobExecution"
+    pattern: "jobs/{job}/executions/{execution}"
+    singular: "jobExecution"
+    plural: "jobExecutions"
+  };
+
+  // State 是对调用方可见的执行状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中，细分状态见 queue_state。
+    STATE_QUEUED = 1;
+    // 进行中。
+    STATE_IN_PROGRESS = 2;
+    // 成功。
+    STATE_SUCCEEDED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 超时。
+    STATE_TIMED_OUT = 5;
+    // 设备拒绝执行。
+    STATE_REJECTED = 6;
+    // 取消或跳过。
+    STATE_CANCELED = 7;
+  }
+
+  // QueueState 是排队状态下的具体进度。
+  enum QueueState {
+    // 不在排队中。
+    QUEUE_STATE_UNSPECIFIED = 0;
+    // 等待设备上线。
+    QUEUE_STATE_WAITING_ONLINE = 1;
+    // 可首次放行。
+    QUEUE_STATE_READY = 2;
+    // 可再次放行。
+    QUEUE_STATE_RETRYING = 3;
+    // 正在放行，计入在途上限。
+    QUEUE_STATE_RELEASING = 4;
+  }
+
+  // 资源名，格式 jobs/{job}/executions/{execution}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 设备资源名。
+  string device = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 展开时的设备名。
+  string device_name = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 排队细分状态。
+  QueueState queue_state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前或最近一次尝试的序号，从 1 开始，0 表示尚未放行。
+  int32 attempt = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次尝试进度，0～100，仅作业文档及升级任务有值。
+  optional int32 progress = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 设备或 ota 提供的 JSON 对象原文，最多 4 KiB，保留原始数字精度。
+  string status_details = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 最近的错误或跳过原因。成功时只有 ALREADY_APPLIED 可能非空。
+  string error_reason = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 升级模块被占用时的冲突任务。
+  string conflict_job = 10 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "command.iot/Job"
+  ];
+  // 属性或服务类执行对应的指令。
+  string command = 11 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "command.iot/Command"
+  ];
+  // 是否没有得到明确的写出回执。
+  bool delivery_unconfirmed = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次尝试最近一次写出时间。
+  google.protobuf.Timestamp notify_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次尝试的截止时间。
+  google.protobuf.Timestamp deadline_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进入终态的时间。
+  google.protobuf.Timestamp finish_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// JobTargetUpload 是供本人创建任务使用的 CSV 上传资源。源文件可带 UTF-8 BOM，表头 deviceName，每行一个设备名。
+message JobTargetUpload {
+  option (google.api.resource) = {
+    type: "command.iot/JobTargetUpload"
+    pattern: "jobTargetUploads/{job_target_upload}"
+    singular: "jobTargetUpload"
+    plural: "jobTargetUploads"
+  };
+
+  // 资源名，作为 Job.target_upload 的值。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // UTF-8 CSV 的精确字节数，上限 32 MiB，最多 100 万个设备名。
+  int64 size_bytes = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64 = {
+      gte: 1
+      lte: 33554432
+    }
+  ];
+  // 预签名 PUT 地址，15 分钟有效，禁止写入日志与审计。
+  string upload_url = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 上传时必须原样携带的请求头，包含 Content-Type 和 Content-Length。
+  map<string, string> headers = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 8
+  ];
+  // 预签名地址的到期时间。
+  google.protobuf.Timestamp upload_expire_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 上传资源的到期时间，创建后 7 天，展开完成后可提前删除。
+  google.protobuf.Timestamp expire_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

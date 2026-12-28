@@ -1428,8 +1428,9 @@ func (x *CommandUpdate) GetUpdateTime() *timestamppb.Timestamp {
 	return nil
 }
 
-// TaskUpdate 是一次长任务状态或进度变化。结果文件等详情经任务的 Get 接口读取。客户端按 task 取新，基线取任务资源的 state 与
-// progress_percent（任务资源没有更新时间）：
+// TaskUpdate 是一次长任务状态或进度变化。结果文件等详情经任务的 Get 接口读取。
+// 批量任务（command、job）可暂停和恢复，进度也可能随目标增加而下降，始终按 update_time 取新，PAUSED 仍是非终态。
+// 其他长任务的基线取任务资源的 state 与 progress_percent（任务资源没有更新时间）：
 //   - 状态按 QUEUED < RUNNING < 终态（SUCCEEDED、FAILED、CANCELED）取后者，终态不再改变；
 //   - 同为 RUNNING 时取 progress_percent 较大者，两条推送之间也可以取 update_time 较新者。
 type TaskUpdate struct {
@@ -1440,7 +1441,7 @@ type TaskUpdate struct {
 	Service string `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
 	// 任务种类，如 import、export、dlq_replay。
 	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	// 任务状态，与任务资源的 state 取值一致。
+	// 任务状态，批量任务的状态映射见 iot.event.v1.TaskUpdate.State。
 	State v12.TaskUpdate_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.event.v1.TaskUpdate_State" json:"state,omitempty"`
 	// 进度百分比，0～100。
 	ProgressPercent int32 `protobuf:"varint,5,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`

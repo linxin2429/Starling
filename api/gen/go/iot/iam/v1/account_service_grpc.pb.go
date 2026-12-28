@@ -19,11 +19,21 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AccountService_GetAccount_FullMethodName            = "/iot.iam.v1.AccountService/GetAccount"
-	AccountService_UpdateAccount_FullMethodName         = "/iot.iam.v1.AccountService/UpdateAccount"
-	AccountService_ChangeAccountPassword_FullMethodName = "/iot.iam.v1.AccountService/ChangeAccountPassword"
-	AccountService_ListAccountSessions_FullMethodName   = "/iot.iam.v1.AccountService/ListAccountSessions"
-	AccountService_RevokeAccountSession_FullMethodName  = "/iot.iam.v1.AccountService/RevokeAccountSession"
+	AccountService_GetAccount_FullMethodName                     = "/iot.iam.v1.AccountService/GetAccount"
+	AccountService_UpdateAccount_FullMethodName                  = "/iot.iam.v1.AccountService/UpdateAccount"
+	AccountService_ChangeAccountPassword_FullMethodName          = "/iot.iam.v1.AccountService/ChangeAccountPassword"
+	AccountService_ListAccountSessions_FullMethodName            = "/iot.iam.v1.AccountService/ListAccountSessions"
+	AccountService_RevokeAccountSession_FullMethodName           = "/iot.iam.v1.AccountService/RevokeAccountSession"
+	AccountService_GetAccountMfa_FullMethodName                  = "/iot.iam.v1.AccountService/GetAccountMfa"
+	AccountService_StartAccountMfaEnrollment_FullMethodName      = "/iot.iam.v1.AccountService/StartAccountMfaEnrollment"
+	AccountService_CompleteAccountMfaEnrollment_FullMethodName   = "/iot.iam.v1.AccountService/CompleteAccountMfaEnrollment"
+	AccountService_DisableAccountMfa_FullMethodName              = "/iot.iam.v1.AccountService/DisableAccountMfa"
+	AccountService_RegenerateAccountRecoveryCodes_FullMethodName = "/iot.iam.v1.AccountService/RegenerateAccountRecoveryCodes"
+	AccountService_ListAccountIdentities_FullMethodName          = "/iot.iam.v1.AccountService/ListAccountIdentities"
+	AccountService_StartAccountIdentityLink_FullMethodName       = "/iot.iam.v1.AccountService/StartAccountIdentityLink"
+	AccountService_CompleteAccountIdentityLink_FullMethodName    = "/iot.iam.v1.AccountService/CompleteAccountIdentityLink"
+	AccountService_LinkAccountLdapIdentity_FullMethodName        = "/iot.iam.v1.AccountService/LinkAccountLdapIdentity"
+	AccountService_UnlinkAccountIdentity_FullMethodName          = "/iot.iam.v1.AccountService/UnlinkAccountIdentity"
 )
 
 // AccountServiceClient is the client API for AccountService service.
@@ -32,6 +42,7 @@ const (
 //
 // AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。
 // 只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。
+// 验证器、恢复码和外部身份关联只操作当前用户，拒绝代租户会话。没有本地口令时须在会话创建后 10 分钟内完成操作。
 // (-- api-linter: core::0121::resource-must-support-get=disabled
 //
 //	aip.dev/not-precedent: Session 的标准 Get 由 SessionService 提供，本服务只做本人视图。 --)
@@ -49,6 +60,40 @@ type AccountServiceClient interface {
 	ListAccountSessions(ctx context.Context, in *ListAccountSessionsRequest, opts ...grpc.CallOption) (*ListAccountSessionsResponse, error)
 	// RevokeAccountSession 吊销本人的某个会话（如在其他设备上登出）；吊销当前会话等同于 Logout。已结束的会话幂等返回成功。
 	RevokeAccountSession(ctx context.Context, in *RevokeAccountSessionRequest, opts ...grpc.CallOption) (*RevokeAccountSessionResponse, error)
+	// GetAccountMfa 查看本人的多因素认证状态，不返回密钥或已签发的恢复码。
+	GetAccountMfa(ctx context.Context, in *GetAccountMfaRequest, opts ...grpc.CallOption) (*AccountMfa, error)
+	// StartAccountMfaEnrollment 重新验证本人口令后初始化验证器，仅在绑定期间暂存加密的密钥。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	StartAccountMfaEnrollment(ctx context.Context, in *StartAccountMfaEnrollmentRequest, opts ...grpc.CallOption) (*StartAccountMfaEnrollmentResponse, error)
+	// CompleteAccountMfaEnrollment 核对本人的新验证器，绑定后吊销本人其他会话。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	CompleteAccountMfaEnrollment(ctx context.Context, in *CompleteAccountMfaEnrollmentRequest, opts ...grpc.CallOption) (*CompleteAccountMfaEnrollmentResponse, error)
+	// DisableAccountMfa 提交本人口令和动态验证码以停用验证器。受强制策略约束时返回 MFA_ENFORCED。
+	DisableAccountMfa(ctx context.Context, in *DisableAccountMfaRequest, opts ...grpc.CallOption) (*DisableAccountMfaResponse, error)
+	// RegenerateAccountRecoveryCodes 提交本人口令和动态验证码，重新生成后本人原有恢复码全部作废。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	RegenerateAccountRecoveryCodes(ctx context.Context, in *RegenerateAccountRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateAccountRecoveryCodesResponse, error)
+	// ListAccountIdentities 查询本人已关联的外部身份。
+	ListAccountIdentities(ctx context.Context, in *ListAccountIdentitiesRequest, opts ...grpc.CallOption) (*ListAccountIdentitiesResponse, error)
+	// StartAccountIdentityLink 本人重新验证口令与第二步后，发起与当前会话绑定的 OIDC 关联。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	StartAccountIdentityLink(ctx context.Context, in *StartAccountIdentityLinkRequest, opts ...grpc.CallOption) (*StartAccountIdentityLinkResponse, error)
+	// CompleteAccountIdentityLink 本人在发起关联的同一会话中完成 OIDC 回调。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	CompleteAccountIdentityLink(ctx context.Context, in *CompleteAccountIdentityLinkRequest, opts ...grpc.CallOption) (*CompleteAccountIdentityLinkResponse, error)
+	// LinkAccountLdapIdentity 重新验证本人凭据和目录口令后关联 LDAP 身份。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	LinkAccountLdapIdentity(ctx context.Context, in *LinkAccountLdapIdentityRequest, opts ...grpc.CallOption) (*LinkAccountLdapIdentityResponse, error)
+	// UnlinkAccountIdentity 解除本人与身份源的关联。无本地口令时返回 LAST_CREDENTIAL。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	UnlinkAccountIdentity(ctx context.Context, in *UnlinkAccountIdentityRequest, opts ...grpc.CallOption) (*UnlinkAccountIdentityResponse, error)
 }
 
 type accountServiceClient struct {
@@ -109,12 +154,113 @@ func (c *accountServiceClient) RevokeAccountSession(ctx context.Context, in *Rev
 	return out, nil
 }
 
+func (c *accountServiceClient) GetAccountMfa(ctx context.Context, in *GetAccountMfaRequest, opts ...grpc.CallOption) (*AccountMfa, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccountMfa)
+	err := c.cc.Invoke(ctx, AccountService_GetAccountMfa_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) StartAccountMfaEnrollment(ctx context.Context, in *StartAccountMfaEnrollmentRequest, opts ...grpc.CallOption) (*StartAccountMfaEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartAccountMfaEnrollmentResponse)
+	err := c.cc.Invoke(ctx, AccountService_StartAccountMfaEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) CompleteAccountMfaEnrollment(ctx context.Context, in *CompleteAccountMfaEnrollmentRequest, opts ...grpc.CallOption) (*CompleteAccountMfaEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteAccountMfaEnrollmentResponse)
+	err := c.cc.Invoke(ctx, AccountService_CompleteAccountMfaEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) DisableAccountMfa(ctx context.Context, in *DisableAccountMfaRequest, opts ...grpc.CallOption) (*DisableAccountMfaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DisableAccountMfaResponse)
+	err := c.cc.Invoke(ctx, AccountService_DisableAccountMfa_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) RegenerateAccountRecoveryCodes(ctx context.Context, in *RegenerateAccountRecoveryCodesRequest, opts ...grpc.CallOption) (*RegenerateAccountRecoveryCodesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegenerateAccountRecoveryCodesResponse)
+	err := c.cc.Invoke(ctx, AccountService_RegenerateAccountRecoveryCodes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ListAccountIdentities(ctx context.Context, in *ListAccountIdentitiesRequest, opts ...grpc.CallOption) (*ListAccountIdentitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAccountIdentitiesResponse)
+	err := c.cc.Invoke(ctx, AccountService_ListAccountIdentities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) StartAccountIdentityLink(ctx context.Context, in *StartAccountIdentityLinkRequest, opts ...grpc.CallOption) (*StartAccountIdentityLinkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartAccountIdentityLinkResponse)
+	err := c.cc.Invoke(ctx, AccountService_StartAccountIdentityLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) CompleteAccountIdentityLink(ctx context.Context, in *CompleteAccountIdentityLinkRequest, opts ...grpc.CallOption) (*CompleteAccountIdentityLinkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteAccountIdentityLinkResponse)
+	err := c.cc.Invoke(ctx, AccountService_CompleteAccountIdentityLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) LinkAccountLdapIdentity(ctx context.Context, in *LinkAccountLdapIdentityRequest, opts ...grpc.CallOption) (*LinkAccountLdapIdentityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LinkAccountLdapIdentityResponse)
+	err := c.cc.Invoke(ctx, AccountService_LinkAccountLdapIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) UnlinkAccountIdentity(ctx context.Context, in *UnlinkAccountIdentityRequest, opts ...grpc.CallOption) (*UnlinkAccountIdentityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnlinkAccountIdentityResponse)
+	err := c.cc.Invoke(ctx, AccountService_UnlinkAccountIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AccountServiceServer is the server API for AccountService service.
 // All implementations must embed UnimplementedAccountServiceServer
 // for forward compatibility.
 //
 // AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。
 // 只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。
+// 验证器、恢复码和外部身份关联只操作当前用户，拒绝代租户会话。没有本地口令时须在会话创建后 10 分钟内完成操作。
 // (-- api-linter: core::0121::resource-must-support-get=disabled
 //
 //	aip.dev/not-precedent: Session 的标准 Get 由 SessionService 提供，本服务只做本人视图。 --)
@@ -132,6 +278,40 @@ type AccountServiceServer interface {
 	ListAccountSessions(context.Context, *ListAccountSessionsRequest) (*ListAccountSessionsResponse, error)
 	// RevokeAccountSession 吊销本人的某个会话（如在其他设备上登出）；吊销当前会话等同于 Logout。已结束的会话幂等返回成功。
 	RevokeAccountSession(context.Context, *RevokeAccountSessionRequest) (*RevokeAccountSessionResponse, error)
+	// GetAccountMfa 查看本人的多因素认证状态，不返回密钥或已签发的恢复码。
+	GetAccountMfa(context.Context, *GetAccountMfaRequest) (*AccountMfa, error)
+	// StartAccountMfaEnrollment 重新验证本人口令后初始化验证器，仅在绑定期间暂存加密的密钥。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	StartAccountMfaEnrollment(context.Context, *StartAccountMfaEnrollmentRequest) (*StartAccountMfaEnrollmentResponse, error)
+	// CompleteAccountMfaEnrollment 核对本人的新验证器，绑定后吊销本人其他会话。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	CompleteAccountMfaEnrollment(context.Context, *CompleteAccountMfaEnrollmentRequest) (*CompleteAccountMfaEnrollmentResponse, error)
+	// DisableAccountMfa 提交本人口令和动态验证码以停用验证器。受强制策略约束时返回 MFA_ENFORCED。
+	DisableAccountMfa(context.Context, *DisableAccountMfaRequest) (*DisableAccountMfaResponse, error)
+	// RegenerateAccountRecoveryCodes 提交本人口令和动态验证码，重新生成后本人原有恢复码全部作废。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	RegenerateAccountRecoveryCodes(context.Context, *RegenerateAccountRecoveryCodesRequest) (*RegenerateAccountRecoveryCodesResponse, error)
+	// ListAccountIdentities 查询本人已关联的外部身份。
+	ListAccountIdentities(context.Context, *ListAccountIdentitiesRequest) (*ListAccountIdentitiesResponse, error)
+	// StartAccountIdentityLink 本人重新验证口令与第二步后，发起与当前会话绑定的 OIDC 关联。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	StartAccountIdentityLink(context.Context, *StartAccountIdentityLinkRequest) (*StartAccountIdentityLinkResponse, error)
+	// CompleteAccountIdentityLink 本人在发起关联的同一会话中完成 OIDC 回调。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	CompleteAccountIdentityLink(context.Context, *CompleteAccountIdentityLinkRequest) (*CompleteAccountIdentityLinkResponse, error)
+	// LinkAccountLdapIdentity 重新验证本人凭据和目录口令后关联 LDAP 身份。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	LinkAccountLdapIdentity(context.Context, *LinkAccountLdapIdentityRequest) (*LinkAccountLdapIdentityResponse, error)
+	// UnlinkAccountIdentity 解除本人与身份源的关联。无本地口令时返回 LAST_CREDENTIAL。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+	UnlinkAccountIdentity(context.Context, *UnlinkAccountIdentityRequest) (*UnlinkAccountIdentityResponse, error)
 	mustEmbedUnimplementedAccountServiceServer()
 }
 
@@ -156,6 +336,36 @@ func (UnimplementedAccountServiceServer) ListAccountSessions(context.Context, *L
 }
 func (UnimplementedAccountServiceServer) RevokeAccountSession(context.Context, *RevokeAccountSessionRequest) (*RevokeAccountSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RevokeAccountSession not implemented")
+}
+func (UnimplementedAccountServiceServer) GetAccountMfa(context.Context, *GetAccountMfaRequest) (*AccountMfa, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAccountMfa not implemented")
+}
+func (UnimplementedAccountServiceServer) StartAccountMfaEnrollment(context.Context, *StartAccountMfaEnrollmentRequest) (*StartAccountMfaEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartAccountMfaEnrollment not implemented")
+}
+func (UnimplementedAccountServiceServer) CompleteAccountMfaEnrollment(context.Context, *CompleteAccountMfaEnrollmentRequest) (*CompleteAccountMfaEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteAccountMfaEnrollment not implemented")
+}
+func (UnimplementedAccountServiceServer) DisableAccountMfa(context.Context, *DisableAccountMfaRequest) (*DisableAccountMfaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DisableAccountMfa not implemented")
+}
+func (UnimplementedAccountServiceServer) RegenerateAccountRecoveryCodes(context.Context, *RegenerateAccountRecoveryCodesRequest) (*RegenerateAccountRecoveryCodesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegenerateAccountRecoveryCodes not implemented")
+}
+func (UnimplementedAccountServiceServer) ListAccountIdentities(context.Context, *ListAccountIdentitiesRequest) (*ListAccountIdentitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAccountIdentities not implemented")
+}
+func (UnimplementedAccountServiceServer) StartAccountIdentityLink(context.Context, *StartAccountIdentityLinkRequest) (*StartAccountIdentityLinkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartAccountIdentityLink not implemented")
+}
+func (UnimplementedAccountServiceServer) CompleteAccountIdentityLink(context.Context, *CompleteAccountIdentityLinkRequest) (*CompleteAccountIdentityLinkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteAccountIdentityLink not implemented")
+}
+func (UnimplementedAccountServiceServer) LinkAccountLdapIdentity(context.Context, *LinkAccountLdapIdentityRequest) (*LinkAccountLdapIdentityResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LinkAccountLdapIdentity not implemented")
+}
+func (UnimplementedAccountServiceServer) UnlinkAccountIdentity(context.Context, *UnlinkAccountIdentityRequest) (*UnlinkAccountIdentityResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnlinkAccountIdentity not implemented")
 }
 func (UnimplementedAccountServiceServer) mustEmbedUnimplementedAccountServiceServer() {}
 func (UnimplementedAccountServiceServer) testEmbeddedByValue()                        {}
@@ -268,6 +478,186 @@ func _AccountService_RevokeAccountSession_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_GetAccountMfa_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccountMfaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).GetAccountMfa(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_GetAccountMfa_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).GetAccountMfa(ctx, req.(*GetAccountMfaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_StartAccountMfaEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartAccountMfaEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).StartAccountMfaEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_StartAccountMfaEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).StartAccountMfaEnrollment(ctx, req.(*StartAccountMfaEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_CompleteAccountMfaEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteAccountMfaEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).CompleteAccountMfaEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_CompleteAccountMfaEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).CompleteAccountMfaEnrollment(ctx, req.(*CompleteAccountMfaEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_DisableAccountMfa_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisableAccountMfaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).DisableAccountMfa(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_DisableAccountMfa_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).DisableAccountMfa(ctx, req.(*DisableAccountMfaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_RegenerateAccountRecoveryCodes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegenerateAccountRecoveryCodesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).RegenerateAccountRecoveryCodes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_RegenerateAccountRecoveryCodes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).RegenerateAccountRecoveryCodes(ctx, req.(*RegenerateAccountRecoveryCodesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ListAccountIdentities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAccountIdentitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListAccountIdentities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_ListAccountIdentities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListAccountIdentities(ctx, req.(*ListAccountIdentitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_StartAccountIdentityLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartAccountIdentityLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).StartAccountIdentityLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_StartAccountIdentityLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).StartAccountIdentityLink(ctx, req.(*StartAccountIdentityLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_CompleteAccountIdentityLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteAccountIdentityLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).CompleteAccountIdentityLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_CompleteAccountIdentityLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).CompleteAccountIdentityLink(ctx, req.(*CompleteAccountIdentityLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_LinkAccountLdapIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LinkAccountLdapIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).LinkAccountLdapIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_LinkAccountLdapIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).LinkAccountLdapIdentity(ctx, req.(*LinkAccountLdapIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_UnlinkAccountIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnlinkAccountIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).UnlinkAccountIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_UnlinkAccountIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).UnlinkAccountIdentity(ctx, req.(*UnlinkAccountIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AccountService_ServiceDesc is the grpc.ServiceDesc for AccountService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -294,6 +684,46 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RevokeAccountSession",
 			Handler:    _AccountService_RevokeAccountSession_Handler,
+		},
+		{
+			MethodName: "GetAccountMfa",
+			Handler:    _AccountService_GetAccountMfa_Handler,
+		},
+		{
+			MethodName: "StartAccountMfaEnrollment",
+			Handler:    _AccountService_StartAccountMfaEnrollment_Handler,
+		},
+		{
+			MethodName: "CompleteAccountMfaEnrollment",
+			Handler:    _AccountService_CompleteAccountMfaEnrollment_Handler,
+		},
+		{
+			MethodName: "DisableAccountMfa",
+			Handler:    _AccountService_DisableAccountMfa_Handler,
+		},
+		{
+			MethodName: "RegenerateAccountRecoveryCodes",
+			Handler:    _AccountService_RegenerateAccountRecoveryCodes_Handler,
+		},
+		{
+			MethodName: "ListAccountIdentities",
+			Handler:    _AccountService_ListAccountIdentities_Handler,
+		},
+		{
+			MethodName: "StartAccountIdentityLink",
+			Handler:    _AccountService_StartAccountIdentityLink_Handler,
+		},
+		{
+			MethodName: "CompleteAccountIdentityLink",
+			Handler:    _AccountService_CompleteAccountIdentityLink_Handler,
+		},
+		{
+			MethodName: "LinkAccountLdapIdentity",
+			Handler:    _AccountService_LinkAccountLdapIdentity_Handler,
+		},
+		{
+			MethodName: "UnlinkAccountIdentity",
+			Handler:    _AccountService_UnlinkAccountIdentity_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

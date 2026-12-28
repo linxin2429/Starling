@@ -7,6 +7,7 @@
 | 评审人 | 架构组、安全负责人 |
 | 状态 | 评审中 |
 | 日期 | 2026-12-27 |
+| 批次 1 | [IA-01](../0285-p4-iam-contracts-and-catalog.md)、[IA-02](../0282-p4-mfa-primitives.md) |
 | 实施阶段 | P4 |
 | 关联 ADR | [0063](../adr/0063-mfa-and-external-identity.md) 多因素认证与外部身份、[0064](../adr/0064-officers-and-resource-grants.md) 三员与资源授权、[0065](../adr/0065-audit-integrity-and-failure-audit.md) 审计完整性，另引用 [0025](../adr/0025-iam-login-identity-and-tenant-routing.md)～[0028](../adr/0028-business-audit-pipeline.md)、[0036](../adr/0036-long-running-task-framework.md)、[0052](../adr/0052-p3-access-and-isolation.md) |
 | 关联改动记录 | [0265](../0265-p4-detailed-design.md) |

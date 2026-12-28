@@ -1,0 +1,328 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "StatisticsService",
+      "description": "StatisticsService 返回设备和租户统计结果。设备计数服从数据范围及资源授权。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/deviceStatistics:top": {
+      "get": {
+        "summary": "ListTopDevices 查询属性行数或异常报文最多的设备。仅限数据范围为全部的调用者。\n最多返回排名前 100 台，不翻页。补传数据和报文日志缺失会影响结果，不可用于用量核对。",
+        "operationId": "StatisticsService_ListTopDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListTopDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "metric",
+            "description": "选择属性行数或异常报文数。\n\n - METRIC_UNSPECIFIED: 未指定，不接受。\n - METRIC_PROPERTY_ROWS: 按采样时间统计属性存储行数，须指定产品。\n - METRIC_ABNORMAL_MESSAGES: 按接收时间统计处理失败、有附加原因、部分丢弃或重复的报文，不含模拟或调试成功报文。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "METRIC_UNSPECIFIED",
+              "METRIC_PROPERTY_ROWS",
+              "METRIC_ABNORMAL_MESSAGES"
+            ],
+            "default": "METRIC_UNSPECIFIED"
+          },
+          {
+            "name": "productId",
+            "description": "产品 UUID，按属性行数排行时必填。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "区间起点，含。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "区间终点，不含。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "topN",
+            "description": "返回前 1～100 名，省略时取 20。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "StatisticsService"
+        ]
+      }
+    },
+    "/api/v1/productStatistics": {
+      "get": {
+        "summary": "ListProductStatistics 按可见设备总数降序分页，最多 1000 个产品。",
+        "operationId": "StatisticsService_ListProductStatistics",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListProductStatisticsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "productIds",
+            "description": "可选产品 UUID 列表，最多 100 个。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页默认 20 项，最多 100 项。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的翻页令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "StatisticsService"
+        ]
+      }
+    },
+    "/api/v1/statistics:overview": {
+      "get": {
+        "summary": "GetOverview 查询调用者可见的设备数量。租户级用量仅在数据范围为全部时返回。",
+        "operationId": "StatisticsService_GetOverview",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.Overview"
+            }
+          }
+        },
+        "tags": [
+          "StatisticsService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.ListProductStatisticsResponse": {
+      "type": "object",
+      "properties": {
+        "productStatistics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.ProductStatistics"
+          },
+          "title": "当前页各产品的设备数。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，最后一页为空。"
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "分组超过 1000 个时为真，请显式指定 product_ids 缩小范围。"
+        }
+      },
+      "title": "ListProductStatisticsResponse 返回可见设备按产品分组后的当前页。"
+    },
+    "iot.data.v1.ListTopDevicesRequest.Metric": {
+      "type": "string",
+      "enum": [
+        "METRIC_UNSPECIFIED",
+        "METRIC_PROPERTY_ROWS",
+        "METRIC_ABNORMAL_MESSAGES"
+      ],
+      "default": "METRIC_UNSPECIFIED",
+      "description": "- METRIC_UNSPECIFIED: 未指定，不接受。\n - METRIC_PROPERTY_ROWS: 按采样时间统计属性存储行数，须指定产品。\n - METRIC_ABNORMAL_MESSAGES: 按接收时间统计处理失败、有附加原因、部分丢弃或重复的报文，不含模拟或调试成功报文。",
+      "title": "Metric 指定排行指标。"
+    },
+    "iot.data.v1.ListTopDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "topDevices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.TopDevice"
+          },
+          "title": "按指标值降序排列，最多 100 台。"
+        },
+        "bestEffort": {
+          "type": "boolean",
+          "title": "固定为真，补传和日志丢失可能导致结果与实际消息量不同。"
+        }
+      },
+      "title": "ListTopDevicesResponse 返回指定时间范围内的设备排名。"
+    },
+    "iot.data.v1.Overview": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "string",
+          "format": "int64",
+          "title": "可见设备总数。"
+        },
+        "activated": {
+          "type": "string",
+          "format": "int64",
+          "title": "已激活设备数。"
+        },
+        "disabled": {
+          "type": "string",
+          "format": "int64",
+          "title": "已禁用设备数。"
+        },
+        "online": {
+          "type": "string",
+          "format": "int64",
+          "title": "在线设备数。"
+        },
+        "productCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前产品数。"
+        },
+        "ruleCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前非受管规则数。"
+        },
+        "connectionCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前连接数。"
+        },
+        "messageCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前 UTC 日累计上行消息数。"
+        },
+        "messageBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前 UTC 日累计上行字节数。"
+        },
+        "pointCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前 UTC 日累计数据点数。"
+        },
+        "asOf": {
+          "type": "string",
+          "format": "date-time",
+          "title": "租户级用量采样时间。"
+        }
+      },
+      "title": "Overview 为首页概览。设备数按访问范围计算，其余指标取自最近用量采样，缺少权限或采样时省略。"
+    },
+    "iot.data.v1.ProductStatistics": {
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "title": "产品 UUID。"
+        },
+        "total": {
+          "type": "string",
+          "format": "int64",
+          "title": "设备总数。"
+        },
+        "activated": {
+          "type": "string",
+          "format": "int64",
+          "title": "已激活设备数。"
+        },
+        "disabled": {
+          "type": "string",
+          "format": "int64",
+          "title": "已禁用设备数。"
+        },
+        "online": {
+          "type": "string",
+          "format": "int64",
+          "title": "在线设备数。"
+        }
+      },
+      "title": "ProductStatistics 仅统计当前访问范围内的设备。"
+    },
+    "iot.data.v1.TopDevice": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "title": "设备 UUID。"
+        },
+        "productId": {
+          "type": "string",
+          "title": "所属产品 UUID。"
+        },
+        "count": {
+          "type": "string",
+          "format": "int64",
+          "title": "属性行数或异常报文数。"
+        }
+      },
+      "title": "TopDevice 表示一个设备在本次排行中的数值。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

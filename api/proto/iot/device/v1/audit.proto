@@ -7,6 +7,7 @@ syntax = "proto3";
 
 package iot.device.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
 // DeviceSecretAuditSummary 是 device 实体 secret_reset 与 secret_revealed 审计的前后值：只记录凭证版本，不含密钥。
@@ -60,4 +61,61 @@ message DeviceTaskDownloadAuditSummary {
   string file = 1;
   // URL 的过期时间。
   google.protobuf.Timestamp expire_time = 2;
+}
+
+// DeviceRegistrationAuditSummary 记录 audit.device.device.registered，不含签名、随机串或密钥。
+message DeviceRegistrationAuditSummary {
+  // Channel 记录动态注册途径或租户 CA 证书建档。
+  enum Channel {
+    // 未指定。
+    CHANNEL_UNSPECIFIED = 0;
+    // HTTPS 注册。
+    CHANNEL_HTTPS = 1;
+    // MQTT 注册。
+    CHANNEL_MQTT = 2;
+    // 网关代理子设备注册。
+    CHANNEL_GATEWAY = 3;
+    // 租户证书即时注册。
+    CHANNEL_JITP = 4;
+  }
+
+  // 设备 ID。
+  string device_id = 1;
+  // 本次注册途径。
+  Channel channel = 2;
+  // connector 核实的来源 IP，网关代理时可为空。
+  string source_ip = 3;
+  // 是否新建设备。
+  bool created = 4;
+  // 是否在激活前重复取得新密钥。
+  bool repeated_registration = 5;
+}
+
+// DeviceShadowAuditSummary 用于 device_shadow.updated 的变更前后摘要，只列出键名和版本，不携带取值。
+message DeviceShadowAuditSummary {
+  // 本次合并涉及的顶层期望键名。
+  repeated string keys = 1 [(buf.validate.field).repeated = {
+    max_items: 128
+    unique: true
+    items: {
+      string: {
+        min_bytes: 1
+        max_bytes: 64
+      }
+    }
+  }];
+  // 变更前或变更后的影子版本。
+  int64 version = 2;
+}
+
+// DeviceFileAuditSummary 用于 product_config 和 device_file 操作的摘要，不含文件内容、文件名和下载地址。
+message DeviceFileAuditSummary {
+  // 文件大小，单位字节。
+  int64 size_bytes = 1;
+  // 文件 SHA-256 的小写十六进制表示。
+  string sha256 = 2;
+  // 配置的展示版本号。设备文件留空。
+  int32 version = 3;
+  // 仅签发下载地址时记录其到期时间。
+  google.protobuf.Timestamp expire_time = 4;
 }

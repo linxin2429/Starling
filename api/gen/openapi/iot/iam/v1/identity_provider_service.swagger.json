@@ -1,0 +1,785 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling IAM API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "IdentityProviderService",
+      "description": "IdentityProviderService 管理企业 OIDC 和 LDAP 身份源，每租户最多五个，平台租户不得配置。\n写入要求数据范围为 ALL 且有效权限覆盖 tenant_admin 模板。认证协议须已由套餐或覆盖值开通。\n只有 iam-egress 访问外部地址。任何接口都不返回客户端密钥、目录绑定口令或第三方响应正文。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/identityProviders": {
+      "get": {
+        "summary": "ListIdentityProviders 分页列出身份源，支持按 type、state、display_name 过滤。",
+        "operationId": "IdentityProviderService_ListIdentityProviders",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListIdentityProvidersResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "按偏移翻页时跳过的条数，不超过 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），支持的字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      },
+      "post": {
+        "summary": "CreateIdentityProvider 创建停用的身份源，显示名在租户内唯一。",
+        "operationId": "IdentityProviderService_CreateIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "description": "待创建的身份源。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      }
+    },
+    "/api/v1/identityProviders/{identityProvider}": {
+      "get": {
+        "summary": "GetIdentityProvider 读取当前配置，不存在或不可见返回 IDENTITY_PROVIDER_NOT_FOUND。",
+        "operationId": "IdentityProviderService_GetIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteIdentityProvider 将已停用的身份源标记为删除中，后台清理关联、来源角色和会话。",
+        "operationId": "IdentityProviderService_DeleteIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateIdentityProvider 按 update_mask 更新配置。已有关联用户时禁止更换 issuer、LDAP 主机、base_dn 和 subject_attribute。\n启用中的连接参数必须测试通过才能提交。密钥未列入掩码时保留原值。",
+        "operationId": "IdentityProviderService_UpdateIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "identityProvider",
+            "description": "待更新的配置，name 标识目标，etag 用于乐观锁。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内唯一的显示名，1～64 字符。"
+                },
+                "type": {
+                  "$ref": "#/definitions/iot.iam.v1.IdentityProvider.Type",
+                  "title": "认证协议，创建后不可更换。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.iam.v1.IdentityProvider.State",
+                  "title": "当前状态。",
+                  "readOnly": true
+                },
+                "oidc": {
+                  "$ref": "#/definitions/iot.iam.v1.OidcConfig",
+                  "title": "OIDC 发现、授权和声明映射配置。"
+                },
+                "ldap": {
+                  "$ref": "#/definitions/iot.iam.v1.LdapConfig",
+                  "title": "LDAP 目录和连接配置。"
+                },
+                "autoProvision": {
+                  "type": "boolean",
+                  "title": "允许首次登录时新建账号；OIDC 必须指定 required_claim。"
+                },
+                "trustIdpMfa": {
+                  "type": "boolean",
+                  "title": "仅 OIDC 可用。默认关闭，开启后只在已验证的 amr 含 mfa 时认可第二步。"
+                },
+                "defaultDepartment": {
+                  "type": "string",
+                  "title": "自动开通用户所属部门，省略表示不分配。"
+                },
+                "defaultRoles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "自动开通时绑定的角色，不超过 10 个。"
+                },
+                "groupRoleMappings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.iam.v1.GroupRoleMapping"
+                  },
+                  "title": "外部组到租户角色的映射，最多 50 项。登录或目录核对时只同步本身份源的绑定。"
+                },
+                "maxSessionDuration": {
+                  "type": "string",
+                  "title": "外部会话上限，1 小时到 30 天，默认 12 小时。与租户策略取较小值。"
+                },
+                "tested": {
+                  "type": "boolean",
+                  "title": "当前配置版本是否已通过连接测试。",
+                  "readOnly": true
+                },
+                "lastSyncTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近一次完成 LDAP 核对的时间。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。"
+                }
+              },
+              "title": "待更新的配置，name 标识目标，etag 用于乐观锁。",
+              "required": [
+                "displayName",
+                "type"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段路径，省略时只更新非零字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      }
+    },
+    "/api/v1/identityProviders/{identityProvider}:disable": {
+      "post": {
+        "summary": "DisableIdentityProvider 停用身份源，该来源的会话在下次刷新时失效。",
+        "operationId": "IdentityProviderService_DisableIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProviderService.DisableIdentityProviderBody"
+            }
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      }
+    },
+    "/api/v1/identityProviders/{identityProvider}:enable": {
+      "post": {
+        "summary": "EnableIdentityProvider 只允许启用当前版本连接测试已通过的身份源。",
+        "operationId": "IdentityProviderService_EnableIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProviderService.EnableIdentityProviderBody"
+            }
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      }
+    },
+    "/api/v1/identityProviders/{identityProvider}:test": {
+      "post": {
+        "summary": "TestIdentityProvider 测试当前配置，LDAP 可额外测试用户绑定。只返回阶段与固定原因。",
+        "operationId": "IdentityProviderService_TestIdentityProvider",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TestIdentityProviderResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "identityProvider",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.IdentityProviderService.TestIdentityProviderBody"
+            }
+          }
+        ],
+        "tags": [
+          "IdentityProviderService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.GroupRoleMapping": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string",
+          "title": "外部组名称。"
+        },
+        "role": {
+          "type": "string",
+          "title": "本租户的角色资源名。"
+        }
+      },
+      "title": "GroupRoleMapping 外部组与可授予角色的对应关系，不能映射到安全类或审计类角色。",
+      "required": [
+        "group",
+        "role"
+      ]
+    },
+    "iot.iam.v1.IdentityProvider": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内唯一的显示名，1～64 字符。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.iam.v1.IdentityProvider.Type",
+          "title": "认证协议，创建后不可更换。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.IdentityProvider.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "oidc": {
+          "$ref": "#/definitions/iot.iam.v1.OidcConfig",
+          "title": "OIDC 发现、授权和声明映射配置。"
+        },
+        "ldap": {
+          "$ref": "#/definitions/iot.iam.v1.LdapConfig",
+          "title": "LDAP 目录和连接配置。"
+        },
+        "autoProvision": {
+          "type": "boolean",
+          "title": "允许首次登录时新建账号；OIDC 必须指定 required_claim。"
+        },
+        "trustIdpMfa": {
+          "type": "boolean",
+          "title": "仅 OIDC 可用。默认关闭，开启后只在已验证的 amr 含 mfa 时认可第二步。"
+        },
+        "defaultDepartment": {
+          "type": "string",
+          "title": "自动开通用户所属部门，省略表示不分配。"
+        },
+        "defaultRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "自动开通时绑定的角色，不超过 10 个。"
+        },
+        "groupRoleMappings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.GroupRoleMapping"
+          },
+          "title": "外部组到租户角色的映射，最多 50 项。登录或目录核对时只同步本身份源的绑定。"
+        },
+        "maxSessionDuration": {
+          "type": "string",
+          "title": "外部会话上限，1 小时到 30 天，默认 12 小时。与租户策略取较小值。"
+        },
+        "tested": {
+          "type": "boolean",
+          "title": "当前配置版本是否已通过连接测试。",
+          "readOnly": true
+        },
+        "lastSyncTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次完成 LDAP 核对的时间。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。"
+        }
+      },
+      "title": "IdentityProvider 租户的外部身份源，按不可变 subject 关联账号，禁止按登录名或邮箱合并。",
+      "required": [
+        "displayName",
+        "type"
+      ]
+    },
+    "iot.iam.v1.IdentityProvider.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_DISABLED",
+        "STATE_ENABLED",
+        "STATE_DELETING"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DISABLED: 已停用。\n - STATE_ENABLED: 已启用。\n - STATE_DELETING: 正在清理关联、角色和会话。",
+      "title": "State 身份源状态。"
+    },
+    "iot.iam.v1.IdentityProvider.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_OIDC",
+        "TYPE_LDAP"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_OIDC: OpenID Connect 授权码流程。\n - TYPE_LDAP: LDAP 目录查询与用户绑定。",
+      "title": "Type 身份认证协议。"
+    },
+    "iot.iam.v1.IdentityProviderService.DisableIdentityProviderBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableIdentityProviderRequest 停用身份源。"
+    },
+    "iot.iam.v1.IdentityProviderService.EnableIdentityProviderBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "EnableIdentityProviderRequest 启用身份源。"
+    },
+    "iot.iam.v1.IdentityProviderService.TestIdentityProviderBody": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "title": "可选的 LDAP 测试用户名。"
+        },
+        "password": {
+          "type": "string",
+          "title": "LDAP 测试用户的口令。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "TestIdentityProviderRequest 测试当前版本的连接。"
+    },
+    "iot.iam.v1.LdapConfig": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "title": "目录地址，只允许 ldaps:// 或启用 StartTLS 的 ldap://。"
+        },
+        "startTls": {
+          "type": "boolean",
+          "title": "在 ldap:// 连接上先启动 TLS，再发送任何凭据。"
+        },
+        "bindDn": {
+          "type": "string",
+          "title": "用于查找用户的服务账号 DN。"
+        },
+        "bindPassword": {
+          "type": "string",
+          "title": "服务账号绑定口令，只写不回显，创建时不能为空。"
+        },
+        "baseDn": {
+          "type": "string",
+          "title": "用户搜索的根 DN。"
+        },
+        "userFilter": {
+          "type": "string",
+          "title": "合法 LDAP 过滤器，恰好出现一次 {username}。出站单元先转义用户名再代入。"
+        },
+        "subjectAttribute": {
+          "$ref": "#/definitions/iot.iam.v1.LdapConfig.SubjectAttribute",
+          "title": "用户不可变标识的来源，不能使用 DN 或登录名。"
+        },
+        "caPem": {
+          "type": "string",
+          "title": "可选的信任根 PEM，最多 16 KiB。"
+        },
+        "usernameAttribute": {
+          "type": "string",
+          "title": "登录名属性名。"
+        },
+        "displayNameAttribute": {
+          "type": "string",
+          "title": "显示名属性名。"
+        },
+        "emailAttribute": {
+          "type": "string",
+          "title": "邮箱属性名。"
+        },
+        "groupsAttribute": {
+          "type": "string",
+          "title": "组列表属性名。"
+        }
+      },
+      "title": "LdapConfig LDAP 目录服务配置，凭据只能经 TLS 传输，禁止跟随转介。",
+      "required": [
+        "url",
+        "bindDn",
+        "baseDn",
+        "userFilter",
+        "subjectAttribute"
+      ]
+    },
+    "iot.iam.v1.LdapConfig.SubjectAttribute": {
+      "type": "string",
+      "enum": [
+        "SUBJECT_ATTRIBUTE_UNSPECIFIED",
+        "SUBJECT_ATTRIBUTE_OBJECT_GUID",
+        "SUBJECT_ATTRIBUTE_ENTRY_UUID"
+      ],
+      "default": "SUBJECT_ATTRIBUTE_UNSPECIFIED",
+      "description": "- SUBJECT_ATTRIBUTE_UNSPECIFIED: 未指定。\n - SUBJECT_ATTRIBUTE_OBJECT_GUID: Active Directory 的 objectGUID。\n - SUBJECT_ATTRIBUTE_ENTRY_UUID: 其他目录的 entryUUID。",
+      "title": "SubjectAttribute 目录中可作唯一主体标识的不可变属性。"
+    },
+    "iot.iam.v1.ListIdentityProvidersResponse": {
+      "type": "object",
+      "properties": {
+        "identityProviders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.IdentityProvider"
+          },
+          "title": "当前页的记录。",
+          "readOnly": true
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。",
+          "readOnly": true
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合查询条件的总条数。",
+          "readOnly": true
+        }
+      },
+      "title": "ListIdentityProvidersResponse 身份源列表。"
+    },
+    "iot.iam.v1.OidcConfig": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "title": "HTTPS 签发方地址，必须与发现文档逐字节相同。"
+        },
+        "clientId": {
+          "type": "string",
+          "title": "此身份源分配的客户端标识。"
+        },
+        "clientSecret": {
+          "type": "string",
+          "title": "客户端密钥，只写不回显。"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "作用域，最多 10 项，必须包含 openid。"
+        },
+        "usernameClaim": {
+          "type": "string",
+          "title": "登录名声明，默认 preferred_username。"
+        },
+        "groupsClaim": {
+          "type": "string",
+          "title": "组列表声明，默认 groups。"
+        },
+        "requiredClaim": {
+          "$ref": "#/definitions/iot.iam.v1.OidcRequiredClaim",
+          "title": "登录时核对的声明条件。自动开通时必填。"
+        },
+        "caPem": {
+          "type": "string",
+          "title": "可选的信任根 PEM，最多 16 KiB。"
+        }
+      },
+      "title": "OidcConfig OIDC 授权码加 PKCE S256 的配置。回调地址只读部署配置。",
+      "required": [
+        "issuer",
+        "clientId",
+        "scopes"
+      ]
+    },
+    "iot.iam.v1.OidcRequiredClaim": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "经验证的 id_token 中的声明名，例如 hd。"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "允许值列表，1～20 项。"
+        }
+      },
+      "title": "OidcRequiredClaim 允许登录及自动开通的声明条件，必须命中至少一个值。",
+      "required": [
+        "name",
+        "values"
+      ]
+    },
+    "iot.iam.v1.TestIdentityProviderResponse": {
+      "type": "object",
+      "properties": {
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.TestIdentityProviderResponse.Stage"
+          },
+          "title": "按执行顺序列出的阶段。",
+          "readOnly": true
+        }
+      },
+      "title": "TestIdentityProviderResponse 测试结果，不包含第三方响应、地址和证书。"
+    },
+    "iot.iam.v1.TestIdentityProviderResponse.Stage": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "title": "阶段名，限策略、连接、TLS、协议、校验、超时。",
+          "readOnly": true
+        },
+        "passed": {
+          "type": "boolean",
+          "title": "是否通过。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "未通过的固定原因码，通过时为空。",
+          "readOnly": true
+        }
+      },
+      "title": "Stage 单个测试阶段。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

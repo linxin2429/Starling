@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "InternalService",
-      "description": "InternalService 仅供 connector 以服务身份调用，不注册北向路由。解析指纹前必须先验证证书链、有效期和 CN。\n调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。"
+      "description": "InternalService 按方法区分 connector 的证书操作和 data 的用量采样，只接受服务身份，不注册北向路由。\nconnector 解析指纹前必须先验证证书链、有效期和 CN。\n调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。"
     }
   ],
   "consumes": [

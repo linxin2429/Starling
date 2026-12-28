@@ -84,6 +84,59 @@ func (DeviceCertificate_State) EnumDescriptor() ([]byte, []int) {
 	return file_iot_pki_v1_device_certificate_service_proto_rawDescGZIP(), []int{0, 0}
 }
 
+// IssuerType 表示证书签发方。
+type DeviceCertificate_IssuerType int32
+
+const (
+	// 旧版本未设置，按平台中间 CA 处理。
+	DeviceCertificate_ISSUER_TYPE_UNSPECIFIED DeviceCertificate_IssuerType = 0
+	// 平台中间 CA。
+	DeviceCertificate_ISSUER_TYPE_PLATFORM DeviceCertificate_IssuerType = 1
+	// 租户登记的 CA。
+	DeviceCertificate_ISSUER_TYPE_TENANT DeviceCertificate_IssuerType = 2
+)
+
+// Enum value maps for DeviceCertificate_IssuerType.
+var (
+	DeviceCertificate_IssuerType_name = map[int32]string{
+		0: "ISSUER_TYPE_UNSPECIFIED",
+		1: "ISSUER_TYPE_PLATFORM",
+		2: "ISSUER_TYPE_TENANT",
+	}
+	DeviceCertificate_IssuerType_value = map[string]int32{
+		"ISSUER_TYPE_UNSPECIFIED": 0,
+		"ISSUER_TYPE_PLATFORM":    1,
+		"ISSUER_TYPE_TENANT":      2,
+	}
+)
+
+func (x DeviceCertificate_IssuerType) Enum() *DeviceCertificate_IssuerType {
+	p := new(DeviceCertificate_IssuerType)
+	*p = x
+	return p
+}
+
+func (x DeviceCertificate_IssuerType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DeviceCertificate_IssuerType) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_pki_v1_device_certificate_service_proto_enumTypes[1].Descriptor()
+}
+
+func (DeviceCertificate_IssuerType) Type() protoreflect.EnumType {
+	return &file_iot_pki_v1_device_certificate_service_proto_enumTypes[1]
+}
+
+func (x DeviceCertificate_IssuerType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DeviceCertificate_IssuerType.Descriptor instead.
+func (DeviceCertificate_IssuerType) EnumDescriptor() ([]byte, []int) {
+	return file_iot_pki_v1_device_certificate_service_proto_rawDescGZIP(), []int{0, 1}
+}
+
 // DeviceCertificate 是设备的公开证书及不可变的签发绑定。
 type DeviceCertificate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -99,11 +152,11 @@ type DeviceCertificate struct {
 	SerialNumber string `protobuf:"bytes,5,opt,name=serial_number,json=serialNumber,proto3" json:"serial_number,omitempty"`
 	// 叶证书 DER 的 SHA-256，64 位小写十六进制。
 	FingerprintSha256 string `protobuf:"bytes,6,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
-	// 签发中间 CA 的 ID（UUID）。
+	// 平台中间 CA 或租户 CA 的 ID（UUID）。
 	IssuerId string `protobuf:"bytes,7,opt,name=issuer_id,json=issuerId,proto3" json:"issuer_id,omitempty"`
 	// 叶证书，PEM 格式。
 	CertificatePem string `protobuf:"bytes,8,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
-	// PEM 证书链，依次为中间 CA 和根 CA。
+	// 平台证书的 PEM 证书链依次为中间 CA 和根 CA。租户证书只返回直接签发者的 CA 证书。
 	CaChainPem string `protobuf:"bytes,9,opt,name=ca_chain_pem,json=caChainPem,proto3" json:"ca_chain_pem,omitempty"`
 	// 当前状态。
 	State DeviceCertificate_State `protobuf:"varint,10,opt,name=state,proto3,enum=iot.pki.v1.DeviceCertificate_State" json:"state,omitempty"`
@@ -118,7 +171,17 @@ type DeviceCertificate struct {
 	// 最后变更时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 并发令牌。自然过期不递增版本。
-	Etag          string `protobuf:"bytes,16,opt,name=etag,proto3" json:"etag,omitempty"`
+	Etag string `protobuf:"bytes,16,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 证书签发方。
+	IssuerType DeviceCertificate_IssuerType `protobuf:"varint,17,opt,name=issuer_type,json=issuerType,proto3,enum=iot.pki.v1.DeviceCertificate_IssuerType" json:"issuer_type,omitempty"`
+	// 轮换签发时被替换的旧证书资源名。
+	Replaces string `protobuf:"bytes,18,opt,name=replaces,proto3" json:"replaces,omitempty"`
+	// 轮换证书首次用于成功建立会话的时间。
+	FirstUseTime *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=first_use_time,json=firstUseTime,proto3" json:"first_use_time,omitempty"`
+	// 后继证书首次使用后，本证书宽限期的结束时间。
+	RetireTime *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=retire_time,json=retireTime,proto3" json:"retire_time,omitempty"`
+	// 吊销原因，取 manual、superseded、device_deleted、ca_deleted 或 ca_crl。未吊销时为空。
+	RevokeReason  string `protobuf:"bytes,21,opt,name=revoke_reason,json=revokeReason,proto3" json:"revoke_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -265,6 +328,41 @@ func (x *DeviceCertificate) GetEtag() string {
 	return ""
 }
 
+func (x *DeviceCertificate) GetIssuerType() DeviceCertificate_IssuerType {
+	if x != nil {
+		return x.IssuerType
+	}
+	return DeviceCertificate_ISSUER_TYPE_UNSPECIFIED
+}
+
+func (x *DeviceCertificate) GetReplaces() string {
+	if x != nil {
+		return x.Replaces
+	}
+	return ""
+}
+
+func (x *DeviceCertificate) GetFirstUseTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.FirstUseTime
+	}
+	return nil
+}
+
+func (x *DeviceCertificate) GetRetireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RetireTime
+	}
+	return nil
+}
+
+func (x *DeviceCertificate) GetRevokeReason() string {
+	if x != nil {
+		return x.RevokeReason
+	}
+	return ""
+}
+
 // GetDeviceCertificateRequest 请求读取一张证书。
 type GetDeviceCertificateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -320,7 +418,7 @@ type ListDeviceCertificatesRequest struct {
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// 跳过的条数，不得与非空 page_token 一起使用。
 	Skip int32 `protobuf:"varint,3,opt,name=skip,proto3" json:"skip,omitempty"`
-	// 同时指定 product_key 和 device_name 的等值条件。仅 ALL 可以省略。
+	// 支持 issuer_id 和 product_key、device_name 组合的等值过滤。仅 ALL 可省略产品与设备组合。
 	Filter string `protobuf:"bytes,4,opt,name=filter,proto3" json:"filter,omitempty"`
 	// create_time 或 create_time desc（默认）。
 	OrderBy       string `protobuf:"bytes,5,opt,name=order_by,json=orderBy,proto3" json:"order_by,omitempty"`
@@ -736,7 +834,7 @@ var File_iot_pki_v1_device_certificate_service_proto protoreflect.FileDescriptor
 const file_iot_pki_v1_device_certificate_service_proto_rawDesc = "" +
 	"\n" +
 	"+iot/pki/v1/device_certificate_service.proto\x12\n" +
-	"iot.pki.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xf9\a\n" +
+	"iot.pki.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\x9d\v\n" +
 	"\x11DeviceCertificate\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x122\n" +
 	"\x06device\x18\x02 \x01(\tB\x1a\xe2A\x01\x03\xfaA\x13\n" +
@@ -763,12 +861,25 @@ const file_iot_pki_v1_device_certificate_service_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\x10 \x01(\tB\x04\xe2A\x01\x01R\x04etag\"V\n" +
+	"\x04etag\x18\x10 \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12O\n" +
+	"\vissuer_type\x18\x11 \x01(\x0e2(.iot.pki.v1.DeviceCertificate.IssuerTypeB\x04\xe2A\x01\x03R\n" +
+	"issuerType\x12>\n" +
+	"\breplaces\x18\x12 \x01(\tB\"\xe2A\x01\x03\xfaA\x1b\n" +
+	"\x19pki.iot/DeviceCertificateR\breplaces\x12F\n" +
+	"\x0efirst_use_time\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\ffirstUseTime\x12A\n" +
+	"\vretire_time\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"retireTime\x12)\n" +
+	"\rrevoke_reason\x18\x15 \x01(\tB\x04\xe2A\x01\x03R\frevokeReason\"V\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ACTIVE\x10\x01\x12\x11\n" +
 	"\rSTATE_REVOKED\x10\x02\x12\x11\n" +
-	"\rSTATE_EXPIRED\x10\x03:n\xeaAk\n" +
+	"\rSTATE_EXPIRED\x10\x03\"[\n" +
+	"\n" +
+	"IssuerType\x12\x1b\n" +
+	"\x17ISSUER_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14ISSUER_TYPE_PLATFORM\x10\x01\x12\x16\n" +
+	"\x12ISSUER_TYPE_TENANT\x10\x02:n\xeaAk\n" +
 	"\x19pki.iot/DeviceCertificate\x12'deviceCertificates/{device_certificate}*\x12deviceCertificates2\x11deviceCertificate\"~\n" +
 	"\x1bGetDeviceCertificateRequest\x12_\n" +
 	"\x04name\x18\x01 \x01(\tBK\xe2A\x01\x02\xfaA\x1b\n" +
@@ -847,47 +958,51 @@ func file_iot_pki_v1_device_certificate_service_proto_rawDescGZIP() []byte {
 	return file_iot_pki_v1_device_certificate_service_proto_rawDescData
 }
 
-var file_iot_pki_v1_device_certificate_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_pki_v1_device_certificate_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_iot_pki_v1_device_certificate_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_iot_pki_v1_device_certificate_service_proto_goTypes = []any{
 	(DeviceCertificate_State)(0),              // 0: iot.pki.v1.DeviceCertificate.State
-	(*DeviceCertificate)(nil),                 // 1: iot.pki.v1.DeviceCertificate
-	(*GetDeviceCertificateRequest)(nil),       // 2: iot.pki.v1.GetDeviceCertificateRequest
-	(*ListDeviceCertificatesRequest)(nil),     // 3: iot.pki.v1.ListDeviceCertificatesRequest
-	(*ListDeviceCertificatesResponse)(nil),    // 4: iot.pki.v1.ListDeviceCertificatesResponse
-	(*IssueDeviceCertificateRequest)(nil),     // 5: iot.pki.v1.IssueDeviceCertificateRequest
-	(*GenerateDeviceCertificateRequest)(nil),  // 6: iot.pki.v1.GenerateDeviceCertificateRequest
-	(*GenerateDeviceCertificateResponse)(nil), // 7: iot.pki.v1.GenerateDeviceCertificateResponse
-	(*RevokeDeviceCertificateRequest)(nil),    // 8: iot.pki.v1.RevokeDeviceCertificateRequest
-	(*timestamppb.Timestamp)(nil),             // 9: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),               // 10: google.protobuf.Duration
+	(DeviceCertificate_IssuerType)(0),         // 1: iot.pki.v1.DeviceCertificate.IssuerType
+	(*DeviceCertificate)(nil),                 // 2: iot.pki.v1.DeviceCertificate
+	(*GetDeviceCertificateRequest)(nil),       // 3: iot.pki.v1.GetDeviceCertificateRequest
+	(*ListDeviceCertificatesRequest)(nil),     // 4: iot.pki.v1.ListDeviceCertificatesRequest
+	(*ListDeviceCertificatesResponse)(nil),    // 5: iot.pki.v1.ListDeviceCertificatesResponse
+	(*IssueDeviceCertificateRequest)(nil),     // 6: iot.pki.v1.IssueDeviceCertificateRequest
+	(*GenerateDeviceCertificateRequest)(nil),  // 7: iot.pki.v1.GenerateDeviceCertificateRequest
+	(*GenerateDeviceCertificateResponse)(nil), // 8: iot.pki.v1.GenerateDeviceCertificateResponse
+	(*RevokeDeviceCertificateRequest)(nil),    // 9: iot.pki.v1.RevokeDeviceCertificateRequest
+	(*timestamppb.Timestamp)(nil),             // 10: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),               // 11: google.protobuf.Duration
 }
 var file_iot_pki_v1_device_certificate_service_proto_depIdxs = []int32{
 	0,  // 0: iot.pki.v1.DeviceCertificate.state:type_name -> iot.pki.v1.DeviceCertificate.State
-	9,  // 1: iot.pki.v1.DeviceCertificate.start_time:type_name -> google.protobuf.Timestamp
-	9,  // 2: iot.pki.v1.DeviceCertificate.expire_time:type_name -> google.protobuf.Timestamp
-	9,  // 3: iot.pki.v1.DeviceCertificate.revoke_time:type_name -> google.protobuf.Timestamp
-	9,  // 4: iot.pki.v1.DeviceCertificate.create_time:type_name -> google.protobuf.Timestamp
-	9,  // 5: iot.pki.v1.DeviceCertificate.update_time:type_name -> google.protobuf.Timestamp
-	1,  // 6: iot.pki.v1.ListDeviceCertificatesResponse.device_certificates:type_name -> iot.pki.v1.DeviceCertificate
-	10, // 7: iot.pki.v1.IssueDeviceCertificateRequest.validity:type_name -> google.protobuf.Duration
-	10, // 8: iot.pki.v1.GenerateDeviceCertificateRequest.validity:type_name -> google.protobuf.Duration
-	1,  // 9: iot.pki.v1.GenerateDeviceCertificateResponse.device_certificate:type_name -> iot.pki.v1.DeviceCertificate
-	2,  // 10: iot.pki.v1.DeviceCertificateService.GetDeviceCertificate:input_type -> iot.pki.v1.GetDeviceCertificateRequest
-	3,  // 11: iot.pki.v1.DeviceCertificateService.ListDeviceCertificates:input_type -> iot.pki.v1.ListDeviceCertificatesRequest
-	5,  // 12: iot.pki.v1.DeviceCertificateService.IssueDeviceCertificate:input_type -> iot.pki.v1.IssueDeviceCertificateRequest
-	6,  // 13: iot.pki.v1.DeviceCertificateService.GenerateDeviceCertificate:input_type -> iot.pki.v1.GenerateDeviceCertificateRequest
-	8,  // 14: iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificate:input_type -> iot.pki.v1.RevokeDeviceCertificateRequest
-	1,  // 15: iot.pki.v1.DeviceCertificateService.GetDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
-	4,  // 16: iot.pki.v1.DeviceCertificateService.ListDeviceCertificates:output_type -> iot.pki.v1.ListDeviceCertificatesResponse
-	1,  // 17: iot.pki.v1.DeviceCertificateService.IssueDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
-	7,  // 18: iot.pki.v1.DeviceCertificateService.GenerateDeviceCertificate:output_type -> iot.pki.v1.GenerateDeviceCertificateResponse
-	1,  // 19: iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
-	15, // [15:20] is the sub-list for method output_type
-	10, // [10:15] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	10, // 1: iot.pki.v1.DeviceCertificate.start_time:type_name -> google.protobuf.Timestamp
+	10, // 2: iot.pki.v1.DeviceCertificate.expire_time:type_name -> google.protobuf.Timestamp
+	10, // 3: iot.pki.v1.DeviceCertificate.revoke_time:type_name -> google.protobuf.Timestamp
+	10, // 4: iot.pki.v1.DeviceCertificate.create_time:type_name -> google.protobuf.Timestamp
+	10, // 5: iot.pki.v1.DeviceCertificate.update_time:type_name -> google.protobuf.Timestamp
+	1,  // 6: iot.pki.v1.DeviceCertificate.issuer_type:type_name -> iot.pki.v1.DeviceCertificate.IssuerType
+	10, // 7: iot.pki.v1.DeviceCertificate.first_use_time:type_name -> google.protobuf.Timestamp
+	10, // 8: iot.pki.v1.DeviceCertificate.retire_time:type_name -> google.protobuf.Timestamp
+	2,  // 9: iot.pki.v1.ListDeviceCertificatesResponse.device_certificates:type_name -> iot.pki.v1.DeviceCertificate
+	11, // 10: iot.pki.v1.IssueDeviceCertificateRequest.validity:type_name -> google.protobuf.Duration
+	11, // 11: iot.pki.v1.GenerateDeviceCertificateRequest.validity:type_name -> google.protobuf.Duration
+	2,  // 12: iot.pki.v1.GenerateDeviceCertificateResponse.device_certificate:type_name -> iot.pki.v1.DeviceCertificate
+	3,  // 13: iot.pki.v1.DeviceCertificateService.GetDeviceCertificate:input_type -> iot.pki.v1.GetDeviceCertificateRequest
+	4,  // 14: iot.pki.v1.DeviceCertificateService.ListDeviceCertificates:input_type -> iot.pki.v1.ListDeviceCertificatesRequest
+	6,  // 15: iot.pki.v1.DeviceCertificateService.IssueDeviceCertificate:input_type -> iot.pki.v1.IssueDeviceCertificateRequest
+	7,  // 16: iot.pki.v1.DeviceCertificateService.GenerateDeviceCertificate:input_type -> iot.pki.v1.GenerateDeviceCertificateRequest
+	9,  // 17: iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificate:input_type -> iot.pki.v1.RevokeDeviceCertificateRequest
+	2,  // 18: iot.pki.v1.DeviceCertificateService.GetDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
+	5,  // 19: iot.pki.v1.DeviceCertificateService.ListDeviceCertificates:output_type -> iot.pki.v1.ListDeviceCertificatesResponse
+	2,  // 20: iot.pki.v1.DeviceCertificateService.IssueDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
+	8,  // 21: iot.pki.v1.DeviceCertificateService.GenerateDeviceCertificate:output_type -> iot.pki.v1.GenerateDeviceCertificateResponse
+	2,  // 22: iot.pki.v1.DeviceCertificateService.RevokeDeviceCertificate:output_type -> iot.pki.v1.DeviceCertificate
+	18, // [18:23] is the sub-list for method output_type
+	13, // [13:18] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_iot_pki_v1_device_certificate_service_proto_init() }
@@ -900,7 +1015,7 @@ func file_iot_pki_v1_device_certificate_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_pki_v1_device_certificate_service_proto_rawDesc), len(file_iot_pki_v1_device_certificate_service_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,

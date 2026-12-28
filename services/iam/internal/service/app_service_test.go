@@ -60,7 +60,7 @@ func newAppSvcEnv(t *testing.T) *appSvcEnv {
 	tx := snapshotTx{}
 	uc := biz.NewAppUsecase(biz.AppDeps{
 		Tx: tx, Callers: biz.NewCallerResolver(tx, e.roles, deps), Grants: biz.NewGrantChecker(cat),
-		Features: biz.NewFeatureGate(cat, tenants, nil), Apps: e.apps, Keys: e.keys, Roles: e.roles, Users: e.users,
+		Features: biz.NewFeatureGate(cat, tenants), Apps: e.apps, Keys: e.keys, Roles: e.roles, Users: e.users,
 		Departments: deps,
 		Versions: biz.NewVersions(e.vrepo, mock.NewMockSessionRevokeRepo(ctrl), mock.NewMockAppOwnerRepo(ctrl),
 			events, nil),

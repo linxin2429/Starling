@@ -381,7 +381,7 @@ func TestTenantDisabledWatermark(t *testing.T) {
 	tenants := data.NewTenantReader(e.data)
 	uc := biz.NewTenantUsecase(biz.TenantDeps{
 		Tx: e.tx, Tenants: tenants, Repo: data.NewTenantRepo(e.data), Catalog: cat,
-		Features: biz.NewFeatureGate(cat, tenants, nil), Events: e.events, Auditor: e.auditor, Clock: e.clk,
+		Features: biz.NewFeatureGate(cat, tenants), Events: e.events, Auditor: e.auditor, Clock: e.clk,
 	})
 	ctx := principal.WithPrincipal(t.Context(), &principal.Principal{
 		Type: principal.TypeUser, ID: idgen.NewString(), TenantID: biz.PlatformTenantID.String(),
@@ -600,6 +600,10 @@ func TestBuiltinRoleRepoIntegration(t *testing.T) {
 		perms, err := versions.RolePermissionsByCode(ctx, a, "tenant_x")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"iam:role:read", "iam:user:read"}, perms)
+		roles, err = repo.ListBuiltinRoles(ctx, a)
+		require.NoError(t, err)
+		require.Len(t, roles, 1)
+		assert.Equal(t, perms, roles[0].Permissions, "升级前读取的权限应与当前鉴权结果相同")
 		require.NoError(t, repo.ReplaceRolePermissions(ctx, a, roleID, nil))
 		perms, err = versions.RolePermissionsByCode(ctx, a, "tenant_x")
 		require.NoError(t, err)

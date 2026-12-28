@@ -21,25 +21,18 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/oss"
-	pkgtestutil "github.com/linxin2429/Starling/pkg/testutil"
 )
 
-const testBucket = "iot-exports"
+const testBucket = "iot-edge"
 
-var swfs *pkgtestutil.SeaweedFS
+var swfs *s3Deployment
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	var err error
-	swfs, err = pkgtestutil.StartSeaweedFS(ctx, testBucket)
+	swfs, err = startDeployment(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	// 生命周期用例的 bucket 在启动后创建：业务身份对它没有权限，只有 admin 可访问
-	if err := swfs.CreateBucket(ctx, lifecycleBucket); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		_ = swfs.Terminate(ctx)
 		os.Exit(1)
 	}
 	code := m.Run()

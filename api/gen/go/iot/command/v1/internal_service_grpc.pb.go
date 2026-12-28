@@ -8,6 +8,7 @@ package commandv1
 
 import (
 	context "context"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -19,17 +20,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_IssueRuleCommand_FullMethodName = "/iot.command.v1.InternalService/IssueRuleCommand"
-	InternalService_GetRuleCommand_FullMethodName   = "/iot.command.v1.InternalService/GetRuleCommand"
+	InternalService_BatchGetTenantUsage_FullMethodName = "/iot.command.v1.InternalService/BatchGetTenantUsage"
+	InternalService_IssueRuleCommand_FullMethodName    = "/iot.command.v1.InternalService/IssueRuleCommand"
+	InternalService_GetRuleCommand_FullMethodName      = "/iot.command.v1.InternalService/GetRuleCommand"
+	InternalService_ReportJobExecutions_FullMethodName = "/iot.command.v1.InternalService/ReportJobExecutions"
 )
 
 // InternalServiceClient is the client API for InternalService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// InternalService 只接受 rule 的服务身份。动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。
+// InternalService 按方法区分 rule 的指令操作、ota 的执行回报与 data 的用量采样，调用方须匹配服务身份及权限白名单。
+// 规则动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。
 // 未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。
 type InternalServiceClient interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 queued_commands_per_tenant、active_jobs_per_tenant、continuous_jobs_per_tenant，排队量不含任务产生的指令。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
 	// IssueRuleCommand 幂等接管已提交规则动作。动作、请求 ID 与规范化摘要必须一致，处理中或内容冲突返回 CONFLICT。
 	// 指令创建后，错误和写出证据从状态快照读取。RPC 结果不明时须先按原动作查询，不得派生新请求。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -42,6 +52,14 @@ type InternalServiceClient interface {
 	//     api-linter: core::0131::response-message-name=disabled
 	//     aip.dev/not-precedent: 仅内部调用，按原动作键查证跨分区的关联，不是北向资源查询。 --)
 	GetRuleCommand(ctx context.Context, in *GetRuleCommandRequest, opts ...grpc.CallOption) (*GetRuleCommandResponse, error)
+	// ReportJobExecutions 只接受 ota 对升级任务的判定，按原顺序返回每项结论。
+	// 属于 API-80 内部幂等批量方法例外（ADR-0062）。单租户事务内按任务和执行核实归属，按执行 ID 和尝试次数
+	// 条件更新，重复终态不重复计数和归档，UNAVAILABLE 时整批回滚。调用者须使用同一执行和尝试序号重试。
+	// 这里只汇入设备进度和结果，按 SEC-120 不逐台写审计。任务级变更写审计，逐台证据保留在执行记录和归档。
+	// 调用身份仅取服务令牌，tenant_id 只限定租户范围。按调用方、方法与结果计数，对拒绝和突增告警。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 只供 ota 使用，不提供北向路由。 --)
+	ReportJobExecutions(ctx context.Context, in *ReportJobExecutionsRequest, opts ...grpc.CallOption) (*ReportJobExecutionsResponse, error)
 }
 
 type internalServiceClient struct {
@@ -50,6 +68,16 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) IssueRuleCommand(ctx context.Context, in *IssueRuleCommandRequest, opts ...grpc.CallOption) (*IssueRuleCommandResponse, error) {
@@ -72,13 +100,30 @@ func (c *internalServiceClient) GetRuleCommand(ctx context.Context, in *GetRuleC
 	return out, nil
 }
 
+func (c *internalServiceClient) ReportJobExecutions(ctx context.Context, in *ReportJobExecutionsRequest, opts ...grpc.CallOption) (*ReportJobExecutionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportJobExecutionsResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportJobExecutions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
 //
-// InternalService 只接受 rule 的服务身份。动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。
+// InternalService 按方法区分 rule 的指令操作、ota 的执行回报与 data 的用量采样，调用方须匹配服务身份及权限白名单。
+// 规则动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。
 // 未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。
 type InternalServiceServer interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 queued_commands_per_tenant、active_jobs_per_tenant、continuous_jobs_per_tenant，排队量不含任务产生的指令。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
 	// IssueRuleCommand 幂等接管已提交规则动作。动作、请求 ID 与规范化摘要必须一致，处理中或内容冲突返回 CONFLICT。
 	// 指令创建后，错误和写出证据从状态快照读取。RPC 结果不明时须先按原动作查询，不得派生新请求。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -91,6 +136,14 @@ type InternalServiceServer interface {
 	//     api-linter: core::0131::response-message-name=disabled
 	//     aip.dev/not-precedent: 仅内部调用，按原动作键查证跨分区的关联，不是北向资源查询。 --)
 	GetRuleCommand(context.Context, *GetRuleCommandRequest) (*GetRuleCommandResponse, error)
+	// ReportJobExecutions 只接受 ota 对升级任务的判定，按原顺序返回每项结论。
+	// 属于 API-80 内部幂等批量方法例外（ADR-0062）。单租户事务内按任务和执行核实归属，按执行 ID 和尝试次数
+	// 条件更新，重复终态不重复计数和归档，UNAVAILABLE 时整批回滚。调用者须使用同一执行和尝试序号重试。
+	// 这里只汇入设备进度和结果，按 SEC-120 不逐台写审计。任务级变更写审计，逐台证据保留在执行记录和归档。
+	// 调用身份仅取服务令牌，tenant_id 只限定租户范围。按调用方、方法与结果计数，对拒绝和突增告警。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 只供 ota 使用，不提供北向路由。 --)
+	ReportJobExecutions(context.Context, *ReportJobExecutionsRequest) (*ReportJobExecutionsResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -101,11 +154,17 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
 func (UnimplementedInternalServiceServer) IssueRuleCommand(context.Context, *IssueRuleCommandRequest) (*IssueRuleCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueRuleCommand not implemented")
 }
 func (UnimplementedInternalServiceServer) GetRuleCommand(context.Context, *GetRuleCommandRequest) (*GetRuleCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetRuleCommand not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportJobExecutions(context.Context, *ReportJobExecutionsRequest) (*ReportJobExecutionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportJobExecutions not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -126,6 +185,24 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_IssueRuleCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -164,6 +241,24 @@ func _InternalService_GetRuleCommand_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ReportJobExecutions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportJobExecutionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportJobExecutions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportJobExecutions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportJobExecutions(ctx, req.(*ReportJobExecutionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -172,12 +267,20 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
+		{
 			MethodName: "IssueRuleCommand",
 			Handler:    _InternalService_IssueRuleCommand_Handler,
 		},
 		{
 			MethodName: "GetRuleCommand",
 			Handler:    _InternalService_GetRuleCommand_Handler,
+		},
+		{
+			MethodName: "ReportJobExecutions",
+			Handler:    _InternalService_ReportJobExecutions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

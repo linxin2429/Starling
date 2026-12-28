@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -73,10 +73,23 @@ var (
 	ErrInvalidSession = errors.New("session: 会话字段无效")
 
 	nodePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+	// pkg 不依赖 protocol。这里的格式与设备协议 §2.1、NodeControl.client_id 一致。
+	clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,32}\.[A-Za-z0-9_@:-]{4,64}$`)
 )
 
-// Decode 解码会话哈希，忽略后续版本新增的字段。缺失或损坏的字段只报告字段名。
+// Decode 解码独立的会话哈希，忽略后续版本新增的字段。缺失或损坏的字段只报告字段名。
+// 从注册表读取时须用 DeviceKey.Decode，同时校验连接 ID 是否与键中的设备身份一致。
 func Decode(fields map[string]string) (Session, error) {
+	return decode(fields, nil)
+}
+
+// Decode 解码指定设备键下的会话。直连使用自身的 ClientId 与 epoch，
+// 子设备使用网关的 ClientId 与网关的连接代次，后者独立于子设备 epoch。
+func (k DeviceKey) Decode(fields map[string]string) (Session, error) {
+	return decode(fields, &k)
+}
+
+func decode(fields map[string]string, key *DeviceKey) (Session, error) {
 	var s Session
 	if err := decodeIDs(fields, &s); err != nil {
 		return Session{}, err
@@ -101,12 +114,35 @@ func Decode(fields map[string]string) (Session, error) {
 		return Session{}, invalid("ts")
 	case !nodePattern.MatchString(s.Node):
 		return Session{}, invalid("node")
-	case s.ConnectionID == "" || len(s.ConnectionID) > 128 || !utf8.ValidString(s.ConnectionID):
+	case s.GatewayID == s.DeviceID:
+		return Session{}, invalid("gw")
+	case !s.validConnection(key):
 		return Session{}, invalid("conn")
 	case s.MQTTVersion != "3.1.1" && s.MQTTVersion != "5":
 		return Session{}, invalid("mv")
 	}
 	return s, nil
+}
+
+func (s Session) validConnection(key *DeviceKey) bool {
+	if len(s.ConnectionID) > 128 {
+		return false
+	}
+	clientID, epoch, ok := strings.Cut(s.ConnectionID, "#")
+	if !ok || epoch == "" || len(epoch) > 19 || epoch[0] < '1' || epoch[0] > '9' ||
+		!clientIDPattern.MatchString(clientID) {
+		return false
+	}
+	n, err := strconv.ParseInt(epoch, 10, 64)
+	direct := s.GatewayID == uuid.Nil
+	if err != nil || direct && n != s.Epoch {
+		return false
+	}
+	if key == nil {
+		return true
+	}
+	own := clientID == key.ProductKey+"."+key.DeviceName
+	return direct == own
 }
 
 func decodeIDs(fields map[string]string, s *Session) error {

@@ -1,0 +1,308 @@
+syntax = "proto3";
+
+package iot.ota.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/common/v1/usage.proto";
+import "iot/ota/v1/ota_package_service.proto";
+
+// InternalService 限定 command 读取升级包和准备通知，data 读取用量。
+// 按服务身份核实调用者与权限码，单批准备升级始终只作用于一个租户。
+service InternalService {
+  // GetUpgradePackage 在创建任务时读取放行所需的包信息。不可见或已删除返回 OTA_PACKAGE_NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅供 command 按租户和包 ID 核实任务引用，返回专用快照。 --)
+  rpc GetUpgradePackage(GetUpgradePackageRequest) returns (GetUpgradePackageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "ota:upgradePackage:resolve"
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      internal: true
+    };
+  }
+
+  // PrepareUpgrades 原子核对包与任务，逐台判定并返回与请求同序的结果。整批失败不保留任何变更。
+  // API-80 受控例外（ADR-0062），以单租户事务中的 (execution_id, attempt) 条件更新幂等，
+  // 重试可重新签发地址，复用原 message_id。逐台记录保存在归档流水，任务操作在 command 统一审计。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 只允许 command 在批量放行或重新通知设备时调用。 --)
+  rpc PrepareUpgrades(PrepareUpgradesRequest) returns (PrepareUpgradesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "ota:upgrade:prepare"
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      internal: true
+    };
+  }
+
+  // BatchGetTenantUsage 按租户返回 firmware_storage_bytes_per_tenant 的已占用字节数。
+  // 用量包括已预留但尚未上传的文件。没有用量行的租户省略。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量采样仅供 data 内部调用，方法名与其余六个提供方保持一致。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "ota:tenantUsage:read"
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      internal: true
+    };
+  }
+}
+
+// GetUpgradePackageRequest 将查询限定到一个已核实的租户。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部服务以租户和升级包的 UUID 查证引用。 --)
+message GetUpgradePackageRequest {
+  // 任务所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 被引用的升级包 ID。
+  string package_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// GetUpgradePackageResponse 只返回创建任务所需的快照，放行时由 ota 重新核实。
+message GetUpgradePackageResponse {
+  // 目标产品 ID。
+  string product_id = 1 [(buf.validate.field).string.uuid = true];
+  // 包绑定的产品标识。
+  string product_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"];
+  // 模块标识，含默认模块 default。
+  string module = 3 [(buf.validate.field).string.pattern = "^[A-Za-z0-9._-]{1,64}$"];
+  // 升级目标版本。
+  string version = 4 [(buf.validate.field).string = {
+    max_bytes: 64
+    pattern: "^[A-Za-z0-9_]+([.-][A-Za-z0-9_]+)*([+][A-Za-z0-9_]+([.-][A-Za-z0-9_]+)*)?$"
+  }];
+  // 整包或差分包。
+  OtaPackage.Kind kind = 5 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 差分包的源版本，整包为空。
+  string base_version = 6 [(buf.validate.field).string.pattern = "^[!-~]{0,64}$"];
+  // 文件大小，单位为字节。
+  int64 size_bytes = 7 [(buf.validate.field).int64 = {
+    gte: 1
+    lte: 1073741824
+  }];
+  // 升级包状态。部署要求已验证，验证任务要求已通过内容核对。
+  OtaPackage.State state = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 可用于该包的下载协议。
+  repeated DownloadProtocol download_protocols = 9 [(buf.validate.field).repeated = {
+    max_items: 2
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+
+  option (buf.validate.message).cel = {
+    id: "ota.package.kind"
+    message: "只有差分包须提供与目标版本不同的源版本"
+    expression: "(this.kind == 2) == (this.base_version != '') && this.base_version != this.version"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.package.mqtt_limit"
+    message: "文件超过 16 MiB 时不允许使用 MQTT"
+    expression: "this.size_bytes <= 16777216 || !(2 in this.download_protocols)"
+  };
+}
+
+// PrepareUpgradesRequest 中的任务参数由 command 在创建任务时确定默认值并冻结。
+message PrepareUpgradesRequest {
+  // Purpose 区分验证与部署的包状态要求。
+  enum Purpose {
+    // 未指定。
+    PURPOSE_UNSPECIFIED = 0;
+    // 部署已由测试设备验证的包。
+    PURPOSE_DEPLOY = 1;
+    // 用测试设备验证通过内容核对的包。
+    PURPOSE_VERIFY = 2;
+  }
+
+  // 任务所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 任务 ID。
+  string job_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 升级包 ID。
+  string package_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 任务用途。
+  Purpose purpose = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 是否允许降级或升级版本不可比较的设备。
+  bool allow_downgrade = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 允许的设备当前版本，按原字符串逐字节比较。空列表取消此项限制，差分源版本仍须匹配。
+  repeated string source_versions = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      items: {
+        string: {pattern: "^[!-~]{1,64}$"}
+      }
+    }
+  ];
+  // 任务指定的下载方式。
+  DownloadProtocol download_protocol = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 地址或分片令牌的有效期，1～167 小时。HTTPS 签名起点向下取整到整点，额外签发一小时。
+  google.protobuf.Duration url_ttl = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 601200}
+    }
+  ];
+  // 下发给设备的 extData 原始 JSON 对象，最多 4 KiB。省略时使用空对象。
+  bytes ext_data_json = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).bytes.max_len = 4096,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 同一任务的 1～100 次执行，不能重复指定设备。
+  repeated UpgradeItem items = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    },
+    (buf.validate.field).cel = {
+      id: "ota.prepare.devices"
+      message: "同一批升级不能重复指定设备"
+      expression: "this.map(item, item.device_id.lowerAscii()).unique()"
+    }
+  ];
+}
+
+// UpgradeItem 表示一台设备的一次尝试。重投和重新通知复用原尝试与消息 ID。
+message UpgradeItem {
+  // 逐台执行 ID。
+  string execution_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 首次尝试从 1 开始，最多重试 5 次。
+  int32 attempt = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 6
+    }
+  ];
+  // 设备 ID。
+  string device_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知报文的 id，也是本次尝试的下行 mid。
+  string message_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 模块占用截止时间，含预留的 30 秒。
+  google.protobuf.Timestamp deadline_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// PrepareUpgradesResponse 返回逐台的判定结果。包、密钥、任务或协议不满足条件时整个 RPC 失败。
+message PrepareUpgradesResponse {
+  // 与请求中的 items 数量、顺序一致，由 execution_id 关联。
+  repeated UpgradeResult results = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 100
+  }];
+}
+
+// UpgradeResult 描述一次放行的结果。只有 READY 才下发设备通知。
+message UpgradeResult {
+  // Outcome 表示 command 本次应采取的动作。
+  enum Outcome {
+    // 未指定。
+    OUTCOME_UNSPECIFIED = 0;
+    // 可立即发送 payload。
+    OUTCOME_READY = 1;
+    // 设备运行的版本与目标逐字节相等。
+    OUTCOME_ALREADY_APPLIED = 2;
+    // 不适用或模块被其他任务占用。占用冲突由 command 复核冲突任务状态。
+    OUTCOME_SKIPPED = 3;
+    // 暂不能放行，保留原尝试稍后再试。
+    OUTCOME_DEFERRED = 4;
+  }
+
+  // 请求中的执行 ID。
+  string execution_id = 1 [(buf.validate.field).string.uuid = true];
+  // 本次判定。
+  Outcome outcome = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 跳过或推迟的具体原因，枚举见 ota 设计第 6.2 节。
+  string reason = 3 [(buf.validate.field).string.max_bytes = 64];
+  // 仅在 MODULE_OCCUPIED 时返回占用该模块的任务 ID。
+  string conflict_job_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // READY 时的完整 ota.device.upgrade 报文，含短期下载地址或分片令牌，禁止落库或记录日志。
+  bytes payload = 5 [
+    (buf.validate.field).bytes.max_len = 262144,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "ota.prepare.payload"
+    message: "当且仅当允许下发时提供报文"
+    expression: "(this.outcome == 1) == (size(this.payload) > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.prepare.reason"
+    message: "跳过或推迟的原因与放行结论不匹配"
+    expression: "this.outcome == 3 ? this.reason in ['PRODUCT_MISMATCH','MODULE_OCCUPIED','SOURCE_VERSION_MISMATCH','DOWNGRADE_NOT_ALLOWED','VERSION_NOT_COMPARABLE'] : (this.outcome == 4 ? this.reason in ['VERSION_NOT_REPORTED','RESULT_PENDING','PREVIOUS_ATTEMPT_ACTIVE'] : this.reason == '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.prepare.conflict"
+    message: "仅因模块被占用而跳过时须提供冲突任务"
+    expression: "(this.reason == 'MODULE_OCCUPIED') == (this.conflict_job_id != '')"
+  };
+}

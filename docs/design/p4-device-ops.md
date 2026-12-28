@@ -5,7 +5,7 @@
 | 服务 | `services/device`（沿用现有部署单元），共享库 `protocol`、`pkg/oss`，规则动作接入 `services/rule`，设备 SDK 与模拟器 |
 | 负责人与评审人 | device 设计者 / 架构组、rule、command、运维 |
 | 状态与日期 | 设计已确定，2026-12-28 |
-| 实施阶段 | P4 |
+| 实施阶段 | P4，批次 1 交付见[DO-1](../0274-p4-device-operations-contracts.md)、[DO-2](../0279-p4-device-file-storage.md) |
 | 关联决策 | [ADR-0060 设备影子的存储与下发](../adr/0060-device-shadow-storage-and-delivery.md)、[ADR-0056 设备请求事件](../adr/0056-device-request-events.md) |
 | 契约 | [P4 跨服务契约](p4-contracts.md)，字段、权限码、durable、键与开关以它为准，本文只写 device 内部怎样实现 |
 | 上游设计 | [device 服务设计](device.md)、[设备接入协议](../protocol/device-protocol-v1.md) 第 6、7.1、7.3、7.5、8.5 节 |
@@ -16,7 +16,7 @@
 一台只在夜间联网的灌溉控制器，白天收不到「把水量调到 80」的指令。运维人员要给十万台设备换一份参数文件，又不能让每台都等人点一次。设备死机后，厂家需要它上次运行的日志包。这三件事分别对应设备影子、远程配置和设备文件，协议已经定义了报文，平台目前对它们统一回 501。
 
 - **业务场景**：保存设备离线期间的期望状态并在上线后同步。按产品发布配置文件，设备主动拉取或由任务推送。设备上传日志与图片，没有 HTTPS 能力的设备经 MQTT 分片取文件。设备上报自己的标签，用于检索与分组。
-- **现状**：Topic 已能识别，processor 不产出事件，device 没有相应的表、消费者和接口。`pkg/downlink` 只允许 command 与 processor 发送，`pkg/oss` 不返回对象摘要，规则动作目录里没有写影子这一种。
+- **P3 基线**：Topic 已能识别，processor 不产出事件，device 没有相应的表、消费者和接口。`pkg/downlink` 只允许 command 与 processor 发送，`pkg/oss` 不返回对象摘要，规则动作目录里没有写影子这一种。
 - **与其他专题的关系**：请求事件由 processor 产出，见[数据面](p4-dataplane.md)。通知表与派发器由[网关](p4-gateway.md)定义，影子只写入意图。批量推送配置与批量写影子由 [Jobs](p4-jobs.md) 发起。限额来自[配额与计量](p4-quota.md)，删除后的数据由[清理与注销](p4-purge.md)收回，升级包的分片下载归 [OTA](ota.md)。
 
 ## 2. 目标
@@ -620,7 +620,11 @@ erDiagram
 | `iot-files/{tenantId}/device/configs/{configId}` | device（`Put`） | `application/octet-stream` | 第 7.3 节 |
 | `iot-files/{tenantId}/device/files/{uploadId}` | 设备（预签名 PUT） | 同上 | 第 7.3 节 |
 
-`pkg/oss` 的改动：`PutURLOptions` 增加 `SHA256`，签入 `x-amz-checksum-sha256` 并随 `Headers` 返回。`Head` 请求 `ChecksumMode=ENABLED`，`ObjectInfo` 增加 `SHA256`，对象没有摘要时为空。`PresignGet` 增加可选的 `Content-Disposition` 与 `Content-Type` 覆盖。新增 `GetRange(ctx, key, offset, size)`，单次不超过 32 MiB，供 [OTA](ota.md) 的分片下载与升级包核对使用。
+共享库 `pkg/oss` 已在 [DO-2](../0279-p4-device-file-storage.md) 增加以下能力。
+
+- `PutURLOptions.SHA256` 接受 64 位小写十六进制，转成 Base64 后签入 `x-amz-checksum-sha256` 并随 `Headers` 返回。`Head` 请求 `ChecksumMode=ENABLED`，`ObjectInfo.SHA256` 返回同样的十六进制格式。对象缺少完整摘要时该字段为空。
+- `PresignGetWithOptions` 的 `ContentDisposition` 和 `ContentType` 可覆盖两个下载响应头。无需覆盖时可继续调用 `PresignGet`。预签名有效期取 1 秒到 7 天，向下取整到秒。
+- `GetRange(ctx, key, offset, size)` 从零起算的偏移读取恰好 `size` 字节，单次不超过 32 MiB。调用方按文件大小裁剪最后一段。错段和短读均返回错误，供 [OTA](ota.md) 的分片下载与升级包核对使用。
 
 ## 8. API
 
@@ -948,7 +952,7 @@ DO-15 涉及的规范修改：[PostgreSQL](../standards/database-postgresql.md) 
 |---|---|---|---|
 | DO-Q1 | 设备文件默认保留 30 天、单设备 1 GiB、标签与影子的限流值没有业务数据支撑 | 做成配置，按 M1 验收后的实际用量调整 | 已定，契约 Q5 |
 | DO-Q2 | 无版本的上报依赖接入节点的时钟判定先后 | 节点时钟由 NTP 同步，偏差远小于设备换节点重连的间隔。要求严格次序的设备使用 `version` | 接受 |
-| DO-Q3 | SeaweedFS 校验摘要只在单节点 4.52 上实测，集群形态与反向代理之后的行为未验证 | DO-2 在 Helm 部署形态上重做同一组用例，不符时 `complete` 会明确报错 | 实施时确认 |
+| DO-Q3 | 反向代理需要保留上传签名头与下载查询参数 | [DO-2](../0279-p4-device-file-storage.md) 已在 SeaweedFS 4.52 单节点和 Nginx 后的双网关集群验证。实际 Helm 环境仍需按[入口要求](../../deploy/helm/starling/README.md#22-上行来源写入证明和维护账号)检查 TLS 及头透传 | 存储验证通过，部署时复核 |
 | DO-Q4 | 分片下载的端到端吞吐未压测 | DO-14 以 100 台设备并发取 1 MiB 配置，记录片延迟与 connector 缓冲 | 实施时确认 |
 | DO-Q5 | 设备在极短时间内把同一标签依次报为甲、乙、甲，而第三条先于第二条处理时，最终停在乙：第三条内容未变，没有更新 `reported_tags_time` | 每次不变的上报都写设备行会让整批重连时多出十万次更新，不采用。设备下次上报即恢复 | 接受 |
 

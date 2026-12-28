@@ -498,11 +498,139 @@ func (x *PlatformTaskAuditSummary) GetFailedCount() int64 {
 	return 0
 }
 
+// JobAuditSummary 是 audit.command.job.* 的任务级摘要，覆盖创建、暂停、恢复、取消和结束。
+// 不写操作参数、目标列表、设备返回值与上传地址。逐台结果保存在任务执行明细与归档中。
+type JobAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 任务资源名。
+	Job string `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
+	// 操作类型。
+	Type Job_Type `protobuf:"varint,2,opt,name=type,proto3,enum=iot.command.v1.Job_Type" json:"type,omitempty"`
+	// 目标种类。
+	TargetKind Job_TargetKind `protobuf:"varint,3,opt,name=target_kind,json=targetKind,proto3,enum=iot.command.v1.Job_TargetKind" json:"target_kind,omitempty"`
+	// 审计时的任务状态。
+	State Job_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.command.v1.Job_State" json:"state,omitempty"`
+	// 暂停原因。
+	PauseReason Job_PauseReason `protobuf:"varint,5,opt,name=pause_reason,json=pauseReason,proto3,enum=iot.command.v1.Job_PauseReason" json:"pause_reason,omitempty"`
+	// 逐台计数。
+	Counts *JobStats `protobuf:"bytes,6,opt,name=counts,proto3" json:"counts,omitempty"`
+	// 创建时冻结的操作参数的 SHA-256 摘要。
+	OperationSha256 []byte `protobuf:"bytes,7,opt,name=operation_sha256,json=operationSha256,proto3" json:"operation_sha256,omitempty"`
+	// 创建时冻结的目标快照的 SHA-256 摘要。
+	TargetSha256 []byte `protobuf:"bytes,8,opt,name=target_sha256,json=targetSha256,proto3" json:"target_sha256,omitempty"`
+	// 当前授权人，恢复时记录恢复者。
+	Authorizer string `protobuf:"bytes,9,opt,name=authorizer,proto3" json:"authorizer,omitempty"`
+	// 任务修订。
+	Revision      int64 `protobuf:"varint,10,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobAuditSummary) Reset() {
+	*x = JobAuditSummary{}
+	mi := &file_iot_command_v1_audit_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobAuditSummary) ProtoMessage() {}
+
+func (x *JobAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_command_v1_audit_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobAuditSummary.ProtoReflect.Descriptor instead.
+func (*JobAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_command_v1_audit_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *JobAuditSummary) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+func (x *JobAuditSummary) GetType() Job_Type {
+	if x != nil {
+		return x.Type
+	}
+	return Job_TYPE_UNSPECIFIED
+}
+
+func (x *JobAuditSummary) GetTargetKind() Job_TargetKind {
+	if x != nil {
+		return x.TargetKind
+	}
+	return Job_TARGET_KIND_UNSPECIFIED
+}
+
+func (x *JobAuditSummary) GetState() Job_State {
+	if x != nil {
+		return x.State
+	}
+	return Job_STATE_UNSPECIFIED
+}
+
+func (x *JobAuditSummary) GetPauseReason() Job_PauseReason {
+	if x != nil {
+		return x.PauseReason
+	}
+	return Job_PAUSE_REASON_UNSPECIFIED
+}
+
+func (x *JobAuditSummary) GetCounts() *JobStats {
+	if x != nil {
+		return x.Counts
+	}
+	return nil
+}
+
+func (x *JobAuditSummary) GetOperationSha256() []byte {
+	if x != nil {
+		return x.OperationSha256
+	}
+	return nil
+}
+
+func (x *JobAuditSummary) GetTargetSha256() []byte {
+	if x != nil {
+		return x.TargetSha256
+	}
+	return nil
+}
+
+func (x *JobAuditSummary) GetAuthorizer() string {
+	if x != nil {
+		return x.Authorizer
+	}
+	return ""
+}
+
+func (x *JobAuditSummary) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
 var File_iot_command_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_command_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/command/v1/audit.proto\x12\x0eiot.command.v1\x1a\x1fgoogle/api/field_behavior.proto\x1a3iot/command/v1/command_script_circuit_service.proto\x1a$iot/command/v1/command_service.proto\"\xde\x05\n" +
+	"\x1aiot/command/v1/audit.proto\x12\x0eiot.command.v1\x1a\x1fgoogle/api/field_behavior.proto\x1a3iot/command/v1/command_script_circuit_service.proto\x1a$iot/command/v1/command_service.proto\x1a\x18iot/command/v1/job.proto\"\xde\x05\n" +
 	"\x13CommandAuditSummary\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x120\n" +
@@ -547,7 +675,22 @@ const file_iot_command_v1_audit_proto_rawDesc = "" +
 	"\x04task\x18\x01 \x01(\tR\x04task\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12'\n" +
 	"\x0fprocessed_count\x18\x03 \x01(\x03R\x0eprocessedCount\x12!\n" +
-	"\ffailed_count\x18\x04 \x01(\x03R\vfailedCountB\xbe\x01\n" +
+	"\ffailed_count\x18\x04 \x01(\x03R\vfailedCount\"\xcb\x03\n" +
+	"\x0fJobAuditSummary\x12\x10\n" +
+	"\x03job\x18\x01 \x01(\tR\x03job\x12,\n" +
+	"\x04type\x18\x02 \x01(\x0e2\x18.iot.command.v1.Job.TypeR\x04type\x12?\n" +
+	"\vtarget_kind\x18\x03 \x01(\x0e2\x1e.iot.command.v1.Job.TargetKindR\n" +
+	"targetKind\x125\n" +
+	"\x05state\x18\x04 \x01(\x0e2\x19.iot.command.v1.Job.StateB\x04\xe2A\x01\x03R\x05state\x12B\n" +
+	"\fpause_reason\x18\x05 \x01(\x0e2\x1f.iot.command.v1.Job.PauseReasonR\vpauseReason\x120\n" +
+	"\x06counts\x18\x06 \x01(\v2\x18.iot.command.v1.JobStatsR\x06counts\x12)\n" +
+	"\x10operation_sha256\x18\a \x01(\fR\x0foperationSha256\x12#\n" +
+	"\rtarget_sha256\x18\b \x01(\fR\ftargetSha256\x12\x1e\n" +
+	"\n" +
+	"authorizer\x18\t \x01(\tR\n" +
+	"authorizer\x12\x1a\n" +
+	"\brevision\x18\n" +
+	" \x01(\x03R\brevisionB\xbe\x01\n" +
 	"\x12com.iot.command.v1B\n" +
 	"AuditProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/command/v1;commandv1\xa2\x02\x03ICX\xaa\x02\x0eIot.Command.V1\xca\x02\x0eIot\\Command\\V1\xe2\x02\x1aIot\\Command\\V1\\GPBMetadata\xea\x02\x10Iot::Command::V1b\x06proto3"
 
@@ -563,27 +706,38 @@ func file_iot_command_v1_audit_proto_rawDescGZIP() []byte {
 	return file_iot_command_v1_audit_proto_rawDescData
 }
 
-var file_iot_command_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_iot_command_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_iot_command_v1_audit_proto_goTypes = []any{
 	(*CommandAuditSummary)(nil),              // 0: iot.command.v1.CommandAuditSummary
 	(*BroadcastAuditSummary)(nil),            // 1: iot.command.v1.BroadcastAuditSummary
 	(*CommandScriptCircuitAuditSummary)(nil), // 2: iot.command.v1.CommandScriptCircuitAuditSummary
 	(*PlatformTaskAuditSummary)(nil),         // 3: iot.command.v1.PlatformTaskAuditSummary
-	(Command_Type)(0),                        // 4: iot.command.v1.Command.Type
-	(Command_Mode)(0),                        // 5: iot.command.v1.Command.Mode
-	(Command_State)(0),                       // 6: iot.command.v1.Command.State
-	(CommandScriptCircuit_Action)(0),         // 7: iot.command.v1.CommandScriptCircuit.Action
+	(*JobAuditSummary)(nil),                  // 4: iot.command.v1.JobAuditSummary
+	(Command_Type)(0),                        // 5: iot.command.v1.Command.Type
+	(Command_Mode)(0),                        // 6: iot.command.v1.Command.Mode
+	(Command_State)(0),                       // 7: iot.command.v1.Command.State
+	(CommandScriptCircuit_Action)(0),         // 8: iot.command.v1.CommandScriptCircuit.Action
+	(Job_Type)(0),                            // 9: iot.command.v1.Job.Type
+	(Job_TargetKind)(0),                      // 10: iot.command.v1.Job.TargetKind
+	(Job_State)(0),                           // 11: iot.command.v1.Job.State
+	(Job_PauseReason)(0),                     // 12: iot.command.v1.Job.PauseReason
+	(*JobStats)(nil),                         // 13: iot.command.v1.JobStats
 }
 var file_iot_command_v1_audit_proto_depIdxs = []int32{
-	4, // 0: iot.command.v1.CommandAuditSummary.type:type_name -> iot.command.v1.Command.Type
-	5, // 1: iot.command.v1.CommandAuditSummary.mode:type_name -> iot.command.v1.Command.Mode
-	6, // 2: iot.command.v1.CommandAuditSummary.state:type_name -> iot.command.v1.Command.State
-	7, // 3: iot.command.v1.CommandScriptCircuitAuditSummary.action:type_name -> iot.command.v1.CommandScriptCircuit.Action
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	5,  // 0: iot.command.v1.CommandAuditSummary.type:type_name -> iot.command.v1.Command.Type
+	6,  // 1: iot.command.v1.CommandAuditSummary.mode:type_name -> iot.command.v1.Command.Mode
+	7,  // 2: iot.command.v1.CommandAuditSummary.state:type_name -> iot.command.v1.Command.State
+	8,  // 3: iot.command.v1.CommandScriptCircuitAuditSummary.action:type_name -> iot.command.v1.CommandScriptCircuit.Action
+	9,  // 4: iot.command.v1.JobAuditSummary.type:type_name -> iot.command.v1.Job.Type
+	10, // 5: iot.command.v1.JobAuditSummary.target_kind:type_name -> iot.command.v1.Job.TargetKind
+	11, // 6: iot.command.v1.JobAuditSummary.state:type_name -> iot.command.v1.Job.State
+	12, // 7: iot.command.v1.JobAuditSummary.pause_reason:type_name -> iot.command.v1.Job.PauseReason
+	13, // 8: iot.command.v1.JobAuditSummary.counts:type_name -> iot.command.v1.JobStats
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_iot_command_v1_audit_proto_init() }
@@ -593,13 +747,14 @@ func file_iot_command_v1_audit_proto_init() {
 	}
 	file_iot_command_v1_command_script_circuit_service_proto_init()
 	file_iot_command_v1_command_service_proto_init()
+	file_iot_command_v1_job_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_command_v1_audit_proto_rawDesc), len(file_iot_command_v1_audit_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

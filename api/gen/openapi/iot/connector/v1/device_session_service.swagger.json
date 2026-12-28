@@ -125,6 +125,11 @@
           "format": "date-time",
           "title": "上线时间。",
           "readOnly": true
+        },
+        "gateway": {
+          "type": "string",
+          "title": "网关设备的资源名 devices/{device}，直连时为空。",
+          "readOnly": true
         }
       },
       "title": "DeviceSession 是设备在接入层的当前会话。每台设备最多一个，由最近一次成功的上线登记，断开后删除。"

@@ -16,7 +16,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
-	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz"
@@ -275,22 +274,13 @@ func validOccurrence(t *eventv1.TimerFired) bool {
 }
 
 func (o ReplayOptions) device(ctx context.Context, m *dlq.Message, epoch uuid.UUID, from time.Time) (proof, error) {
-	parts := strings.Split(m.Subject, ".")
-	if len(parts) != 6 || ingest.HasSourceHeaders(m.Headers) {
+	addr, ok := mq.ParseEventSubject(m.Subject)
+	if !ok || addr.Partition >= o.Partitions || addr.TenantID.String() != m.Tenant ||
+		ingest.HasSourceHeaders(m.Headers) {
 		return proof{}, biz.ErrDLQMessageNotReplayable
 	}
-	partition, err := strconv.Atoi(parts[2])
-	if err != nil || partition < 0 || partition >= o.Partitions {
-		return proof{}, biz.ErrDLQMessageNotReplayable
-	}
-	p := proof{epoch: epoch, stream: m.Consumer.OriginStream(partition)}
+	p := proof{epoch: epoch, stream: m.Consumer.OriginStream(addr.Partition)}
 	if !original(m, p.stream) {
-		return proof{}, biz.ErrDLQMessageNotReplayable
-	}
-	tenant, _ := uuid.Parse(m.Tenant)
-	product, err := idgen.FromCompact(parts[5])
-	if err != nil || !canonicalID(product.String()) ||
-		mq.EventSubject(partition, parts[3], tenant, product) != m.Subject {
 		return proof{}, biz.ErrDLQMessageNotReplayable
 	}
 	// 死信使用隔离去重键；原信封的传输键只在校验副本中重建，不写回原头或正文。

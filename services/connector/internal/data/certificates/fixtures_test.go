@@ -37,6 +37,7 @@ type (
 )
 
 type testPKI struct {
+	pkiv1.InternalServiceClient
 	t               *testing.T
 	bindings, lists atomic.Int64
 	binding         func(context.Context, *pkiv1.ResolveCertificateBindingRequest) (*bindingResponse, error)

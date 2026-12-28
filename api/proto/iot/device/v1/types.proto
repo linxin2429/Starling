@@ -48,10 +48,16 @@ message TaskResultFile {
   bool expired = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
-// TargetScope 是设备集合解析与设备身份查询时使用的数据范围快照（设计文档第 6.11 节）：调用方在用户创建 Job、OTA 任务、
-// 签发证书等时取自用户主体并随任务保存，执行时原样传入。device 信任白名单内调用方提供的快照（无法核实它来自真实用户），
-// 只保证结果不超出快照；调用方须保存并审计快照的来源用户。data_scope 为 DATA_SCOPE_UNSPECIFIED 时 fail closed，结果为空集。
+// TargetScope 是设备集合解析与身份查询的数据范围快照。调用方从已认证主体取得并审计来源。
+// 只有指定 action 时才合并该主体及角色在当前租户的有效资源授权。授权只放宽数据范围，不能代替功能权限。
+// 批量任务的目标展开、规则保存等操作不填 action。data_scope 未指定时结果为空集。
 message TargetScope {
+  option (buf.validate.message).cel = {
+    id: "target_scope.grant_subject"
+    message: "指定资源授权动作或角色时必须提供主体"
+    expression: "this.subject != '' || (this.action == 0 && this.role_codes.size() == 0)"
+  };
+
   // 数据范围（数值与 pkg/principal.DataScope 一致）；未指定时结果为空集（fail closed）。
   iot.iam.v1.DataScope data_scope = 1 [
     (google.api.field_behavior) = OPTIONAL,
@@ -78,5 +84,27 @@ message TargetScope {
       pattern: "^(user|app):[0-9a-f-]{36}$"
     },
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 授权主体，格式为 user:<UUID> 或 app:<UUID>。与仅用于本人范围判断的 creator 分开传递。
+  string subject = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^(user|app):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 主体在当前租户的角色编码，最多 50 个。应用可以凭所绑定角色取得授权。
+  repeated string role_codes = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {pattern: "^[a-z][a-z0-9_]{1,63}$"}
+      }
+    }
+  ];
+  // 待核对的资源授权动作。旧调用方的缺省值只保留原有数据范围。
+  iot.iam.v1.ResourceGrantAction action = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
   ];
 }

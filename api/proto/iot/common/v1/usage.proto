@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package iot.common.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+
+// BatchGetTenantUsageRequest 由 data 按批向每个用量提供方读取当前绝对值。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//     api-linter: core::0231::request-names-field=disabled
+//     api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 仅内部采样，不按资源名读取同一父资源的子资源。跨租户绝对量按租户 ID 批量返回。 --)
+message BatchGetTenantUsageRequest {
+  // 1～100 个互不相同的租户 ID。
+  repeated string tenant_ids = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// BatchGetTenantUsageResponse 仅包含有计数记录的租户。任一租户读取失败时整次调用报错。
+message BatchGetTenantUsageResponse {
+  // 每个租户最多一项，按 tenant_id 关联，不能按请求中的位置关联。
+  repeated TenantUsage usages = 1 [(buf.validate.field).repeated.max_items = 100];
+}
+
+// TenantUsage 是一个租户在一个用量提供方的全部计数。
+message TenantUsage {
+  // 被采样的租户 ID。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 键为该服务负责的配额键，值为非负的绝对量。用量与限额使用相同的单位。
+  map<string, int64> values = 2 [(buf.validate.field).map = {
+    min_pairs: 1
+    max_pairs: 17
+    keys: {
+      string: {pattern: "^[a-z][a-z0-9_]*$"}
+    }
+    values: {
+      int64: {gte: 0}
+    }
+  }];
+}

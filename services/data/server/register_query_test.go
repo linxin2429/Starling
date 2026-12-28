@@ -33,7 +33,7 @@ func TestQueryRegistry(t *testing.T) {
 	require.NoError(t, registerQuery(w))
 	info := srv.GRPC().GetServiceInfo()
 	require.Len(t, info[datav1.PropertyService_ServiceDesc.ServiceName].Methods, 4)
-	require.Len(t, info[datav1.DeviceLogService_ServiceDesc.ServiceName].Methods, 4)
+	require.Len(t, info[datav1.DeviceLogService_ServiceDesc.ServiceName].Methods, 7)
 	require.Len(t, info[datav1.MessageTraceService_ServiceDesc.ServiceName].Methods, 1)
 	require.Len(t, info[datav1.AnalysisService_ServiceDesc.ServiceName].Methods, 3)
 	require.Len(t, info[datav1.RollupPolicyService_ServiceDesc.ServiceName].Methods, 4)

@@ -5,6 +5,7 @@ package iot.event.v1;
 import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
+import "iot/event/v1/device_operations.proto";
 import "iot/event/v1/envelope.proto";
 
 // PropertyValue 是物模型属性值。
@@ -111,16 +112,27 @@ message CommandReply {
   string data_json = 6;
 }
 
-// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费；COMMAND 由 command 经 outbox
-// 发布，其余类型由 processor 产出。各类型的 ce-type：
+// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费。
+// COMMAND、JOB_EXECUTION 由 command 经 outbox 发布，OTA_MODULE 由 ota 经 outbox 发布，其余由 processor 产出。各类型的 ce-type：
 // PROPERTY 为 iot.device.property.reported.v1，EVENT 为 iot.device.event.reported.v1，
 // STATUS 为 iot.device.status.changed.v1，REPLY 为 iot.device.service.replied.v1，RAW 为 iot.device.raw.reported.v1，
 // DELIVERY 为 iot.device.command.delivered.v1，COMMAND 为 iot.command.command.state_changed.v1。
+// REQUEST 为 iot.device.request.received.v1，LOG 为 iot.device.log.reported.v1，
+// JOB_EXECUTION 为 iot.command.job_execution.recorded.v1，OTA_MODULE 为 iot.ota.module.recorded.v1。
 // ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 event_time。
 message DeviceEvent {
+  option (buf.validate.message).cel = {
+    id: "device_event.operations"
+    message: "请求、日志与归档类型必须与载荷对应，模拟消息不得作为归档"
+    expression:
+      "(has(this.request) == (this.type == 8)) && (has(this.log) == (this.type == 9)) && "
+      "(has(this.job_execution) == (this.type == 10)) && (has(this.ota_module) == (this.type == 11)) && "
+      "(!this.simulated || !(this.type in [10,11]))"
+  };
   // 内部消息 ID（ce-id 与 Nats-Msg-Id）。一对一转换沿用源 mid；一条信封产出多条事件时，按产出顺序对该信封的全部事件统一
   // 编号（跨透传解码输出数组的元素、批量拆分出的各条、get_reply 的 REPLY 与 PROPERTY 连续编号），第 0 条沿用源 mid，
   // 第 i 条（i ≥ 1）为 pkg/idgen.Derive(源 mid, i)（MQ-28）；COMMAND 事件为 command 的 outbox 记录 ID（每次状态变化一条）。
+  // JOB_EXECUTION 由执行 ID 和尝试序号派生，OTA_MODULE 取 outbox 记录 ID。
   string mid = 1;
   // 事件类型。
   DeviceEventType type = 2;
@@ -138,6 +150,7 @@ message DeviceEvent {
   // PropertyPoint.sample_time 同样取 receive_time，event_time_corrected 与 backfill 为 false；REPLY 取信封 receive_time
   //（应答报文没有 ts）；STATUS 取连接或断开信封的 receive_time（防抖到期产出的 OFFLINE 也取断开时间）；RAW、DELIVERY 取
   // 信封 receive_time；COMMAND 取状态变化时间。
+  // REQUEST、LOG 取接收时间，JOB_EXECUTION 取尝试结束时间，OTA_MODULE 取设备报告接收时间或平台释放占用的时间。
   google.protobuf.Timestamp event_time = 7;
   // 平台接收时间。
   google.protobuf.Timestamp receive_time = 8;
@@ -175,6 +188,14 @@ message DeviceEvent {
     CommandDelivery delivery = 25;
     // 指令状态变化（指令流水整行）。
     CommandRecord command = 26;
+    // 转发给唯一业务属主的设备请求。
+    DeviceRequest request = 27;
+    // 一条设备上报的日志报文。
+    DeviceLogReport log = 28;
+    // 一次已结束的任务执行尝试。
+    JobExecutionRecord job_execution = 29;
+    // 模块版本变化或升级占用结束。
+    OtaModuleRecord ota_module = 30;
   }
 }
 
@@ -325,6 +346,14 @@ enum DeviceEventType {
   DEVICE_EVENT_TYPE_DELIVERY = 6;
   // 指令状态变化（主题段 cmd），command 经 outbox 发布，payload 为 command；data-writer 写 cmd_log。
   DEVICE_EVENT_TYPE_COMMAND = 7;
+  // 设备发起的业务请求（主题段 req.<name>，占两段）。
+  DEVICE_EVENT_TYPE_REQUEST = 8;
+  // 设备上报的日志（主题段 log）。
+  DEVICE_EVENT_TYPE_LOG = 9;
+  // 任务逐次执行归档（主题段 job）。
+  DEVICE_EVENT_TYPE_JOB_EXECUTION = 10;
+  // 模块版本及升级结果归档（主题段 ota）。
+  DEVICE_EVENT_TYPE_OTA_MODULE = 11;
 }
 
 // CommandType 是指令类型。

@@ -346,6 +346,30 @@ func TestDeviceReplayUsesOriginal(t *testing.T) {
 	f.deny(t, raw)
 }
 
+// 请求类型占两段，地址正确才进入原始载荷核验。识别地址本身不授权重放。
+func TestRequestReplayAddress(t *testing.T) {
+	t.Parallel()
+	f := newReplayFixture()
+	target := mq.EventSubject(f.partition(), mq.RequestEventType("shadow"), f.tenant, f.product)
+	raw := f.letter("rule.rule-eval", target, mq.CETypeRequestReceived, "processor", []byte("original"))
+	m, err := read(raw, nil)
+	require.NoError(t, err)
+	var checked []string
+	f.s.rules.ValidateDevice = func(m *mq.Message, _ uuid.UUID, _ time.Time) bool {
+		checked = append(checked, m.Subject)
+		return false
+	}
+	for _, subject := range []string{
+		target, mq.EventSubject(f.partition(), mq.RequestEventType("shadow"), idgen.New(), f.product),
+		mq.EventSubject(f.partition(), "req.shadow.extra", f.tenant, f.product),
+	} {
+		m.Subject = subject
+		_, err = f.s.rules.device(t.Context(), m, f.epoch, f.from)
+		require.ErrorIs(t, err, biz.ErrDLQMessageNotReplayable)
+	}
+	require.Equal(t, []string{target}, checked)
+}
+
 func FuzzReplayProof(f *testing.F) {
 	f.Add(mq.HeaderDLQSequence, "07", []byte{0x0a, 0x03, 0xff})
 	f.Add("Ce-Id", "", []byte{0x08, 1})

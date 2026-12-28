@@ -5,7 +5,7 @@
 | 范围 | `services/connector`、`services/device`、`services/processor`（子设备身份与登录核实）、`services/command`、`services/alarm`，共享库 `pkg/session`、`pkg/downlink`、`pkg/deviceclient`，`sdk/device-go`、`apps/simulator` |
 | 负责人 / 评审人 | 接入组 / 架构组 |
 | 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[GW-1](../0272-p4-gateway-contracts.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0055](../adr/0055-gateway-topology-and-sub-sessions.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §3.4、§5.7、§9，[P2 数据面契约](data-plane.md) §5.12、§7.2、§7.3 |
 | 改动记录 | [0265](../0265-p4-detailed-design.md) |

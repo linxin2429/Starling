@@ -20,7 +20,7 @@ enum IamErrorReason {
   IAM_ERROR_REASON_TENANT_CODE_DUPLICATED = 2 [(iot.common.v1.error_code) = ALREADY_EXISTS];
   // 租户已停用：拒绝登录、刷新令牌与该租户内的写操作。只在凭据校验通过后返回，避免泄露租户状态。metadata：无。
   IAM_ERROR_REASON_TENANT_DISABLED = 3;
-  // 平台租户受保护，不能停用、修改套餐或功能覆盖（显示名可改；档位对所有租户都不可修改）。metadata：无。
+  // 平台租户受保护，不能停用、注销或修改套餐、档位与覆盖项。metadata：无。
   IAM_ERROR_REASON_PLATFORM_TENANT_PROTECTED = 4;
   // 套餐不存在。metadata：plan。
   IAM_ERROR_REASON_PLAN_NOT_FOUND = 5 [(iot.common.v1.error_code) = NOT_FOUND];
@@ -64,6 +64,21 @@ enum IamErrorReason {
   // 会话不存在、已结束，或不属于调用方可管理的用户。metadata：session_id。
   IAM_ERROR_REASON_USER_SESSION_NOT_FOUND = 30 [(iot.common.v1.error_code) = NOT_FOUND];
 
+  // 刷新时会话未满足现行策略，或过期改密缺少验证码。
+  IAM_ERROR_REASON_MFA_REQUIRED = 31 [(iot.common.v1.error_code) = UNAUTHENTICATED];
+  // 验证码或恢复码错误或已使用。TOTP 暂停时 metadata 为 methods=recovery_code。
+  IAM_ERROR_REASON_MFA_CODE_INVALID = 32 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 挑战无效、已过期、次数用尽或来源 IP 变化。
+  IAM_ERROR_REASON_MFA_CHALLENGE_INVALID = 33 [(iot.common.v1.error_code) = UNAUTHENTICATED];
+  // 尚未绑定验证器。
+  IAM_ERROR_REASON_MFA_NOT_ENROLLED = 34;
+  // 已绑定验证器。
+  IAM_ERROR_REASON_MFA_ALREADY_ENROLLED = 35;
+  // 当前安全策略要求启用多因素认证。
+  IAM_ERROR_REASON_MFA_ENFORCED = 36;
+  // 没有本地口令且当前会话已超过 10 分钟。
+  IAM_ERROR_REASON_REAUTHENTICATION_REQUIRED = 37;
+
   // 部门不存在，或调用方无权访问该部门。metadata：department_id。
   IAM_ERROR_REASON_DEPARTMENT_NOT_FOUND = 40 [(iot.common.v1.error_code) = NOT_FOUND];
   // 同一上级部门下显示名重复。metadata：display_name。
@@ -88,6 +103,13 @@ enum IamErrorReason {
   // metadata：check（permission / data_scope / target），以及对应的 permission、department、user_id 或 app_id。
   IAM_ERROR_REASON_PERMISSION_NOT_GRANTABLE = 55 [(iot.common.v1.error_code) = PERMISSION_DENIED];
 
+  // 角色权限并集跨越两类职责。metadata 包含冲突的两类名称。
+  IAM_ERROR_REASON_ROLE_SEPARATION_CONFLICT = 56;
+  // 不能免去最后一名在用的安全管理员。
+  IAM_ERROR_REASON_OFFICER_LAST_SECURITY_ADMIN = 57;
+  // 已关联外部身份的用户不能担任该职务。
+  IAM_ERROR_REASON_OFFICER_IDENTITY_LINKED = 58;
+
   // 应用不存在，或调用方无权访问该应用。metadata：app_id。
   IAM_ERROR_REASON_APP_NOT_FOUND = 60 [(iot.common.v1.error_code) = NOT_FOUND];
   // 租户内应用显示名重复。metadata：display_name。
@@ -98,4 +120,52 @@ enum IamErrorReason {
   IAM_ERROR_REASON_ACCESS_KEY_NOT_FOUND = 63 [(iot.common.v1.error_code) = NOT_FOUND];
   // 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。
   IAM_ERROR_REASON_ACCESS_KEY_LIMIT_EXCEEDED = 64;
+
+  // 身份源不存在或不可见。
+  IAM_ERROR_REASON_IDENTITY_PROVIDER_NOT_FOUND = 70 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 身份源名称已存在。
+  IAM_ERROR_REASON_IDENTITY_PROVIDER_NAME_DUPLICATED = 71 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 已有关联用户，不允许修改可改变身份归属的参数。
+  IAM_ERROR_REASON_IDENTITY_PROVIDER_IN_USE = 72;
+  // 连接、TLS、协议或超时错误。metadata 只给出 stage，不回显外部响应。
+  IAM_ERROR_REASON_IDENTITY_PROVIDER_UNAVAILABLE = 73 [(iot.common.v1.error_code) = UNAVAILABLE];
+  // 尚未关联该外部身份。
+  IAM_ERROR_REASON_IDENTITY_NOT_LINKED = 74;
+  // 外部身份已关联。
+  IAM_ERROR_REASON_IDENTITY_ALREADY_LINKED = 75 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 自动开通的登录名已被使用或格式非法，不能合并账号。
+  IAM_ERROR_REASON_IDENTITY_USERNAME_CONFLICT = 76 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // OIDC 状态、浏览器绑定、nonce 或令牌校验失败。
+  IAM_ERROR_REASON_IDENTITY_STATE_INVALID = 77 [(iot.common.v1.error_code) = UNAUTHENTICATED];
+  // 不能解除最后一种登录方式。
+  IAM_ERROR_REASON_LAST_CREDENTIAL = 78;
+
+  // 资源授权不存在或不可见。
+  IAM_ERROR_REASON_RESOURCE_GRANT_NOT_FOUND = 80 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 资源授权已存在。
+  IAM_ERROR_REASON_RESOURCE_GRANT_DUPLICATED = 81 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+
+  // 用户导入、审计或登录日志导出任务不存在或不可见。
+  IAM_ERROR_REASON_IAM_TASK_NOT_FOUND = 90 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 导入或导出任务已结束。
+  IAM_ERROR_REASON_IAM_TASK_FINISHED = 91;
+  // 结果文件未准备好、不存在或已过期。
+  IAM_ERROR_REASON_IAM_TASK_FILE_UNAVAILABLE = 92;
+  // 用户导入文件不合法。metadata 为 rule。
+  IAM_ERROR_REASON_USER_IMPORT_FILE_INVALID = 93 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 日志导出超过 100 万行。metadata 为 rule。
+  IAM_ERROR_REASON_LOG_EXPORT_TOO_LARGE = 94;
+
+  // 申请注销前必须先停用租户。metadata：无。
+  IAM_ERROR_REASON_TENANT_NOT_DISABLED = 100;
+  // 租户处于注销冷静期，不能修改、启用或停用。metadata：无。
+  IAM_ERROR_REASON_TENANT_DELETING = 101;
+  // 租户没有可撤回的注销申请。metadata：无。
+  IAM_ERROR_REASON_TENANT_NOT_DELETING = 102;
+  // 清除已开始或已完成，不能再撤回、修改或变更租户状态。metadata：无。
+  IAM_ERROR_REASON_TENANT_PURGE_STARTED = 103;
+  // 租户注销功能未启用。metadata：无。
+  IAM_ERROR_REASON_TENANT_PURGE_DISABLED = 104;
+  // 目标租户没有注销记录。metadata：无。
+  IAM_ERROR_REASON_TENANT_PURGE_NOT_FOUND = 105 [(iot.common.v1.error_code) = NOT_FOUND];
 }

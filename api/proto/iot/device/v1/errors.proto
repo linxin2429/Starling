@@ -8,7 +8,7 @@ import "iot/common/v1/annotations.proto";
 // 生成的 Reason() 去掉 DEVICE_ERROR_REASON_ 前缀，例如 DEVICE_NOT_FOUND。
 // 能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA_EXCEEDED（metadata quota：devices_per_tenant、
 // device_groups_per_tenant、devices_per_static_group、active_tasks_per_tenant、import_uploads_per_tenant_per_day、
-// export_tasks_per_tenant_per_day）；
+// export_tasks_per_tenant_per_day、sub_devices_per_gateway）；
 // 批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 RATE_LIMITED（metadata retry_after_ms）；字段格式与检索 DSL INVALID_ARGUMENT（metadata field.*，DSL 为 field.filter = "<rule> at <pos>"）；
 // 查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
 enum DeviceErrorReason {
@@ -70,4 +70,48 @@ enum DeviceErrorReason {
   DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED = 31;
   // 上报时已经超过分钟桶的封口时间，不再修改最终样本。
   DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED = 32;
+
+  // 指定的设备不属于网关产品。
+  DEVICE_ERROR_REASON_DEVICE_NOT_GATEWAY = 33;
+  // 指定的成员不属于子设备产品。metadata：device。
+  DEVICE_ERROR_REASON_DEVICE_NOT_SUB_DEVICE = 34;
+  // 子设备已挂载到其他网关。metadata：device，不泄露原网关的 ID。
+  DEVICE_ERROR_REASON_DEVICE_ALREADY_ATTACHED = 35;
+
+  // 设备已有激活时间或当前在线，不能再次动态注册。设备码 6601。
+  DEVICE_ERROR_REASON_DEVICE_ALREADY_ACTIVATED = 40;
+  // 注册方式未开启、产品不可用或设备不满足预注册要求。设备码 6600。
+  DEVICE_ERROR_REASON_DEVICE_REGISTRATION_NOT_ALLOWED = 41;
+  // 签名无效、已过期或随机串重复，不区分具体原因。设备码 6603。
+  DEVICE_ERROR_REASON_DEVICE_REGISTRATION_SIGNATURE_INVALID = 42 [(iot.common.v1.error_code) = UNAUTHENTICATED];
+
+  // 分组仍被有效的资源授权引用，只有拥有全部数据范围的调用方可以调整成员。
+  DEVICE_ERROR_REASON_DEVICE_GROUP_GRANTED = 50 [(iot.common.v1.error_code) = PERMISSION_DENIED];
+  // 分组仍被有效的资源授权引用，删除分组前必须先撤销授权。
+  DEVICE_ERROR_REASON_DEVICE_GROUP_IN_USE = 51;
+
+  // 设备写入的影子版本不符或无法判定写入顺序。metadata：version。设备码 6300。
+  DEVICE_ERROR_REASON_DEVICE_SHADOW_VERSION_CONFLICT = 60 [(iot.common.v1.error_code) = ABORTED];
+  // 影子的结构、键名、数值、层数或键数不合法。metadata：rule。设备码 6301。
+  DEVICE_ERROR_REASON_DEVICE_SHADOW_INVALID = 61 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 合并后的影子超过 16 KiB，或设备上报的 params 超过 64 KiB。设备码 6302。
+  DEVICE_ERROR_REASON_DEVICE_SHADOW_TOO_LARGE = 62;
+  // 规则动作已超过截止时间，未写入期望值。
+  DEVICE_ERROR_REASON_DEVICE_SHADOW_WRITE_EXPIRED = 63;
+  // 配置不存在，或产品没有生效版本。设备码 6700。
+  DEVICE_ERROR_REASON_DEVICE_PRODUCT_CONFIG_NOT_FOUND = 64 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 不能删除生效版本或推送非生效版本。metadata：state。
+  DEVICE_ERROR_REASON_DEVICE_PRODUCT_CONFIG_STATE_INVALID = 65;
+  // 文件不存在、不可见或未授权给请求分片的设备。设备码 404。
+  DEVICE_ERROR_REASON_DEVICE_FILE_NOT_FOUND = 66 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 上传会话不存在、已放弃或过期。设备码 6501。
+  DEVICE_ERROR_REASON_DEVICE_FILE_UPLOAD_NOT_FOUND = 67 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 单个设备文件超过大小上限。设备码 6500。
+  DEVICE_ERROR_REASON_DEVICE_FILE_TOO_LARGE = 68 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 租户或设备的文件用量超限。metadata：quota（file_storage_bytes_per_tenant、file_bytes_per_device 或 files_per_device）、limit。设备码 412。
+  DEVICE_ERROR_REASON_DEVICE_FILE_QUOTA_EXCEEDED = 69;
+  // 上传的对象不存在，或大小、摘要与申请时不符。设备码 460。
+  DEVICE_ERROR_REASON_DEVICE_FILE_CONTENT_MISMATCH = 70 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 下载请求的偏移或分片大小越界。设备码 6401。
+  DEVICE_ERROR_REASON_DEVICE_FILE_RANGE_INVALID = 71 [(iot.common.v1.error_code) = OUT_OF_RANGE];
 }

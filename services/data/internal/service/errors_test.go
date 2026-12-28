@@ -28,6 +28,10 @@ func TestErrorsMatchProto(t *testing.T) {
 		biz.ErrIngestPending,
 		biz.ErrRollupPolicyNotFound,
 		biz.ErrRollupPolicyExists,
+		biz.ErrMessageReplayTaskNotFound,
+		biz.ErrMessageReplayTaskFinished,
+		biz.ErrMessageReplaySourceEmpty,
+		biz.ErrMessageReplayLimitExceeded,
 	}
 	require.Len(t, englishMessages, len(domain))
 	require.Len(t, domain, len(datav1.DataErrorReason_name)-1)

@@ -15,6 +15,7 @@ use (
 	./services/device
 	./services/iam
 	./services/notify
+	./services/ota
 	./services/pki
 	./services/processor
 	./services/product

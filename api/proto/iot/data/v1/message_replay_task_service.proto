@@ -1,0 +1,283 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// MessageReplayTaskService 使用当前物模型和脚本，从已保存的完整上行原文重算历史属性与事件。
+// 不改变实时规则、推送、最新值或设备应答。新脚本没有产出的旧列，以及时间或编号变化前的旧事件仍保留。
+// 仅接受 USER，禁止平台管理员代租户操作。可见范围为创建者或全部数据权限。终态任务保留 30 天。
+service MessageReplayTaskService {
+  // CreateMessageReplayTask 创建重算任务，最多选择同产品的 100 台可见设备，每租户只能同时运行一个任务。
+  // 没有原文返回 DATA_MESSAGE_REPLAY_SOURCE_EMPTY，候选超过上限返回 DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED。
+  rpc CreateMessageReplayTask(CreateMessageReplayTaskRequest) returns (MessageReplayTask) {
+    option (google.api.http) = {
+      post: "/api/v1/messageReplayTasks"
+      body: "message_replay_task"
+    };
+    option (google.api.method_signature) = "message_replay_task";
+    option (iot.common.v1.auth) = {
+      permission: "data:messageReplayTask:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // GetMessageReplayTask 获取任务元数据。不可见的任务返回 DATA_MESSAGE_REPLAY_TASK_NOT_FOUND。
+  rpc GetMessageReplayTask(GetMessageReplayTaskRequest) returns (MessageReplayTask) {
+    option (google.api.http) = {get: "/api/v1/{name=messageReplayTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:messageReplayTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListMessageReplayTasks 分页列出可见任务。过滤支持 state、create_time、creator。
+  rpc ListMessageReplayTasks(ListMessageReplayTasksRequest) returns (ListMessageReplayTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/messageReplayTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "data:messageReplayTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // CancelMessageReplayTask 取消未结束的任务。已取消时幂等返回，已完成或失败返回 DATA_MESSAGE_REPLAY_TASK_FINISHED。
+  rpc CancelMessageReplayTask(CancelMessageReplayTaskRequest) returns (MessageReplayTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=messageReplayTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "data:messageReplayTask:cancel"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// MessageReplayTask 固定创建时的设备与接收时间范围，只重算未截断、非模拟且未命中去重窗口的报文。
+message MessageReplayTask {
+  option (google.api.resource) = {
+    type: "data.iot/MessageReplayTask"
+    pattern: "messageReplayTasks/{message_replay_task}"
+    singular: "messageReplayTask"
+    plural: "messageReplayTasks"
+  };
+  // State 是长任务状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待执行。
+    STATE_QUEUED = 1;
+    // 执行中。
+    STATE_RUNNING = 2;
+    // 重算成功。
+    STATE_SUCCEEDED = 3;
+    // 重算失败。
+    STATE_FAILED = 4;
+    // 已取消，已经写入的结果仍然保留。
+    STATE_CANCELED = 5;
+  }
+
+  // 任务资源名，格式 messageReplayTasks/{message_replay_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 产品资源名。
+  string product = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 同一产品的可见设备列表，不允许重复或已删除设备。
+  repeated string devices = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 报文接收时间起点（含），不得早于创建时刻前 15 天。
+  google.protobuf.Timestamp receive_start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).required = true
+  ];
+  // 报文接收时间终点（不含），不得晚于创建时刻。
+  google.protobuf.Timestamp receive_end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).required = true
+  ];
+  // 当前状态。
+  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已提交的进度百分比。
+  int32 progress_percent = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务创建时间。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 实际开始时间。
+  google.protobuf.Timestamp start_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间。
+  google.protobuf.Timestamp end_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败后提供脱敏错误状态。
+  google.rpc.Status error = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者，格式 user:<ID>。
+  string creator = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已处理的报文与行数，不包含报文原文。
+  MessageReplayResult result = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  option (buf.validate.message).cel = {
+    id: "message_replay_task.receive_range"
+    message: "接收时间范围必须为正且不超过 15 天"
+    expression: "!has(this.receive_start_time) || !has(this.receive_end_time) || (this.receive_start_time < this.receive_end_time && this.receive_end_time - this.receive_start_time <= duration('360h'))"
+  };
+}
+
+// MessageReplayResult 分开统计报文处理与行写入，单条报文可产生多行。
+message MessageReplayResult {
+  // 扫描的报文数。
+  int64 message_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 成功重算的报文数。
+  int64 replayed_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原文被截断而未处理的报文数。
+  int64 truncated_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 解码或校验未通过的报文数。
+  int64 rejected_count = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 写入的行数。
+  int64 written_row_count = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 超出保留期而跳过的行数。
+  int64 expired_row_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateMessageReplayTaskRequest 建立一个异步重算任务。
+message CreateMessageReplayTaskRequest {
+  // 产品、设备与接收时间范围必填。
+  MessageReplayTask message_replay_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetMessageReplayTaskRequest 读取任务元数据。
+message GetMessageReplayTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/MessageReplayTask",
+    (buf.validate.field).string.pattern = "^messageReplayTasks/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListMessageReplayTasksRequest 分页列出范围内的任务。
+message ListMessageReplayTasksRequest {
+  // 默认 20，最大 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应的签名令牌。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 最多跳过 10000 个结果。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // AIP-160 的 AND 子集，支持 state、create_time、creator。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // create_time 升序或降序，默认降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+// ListMessageReplayTasksResponse 可见任务列表。
+message ListMessageReplayTasksResponse {
+  // 当前页。
+  repeated MessageReplayTask message_replay_tasks = 1 [(buf.validate.field).repeated.max_items = 500];
+  // 下一页令牌，空表示没有后续。
+  string next_page_token = 2;
+  // 满足条件的可见任务数。
+  int32 total_size = 3;
+}
+
+// CancelMessageReplayTaskRequest 请求取消任务。
+message CancelMessageReplayTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/MessageReplayTask",
+    (buf.validate.field).string.pattern = "^messageReplayTasks/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

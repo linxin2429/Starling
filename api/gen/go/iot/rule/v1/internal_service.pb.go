@@ -10,7 +10,7 @@ import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	v1 "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1"
 	v11 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	v12 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -1606,7 +1606,7 @@ var File_iot_rule_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_rule_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
-	"\"iot/rule/v1/internal_service.proto\x12\viot.rule.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18iot/alarm/v1/types.proto\x1a%iot/command/v1/internal_service.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1ciot/rule/v1/definition.proto\x1a\x16iot/rule/v1/sink.proto\"\xeb\x02\n" +
+	"\"iot/rule/v1/internal_service.proto\x12\viot.rule.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18iot/alarm/v1/types.proto\x1a%iot/command/v1/internal_service.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/usage.proto\x1a\x1ciot/rule/v1/definition.proto\x1a\x16iot/rule/v1/sink.proto\"\xeb\x02\n" +
 	"\vManagedRule\x12\x1b\n" +
 	"\tpolicy_id\x18\x01 \x01(\tR\bpolicyId\x12\x17\n" +
 	"\arule_id\x18\x02 \x01(\tR\x06ruleId\x12\x1d\n" +
@@ -1749,8 +1749,10 @@ const file_iot_rule_v1_internal_service_proto_rawDesc = "" +
 	"\vmerge_scope\x18\x04 \x01(\tR\n" +
 	"mergeScope\x12\x14\n" +
 	"\x05storm\x18\x05 \x01(\bR\x05storm\x12!\n" +
-	"\foriginal_mid\x18\x06 \x01(\tR\voriginalMid2\xa3\f\n" +
-	"\x0fInternalService\x12z\n" +
+	"\foriginal_mid\x18\x06 \x01(\tR\voriginalMid2\xb4\r\n" +
+	"\x0fInternalService\x12\x8e\x01\n" +
+	"\x13BatchGetTenantUsage\x12).iot.common.v1.BatchGetTenantUsageRequest\x1a*.iot.common.v1.BatchGetTenantUsageResponse\" \xc2\xf3\x18\x1c\n" +
+	"\x15rule:tenantUsage:read\"\x01\x03(\x01\x12z\n" +
 	"\x11UpsertManagedRule\x12%.iot.rule.v1.UpsertManagedRuleRequest\x1a\x18.iot.rule.v1.ManagedRule\"$\xc2\xf3\x18 \n" +
 	"\x17rule:managedRule:upsert\x18\x01\"\x01\x03(\x01\x12}\n" +
 	"\x12DisableManagedRule\x12&.iot.rule.v1.DisableManagedRuleRequest\x1a\x18.iot.rule.v1.ManagedRule\"%\xc2\xf3\x18!\n" +
@@ -1816,9 +1818,11 @@ var file_iot_rule_v1_internal_service_proto_goTypes = []any{
 	(*v1.AlarmObject)(nil),                         // 24: iot.alarm.v1.AlarmObject
 	(*v1.AlarmSignal)(nil),                         // 25: iot.alarm.v1.AlarmSignal
 	(*v11.RuleCommandGrant)(nil),                   // 26: iot.command.v1.RuleCommandGrant
-	(*AuthorizeSinkAttemptRequest)(nil),            // 27: iot.rule.v1.AuthorizeSinkAttemptRequest
-	(*v1.AlarmSimulation)(nil),                     // 28: iot.alarm.v1.AlarmSimulation
-	(*AuthorizeSinkAttemptResponse)(nil),           // 29: iot.rule.v1.AuthorizeSinkAttemptResponse
+	(*v12.BatchGetTenantUsageRequest)(nil),         // 27: iot.common.v1.BatchGetTenantUsageRequest
+	(*AuthorizeSinkAttemptRequest)(nil),            // 28: iot.rule.v1.AuthorizeSinkAttemptRequest
+	(*v12.BatchGetTenantUsageResponse)(nil),        // 29: iot.common.v1.BatchGetTenantUsageResponse
+	(*v1.AlarmSimulation)(nil),                     // 30: iot.alarm.v1.AlarmSimulation
+	(*AuthorizeSinkAttemptResponse)(nil),           // 31: iot.rule.v1.AuthorizeSinkAttemptResponse
 }
 var file_iot_rule_v1_internal_service_proto_depIdxs = []int32{
 	19, // 0: iot.rule.v1.ManagedRule.effective_time:type_name -> google.protobuf.Timestamp
@@ -1837,30 +1841,32 @@ var file_iot_rule_v1_internal_service_proto_depIdxs = []int32{
 	26, // 13: iot.rule.v1.AuthorizeCommandDispatchResponse.grant:type_name -> iot.command.v1.RuleCommandGrant
 	19, // 14: iot.rule.v1.AuthorizeCommandDispatchResponse.valid_until:type_name -> google.protobuf.Timestamp
 	19, // 15: iot.rule.v1.CheckNotificationAuthorizationResponse.valid_until:type_name -> google.protobuf.Timestamp
-	1,  // 16: iot.rule.v1.InternalService.UpsertManagedRule:input_type -> iot.rule.v1.UpsertManagedRuleRequest
-	2,  // 17: iot.rule.v1.InternalService.DisableManagedRule:input_type -> iot.rule.v1.DisableManagedRuleRequest
-	3,  // 18: iot.rule.v1.InternalService.GetManagedRule:input_type -> iot.rule.v1.GetManagedRuleRequest
-	4,  // 19: iot.rule.v1.InternalService.PreviewManagedRule:input_type -> iot.rule.v1.PreviewManagedRuleRequest
-	6,  // 20: iot.rule.v1.InternalService.ListManagedSignalFences:input_type -> iot.rule.v1.ListManagedSignalFencesRequest
-	8,  // 21: iot.rule.v1.InternalService.CheckManagedObjects:input_type -> iot.rule.v1.CheckManagedObjectsRequest
-	11, // 22: iot.rule.v1.InternalService.GetAlarmSignal:input_type -> iot.rule.v1.GetAlarmSignalRequest
-	13, // 23: iot.rule.v1.InternalService.ResolveRuleScript:input_type -> iot.rule.v1.ResolveRuleScriptRequest
-	15, // 24: iot.rule.v1.InternalService.AuthorizeCommandDispatch:input_type -> iot.rule.v1.AuthorizeCommandDispatchRequest
-	17, // 25: iot.rule.v1.InternalService.CheckNotificationAuthorization:input_type -> iot.rule.v1.CheckNotificationAuthorizationRequest
-	27, // 26: iot.rule.v1.InternalService.AuthorizeSinkAttempt:input_type -> iot.rule.v1.AuthorizeSinkAttemptRequest
-	0,  // 27: iot.rule.v1.InternalService.UpsertManagedRule:output_type -> iot.rule.v1.ManagedRule
-	0,  // 28: iot.rule.v1.InternalService.DisableManagedRule:output_type -> iot.rule.v1.ManagedRule
-	0,  // 29: iot.rule.v1.InternalService.GetManagedRule:output_type -> iot.rule.v1.ManagedRule
-	28, // 30: iot.rule.v1.InternalService.PreviewManagedRule:output_type -> iot.alarm.v1.AlarmSimulation
-	7,  // 31: iot.rule.v1.InternalService.ListManagedSignalFences:output_type -> iot.rule.v1.ListManagedSignalFencesResponse
-	10, // 32: iot.rule.v1.InternalService.CheckManagedObjects:output_type -> iot.rule.v1.CheckManagedObjectsResponse
-	12, // 33: iot.rule.v1.InternalService.GetAlarmSignal:output_type -> iot.rule.v1.GetAlarmSignalResponse
-	14, // 34: iot.rule.v1.InternalService.ResolveRuleScript:output_type -> iot.rule.v1.ResolveRuleScriptResponse
-	16, // 35: iot.rule.v1.InternalService.AuthorizeCommandDispatch:output_type -> iot.rule.v1.AuthorizeCommandDispatchResponse
-	18, // 36: iot.rule.v1.InternalService.CheckNotificationAuthorization:output_type -> iot.rule.v1.CheckNotificationAuthorizationResponse
-	29, // 37: iot.rule.v1.InternalService.AuthorizeSinkAttempt:output_type -> iot.rule.v1.AuthorizeSinkAttemptResponse
-	27, // [27:38] is the sub-list for method output_type
-	16, // [16:27] is the sub-list for method input_type
+	27, // 16: iot.rule.v1.InternalService.BatchGetTenantUsage:input_type -> iot.common.v1.BatchGetTenantUsageRequest
+	1,  // 17: iot.rule.v1.InternalService.UpsertManagedRule:input_type -> iot.rule.v1.UpsertManagedRuleRequest
+	2,  // 18: iot.rule.v1.InternalService.DisableManagedRule:input_type -> iot.rule.v1.DisableManagedRuleRequest
+	3,  // 19: iot.rule.v1.InternalService.GetManagedRule:input_type -> iot.rule.v1.GetManagedRuleRequest
+	4,  // 20: iot.rule.v1.InternalService.PreviewManagedRule:input_type -> iot.rule.v1.PreviewManagedRuleRequest
+	6,  // 21: iot.rule.v1.InternalService.ListManagedSignalFences:input_type -> iot.rule.v1.ListManagedSignalFencesRequest
+	8,  // 22: iot.rule.v1.InternalService.CheckManagedObjects:input_type -> iot.rule.v1.CheckManagedObjectsRequest
+	11, // 23: iot.rule.v1.InternalService.GetAlarmSignal:input_type -> iot.rule.v1.GetAlarmSignalRequest
+	13, // 24: iot.rule.v1.InternalService.ResolveRuleScript:input_type -> iot.rule.v1.ResolveRuleScriptRequest
+	15, // 25: iot.rule.v1.InternalService.AuthorizeCommandDispatch:input_type -> iot.rule.v1.AuthorizeCommandDispatchRequest
+	17, // 26: iot.rule.v1.InternalService.CheckNotificationAuthorization:input_type -> iot.rule.v1.CheckNotificationAuthorizationRequest
+	28, // 27: iot.rule.v1.InternalService.AuthorizeSinkAttempt:input_type -> iot.rule.v1.AuthorizeSinkAttemptRequest
+	29, // 28: iot.rule.v1.InternalService.BatchGetTenantUsage:output_type -> iot.common.v1.BatchGetTenantUsageResponse
+	0,  // 29: iot.rule.v1.InternalService.UpsertManagedRule:output_type -> iot.rule.v1.ManagedRule
+	0,  // 30: iot.rule.v1.InternalService.DisableManagedRule:output_type -> iot.rule.v1.ManagedRule
+	0,  // 31: iot.rule.v1.InternalService.GetManagedRule:output_type -> iot.rule.v1.ManagedRule
+	30, // 32: iot.rule.v1.InternalService.PreviewManagedRule:output_type -> iot.alarm.v1.AlarmSimulation
+	7,  // 33: iot.rule.v1.InternalService.ListManagedSignalFences:output_type -> iot.rule.v1.ListManagedSignalFencesResponse
+	10, // 34: iot.rule.v1.InternalService.CheckManagedObjects:output_type -> iot.rule.v1.CheckManagedObjectsResponse
+	12, // 35: iot.rule.v1.InternalService.GetAlarmSignal:output_type -> iot.rule.v1.GetAlarmSignalResponse
+	14, // 36: iot.rule.v1.InternalService.ResolveRuleScript:output_type -> iot.rule.v1.ResolveRuleScriptResponse
+	16, // 37: iot.rule.v1.InternalService.AuthorizeCommandDispatch:output_type -> iot.rule.v1.AuthorizeCommandDispatchResponse
+	18, // 38: iot.rule.v1.InternalService.CheckNotificationAuthorization:output_type -> iot.rule.v1.CheckNotificationAuthorizationResponse
+	31, // 39: iot.rule.v1.InternalService.AuthorizeSinkAttempt:output_type -> iot.rule.v1.AuthorizeSinkAttemptResponse
+	28, // [28:40] is the sub-list for method output_type
+	16, // [16:28] is the sub-list for method input_type
 	16, // [16:16] is the sub-list for extension type_name
 	16, // [16:16] is the sub-list for extension extendee
 	0,  // [0:16] is the sub-list for field type_name

@@ -1,0 +1,710 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling OTA API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "OtaPackageService",
+      "description": "OtaPackageService 按租户管理升级包，包的标识和内容在创建时固定。批量部署或验证由 command.CreateJob 发起，\n另需 ota:package:deploy。请求中的 request_id 只作接收，REST 重试须携带 Idempotency-Key。\n短期地址仅交付一次，网关不保存含地址的响应，重复使用同一键返回 CONFLICT。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/otaPackages": {
+      "get": {
+        "summary": "ListOtaPackages 按创建时间倒序列出升级包。支持对 product、module、version、state 作等值过滤。",
+        "operationId": "OtaPackageService_ListOtaPackages",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.ListOtaPackagesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 时按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌。后续页须使用相同的筛选条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的条数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "product、module、version、state 的等值过滤表达式。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "按创建时间倒序排列，仅支持 create_time desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      },
+      "post": {
+        "summary": "CreateOtaPackage 创建待上传的升级包并预留存储配额。相同产品、模块、版本和源版本重复时返回\nOTA_PACKAGE_DUPLICATED，产品不可见时返回 OTA_PRODUCT_NOT_FOUND。",
+        "operationId": "OtaPackageService_CreateOtaPackage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "description": "升级包定义。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选请求标识，采用 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      }
+    },
+    "/api/v1/otaPackages/{otaPackage}": {
+      "get": {
+        "summary": "GetOtaPackage 获取升级包及核对进度。升级包不存在、已删除或跨租户均返回 OTA_PACKAGE_NOT_FOUND。",
+        "operationId": "OtaPackageService_GetOtaPackage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteOtaPackage 删除升级包并安排对象清理。核对中返回 OTA_PACKAGE_STATE_INVALID，\n有未结束任务引用时返回 OTA_PACKAGE_IN_USE。",
+        "operationId": "OtaPackageService_DeleteOtaPackage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "乐观锁标记。与当前值不符时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateOtaPackage 仅修改显示名与描述。etag 不符返回 CONFLICT。",
+        "operationId": "OtaPackageService_UpdateOtaPackage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "otaPackage",
+            "description": "name 指定目标升级包，etag 用于检测并发修改。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string",
+                  "title": "产品资源名，创建时必填。"
+                },
+                "productKey": {
+                  "type": "string",
+                  "title": "创建时从产品配置取得的产品标识，参与平台签名。",
+                  "readOnly": true
+                },
+                "module": {
+                  "type": "string",
+                  "title": "目标模块，省略时为 default。"
+                },
+                "version": {
+                  "type": "string",
+                  "title": "目标版本，创建时必填。版本排序遵循检索 DSL，相等按原字符串逐字节判断。"
+                },
+                "baseVersion": {
+                  "type": "string",
+                  "title": "差分源版本，逐字节匹配设备上报值。整包留空。"
+                },
+                "kind": {
+                  "$ref": "#/definitions/iot.ota.v1.OtaPackage.Kind",
+                  "title": "文件类型。",
+                  "readOnly": true
+                },
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，最多 64 个字符。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "描述，最多 1024 个字符。"
+                },
+                "sizeBytes": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "文件字节数，创建时必填，最大 1 GiB。"
+                },
+                "sha256": {
+                  "type": "string",
+                  "title": "文件 SHA-256，64 位小写十六进制。即使使用 MD5 下发，创建时也必须提供。"
+                },
+                "md5": {
+                  "type": "string",
+                  "title": "核对内容通过后计算的 MD5，32 位小写十六进制。",
+                  "readOnly": true
+                },
+                "signMethod": {
+                  "$ref": "#/definitions/iot.ota.v1.OtaPackage.SignMethod",
+                  "title": "设备支持的摘要算法。默认使用 SHA-256。"
+                },
+                "signingKey": {
+                  "type": "string",
+                  "title": "平台签名密钥的 key_id。SHA-256 包省略时取当前密钥，MD5 包必须留空。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.ota.v1.OtaPackage.State",
+                  "title": "当前状态。",
+                  "readOnly": true
+                },
+                "checkError": {
+                  "$ref": "#/definitions/iot.ota.v1.OtaPackage.CheckError",
+                  "title": "仅在核对失败时给出具体原因。",
+                  "readOnly": true
+                },
+                "downloadProtocols": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/iot.ota.v1.DownloadProtocol"
+                  },
+                  "title": "可用的设备下载协议，超过 16 MiB 时不包含 MQTT。",
+                  "readOnly": true
+                },
+                "uploadExpireTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "上传截止时间，创建后 24 小时。",
+                  "readOnly": true
+                },
+                "verifyTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "测试设备验证通过的时间，尚未通过时为空。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近修改时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "用于乐观并发控制的版本标记。"
+                }
+              },
+              "title": "name 指定目标升级包，etag 用于检测并发修改。",
+              "required": [
+                "product",
+                "version",
+                "sizeBytes",
+                "sha256"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "允许 display_name 和 description，单独的 * 替换两个可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      }
+    },
+    "/api/v1/otaPackages/{otaPackage}:complete": {
+      "post": {
+        "summary": "CompleteOtaPackage 比对已上传对象的长度和 SHA-256，成功后异步核对文件内容。\n对象缺失或不符返回 OTA_PACKAGE_UPLOAD_INVALID。已离开上传状态时返回当前资源，不重复创建任务。",
+        "operationId": "OtaPackageService_CompleteOtaPackage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackageService.CompleteOtaPackageBody"
+            }
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      }
+    },
+    "/api/v1/otaPackages/{otaPackage}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateOtaPackageDownloadUrl 签发供控制台下载的地址，有效期 15 分钟。设备通过升级通知获得独立地址。",
+        "operationId": "OtaPackageService_GenerateOtaPackageDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.GenerateOtaPackageDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackageService.GenerateOtaPackageDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      }
+    },
+    "/api/v1/otaPackages/{otaPackage}:generateUploadUrl": {
+      "post": {
+        "summary": "GenerateOtaPackageUploadUrl 签发 PUT 地址。创建后 24 小时内可重复签发，每次最多有效 2 小时。",
+        "operationId": "OtaPackageService_GenerateOtaPackageUploadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.GenerateOtaPackageUploadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "otaPackage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.OtaPackageService.GenerateOtaPackageUploadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "OtaPackageService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.ota.v1.DownloadProtocol": {
+      "type": "string",
+      "enum": [
+        "DOWNLOAD_PROTOCOL_UNSPECIFIED",
+        "DOWNLOAD_PROTOCOL_HTTPS",
+        "DOWNLOAD_PROTOCOL_MQTT"
+      ],
+      "default": "DOWNLOAD_PROTOCOL_UNSPECIFIED",
+      "description": "- DOWNLOAD_PROTOCOL_UNSPECIFIED: 未指定。\n - DOWNLOAD_PROTOCOL_HTTPS: 经 HTTPS 下载。\n - DOWNLOAD_PROTOCOL_MQTT: 经 MQTT 分片下载，仅限不超过 16 MiB 的文件。",
+      "title": "DownloadProtocol 是设备端获取升级包的方式。"
+    },
+    "iot.ota.v1.GenerateOtaPackageDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "短期预签名 GET 地址，禁止记录或回放。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "地址过期时间，签发后 15 分钟。"
+        }
+      },
+      "title": "GenerateOtaPackageDownloadUrlResponse 为控制台签发下载地址。"
+    },
+    "iot.ota.v1.GenerateOtaPackageUploadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "uploadUrl": {
+          "type": "string",
+          "title": "短期预签名 PUT 地址。"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "上传时须原样携带 Content-Length、Content-Type 和 x-amz-checksum-sha256。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "地址过期时间，不晚于升级包的上传截止时间。"
+        }
+      },
+      "title": "GenerateOtaPackageUploadUrlResponse 仅供本次上传使用，禁止记录或回放。"
+    },
+    "iot.ota.v1.ListOtaPackagesResponse": {
+      "type": "object",
+      "properties": {
+        "otaPackages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.ota.v1.OtaPackage"
+          },
+          "title": "当前页的升级包。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示末页。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足筛选条件的升级包总数。"
+        }
+      },
+      "title": "ListOtaPackagesResponse 为当前租户的升级包分页。"
+    },
+    "iot.ota.v1.OtaPackage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 otaPackages/{ota_package}。"
+        },
+        "product": {
+          "type": "string",
+          "title": "产品资源名，创建时必填。"
+        },
+        "productKey": {
+          "type": "string",
+          "title": "创建时从产品配置取得的产品标识，参与平台签名。",
+          "readOnly": true
+        },
+        "module": {
+          "type": "string",
+          "title": "目标模块，省略时为 default。"
+        },
+        "version": {
+          "type": "string",
+          "title": "目标版本，创建时必填。版本排序遵循检索 DSL，相等按原字符串逐字节判断。"
+        },
+        "baseVersion": {
+          "type": "string",
+          "title": "差分源版本，逐字节匹配设备上报值。整包留空。"
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.ota.v1.OtaPackage.Kind",
+          "title": "文件类型。",
+          "readOnly": true
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，最多 64 个字符。"
+        },
+        "description": {
+          "type": "string",
+          "title": "描述，最多 1024 个字符。"
+        },
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "文件字节数，创建时必填，最大 1 GiB。"
+        },
+        "sha256": {
+          "type": "string",
+          "title": "文件 SHA-256，64 位小写十六进制。即使使用 MD5 下发，创建时也必须提供。"
+        },
+        "md5": {
+          "type": "string",
+          "title": "核对内容通过后计算的 MD5，32 位小写十六进制。",
+          "readOnly": true
+        },
+        "signMethod": {
+          "$ref": "#/definitions/iot.ota.v1.OtaPackage.SignMethod",
+          "title": "设备支持的摘要算法。默认使用 SHA-256。"
+        },
+        "signingKey": {
+          "type": "string",
+          "title": "平台签名密钥的 key_id。SHA-256 包省略时取当前密钥，MD5 包必须留空。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.ota.v1.OtaPackage.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "checkError": {
+          "$ref": "#/definitions/iot.ota.v1.OtaPackage.CheckError",
+          "title": "仅在核对失败时给出具体原因。",
+          "readOnly": true
+        },
+        "downloadProtocols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.ota.v1.DownloadProtocol"
+          },
+          "title": "可用的设备下载协议，超过 16 MiB 时不包含 MQTT。",
+          "readOnly": true
+        },
+        "uploadExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上传截止时间，创建后 24 小时。",
+          "readOnly": true
+        },
+        "verifyTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "测试设备验证通过的时间，尚未通过时为空。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近修改时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "用于乐观并发控制的版本标记。"
+        }
+      },
+      "title": "OtaPackage 表示某产品模块的一个升级包。创建时须填写 product、version、size_bytes 和 sha256。\n除 display_name 与 description 外，创建后不可修改。更新时可省略未变字段（API-113）。",
+      "required": [
+        "product",
+        "version",
+        "sizeBytes",
+        "sha256"
+      ]
+    },
+    "iot.ota.v1.OtaPackage.CheckError": {
+      "type": "string",
+      "enum": [
+        "CHECK_ERROR_UNSPECIFIED",
+        "CHECK_ERROR_DIGEST_MISMATCH",
+        "CHECK_ERROR_SIZE_MISMATCH",
+        "CHECK_ERROR_OBJECT_MISSING",
+        "CHECK_ERROR_SIGNING_KEY_UNAVAILABLE",
+        "CHECK_ERROR_CHECK_TIMEOUT",
+        "CHECK_ERROR_STORAGE_UNAVAILABLE"
+      ],
+      "default": "CHECK_ERROR_UNSPECIFIED",
+      "description": "- CHECK_ERROR_UNSPECIFIED: 无核对失败。\n - CHECK_ERROR_DIGEST_MISMATCH: 文件摘要不符。\n - CHECK_ERROR_SIZE_MISMATCH: 文件大小不符。\n - CHECK_ERROR_OBJECT_MISSING: 文件不存在。\n - CHECK_ERROR_SIGNING_KEY_UNAVAILABLE: 签名密钥不可用。\n - CHECK_ERROR_CHECK_TIMEOUT: 内容核对超时。\n - CHECK_ERROR_STORAGE_UNAVAILABLE: 对象存储不可用。",
+      "title": "CheckError 标识异步内容核对的失败原因。"
+    },
+    "iot.ota.v1.OtaPackage.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_FULL",
+        "KIND_DIFF"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_FULL: 整包。\n - KIND_DIFF: 差分包。",
+      "title": "Kind 由是否指定差分源版本决定。"
+    },
+    "iot.ota.v1.OtaPackage.SignMethod": {
+      "type": "string",
+      "enum": [
+        "SIGN_METHOD_UNSPECIFIED",
+        "SIGN_METHOD_SHA256",
+        "SIGN_METHOD_MD5"
+      ],
+      "default": "SIGN_METHOD_UNSPECIFIED",
+      "description": "- SIGN_METHOD_UNSPECIFIED: 未指定时使用 SHA-256。\n - SIGN_METHOD_SHA256: 下发 SHA-256 摘要及 Ed25519 平台签名。\n - SIGN_METHOD_MD5: 兼容旧设备，仅下发 MD5 摘要，无平台签名和真实性保证。",
+      "title": "SignMethod 是通知中的摘要算法。"
+    },
+    "iot.ota.v1.OtaPackage.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_UPLOADING",
+        "STATE_CHECKING",
+        "STATE_CHECK_FAILED",
+        "STATE_UNVERIFIED",
+        "STATE_VERIFIED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_UPLOADING: 等待上传或确认上传。\n - STATE_CHECKING: 正在读取文件、核对内容并按选定算法签名。\n - STATE_CHECK_FAILED: 核对失败，详见 check_error。\n - STATE_UNVERIFIED: 文件核对通过，仅可创建验证任务。\n - STATE_VERIFIED: 已经测试设备验证，可以部署。",
+      "title": "State 区分上传、服务端文件核对与测试设备验证。"
+    },
+    "iot.ota.v1.OtaPackageService.CompleteOtaPackageBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "可选请求标识，采用 UUIDv4。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记。"
+        }
+      },
+      "title": "CompleteOtaPackageRequest 确认对象已上传。"
+    },
+    "iot.ota.v1.OtaPackageService.GenerateOtaPackageDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "可选请求标识，采用 UUIDv4。"
+        }
+      },
+      "title": "GenerateOtaPackageDownloadUrlRequest 仅供具有下载权限的主体使用。"
+    },
+    "iot.ota.v1.OtaPackageService.GenerateOtaPackageUploadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "可选请求标识，采用 UUIDv4。"
+        }
+      },
+      "title": "GenerateOtaPackageUploadUrlRequest 签发上传地址。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

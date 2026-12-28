@@ -158,7 +158,7 @@ func newTenantEnvBounds(t *testing.T, bounds biz.PolicyBounds) *tenantEnv {
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
 		Versions: biz.NewVersions(versionRepo, nil, nil, e.rec, nil),
 		Tx:       e.tx, Tenants: e.reader, Repo: e.repo, Catalog: cat,
-		Features:  biz.NewFeatureGate(cat, e.reader, nil),
+		Features:  biz.NewFeatureGate(cat, e.reader),
 		Templates: biz.NewCatalogSyncer(e.tx, cat, e.reader, e.builtin, nil, e.rec, ids, nil),
 		Roles:     e.roles, Users: e.users, Passwords: biz.NewPasswords(e.hasher, weakSet{"password123!": true}),
 		Sealer: e.sealer, Bounds: e.bounds, Events: e.rec, Auditor: e.rec, Clock: clock.NewFake(tenantNow), IDs: ids,

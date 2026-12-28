@@ -1,0 +1,362 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// UsageService 查询租户限额和计量记录。按 UTC 自然日重置消息额度，统计时区不改变日界。
+service UsageService {
+  // GetQuotaUsage 查询当前租户各项有效限额与最近用量，仅允许数据范围为全部的调用者使用。
+  // (-- api-linter: core::0131::http-uri-name=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 当前租户的限额快照由主体唯一确定，不允许客户端另行指定资源名。 --)
+  rpc GetQuotaUsage(GetQuotaUsageRequest) returns (QuotaUsage) {
+    option (google.api.http) = {get: "/api/v1/quotaUsage"};
+    option (iot.common.v1.auth) = {
+      permission: "data:usage:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // QueryUsage 按指定粒度查询当前租户用量历史，仅允许数据范围为全部的调用者使用。
+  // (-- api-linter: core::0136::http-method=disabled
+  //     api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 只读查询按 API-20 使用 GET，资源集合 usageRecords 已含业务名，动词为 query。 --)
+  rpc QueryUsage(QueryUsageRequest) returns (QueryUsageResponse) {
+    option (google.api.http) = {get: "/api/v1/usageRecords:query"};
+    option (iot.common.v1.auth) = {
+      permission: "data:usage:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListTenantUsage 查看各租户的用量和限额，只接受平台租户的直接用户，拒绝代管请求。
+  // 按租户 ID 升序分页，或按单一指标降序返回前若干名，后者没有下一页。
+  rpc ListTenantUsage(ListTenantUsageRequest) returns (ListTenantUsageResponse) {
+    option (google.api.http) = {get: "/api/v1/tenantUsages"};
+    option (iot.common.v1.auth) = {
+      permission: "data:tenantUsage:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// GetQuotaUsageRequest 只读取当前租户的限额快照。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 请求无参数，限额所属租户由认证主体确定。 --)
+message GetQuotaUsageRequest {}
+
+// QuotaUsage 为租户的完整限额清单，没有采样时也返回限额。
+message QuotaUsage {
+  // 每个配额键一项。
+  repeated QuotaUsageItem items = 1 [(buf.validate.field).repeated.max_items = 17];
+}
+
+// QuotaUsageItem 是一项配额的有效限额与最近用量。
+message QuotaUsageItem {
+  // 配额键，如 devices_per_tenant。
+  string quota = 1;
+  // 生效的限额，为正整数。
+  int64 limit = 2;
+  // 过去 24 小时内最后一次非空采样，日消息数只取当前 UTC 日。无样本或非租户级配额时缺省。
+  optional int64 used = 3;
+  // 采样时间，无样本时缺省。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 三种用量快照统一用 as_of 表示数据截至时刻，区别于请求时刻。 --)
+  google.protobuf.Timestamp as_of = 4;
+  // 已用量除以限额，保留四位小数，可大于 1。无样本时缺省。
+  optional double ratio = 5;
+  // 下一次重置时间。仅日消息配额返回，为下一个 UTC 零点。
+  google.protobuf.Timestamp reset_time = 6;
+}
+
+// QueryUsageRequest 在指定半开区间内按小时、日或月计算多个指标。
+message QueryUsageRequest {
+  // Granularity 是统计窗口的粒度。
+  enum Granularity {
+    // 未指定，不接受。
+    GRANULARITY_UNSPECIFIED = 0;
+    // 小时，查询范围不超过 31 天。
+    GRANULARITY_HOUR = 1;
+    // 自然日，查询范围不超过 400 天。
+    GRANULARITY_DAY = 2;
+    // 自然月，查询范围不超过 400 天。
+    GRANULARITY_MONTH = 3;
+  }
+
+  option (buf.validate.message).cel = {
+    id: "query_usage.time_range"
+    message: "end_time 必须晚于 start_time，小时粒度最多 31 天，日、月粒度最多 400 天"
+    expression: "!has(this.start_time) || !has(this.end_time) || (this.start_time < this.end_time && this.end_time - this.start_time <= (this.granularity == 1 ? duration('744h') : duration('9600h')))"
+  };
+
+  // 1～6 个互不重复的指标。
+  repeated UsageMetric metrics = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 6
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 区间起点，含。
+  google.protobuf.Timestamp start_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 区间终点，不含。
+  google.protobuf.Timestamp end_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 窗口粒度。
+  Granularity granularity = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // IANA 时区，默认 UTC。仅影响分桶边界，日消息配额始终在 UTC 零点重置。
+  string time_zone = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// QueryUsageResponse 按请求的指标顺序给出时间序列。
+message QueryUsageResponse {
+  // 每个请求指标一组，缺少采样时点集可以为空。
+  repeated UsageSeries series = 1 [(buf.validate.field).repeated.max_items = 6];
+}
+
+// UsageSeries 是一个指标的时间序列。
+message UsageSeries {
+  // 用量指标。
+  UsageMetric metric = 1;
+  // 按窗口起点升序排列，小时粒度最多覆盖 31 天及首尾不完整窗口。
+  repeated UsagePoint points = 2 [(buf.validate.field).repeated.max_items = 768];
+}
+
+// UsagePoint 是单个窗口内的统计结果。
+message UsagePoint {
+  // 窗口起点，含。
+  google.protobuf.Timestamp start_time = 1;
+  // 窗口终点，不含。
+  google.protobuf.Timestamp end_time = 2;
+  // 流量取桶内增量，存量取桶内最后的采样值。
+  int64 value = 3;
+  // 仅连接数、排队指令数返回窗口最大值。
+  optional int64 max = 4;
+  // 是否具有完整依据。缺失的流量采样并入下一次增量时为假。
+  bool complete = 5;
+}
+
+// ListTenantUsageRequest 查询平台级租户用量，过滤条件只用于缩小结果集。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 平台级查询没有共同父资源，按 UTC 日期和可选租户 ID 过滤。 --)
+message ListTenantUsageRequest {
+  option (buf.validate.message).cel = {
+    id: "list_tenant_usage.ranking"
+    message: "按指标取前若干名时不能指定翻页令牌"
+    expression: "this.page_token == '' || this.order_by in ['', 'tenant_id']"
+  };
+
+  // UTC 日期，格式 YYYY-MM-DD，省略时取当前 UTC 日期。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 查询自然日用量，以单个年月日参数指定 UTC 日，不表示时间点。 --)
+  string usage_date = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 租户 UUID 过滤条件，最多 100 项，空列表表示全部租户。
+  repeated string tenant_ids = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 默认 tenant_id 升序。可以指定 UsageMetric 对应列名并按降序排列，如 message_count desc。
+  string order_by = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "tenant_id",
+        "message_count desc",
+        "message_bytes desc",
+        "point_count desc",
+        "rejected_count desc",
+        "connection_count desc",
+        "device_count desc",
+        "file_bytes desc",
+        "product_count desc",
+        "tsl_bytes desc",
+        "rule_count desc",
+        "subscription_count desc",
+        "queued_command_count desc",
+        "active_job_count desc",
+        "continuous_job_count desc",
+        "firmware_bytes desc",
+        "tenant_ca_count desc",
+        "user_count desc",
+        "app_count desc"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 默认 50，最大 100。
+  int32 page_size = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 上一页的 next_page_token，仅按租户 ID 排序时可用。
+  string page_token = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListTenantUsageResponse 返回当前页和整个筛选范围的合计。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 返回各租户的统计快照和独立于分页的平台合计。 --)
+message ListTenantUsageResponse {
+  // 当前页用量，按 order_by 排序。
+  repeated TenantUsage tenant_usages = 1 [(buf.validate.field).repeated.max_items = 100];
+  // 下一页令牌。最后一页或按指标取前若干名时为空。
+  string next_page_token = 2;
+  // 所选指标的平台合计和租户数，不受分页影响。
+  TenantUsageTotal total = 3;
+}
+
+// TenantUsage 是平台视角下一个租户在指定 UTC 日的最新用量。
+message TenantUsage {
+  // 租户 UUID，不含租户名称。
+  string tenant_id = 1;
+  // 套餐资源名，如 plans/standard。
+  string plan = 2 [(google.api.resource_reference).type = "iam.iot/Plan"];
+  // 指标列名到最近非空值的映射，如 message_count。当天无采样的键省略。
+  map<string, int64> values = 3 [(buf.validate.field).map.max_pairs = 18];
+  // 配额键到有效限额的映射，如 uplink_messages_per_day。
+  map<string, int64> quotas = 4 [(buf.validate.field).map.max_pairs = 17];
+  // 最近采样时间，无样本时缺省。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 三种用量快照统一用 as_of 表示数据截至时刻，区别于请求时刻。 --)
+  google.protobuf.Timestamp as_of = 5;
+}
+
+// TenantUsageTotal 是查询范围内的汇总值。
+message TenantUsageTotal {
+  // 命中租户总数。
+  int64 tenant_count = 1;
+  // 指标列名到合计值的映射，口径与 TenantUsage.values 相同。
+  map<string, int64> values = 2 [(buf.validate.field).map.max_pairs = 18];
+}
+
+// UsageMetric 对应租户用量采样的各列。历史查询对当日累计量计算窗口增量，对存量取窗口末值。
+enum UsageMetric {
+  // 未指定，不接受。
+  USAGE_METRIC_UNSPECIFIED = 0;
+  // 上行消息数。
+  USAGE_METRIC_MESSAGE_COUNT = 1;
+  // 上行字节数。
+  USAGE_METRIC_MESSAGE_BYTES = 2;
+  // 上行数据点数。
+  USAGE_METRIC_POINT_COUNT = 3;
+  // 配额拒绝数。
+  USAGE_METRIC_REJECTED_COUNT = 4;
+  // 当前连接数。
+  USAGE_METRIC_CONNECTION_COUNT = 5;
+  // 设备数。
+  USAGE_METRIC_DEVICE_COUNT = 6;
+  // 设备文件与配置字节数，含预留。
+  USAGE_METRIC_FILE_BYTES = 7;
+  // 产品数。
+  USAGE_METRIC_PRODUCT_COUNT = 8;
+  // 物模型字节数。
+  USAGE_METRIC_TSL_BYTES = 9;
+  // 非受管规则数。
+  USAGE_METRIC_RULE_COUNT = 10;
+  // 订阅数。
+  USAGE_METRIC_SUBSCRIPTION_COUNT = 11;
+  // 排队指令数，不含任务产生的指令。
+  USAGE_METRIC_QUEUED_COMMAND_COUNT = 12;
+  // 未结束任务数。
+  USAGE_METRIC_ACTIVE_JOB_COUNT = 13;
+  // 未结束的持续型任务数。
+  USAGE_METRIC_CONTINUOUS_JOB_COUNT = 14;
+  // 固件字节数，含预留。
+  USAGE_METRIC_FIRMWARE_BYTES = 15;
+  // 租户 CA 数量。
+  USAGE_METRIC_TENANT_CA_COUNT = 16;
+  // 用户数。
+  USAGE_METRIC_USER_COUNT = 17;
+  // 应用数。
+  USAGE_METRIC_APP_COUNT = 18;
+}

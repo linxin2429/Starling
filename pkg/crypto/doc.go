@@ -4,6 +4,7 @@
 //   - KMS：密钥加密密钥（KEK）的抽象，提供本地实现 LocalKMS 与 OpenBao / Vault Transit 实现 TransitKMS；
 //   - Envelope：按租户隔离数据密钥（DEK）的信封加密，密文带版本号，支持 KEK 轮换（Rewrap）与 DEK 轮换（重加密）；
 //   - PasswordHasher：argon2id 口令哈希（PHC 字符串格式）；
+//   - TOTP 密钥生成与时间步校验、一次性恢复码生成与核对；
 //   - HMAC-SHA256、安全随机数与常量时间比较。
 //
 // 密钥层次与职责见安全编码规范第 3 节（SEC-20～SEC-23）：KEK 明文永不离开 KMS；DEK 按租户隔离，

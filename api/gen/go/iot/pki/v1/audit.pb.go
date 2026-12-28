@@ -9,6 +9,7 @@ package pkiv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -21,7 +22,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// CertificateAuditSummary 供 audit.pki.certificate.{issued,generated,revoked} 记录证书变更。
+// CertificateAuditSummary 供 audit.pki.certificate.{issued,generated,revoked,renewed,bound} 记录证书变更。
 // 操作者和租户由审计信封记录。摘要不包含密钥、CSR、叶证书、证书链或签名请求原文。
 type CertificateAuditSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -34,7 +35,17 @@ type CertificateAuditSummary struct {
 	// 证书指纹。
 	FingerprintSha256 string `protobuf:"bytes,4,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
 	// 是否已吊销。
-	Revoked       bool `protobuf:"varint,5,opt,name=revoked,proto3" json:"revoked,omitempty"`
+	Revoked bool `protobuf:"varint,5,opt,name=revoked,proto3" json:"revoked,omitempty"`
+	// 吊销时的原因。
+	RevokeReason string `protobuf:"bytes,6,opt,name=revoke_reason,json=revokeReason,proto3" json:"revoke_reason,omitempty"`
+	// 叶证书序列号，小写十六进制。
+	SerialNumber string `protobuf:"bytes,7,opt,name=serial_number,json=serialNumber,proto3" json:"serial_number,omitempty"`
+	// 轮换时被替换的旧证书 ID。
+	ReplacesCertificateId string `protobuf:"bytes,8,opt,name=replaces_certificate_id,json=replacesCertificateId,proto3" json:"replaces_certificate_id,omitempty"`
+	// 发起本次操作的来源 IP。
+	SourceIp string `protobuf:"bytes,9,opt,name=source_ip,json=sourceIp,proto3" json:"source_ip,omitempty"`
+	// JITP 绑定前设备是否已存在。
+	DeviceExisted bool `protobuf:"varint,10,opt,name=device_existed,json=deviceExisted,proto3" json:"device_existed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -104,18 +115,240 @@ func (x *CertificateAuditSummary) GetRevoked() bool {
 	return false
 }
 
+func (x *CertificateAuditSummary) GetRevokeReason() string {
+	if x != nil {
+		return x.RevokeReason
+	}
+	return ""
+}
+
+func (x *CertificateAuditSummary) GetSerialNumber() string {
+	if x != nil {
+		return x.SerialNumber
+	}
+	return ""
+}
+
+func (x *CertificateAuditSummary) GetReplacesCertificateId() string {
+	if x != nil {
+		return x.ReplacesCertificateId
+	}
+	return ""
+}
+
+func (x *CertificateAuditSummary) GetSourceIp() string {
+	if x != nil {
+		return x.SourceIp
+	}
+	return ""
+}
+
+func (x *CertificateAuditSummary) GetDeviceExisted() bool {
+	if x != nil {
+		return x.DeviceExisted
+	}
+	return false
+}
+
+// TenantCaAuditSummary 记录租户 CA 的登记、更新、验证、启停、删除及 CRL 导入，不含验证码、证书或 CRL 原文。
+type TenantCaAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 CA ID。
+	TenantCaId string `protobuf:"bytes,1,opt,name=tenant_ca_id,json=tenantCaId,proto3" json:"tenant_ca_id,omitempty"`
+	// CA 证书 DER 的 SHA-256。
+	FingerprintSha256 string `protobuf:"bytes,2,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
+	// CA 证书主体名称。
+	Subject string `protobuf:"bytes,3,opt,name=subject,proto3" json:"subject,omitempty"`
+	// 允许接入的产品 ID。
+	ProductIds []string `protobuf:"bytes,4,rep,name=product_ids,json=productIds,proto3" json:"product_ids,omitempty"`
+	// 最近导入的 CRL 编号，十进制字符串。
+	CrlNumber     string `protobuf:"bytes,5,opt,name=crl_number,json=crlNumber,proto3" json:"crl_number,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TenantCaAuditSummary) Reset() {
+	*x = TenantCaAuditSummary{}
+	mi := &file_iot_pki_v1_audit_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantCaAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantCaAuditSummary) ProtoMessage() {}
+
+func (x *TenantCaAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_audit_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantCaAuditSummary.ProtoReflect.Descriptor instead.
+func (*TenantCaAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_audit_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TenantCaAuditSummary) GetTenantCaId() string {
+	if x != nil {
+		return x.TenantCaId
+	}
+	return ""
+}
+
+func (x *TenantCaAuditSummary) GetFingerprintSha256() string {
+	if x != nil {
+		return x.FingerprintSha256
+	}
+	return ""
+}
+
+func (x *TenantCaAuditSummary) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *TenantCaAuditSummary) GetProductIds() []string {
+	if x != nil {
+		return x.ProductIds
+	}
+	return nil
+}
+
+func (x *TenantCaAuditSummary) GetCrlNumber() string {
+	if x != nil {
+		return x.CrlNumber
+	}
+	return ""
+}
+
+// CertificateScanAuditSummary 记录跨租户任务 audit.pki.certificate.swept 与 audit.pki.tenant_ca.listed。
+type CertificateScanAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 清扫或读取的范围。
+	Scope string `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	// 起始时间。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 结束时间。
+	EndTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	// 处理条数。
+	TotalCount int64 `protobuf:"varint,4,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	// 失败条数。
+	FailedCount   int64 `protobuf:"varint,5,opt,name=failed_count,json=failedCount,proto3" json:"failed_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CertificateScanAuditSummary) Reset() {
+	*x = CertificateScanAuditSummary{}
+	mi := &file_iot_pki_v1_audit_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CertificateScanAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CertificateScanAuditSummary) ProtoMessage() {}
+
+func (x *CertificateScanAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_audit_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CertificateScanAuditSummary.ProtoReflect.Descriptor instead.
+func (*CertificateScanAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_audit_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CertificateScanAuditSummary) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *CertificateScanAuditSummary) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *CertificateScanAuditSummary) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+func (x *CertificateScanAuditSummary) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+func (x *CertificateScanAuditSummary) GetFailedCount() int64 {
+	if x != nil {
+		return x.FailedCount
+	}
+	return 0
+}
+
 var File_iot_pki_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_pki_v1_audit_proto_rawDesc = "" +
 	"\n" +
 	"\x16iot/pki/v1/audit.proto\x12\n" +
-	"iot.pki.v1\"\xc3\x01\n" +
+	"iot.pki.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x89\x03\n" +
 	"\x17CertificateAuditSummary\x12%\n" +
 	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12\x1b\n" +
 	"\tissuer_id\x18\x03 \x01(\tR\bissuerId\x12-\n" +
 	"\x12fingerprint_sha256\x18\x04 \x01(\tR\x11fingerprintSha256\x12\x18\n" +
-	"\arevoked\x18\x05 \x01(\bR\arevokedB\xa2\x01\n" +
+	"\arevoked\x18\x05 \x01(\bR\arevoked\x12#\n" +
+	"\rrevoke_reason\x18\x06 \x01(\tR\frevokeReason\x12#\n" +
+	"\rserial_number\x18\a \x01(\tR\fserialNumber\x126\n" +
+	"\x17replaces_certificate_id\x18\b \x01(\tR\x15replacesCertificateId\x12\x1b\n" +
+	"\tsource_ip\x18\t \x01(\tR\bsourceIp\x12%\n" +
+	"\x0edevice_existed\x18\n" +
+	" \x01(\bR\rdeviceExisted\"\xc1\x01\n" +
+	"\x14TenantCaAuditSummary\x12 \n" +
+	"\ftenant_ca_id\x18\x01 \x01(\tR\n" +
+	"tenantCaId\x12-\n" +
+	"\x12fingerprint_sha256\x18\x02 \x01(\tR\x11fingerprintSha256\x12\x18\n" +
+	"\asubject\x18\x03 \x01(\tR\asubject\x12\x1f\n" +
+	"\vproduct_ids\x18\x04 \x03(\tR\n" +
+	"productIds\x12\x1d\n" +
+	"\n" +
+	"crl_number\x18\x05 \x01(\tR\tcrlNumber\"\xe9\x01\n" +
+	"\x1bCertificateScanAuditSummary\x12\x14\n" +
+	"\x05scope\x18\x01 \x01(\tR\x05scope\x129\n" +
+	"\n" +
+	"start_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tstartTime\x125\n" +
+	"\bend_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\aendTime\x12\x1f\n" +
+	"\vtotal_count\x18\x04 \x01(\x03R\n" +
+	"totalCount\x12!\n" +
+	"\ffailed_count\x18\x05 \x01(\x03R\vfailedCountB\xa2\x01\n" +
 	"\x0ecom.iot.pki.v1B\n" +
 	"AuditProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/pki/v1;pkiv1\xa2\x02\x03IPX\xaa\x02\n" +
 	"Iot.Pki.V1\xca\x02\n" +
@@ -133,16 +366,21 @@ func file_iot_pki_v1_audit_proto_rawDescGZIP() []byte {
 	return file_iot_pki_v1_audit_proto_rawDescData
 }
 
-var file_iot_pki_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_iot_pki_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_iot_pki_v1_audit_proto_goTypes = []any{
-	(*CertificateAuditSummary)(nil), // 0: iot.pki.v1.CertificateAuditSummary
+	(*CertificateAuditSummary)(nil),     // 0: iot.pki.v1.CertificateAuditSummary
+	(*TenantCaAuditSummary)(nil),        // 1: iot.pki.v1.TenantCaAuditSummary
+	(*CertificateScanAuditSummary)(nil), // 2: iot.pki.v1.CertificateScanAuditSummary
+	(*timestamppb.Timestamp)(nil),       // 3: google.protobuf.Timestamp
 }
 var file_iot_pki_v1_audit_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	3, // 0: iot.pki.v1.CertificateScanAuditSummary.start_time:type_name -> google.protobuf.Timestamp
+	3, // 1: iot.pki.v1.CertificateScanAuditSummary.end_time:type_name -> google.protobuf.Timestamp
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_iot_pki_v1_audit_proto_init() }
@@ -156,7 +394,7 @@ func file_iot_pki_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_pki_v1_audit_proto_rawDesc), len(file_iot_pki_v1_audit_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

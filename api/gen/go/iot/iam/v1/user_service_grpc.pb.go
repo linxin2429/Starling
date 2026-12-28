@@ -20,19 +20,25 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	UserService_GetUser_FullMethodName           = "/iot.iam.v1.UserService/GetUser"
-	UserService_ListUsers_FullMethodName         = "/iot.iam.v1.UserService/ListUsers"
-	UserService_BatchGetUsers_FullMethodName     = "/iot.iam.v1.UserService/BatchGetUsers"
-	UserService_CreateUser_FullMethodName        = "/iot.iam.v1.UserService/CreateUser"
-	UserService_BatchCreateUsers_FullMethodName  = "/iot.iam.v1.UserService/BatchCreateUsers"
-	UserService_UpdateUser_FullMethodName        = "/iot.iam.v1.UserService/UpdateUser"
-	UserService_DeleteUser_FullMethodName        = "/iot.iam.v1.UserService/DeleteUser"
-	UserService_DisableUser_FullMethodName       = "/iot.iam.v1.UserService/DisableUser"
-	UserService_EnableUser_FullMethodName        = "/iot.iam.v1.UserService/EnableUser"
-	UserService_ResetUserPassword_FullMethodName = "/iot.iam.v1.UserService/ResetUserPassword"
-	UserService_UnlockUser_FullMethodName        = "/iot.iam.v1.UserService/UnlockUser"
-	UserService_ForceLogoutUser_FullMethodName   = "/iot.iam.v1.UserService/ForceLogoutUser"
-	UserService_AssignUserRoles_FullMethodName   = "/iot.iam.v1.UserService/AssignUserRoles"
+	UserService_GetUser_FullMethodName                 = "/iot.iam.v1.UserService/GetUser"
+	UserService_ListUsers_FullMethodName               = "/iot.iam.v1.UserService/ListUsers"
+	UserService_BatchGetUsers_FullMethodName           = "/iot.iam.v1.UserService/BatchGetUsers"
+	UserService_CreateUser_FullMethodName              = "/iot.iam.v1.UserService/CreateUser"
+	UserService_BatchCreateUsers_FullMethodName        = "/iot.iam.v1.UserService/BatchCreateUsers"
+	UserService_UpdateUser_FullMethodName              = "/iot.iam.v1.UserService/UpdateUser"
+	UserService_DeleteUser_FullMethodName              = "/iot.iam.v1.UserService/DeleteUser"
+	UserService_DisableUser_FullMethodName             = "/iot.iam.v1.UserService/DisableUser"
+	UserService_EnableUser_FullMethodName              = "/iot.iam.v1.UserService/EnableUser"
+	UserService_ResetUserPassword_FullMethodName       = "/iot.iam.v1.UserService/ResetUserPassword"
+	UserService_UnlockUser_FullMethodName              = "/iot.iam.v1.UserService/UnlockUser"
+	UserService_ForceLogoutUser_FullMethodName         = "/iot.iam.v1.UserService/ForceLogoutUser"
+	UserService_AssignUserRoles_FullMethodName         = "/iot.iam.v1.UserService/AssignUserRoles"
+	UserService_ResetUserMfa_FullMethodName            = "/iot.iam.v1.UserService/ResetUserMfa"
+	UserService_BatchResetUserPasswords_FullMethodName = "/iot.iam.v1.UserService/BatchResetUserPasswords"
+	UserService_ListUserIdentities_FullMethodName      = "/iot.iam.v1.UserService/ListUserIdentities"
+	UserService_UnlinkUserIdentity_FullMethodName      = "/iot.iam.v1.UserService/UnlinkUserIdentity"
+	UserService_AppointUserOfficer_FullMethodName      = "/iot.iam.v1.UserService/AppointUserOfficer"
+	UserService_DismissUserOfficer_FullMethodName      = "/iot.iam.v1.UserService/DismissUserOfficer"
 )
 
 // UserServiceClient is the client API for UserService service.
@@ -47,12 +53,12 @@ const (
 // UnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。
 // 平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。
 // 调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。
-// 写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。
+// 写方法、外部身份关联查询只接受用户主体。组织信息读取另接受应用主体。
 type UserServiceClient interface {
 	// GetUser 获取单个用户；不存在或无权访问统一返回 USER_NOT_FOUND。邮箱、手机号以掩码形式返回。
 	GetUser(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
 	// ListUsers 分页列出调用方数据范围内的用户。
-	// 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）。
+	// 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）、mfa_enrolled（布尔值）。
 	// 可排序字段：create_time（默认倒序）、username。
 	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
 	// BatchGetUsers 按资源名批量获取用户（单次最多 100 个），供控制台与开放接口解析用户显示名。
@@ -92,6 +98,22 @@ type UserServiceClient interface {
 	// 新增的角色须可授予（权限被调用方覆盖、数据范围不宽于调用方），移除角色同样要求目标可管理；
 	// 内置角色 platform_super_admin 不能经本方法分配（只由 iam bootstrap 产生）。违反时返回 PERMISSION_NOT_GRANTABLE。
 	AssignUserRoles(ctx context.Context, in *AssignUserRolesRequest, opts ...grpc.CallOption) (*User, error)
+	// ResetUserMfa 清空用户的验证器绑定与恢复码并吊销全部会话，需完整目标可管理性。
+	ResetUserMfa(ctx context.Context, in *ResetUserMfaRequest, opts ...grpc.CallOption) (*User, error)
+	// BatchResetUserPasswords 按请求顺序返回一次性临时口令。逐一核对可管理性，任一失败则整批不执行。
+	// 每个目标必须在下次登录时修改口令。响应含凭据，禁止回放。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 沿用用户资源的 :resetPassword 动作，批量方法使用 :batchResetPassword。 --)
+	BatchResetUserPasswords(ctx context.Context, in *BatchResetUserPasswordsRequest, opts ...grpc.CallOption) (*BatchResetUserPasswordsResponse, error)
+	// ListUserIdentities 按数据范围查询可见用户的身份源关联。
+	ListUserIdentities(ctx context.Context, in *ListUserIdentitiesRequest, opts ...grpc.CallOption) (*ListUserIdentitiesResponse, error)
+	// UnlinkUserIdentity 解除指定用户与身份源的关联，允许对已删除用户移除保留的关联。
+	UnlinkUserIdentity(ctx context.Context, in *UnlinkUserIdentityRequest, opts ...grpc.CallOption) (*UnlinkUserIdentityResponse, error)
+	// AppointUserOfficer 仅限数据范围为 ALL 的安全管理员任命他人。禁止目标已关联外部身份或违反三员互斥。
+	// 每次任命清空验证器绑定、吊销会话并重新签发一次性临时口令，不得缓存或回放。
+	AppointUserOfficer(ctx context.Context, in *AppointUserOfficerRequest, opts ...grpc.CallOption) (*AppointUserOfficerResponse, error)
+	// DismissUserOfficer 免去目标职务并吊销其全部会话。不能操作本人或免去最后一名在用安全管理员。
+	DismissUserOfficer(ctx context.Context, in *DismissUserOfficerRequest, opts ...grpc.CallOption) (*User, error)
 }
 
 type userServiceClient struct {
@@ -232,6 +254,66 @@ func (c *userServiceClient) AssignUserRoles(ctx context.Context, in *AssignUserR
 	return out, nil
 }
 
+func (c *userServiceClient) ResetUserMfa(ctx context.Context, in *ResetUserMfaRequest, opts ...grpc.CallOption) (*User, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(User)
+	err := c.cc.Invoke(ctx, UserService_ResetUserMfa_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) BatchResetUserPasswords(ctx context.Context, in *BatchResetUserPasswordsRequest, opts ...grpc.CallOption) (*BatchResetUserPasswordsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchResetUserPasswordsResponse)
+	err := c.cc.Invoke(ctx, UserService_BatchResetUserPasswords_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) ListUserIdentities(ctx context.Context, in *ListUserIdentitiesRequest, opts ...grpc.CallOption) (*ListUserIdentitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUserIdentitiesResponse)
+	err := c.cc.Invoke(ctx, UserService_ListUserIdentities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) UnlinkUserIdentity(ctx context.Context, in *UnlinkUserIdentityRequest, opts ...grpc.CallOption) (*UnlinkUserIdentityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnlinkUserIdentityResponse)
+	err := c.cc.Invoke(ctx, UserService_UnlinkUserIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) AppointUserOfficer(ctx context.Context, in *AppointUserOfficerRequest, opts ...grpc.CallOption) (*AppointUserOfficerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AppointUserOfficerResponse)
+	err := c.cc.Invoke(ctx, UserService_AppointUserOfficer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *userServiceClient) DismissUserOfficer(ctx context.Context, in *DismissUserOfficerRequest, opts ...grpc.CallOption) (*User, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(User)
+	err := c.cc.Invoke(ctx, UserService_DismissUserOfficer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // UserServiceServer is the server API for UserService service.
 // All implementations must embed UnimplementedUserServiceServer
 // for forward compatibility.
@@ -244,12 +326,12 @@ func (c *userServiceClient) AssignUserRoles(ctx context.Context, in *AssignUserR
 // UnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。
 // 平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。
 // 调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。
-// 写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。
+// 写方法、外部身份关联查询只接受用户主体。组织信息读取另接受应用主体。
 type UserServiceServer interface {
 	// GetUser 获取单个用户；不存在或无权访问统一返回 USER_NOT_FOUND。邮箱、手机号以掩码形式返回。
 	GetUser(context.Context, *GetUserRequest) (*User, error)
 	// ListUsers 分页列出调用方数据范围内的用户。
-	// 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）。
+	// 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）、mfa_enrolled（布尔值）。
 	// 可排序字段：create_time（默认倒序）、username。
 	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
 	// BatchGetUsers 按资源名批量获取用户（单次最多 100 个），供控制台与开放接口解析用户显示名。
@@ -289,6 +371,22 @@ type UserServiceServer interface {
 	// 新增的角色须可授予（权限被调用方覆盖、数据范围不宽于调用方），移除角色同样要求目标可管理；
 	// 内置角色 platform_super_admin 不能经本方法分配（只由 iam bootstrap 产生）。违反时返回 PERMISSION_NOT_GRANTABLE。
 	AssignUserRoles(context.Context, *AssignUserRolesRequest) (*User, error)
+	// ResetUserMfa 清空用户的验证器绑定与恢复码并吊销全部会话，需完整目标可管理性。
+	ResetUserMfa(context.Context, *ResetUserMfaRequest) (*User, error)
+	// BatchResetUserPasswords 按请求顺序返回一次性临时口令。逐一核对可管理性，任一失败则整批不执行。
+	// 每个目标必须在下次登录时修改口令。响应含凭据，禁止回放。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 沿用用户资源的 :resetPassword 动作，批量方法使用 :batchResetPassword。 --)
+	BatchResetUserPasswords(context.Context, *BatchResetUserPasswordsRequest) (*BatchResetUserPasswordsResponse, error)
+	// ListUserIdentities 按数据范围查询可见用户的身份源关联。
+	ListUserIdentities(context.Context, *ListUserIdentitiesRequest) (*ListUserIdentitiesResponse, error)
+	// UnlinkUserIdentity 解除指定用户与身份源的关联，允许对已删除用户移除保留的关联。
+	UnlinkUserIdentity(context.Context, *UnlinkUserIdentityRequest) (*UnlinkUserIdentityResponse, error)
+	// AppointUserOfficer 仅限数据范围为 ALL 的安全管理员任命他人。禁止目标已关联外部身份或违反三员互斥。
+	// 每次任命清空验证器绑定、吊销会话并重新签发一次性临时口令，不得缓存或回放。
+	AppointUserOfficer(context.Context, *AppointUserOfficerRequest) (*AppointUserOfficerResponse, error)
+	// DismissUserOfficer 免去目标职务并吊销其全部会话。不能操作本人或免去最后一名在用安全管理员。
+	DismissUserOfficer(context.Context, *DismissUserOfficerRequest) (*User, error)
 	mustEmbedUnimplementedUserServiceServer()
 }
 
@@ -337,6 +435,24 @@ func (UnimplementedUserServiceServer) ForceLogoutUser(context.Context, *ForceLog
 }
 func (UnimplementedUserServiceServer) AssignUserRoles(context.Context, *AssignUserRolesRequest) (*User, error) {
 	return nil, status.Error(codes.Unimplemented, "method AssignUserRoles not implemented")
+}
+func (UnimplementedUserServiceServer) ResetUserMfa(context.Context, *ResetUserMfaRequest) (*User, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResetUserMfa not implemented")
+}
+func (UnimplementedUserServiceServer) BatchResetUserPasswords(context.Context, *BatchResetUserPasswordsRequest) (*BatchResetUserPasswordsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchResetUserPasswords not implemented")
+}
+func (UnimplementedUserServiceServer) ListUserIdentities(context.Context, *ListUserIdentitiesRequest) (*ListUserIdentitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUserIdentities not implemented")
+}
+func (UnimplementedUserServiceServer) UnlinkUserIdentity(context.Context, *UnlinkUserIdentityRequest) (*UnlinkUserIdentityResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnlinkUserIdentity not implemented")
+}
+func (UnimplementedUserServiceServer) AppointUserOfficer(context.Context, *AppointUserOfficerRequest) (*AppointUserOfficerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AppointUserOfficer not implemented")
+}
+func (UnimplementedUserServiceServer) DismissUserOfficer(context.Context, *DismissUserOfficerRequest) (*User, error) {
+	return nil, status.Error(codes.Unimplemented, "method DismissUserOfficer not implemented")
 }
 func (UnimplementedUserServiceServer) mustEmbedUnimplementedUserServiceServer() {}
 func (UnimplementedUserServiceServer) testEmbeddedByValue()                     {}
@@ -593,6 +709,114 @@ func _UserService_AssignUserRoles_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_ResetUserMfa_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetUserMfaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).ResetUserMfa(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_ResetUserMfa_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).ResetUserMfa(ctx, req.(*ResetUserMfaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_BatchResetUserPasswords_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchResetUserPasswordsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).BatchResetUserPasswords(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_BatchResetUserPasswords_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).BatchResetUserPasswords(ctx, req.(*BatchResetUserPasswordsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_ListUserIdentities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUserIdentitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).ListUserIdentities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_ListUserIdentities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).ListUserIdentities(ctx, req.(*ListUserIdentitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_UnlinkUserIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnlinkUserIdentityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).UnlinkUserIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_UnlinkUserIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).UnlinkUserIdentity(ctx, req.(*UnlinkUserIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_AppointUserOfficer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AppointUserOfficerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).AppointUserOfficer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_AppointUserOfficer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).AppointUserOfficer(ctx, req.(*AppointUserOfficerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_DismissUserOfficer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DismissUserOfficerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).DismissUserOfficer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_DismissUserOfficer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).DismissUserOfficer(ctx, req.(*DismissUserOfficerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // UserService_ServiceDesc is the grpc.ServiceDesc for UserService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -651,6 +875,30 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AssignUserRoles",
 			Handler:    _UserService_AssignUserRoles_Handler,
+		},
+		{
+			MethodName: "ResetUserMfa",
+			Handler:    _UserService_ResetUserMfa_Handler,
+		},
+		{
+			MethodName: "BatchResetUserPasswords",
+			Handler:    _UserService_BatchResetUserPasswords_Handler,
+		},
+		{
+			MethodName: "ListUserIdentities",
+			Handler:    _UserService_ListUserIdentities_Handler,
+		},
+		{
+			MethodName: "UnlinkUserIdentity",
+			Handler:    _UserService_UnlinkUserIdentity_Handler,
+		},
+		{
+			MethodName: "AppointUserOfficer",
+			Handler:    _UserService_AppointUserOfficer_Handler,
+		},
+		{
+			MethodName: "DismissUserOfficer",
+			Handler:    _UserService_DismissUserOfficer_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

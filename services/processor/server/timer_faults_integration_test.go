@@ -3,6 +3,7 @@
 package server
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ func (f *flow) reconnect(t *testing.T, e *eventv1.UplinkEnvelope, id uuid.UUID, 
 	s := session.Session{
 		TenantID: f.tenant, ProductID: f.product, DeviceID: id, Epoch: e.Epoch + 1,
 		ConnectTime: e.ReceiveTime.AsTime().Add(delay), Node: "connector-2",
-		ConnectionID: "client#9", Revision: 1, MQTTVersion: "5",
+		ConnectionID: e.ProductKey + "." + e.DeviceName + "#" + strconv.FormatInt(e.Epoch+1, 10),
+		Revision:     1, MQTTVersion: "5",
 	}
 	require.NoError(t, f.store.HSet(t.Context(), session.Key(e.ProductKey, e.DeviceName), session.Encode(s)).Err())
 }

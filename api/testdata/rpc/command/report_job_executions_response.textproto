@@ -1,0 +1,13 @@
+# 依次为成功、旧尝试已结束、非本任务执行，调用方按执行 ID 核对原序。
+results {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000101"
+  outcome: OUTCOME_APPLIED
+}
+results {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000102"
+  outcome: OUTCOME_CONFLICT
+}
+results {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000103"
+  outcome: OUTCOME_NOT_FOUND
+}

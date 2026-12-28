@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "DeviceService",
-      "description": "DeviceService 管理租户内的设备：身份（productKey + deviceName）、凭证（deviceSecret）、启用 / 禁用、昵称、位置、\n标签与所属部门（设计文档第 5、6 节）。\n设备受部门数据范围约束（iam 设计第 8.4 节）：按资源名访问时，不存在、已删除、属于他租户与不在调用方数据范围内\n一律返回 DEVICE_NOT_FOUND（BOLA）；列表与检索结果总是与调用方的数据范围取交集。\ndeviceSecret 明文只出现在 CreateDevice、BatchCreateDevices、ResetDeviceSecret 与 RevealDeviceSecret、BatchRevealDeviceSecrets\n的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，\n同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。\nrequest_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。\n对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，\n需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。"
+      "description": "DeviceService 管理租户内的设备：身份（productKey + deviceName）、凭证（deviceSecret）、启用 / 禁用、昵称、位置、\n标签与所属部门（设计文档第 5、6 节）。\n设备受部门数据范围约束（iam 设计第 8.4 节）：按资源名访问时，不存在、已删除、属于他租户与不在调用方数据范围内\n一律返回 DEVICE_NOT_FOUND（BOLA）；列表与检索结果总是与调用方的数据范围取交集。\ndeviceSecret 明文只出现在 CreateDevice、BatchCreateDevices、ResetDeviceSecret 与 RevealDeviceSecret、BatchRevealDeviceSecrets\n的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，\n同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。\nrequest_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。\n对认证可见的变化（创建、禁用、启用、重置密钥、删除、归属变化）在同一事务内经 outbox 发布 dom.device.device.changed，\n需要断开连接的变化（禁用、重置密钥、删除、解除与改挂）另发布 dom.device.device.access_revoked（ADR-0035）。"
     }
   ],
   "consumes": [
@@ -250,6 +250,30 @@
                 "etag": {
                   "type": "string",
                   "title": "乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret\n带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。"
+                },
+                "firmwareVersion": {
+                  "type": "string",
+                  "title": "默认模块最近上报的固件版本，未上报时为空。",
+                  "readOnly": true
+                },
+                "gateway": {
+                  "type": "string",
+                  "title": "所属网关资源名 devices/{device}，未挂载或调用方不可见该网关时为空。",
+                  "readOnly": true
+                },
+                "attachTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "挂载到当前网关的时间，未挂载时为空。",
+                  "readOnly": true
+                },
+                "reportedTags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "设备自行上报的标签，键值合计至多 4096 字节，独立于用户标签。只在 GetDevice 返回，\nListDevices 不返回以控制响应大小。支持 reported_tags.\u003ckey\u003e 检索，权限与告警范围应使用用户标签。",
+                  "readOnly": true
                 }
               },
               "title": "要更新的设备，name 标识目标资源，etag 用于乐观锁。",
@@ -265,6 +289,79 @@
             "in": "query",
             "required": false,
             "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}/subDevices": {
+      "get": {
+        "summary": "ListSubDevices 按设备 ID 升序列出网关下对调用方可见的子设备，按 READ 动作核对资源授权。\n网关不可见返回 DEVICE_NOT_FOUND，节点类型不符返回 DEVICE_NOT_GATEWAY。",
+        "operationId": "DeviceService_ListSubDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListSubDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最大 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:attachSubDevices": {
+      "post": {
+        "summary": "AttachSubDevices 以整批事务挂载子设备。重复挂载到同一网关不改变归属，禁用设备可以挂载。\n网关与成员均须在调用方数据范围内，任一不可见返回 DEVICE_NOT_FOUND。不允许直接改挂（DEVICE_ALREADY_ATTACHED），\n节点类型不符返回 DEVICE_NOT_GATEWAY 或 DEVICE_NOT_SUB_DEVICE，超过 sub_devices_per_gateway 返回 QUOTA_EXCEEDED。",
+        "operationId": "DeviceService_AttachSubDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.AttachSubDevicesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.AttachSubDevicesBody"
+            }
           }
         ],
         "tags": [
@@ -297,6 +394,40 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.device.v1.DeviceService.DebugDeviceBody"
+            }
+          }
+        ],
+        "tags": [
+          "DeviceService"
+        ]
+      }
+    },
+    "/api/v1/devices/{device}:detachSubDevices": {
+      "post": {
+        "summary": "DetachSubDevices 以整批事务解除归属，网关与子设备的可见性和节点类型检查同 AttachSubDevices。\n未挂载在该网关的成员视为已解除，禁用设备可以解除。只断开被解除的旧子设备会话。",
+        "operationId": "DeviceService_DetachSubDevices",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.DeviceService.DetachSubDevicesBody"
             }
           }
         ],
@@ -530,6 +661,20 @@
       },
       "title": "GeoLocation 是地理位置。"
     },
+    "iot.device.v1.AttachSubDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "subDevices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.Device"
+          },
+          "title": "设备状态与归属，顺序与请求一致。"
+        }
+      },
+      "title": "AttachSubDevicesResponse 是挂载后的子设备列表。"
+    },
     "iot.device.v1.BatchCreateDevicesRequest": {
       "type": "object",
       "properties": {
@@ -724,6 +869,30 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154），由设备 revision 生成；UpdateDevice、DeleteDevice、EnableDevice、DisableDevice、ResetDeviceSecret\n带上时校验，不符返回 CONFLICT。连接状态的变化不改变 etag。"
+        },
+        "firmwareVersion": {
+          "type": "string",
+          "title": "默认模块最近上报的固件版本，未上报时为空。",
+          "readOnly": true
+        },
+        "gateway": {
+          "type": "string",
+          "title": "所属网关资源名 devices/{device}，未挂载或调用方不可见该网关时为空。",
+          "readOnly": true
+        },
+        "attachTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "挂载到当前网关的时间，未挂载时为空。",
+          "readOnly": true
+        },
+        "reportedTags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "设备自行上报的标签，键值合计至多 4096 字节，独立于用户标签。只在 GetDevice 返回，\nListDevices 不返回以控制响应大小。支持 reported_tags.\u003ckey\u003e 检索，权限与告警范围应使用用户标签。",
+          "readOnly": true
         }
       },
       "title": "Device 是租户内某个产品下的设备。",
@@ -813,6 +982,26 @@
       },
       "title": "DeviceSecret 是批量查看结果中的一项。"
     },
+    "iot.device.v1.DeviceService.AttachSubDevicesBody": {
+      "type": "object",
+      "properties": {
+        "subDevices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "子设备资源名，1～100 个，不可重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "AttachSubDevicesRequest 批量挂载子设备。",
+      "required": [
+        "subDevices"
+      ]
+    },
     "iot.device.v1.DeviceService.DebugDeviceBody": {
       "type": "object",
       "properties": {
@@ -834,6 +1023,26 @@
       "required": [
         "topic",
         "payload"
+      ]
+    },
+    "iot.device.v1.DeviceService.DetachSubDevicesBody": {
+      "type": "object",
+      "properties": {
+        "subDevices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "子设备资源名，1～100 个，不可重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DetachSubDevicesRequest 批量解除挂载子设备。",
+      "required": [
+        "subDevices"
       ]
     },
     "iot.device.v1.DeviceService.DisableDeviceBody": {
@@ -914,6 +1123,29 @@
         }
       },
       "title": "ListDevicesResponse 列出设备的响应。"
+    },
+    "iot.device.v1.ListSubDevicesResponse": {
+      "type": "object",
+      "properties": {
+        "subDevices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.Device"
+          },
+          "title": "按设备 ID 升序排列。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示没有下一页。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "该网关下调用方可见的子设备总数。"
+        }
+      },
+      "title": "ListSubDevicesResponse 是一页可见子设备。"
     },
     "iot.device.v1.ResetDeviceSecretResponse": {
       "type": "object",

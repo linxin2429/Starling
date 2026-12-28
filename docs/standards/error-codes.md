@@ -125,6 +125,8 @@ apigw 自身判定产生的其他错误（会话吊销、需刷新、租户停�
 | `UNAVAILABLE` | `UNAVAILABLE` | 依赖的服务或存储暂时不可用 |
 | `TIMEOUT` | `DEADLINE_EXCEEDED` | 请求或下游调用超时 |
 | `TENANT_MISMATCH` | `PERMISSION_DENIED` | 请求携带的租户上下文与调用主体不一致（如 `X-Tenant-Id` 与令牌中的租户冲突）；按 ID 访问其他租户的对象不使用它，而是返回 `NOT_FOUND`（见 [安全规范](security.md)） |
+| `PURGE_NOT_FOUND` | `NOT_FOUND` | 编排方找不到清理记录，或目标租户与记录不符。参与方停止该次清理 |
+| `PURGE_ROUND_MISMATCH` | `ABORTED` | 清理回执的轮次已变化。当前轮次见 metadata `round`，参与方须重新调用 `ResolvePurge` 核实 |
 
 `pkg/errorx` 另有两个不在枚举中的常量：`CANCELED`（`errorx.From` 对 `context.Canceled` 的转换）与 `UNKNOWN`（无法识别的枚举值）。`errorx.From` 的兜底规则：`context.Canceled` → `CANCELED`，`context.DeadlineExceeded` → `TIMEOUT`，其他非 errorx 错误 → `INTERNAL`（原始错误只写入日志）。`grpcx.FromError` 对不带 ErrorInfo 的 `DeadlineExceeded` / `Canceled` status（调用方本地超时或取消）同样映射为 `TIMEOUT` / `CANCELED`（apigw 的 pkg 前置任务实现）。
 

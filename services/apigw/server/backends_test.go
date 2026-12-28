@@ -26,8 +26,9 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1" // 调度接口只供内部调用。
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"    // 脚本执行接口不经网关。
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/egress/v1" // 外部身份源的调用不经网关。
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1"  // 调度接口只供内部调用。
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"     // 脚本执行接口不经网关。
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
@@ -84,12 +85,19 @@ func TestBackendRoutes(t *testing.T) {
 		}
 	}
 	assert.Equal(t, expectedBackendRoutes(), perBackend)
-	assert.Equal(t, 386, tbl.Len())
+	assert.Equal(t, 418, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
-		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
-		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,
-		"/iot.iam.v1.AuthService/ChangeExpiredPassword": biz.AnonymousClassLogin,
-		"/iot.iam.v1.AuthService/RefreshToken":          biz.AnonymousClassRefresh,
+		"/iot.iam.v1.AuthService/GenerateCaptcha":            biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/Login":                      biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/ChangeExpiredPassword":      biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/VerifyLoginMfa":             biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/StartLoginMfaEnrollment":    biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/CompleteLoginMfaEnrollment": biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/GetLoginOptions":            biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/StartOidcLogin":             biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/CompleteOidcLogin":          biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/LoginWithLdap":              biz.AnonymousClassLogin,
+		"/iot.iam.v1.AuthService/RefreshToken":               biz.AnonymousClassRefresh,
 	}, anonymous, "只有 iam 开放匿名方法")
 
 	specs := map[string]string{}
@@ -129,7 +137,7 @@ func TestRequestRouteGroups(t *testing.T) {
 		pairs[key] = true
 	}
 	require.Equal(t, 214, grouped)
-	require.Equal(t, 172+15, len(pairs))
+	require.Equal(t, 204+15, len(pairs))
 	require.LessOrEqual(t, (len(pairs)+12)*4, 1000, "另计 JWKS、文档和未匹配方法，按四种常见状态码估算")
 	for _, route := range syncWaitRoutes() {
 		require.NotContains(t, groups, route, "同步命令的可用性规则依赖完整路由")
@@ -138,8 +146,8 @@ func TestRequestRouteGroups(t *testing.T) {
 
 func expectedBackendRoutes() map[string]int {
 	return map[string]int{
-		"iam": 65, "product": 36, "device": 30, "pki": 5,
-		"connector": 2, "processor": 3, "data": 30, "command": 13,
+		"iam": 91, "product": 36, "device": 33, "pki": 5,
+		"connector": 2, "processor": 3, "data": 33, "command": 13,
 		"rule": 89, "alarm": 46, "notify": 67,
 	}
 }
@@ -216,7 +224,13 @@ func TestRouteTableConsistency(t *testing.T) {
 		"/iot.device.v1.DeviceService/CreateDevice",
 		"/iot.device.v1.DeviceService/ResetDeviceSecret",
 		"/iot.device.v1.DeviceService/RevealDeviceSecret",
+		"/iot.iam.v1.AccountService/CompleteAccountMfaEnrollment",
+		"/iot.iam.v1.AccountService/RegenerateAccountRecoveryCodes",
+		"/iot.iam.v1.AccountService/StartAccountIdentityLink",
+		"/iot.iam.v1.AccountService/StartAccountMfaEnrollment",
 		"/iot.iam.v1.AppService/CreateAccessKey", "/iot.iam.v1.AppService/RotateAccessKey",
+		"/iot.iam.v1.UserService/AppointUserOfficer",
+		"/iot.iam.v1.UserService/BatchResetUserPasswords",
 		"/iot.pki.v1.DeviceCertificateService/GenerateDeviceCertificate",
 		"/iot.product.v1.ProductService/ResetProductSecret", "/iot.product.v1.ProductService/RevealProductSecret",
 		"/iot.rule.v1.RuleService/TestRuleScript",
@@ -464,6 +478,8 @@ func internalMethods(t *testing.T) []string {
 	require.Contains(t, rpcs, "/iot.iam.v1.InternalService/ResolveAccessKey")
 	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimers")
 	require.Contains(t, rpcs, "/iot.script.v1.InternalService/BatchTransformRule")
+	require.Contains(t, rpcs, "/iot.iam.egress.v1.InternalService/ExchangeOidcCode")
+	require.Contains(t, rpcs, "/iot.ota.v1.InternalService/PrepareUpgrades")
 	require.Contains(t, rpcs, "/iot.rule.v1.InternalService/AuthorizeSinkAttempt")
 	return rpcs
 }

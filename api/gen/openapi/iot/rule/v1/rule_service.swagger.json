@@ -2575,6 +2575,10 @@
         "subscription": {
           "$ref": "#/definitions/iot.rule.v1.RuleTarget",
           "title": "托管订阅投递。"
+        },
+        "writeShadow": {
+          "$ref": "#/definitions/iot.rule.v1.RuleShadowAction",
+          "title": "合并设备影子的期望值，输入来自 inputs，写入成功表示已保存期望。"
         }
       },
       "title": "RuleActionNode 冻结单一效果及其继续条件。地址、密钥和租户均不由映射决定。"
@@ -5162,6 +5166,21 @@
         }
       },
       "title": "ValidateRuleRequest 按指定版本预检图、类型、权限、依赖和资源预算。"
+    },
+    "iot.rule.v1.RuleShadowAction": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "固定设备资源名。"
+        },
+        "current": {
+          "type": "object",
+          "properties": {},
+          "title": "已经授权的当前设备。"
+        }
+      },
+      "title": "RuleShadowAction 只接受固定设备或当前设备。取值由 inputs 的标量映射提供，\n只允许写入或覆盖顶层键，日期与时长转成毫秒整数。不能通过该动作删除键。"
     },
     "iot.rule.v1.RuleSimulationInputs": {
       "type": "object",

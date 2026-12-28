@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "UserService",
-      "description": "UserService 管理租户内的控制台用户。\n租户取自调用方主体（API-16）；所有按 ID 访问的方法都按调用方数据范围校验目标用户的所属部门，\n不可见时返回 USER_NOT_FOUND（BOLA）。口令、状态、角色只能经专用方法修改，UpdateUser 不接受这些字段。\n目标可管理性（设计文档第 9.4 节）：UpdateUser、DeleteUser、DisableUser、EnableUser、ResetUserPassword、AssignUserRoles\n要求目标用户的有效权限被调用方的有效权限覆盖，且目标在调用方数据范围内，否则返回 PERMISSION_NOT_GRANTABLE；\nUnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。\n平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。\n调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。\n写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。"
+      "description": "UserService 管理租户内的控制台用户。\n租户取自调用方主体（API-16）；所有按 ID 访问的方法都按调用方数据范围校验目标用户的所属部门，\n不可见时返回 USER_NOT_FOUND（BOLA）。口令、状态、角色只能经专用方法修改，UpdateUser 不接受这些字段。\n目标可管理性（设计文档第 9.4 节）：UpdateUser、DeleteUser、DisableUser、EnableUser、ResetUserPassword、AssignUserRoles\n要求目标用户的有效权限被调用方的有效权限覆盖，且目标在调用方数据范围内，否则返回 PERMISSION_NOT_GRANTABLE；\nUnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。\n平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。\n调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。\n写方法、外部身份关联查询只接受用户主体。组织信息读取另接受应用主体。"
     }
   ],
   "consumes": [
@@ -19,7 +19,7 @@
   "paths": {
     "/api/v1/users": {
       "get": {
-        "summary": "ListUsers 分页列出调用方数据范围内的用户。\n可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = \"zhang*\"）、display_name（前缀）。\n可排序字段：create_time（默认倒序）、username。",
+        "summary": "ListUsers 分页列出调用方数据范围内的用户。\n可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = \"zhang*\"）、display_name（前缀）、mfa_enrolled（布尔值）。\n可排序字段：create_time（默认倒序）、username。",
         "operationId": "UserService_ListUsers",
         "responses": {
           "200": {
@@ -276,6 +276,16 @@
                 "etag": {
                   "type": "string",
                   "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+                },
+                "mfaEnrolled": {
+                  "type": "boolean",
+                  "title": "是否已绑定验证器。",
+                  "readOnly": true
+                },
+                "localPassword": {
+                  "type": "boolean",
+                  "title": "是否已设置本地口令。通过外部身份源自动开通或导入的用户初始为 false。",
+                  "readOnly": true
                 }
               },
               "title": "要更新的用户，name 标识目标资源，etag 用于乐观锁。",
@@ -290,6 +300,79 @@
             "in": "query",
             "required": false,
             "type": "string"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users/{user}/identities": {
+      "get": {
+        "summary": "ListUserIdentities 按数据范围查询可见用户的身份源关联。",
+        "operationId": "UserService_ListUserIdentities",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListUserIdentitiesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认和上限均为 5。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users/{user}:appointOfficer": {
+      "post": {
+        "summary": "AppointUserOfficer 仅限数据范围为 ALL 的安全管理员任命他人。禁止目标已关联外部身份或违反三员互斥。\n每次任命清空验证器绑定、吊销会话并重新签发一次性临时口令，不得缓存或回放。",
+        "operationId": "UserService_AppointUserOfficer",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AppointUserOfficerResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.AppointUserOfficerBody"
+            }
           }
         ],
         "tags": [
@@ -355,6 +438,39 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.iam.v1.UserService.DisableUserBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users/{user}:dismissOfficer": {
+      "post": {
+        "summary": "DismissUserOfficer 免去目标职务并吊销其全部会话。不能操作本人或免去最后一名在用安全管理员。",
+        "operationId": "UserService_DismissUserOfficer",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.DismissUserOfficerBody"
             }
           }
         ],
@@ -429,6 +545,39 @@
         ]
       }
     },
+    "/api/v1/users/{user}:resetMfa": {
+      "post": {
+        "summary": "ResetUserMfa 清空用户的验证器绑定与恢复码并吊销全部会话，需完整目标可管理性。",
+        "operationId": "UserService_ResetUserMfa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.User"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.ResetUserMfaBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
     "/api/v1/users/{user}:resetPassword": {
       "post": {
         "summary": "ResetUserPassword 管理员重置用户口令：吊销该用户全部会话，并一律要求用户下次登录修改口令（不提供跳过选项）。\n受目标可管理性约束（例如系统管理员不能重置安全管理员、审计管理员的口令）；P4 起通知被重置的用户。\n调用方不能重置自己的口令（返回 USER_PROTECTED），本人改密走 AccountService。",
@@ -454,6 +603,39 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.iam.v1.UserService.ResetUserPasswordBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
+    },
+    "/api/v1/users/{user}:unlinkIdentity": {
+      "post": {
+        "summary": "UnlinkUserIdentity 解除指定用户与身份源的关联，允许对已删除用户移除保留的关联。",
+        "operationId": "UserService_UnlinkUserIdentity",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UnlinkUserIdentityResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserService.UnlinkUserIdentityBody"
             }
           }
         ],
@@ -551,9 +733,52 @@
           "UserService"
         ]
       }
+    },
+    "/api/v1/users:batchResetPassword": {
+      "post": {
+        "summary": "BatchResetUserPasswords 按请求顺序返回一次性临时口令。逐一核对可管理性，任一失败则整批不执行。\n每个目标必须在下次登录时修改口令。响应含凭据，禁止回放。",
+        "operationId": "UserService_BatchResetUserPasswords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.BatchResetUserPasswordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.BatchResetUserPasswordsRequest"
+            }
+          }
+        ],
+        "tags": [
+          "UserService"
+        ]
+      }
     }
   },
   "definitions": {
+    "iot.iam.v1.AppointUserOfficerResponse": {
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "title": "目标用户资源名。",
+          "readOnly": true
+        },
+        "temporaryPassword": {
+          "type": "string",
+          "title": "只显示一次的临时口令。",
+          "readOnly": true
+        }
+      },
+      "title": "AppointUserOfficerResponse 任命结果，临时口令须交给本人并在首次登录时修改。"
+    },
     "iot.iam.v1.BatchCreateUsersRequest": {
       "type": "object",
       "properties": {
@@ -603,6 +828,57 @@
       },
       "title": "BatchGetUsersResponse 批量获取用户的响应。"
     },
+    "iot.iam.v1.BatchResetUserPasswordsRequest": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "待重置的用户资源名，1～100 个，不得重复。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "BatchResetUserPasswordsRequest 按资源名批量重置用户口令。",
+      "required": [
+        "names"
+      ]
+    },
+    "iot.iam.v1.BatchResetUserPasswordsResponse": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.BatchResetUserPasswordsResponse.Result"
+          },
+          "title": "和请求中的 names 同序，全部成功时返回。",
+          "readOnly": true
+        }
+      },
+      "title": "BatchResetUserPasswordsResponse 整批重置后的临时口令。"
+    },
+    "iot.iam.v1.BatchResetUserPasswordsResponse.Result": {
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "title": "目标用户资源名。",
+          "readOnly": true
+        },
+        "temporaryPassword": {
+          "type": "string",
+          "title": "只显示一次的临时口令。",
+          "readOnly": true
+        }
+      },
+      "title": "Result 单个用户的口令，只在本次响应中出现。"
+    },
     "iot.iam.v1.CreateUserRequest": {
       "type": "object",
       "properties": {
@@ -631,6 +907,26 @@
       },
       "title": "ForceLogoutUserResponse 强制下线的响应。"
     },
+    "iot.iam.v1.ListUserIdentitiesResponse": {
+      "type": "object",
+      "properties": {
+        "identities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.UserIdentity"
+          },
+          "title": "该用户已关联的外部身份。",
+          "readOnly": true
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。",
+          "readOnly": true
+        }
+      },
+      "title": "ListUserIdentitiesResponse 用户身份源关联，最多 5 项。"
+    },
     "iot.iam.v1.ListUsersResponse": {
       "type": "object",
       "properties": {
@@ -653,6 +949,21 @@
         }
       },
       "title": "ListUsersResponse 列出用户的响应。"
+    },
+    "iot.iam.v1.Officer": {
+      "type": "string",
+      "enum": [
+        "OFFICER_UNSPECIFIED",
+        "OFFICER_SECURITY",
+        "OFFICER_AUDIT"
+      ],
+      "default": "OFFICER_UNSPECIFIED",
+      "description": "- OFFICER_UNSPECIFIED: 未指定。\n - OFFICER_SECURITY: 安全管理员。\n - OFFICER_AUDIT: 审计员。",
+      "title": "Officer 可由安全管理员任免的职务。系统管理员不通过本接口分配。"
+    },
+    "iot.iam.v1.UnlinkUserIdentityResponse": {
+      "type": "object",
+      "title": "UnlinkUserIdentityResponse 解除成功。"
     },
     "iot.iam.v1.User": {
       "type": "object",
@@ -750,6 +1061,16 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+        },
+        "mfaEnrolled": {
+          "type": "boolean",
+          "title": "是否已绑定验证器。",
+          "readOnly": true
+        },
+        "localPassword": {
+          "type": "boolean",
+          "title": "是否已设置本地口令。通过外部身份源自动开通或导入的用户初始为 false。",
+          "readOnly": true
         }
       },
       "title": "User 是租户内的控制台用户。",
@@ -767,6 +1088,57 @@
       "default": "STATE_UNSPECIFIED",
       "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用。",
       "title": "State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。"
+    },
+    "iot.iam.v1.UserIdentity": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名。",
+          "readOnly": true
+        },
+        "externalUsername": {
+          "type": "string",
+          "title": "关联的外部登录名。",
+          "readOnly": true
+        },
+        "linkTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "建立关联的时间。",
+          "readOnly": true
+        },
+        "lastLoginTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上次通过该身份源成功登录的时间。",
+          "readOnly": true
+        },
+        "directoryDisableTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "目录核对导致账号被禁用的时间，未发生时为空。",
+          "readOnly": true
+        }
+      },
+      "title": "UserIdentity 已关联外部身份的只读视图，同一用户在一个身份源至多一项。"
+    },
+    "iot.iam.v1.UserService.AppointUserOfficerBody": {
+      "type": "object",
+      "properties": {
+        "officer": {
+          "$ref": "#/definitions/iot.iam.v1.Officer",
+          "title": "目标职务。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "AppointUserOfficerRequest 任命请求。",
+      "required": [
+        "officer"
+      ]
     },
     "iot.iam.v1.UserService.AssignUserRolesBody": {
       "type": "object",
@@ -803,6 +1175,23 @@
       },
       "title": "DisableUserRequest 禁用用户的请求。"
     },
+    "iot.iam.v1.UserService.DismissUserOfficerBody": {
+      "type": "object",
+      "properties": {
+        "officer": {
+          "$ref": "#/definitions/iot.iam.v1.Officer",
+          "title": "目标职务。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DismissUserOfficerRequest 免职请求。",
+      "required": [
+        "officer"
+      ]
+    },
     "iot.iam.v1.UserService.EnableUserBody": {
       "type": "object",
       "properties": {
@@ -827,6 +1216,16 @@
       },
       "title": "ForceLogoutUserRequest 强制下线的请求。"
     },
+    "iot.iam.v1.UserService.ResetUserMfaBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "ResetUserMfaRequest 管理员重置验证器绑定。"
+    },
     "iot.iam.v1.UserService.ResetUserPasswordBody": {
       "type": "object",
       "properties": {
@@ -846,6 +1245,23 @@
       "title": "ResetUserPasswordRequest 重置用户口令的请求。",
       "required": [
         "newPassword"
+      ]
+    },
+    "iot.iam.v1.UserService.UnlinkUserIdentityBody": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "UnlinkUserIdentityRequest 管理员解除外部身份关联。",
+      "required": [
+        "provider"
       ]
     },
     "iot.iam.v1.UserService.UnlockUserBody": {

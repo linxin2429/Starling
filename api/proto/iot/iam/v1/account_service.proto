@@ -9,6 +9,7 @@ import "google/api/field_behavior.proto";
 import "google/api/field_info.proto";
 import "google/api/resource.proto";
 import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
 import "iot/iam/v1/menu_service.proto";
 import "iot/iam/v1/session_service.proto";
@@ -52,6 +53,7 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 
 // AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。
 // 只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。
+// 验证器、恢复码和外部身份关联只操作当前用户，拒绝代租户会话。没有本地口令时须在会话创建后 10 分钟内完成操作。
 // (-- api-linter: core::0121::resource-must-support-get=disabled
 //     aip.dev/not-precedent: Session 的标准 Get 由 SessionService 提供，本服务只做本人视图。 --)
 service AccountService {
@@ -108,6 +110,133 @@ service AccountService {
       body: "*"
     };
     option (google.api.method_signature) = "name,session";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetAccountMfa 查看本人的多因素认证状态，不返回密钥或已签发的恢复码。
+  rpc GetAccountMfa(GetAccountMfaRequest) returns (AccountMfa) {
+    option (google.api.http) = {get: "/api/v1/{name=account/mfa}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // StartAccountMfaEnrollment 重新验证本人口令后初始化验证器，仅在绑定期间暂存加密的密钥。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc StartAccountMfaEnrollment(StartAccountMfaEnrollmentRequest) returns (StartAccountMfaEnrollmentResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/mfa:startEnrollment"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CompleteAccountMfaEnrollment 核对本人的新验证器，绑定后吊销本人其他会话。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc CompleteAccountMfaEnrollment(CompleteAccountMfaEnrollmentRequest) returns (CompleteAccountMfaEnrollmentResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/mfa:completeEnrollment"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableAccountMfa 提交本人口令和动态验证码以停用验证器。受强制策略约束时返回 MFA_ENFORCED。
+  rpc DisableAccountMfa(DisableAccountMfaRequest) returns (DisableAccountMfaResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/mfa:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RegenerateAccountRecoveryCodes 提交本人口令和动态验证码，重新生成后本人原有恢复码全部作废。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc RegenerateAccountRecoveryCodes(RegenerateAccountRecoveryCodesRequest) returns (RegenerateAccountRecoveryCodesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/mfa:regenerateRecoveryCodes"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // ListAccountIdentities 查询本人已关联的外部身份。
+  rpc ListAccountIdentities(ListAccountIdentitiesRequest) returns (ListAccountIdentitiesResponse) {
+    option (google.api.http) = {get: "/api/v1/account/identities"};
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // StartAccountIdentityLink 本人重新验证口令与第二步后，发起与当前会话绑定的 OIDC 关联。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc StartAccountIdentityLink(StartAccountIdentityLinkRequest) returns (StartAccountIdentityLinkResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/identities:startLink"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CompleteAccountIdentityLink 本人在发起关联的同一会话中完成 OIDC 回调。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc CompleteAccountIdentityLink(CompleteAccountIdentityLinkRequest) returns (CompleteAccountIdentityLinkResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/identities:completeLink"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // LinkAccountLdapIdentity 重新验证本人凭据和目录口令后关联 LDAP 身份。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc LinkAccountLdapIdentity(LinkAccountLdapIdentityRequest) returns (LinkAccountLdapIdentityResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/identities:linkLdap"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // UnlinkAccountIdentity 解除本人与身份源的关联。无本地口令时返回 LAST_CREDENTIAL。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径已指向本人验证器或外部身份，动词省略与路径重复的部分。 --)
+  rpc UnlinkAccountIdentity(UnlinkAccountIdentityRequest) returns (UnlinkAccountIdentityResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/account/identities:unlink"
+      body: "*"
+    };
     option (iot.common.v1.auth) = {
       principal_types: [PRINCIPAL_TYPE_USER]
       audit: true
@@ -262,3 +391,401 @@ message RevokeAccountSessionRequest {
 
 // RevokeAccountSessionResponse 吊销本人会话的响应。
 message RevokeAccountSessionResponse {}
+
+// AccountMfa 本人的验证器绑定状态。
+// (-- api-linter: core::0123::resource-name-components-alternate=disabled
+//     api-linter: core::0123::resource-pattern-singular=disabled
+//     aip.dev/not-precedent: account/mfa 是本人的固定单例子资源，路径不包含账号标识。 --)
+message AccountMfa {
+  option (google.api.resource) = {
+    type: "iam.iot/AccountMfa"
+    pattern: "account/mfa"
+    singular: "accountMfa"
+    plural: "accountMfas"
+  };
+
+  // 资源名，固定为 account/mfa。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 是否已绑定验证器。
+  bool enrolled = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 确认绑定时间，尚未绑定时为空。
+  google.protobuf.Timestamp enroll_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 剩余的一次性恢复码数量。
+  int32 remaining_recovery_code_count = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10
+    }
+  ];
+  // 现行安全策略是否要求本人启用第二步。
+  bool enforced = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetAccountMfaRequest 读取本人验证器状态。
+message GetAccountMfaRequest {
+  // 资源名，固定为 account/mfa。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AccountMfa",
+    (buf.validate.field).string.const = "account/mfa"
+  ];
+}
+
+// StartAccountMfaEnrollmentRequest 初始化本人的验证器。
+message StartAccountMfaEnrollmentRequest {
+  // 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+  string password = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// StartAccountMfaEnrollmentResponse 本人的验证器密钥，仅本次向客户端交付。
+message StartAccountMfaEnrollmentResponse {
+  // 验证器密钥，20 字节随机值的无填充 base32 编码。
+  string secret = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[A-Z2-7]{32}$"
+  ];
+  // 包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。
+  string otpauth_uri = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// CompleteAccountMfaEnrollmentRequest 确认本人绑定。
+message CompleteAccountMfaEnrollmentRequest {
+  // 新验证器生成的 6 位动态验证码。
+  string code = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CompleteAccountMfaEnrollmentResponse 绑定成功后交付的恢复码。
+message CompleteAccountMfaEnrollmentResponse {
+  // 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+  repeated string recovery_codes = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).repeated = {
+      min_items: 10
+      max_items: 10
+      unique: true
+      items: {
+        string: {pattern: "^[A-Z2-7]{16}$"}
+      }
+    }
+  ];
+}
+
+// DisableAccountMfaRequest 停用本人的验证器。
+message DisableAccountMfaRequest {
+  // 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+  string password = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 当前验证器的 6 位动态验证码。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RegenerateAccountRecoveryCodesRequest 重新生成本人的恢复码。
+message RegenerateAccountRecoveryCodesRequest {
+  // 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+  string password = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 当前验证器的 6 位动态验证码。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableAccountMfaResponse 已停用本人的验证器。
+message DisableAccountMfaResponse {}
+
+// RegenerateAccountRecoveryCodesResponse 重新生成的恢复码。
+message RegenerateAccountRecoveryCodesResponse {
+  // 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+  repeated string recovery_codes = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).repeated = {
+      min_items: 10
+      max_items: 10
+      unique: true
+      items: {
+        string: {pattern: "^[A-Z2-7]{16}$"}
+      }
+    }
+  ];
+}
+
+// ListAccountIdentitiesRequest 列出本人已关联的外部身份。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     aip.dev/not-precedent: 本人身份关联只从登录会话选取账号，禁止提交目标用户。 --)
+message ListAccountIdentitiesRequest {
+  // 每页条数，默认和上限均为 5。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListAccountIdentitiesResponse 本人的身份源关联，最多 5 项。
+message ListAccountIdentitiesResponse {
+  // 本人已关联的外部身份。
+  // (-- api-linter: core::0132::response-unknown-fields=disabled
+  //     aip.dev/not-precedent: 关联列表是外部身份的只读投影，沿用 URL 中的集合名 identities。 --)
+  repeated UserIdentity identities = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 5
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// StartAccountIdentityLinkRequest 发起本人 OIDC 身份关联。
+message StartAccountIdentityLinkRequest {
+  // 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+  string password = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本人已启用第二步时须提供动态验证码。
+  string mfa_code = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// StartAccountIdentityLinkResponse 跳转授权所需的绑定信息。
+message StartAccountIdentityLinkResponse {
+  // 带 state、nonce 与 PKCE 挑战值的授权地址。
+  string authorization_url = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 当前浏览器会话保存的随机绑定值，回调时原样提交。
+  string browser_binding = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 状态的到期时间，自签发起 10 分钟。
+  google.protobuf.Timestamp expire_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CompleteAccountIdentityLinkRequest 在原会话中完成本人关联。
+message CompleteAccountIdentityLinkRequest {
+  // 发起授权时生成的单次状态，含租户路由信息。
+  string state = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 身份源返回的单次授权码。
+  string code = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 4096
+    }
+  ];
+  // 发起授权的浏览器会话持有的绑定值。
+  string browser_binding = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CompleteAccountIdentityLinkResponse 本人的关联结果。
+message CompleteAccountIdentityLinkResponse {
+  // 新关联的 OIDC 身份。
+  UserIdentity identity = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LinkAccountLdapIdentityRequest 关联本人的目录账号，两个口令分别用于本地和目录校验。
+message LinkAccountLdapIdentityRequest {
+  // 本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。
+  string password = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本人已启用第二步时须提供动态验证码。
+  string mfa_code = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 目录登录名。
+  string username = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 目录口令，不能为空。
+  string ldap_password = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// LinkAccountLdapIdentityResponse 本人的关联结果。
+message LinkAccountLdapIdentityResponse {
+  // 新关联的 LDAP 身份。
+  UserIdentity identity = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// UnlinkAccountIdentityRequest 解除本人的身份关联。
+message UnlinkAccountIdentityRequest {
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 本人口令。
+  string password = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.max_len = 128,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本人已启用第二步时须提供动态验证码。
+  string mfa_code = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[0-9]{6}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UnlinkAccountIdentityResponse 本人的关联已解除。
+message UnlinkAccountIdentityResponse {}

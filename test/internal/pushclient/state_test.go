@@ -156,3 +156,33 @@ func TestMergeAlarmAndInbox(t *testing.T) {
 		require.Equal(t, pushv1.InboxUpdate_CHANGE_DELETED, s.Inbox["inboxMessages/b"].GetChange())
 	}
 }
+
+// TestMergeJobUpdates 保证暂停后的重新调度及进度降低可见，旧提示不能覆盖恢复状态。
+func TestMergeJobUpdates(t *testing.T) {
+	t.Parallel()
+	s := NewState()
+	const task = "jobs/0190f3f3-0000-7a00-8000-000000000001"
+	for _, tc := range []struct {
+		seconds     int64
+		state       eventv1.TaskUpdate_State
+		progress    int32
+		wantSeconds int64
+	}{
+		{1, eventv1.TaskUpdate_STATE_QUEUED, 0, 1},
+		{2, eventv1.TaskUpdate_STATE_PAUSED, 0, 2},
+		{3, eventv1.TaskUpdate_STATE_QUEUED, 0, 3},
+		{4, eventv1.TaskUpdate_STATE_RUNNING, 70, 4},
+		{5, eventv1.TaskUpdate_STATE_PAUSED, 75, 5},
+		{6, eventv1.TaskUpdate_STATE_RUNNING, 75, 6},
+		{5, eventv1.TaskUpdate_STATE_PAUSED, 75, 6},
+		{7, eventv1.TaskUpdate_STATE_RUNNING, 50, 7},
+		{8, eventv1.TaskUpdate_STATE_SUCCEEDED, 100, 8},
+		{7, eventv1.TaskUpdate_STATE_RUNNING, 50, 8},
+	} {
+		s.Merge(&pushv1.ServerFrame{Frame: &pushv1.ServerFrame_Task{Task: &pushv1.TaskUpdate{
+			Task: task, Service: "command", Kind: "job", State: tc.state, ProgressPercent: tc.progress,
+			UpdateTime: &timestamppb.Timestamp{Seconds: tc.seconds},
+		}}})
+		require.Equal(t, tc.wantSeconds, s.Tasks[task].GetUpdateTime().GetSeconds())
+	}
+}

@@ -101,11 +101,12 @@ func (e *grantEnv) padm() *biz.Caller {
 	return c
 }
 
-// deptAdminPerms 是部门管理员的有效权限（覆盖 tenant_viewer，不覆盖安全策略）：device:*:* 覆盖 tenant_viewer 的四个
-// device 读权限（目录版本 3），也覆盖自定义角色用例中的 device:*:read。
+// deptAdminPerms 覆盖第 9 版 tenant_viewer，不覆盖安全策略。设备通配同时覆盖自定义角色用例中的 device:*:read。
 var deptAdminPerms = []string{
 	"connector:deviceSession:read", "command:command:read", "data:property:read", "data:eventLog:read", "data:statusLog:read",
-	"pki:deviceCertificate:read",
+	"pki:deviceCertificate:read", "pki:tenantCa:read", "command:job:read",
+	"ota:package:read", "ota:deviceModule:read", "ota:signingKey:read",
+	"data:jobLog:read", "data:otaLog:read", "data:usage:read", "data:statistics:read", "data:dashboard:read",
 	"iam:user:*", "iam:department:*", "iam:role:*", "iam:menu:read", "device:*:*",
 	"product:product:read", "product:thingModel:read", "product:topicClass:read", "product:script:read",
 	"product:category:read",
@@ -580,6 +581,7 @@ func TestCheckAssignDataPlaneRoles(t *testing.T) {
 		{"connector", "connector:deviceSession:read", "connector:deviceSession:*"},
 		{"command", "command:command:read", "command:command:*"},
 		{"data", "data:property:read", "data:property:read"},
+		{"ota", "ota:package:read", "ota:package:*"},
 	} {
 		t.Run(tt.module, func(t *testing.T) {
 			// 自定义管理员只缺少指定模块的权限，按模板顺序返回第一个未覆盖的权限。

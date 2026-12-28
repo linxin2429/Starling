@@ -30,7 +30,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
+// DeviceCertificateService 管理平台中间 CA 与租户 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
 // 签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。
 // 证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。
 type DeviceCertificateServiceClient interface {
@@ -38,6 +38,7 @@ type DeviceCertificateServiceClient interface {
 	GetDeviceCertificate(ctx context.Context, in *GetDeviceCertificateRequest, opts ...grpc.CallOption) (*DeviceCertificate, error)
 	// ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，
 	// 例如 product_key="a1B2c3D4e5F" AND device_name="pump-001"。非 ALL 范围必须指定该组合。
+	// 还可按 issuer_id 的等值条件筛选某个 CA 签发的设备证书。
 	// 过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。
 	ListDeviceCertificates(ctx context.Context, in *ListDeviceCertificatesRequest, opts ...grpc.CallOption) (*ListDeviceCertificatesResponse, error)
 	// IssueDeviceCertificate 核验 PKCS#10 签名和 CN，按平台模板签发。只使用申请中的公钥，不继承扩展或其他主体属性。
@@ -117,7 +118,7 @@ func (c *deviceCertificateServiceClient) RevokeDeviceCertificate(ctx context.Con
 // All implementations must embed UnimplementedDeviceCertificateServiceServer
 // for forward compatibility.
 //
-// DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
+// DeviceCertificateService 管理平台中间 CA 与租户 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
 // 签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。
 // 证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。
 type DeviceCertificateServiceServer interface {
@@ -125,6 +126,7 @@ type DeviceCertificateServiceServer interface {
 	GetDeviceCertificate(context.Context, *GetDeviceCertificateRequest) (*DeviceCertificate, error)
 	// ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，
 	// 例如 product_key="a1B2c3D4e5F" AND device_name="pump-001"。非 ALL 范围必须指定该组合。
+	// 还可按 issuer_id 的等值条件筛选某个 CA 签发的设备证书。
 	// 过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。
 	ListDeviceCertificates(context.Context, *ListDeviceCertificatesRequest) (*ListDeviceCertificatesResponse, error)
 	// IssueDeviceCertificate 核验 PKCS#10 签名和 CN，按平台模板签发。只使用申请中的公钥，不继承扩展或其他主体属性。

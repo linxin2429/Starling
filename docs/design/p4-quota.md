@@ -5,7 +5,7 @@
 | 服务 | `services/iam`（限额来源）、`services/data`（用量与统计），执行配额的 device、product、rule、command、ota、pki、connector、processor，共享库 `pkg/quota`、`pkg/usage`、`pkg/iamclient` |
 | 负责人与评审人 | 配额专题设计者 / 架构组、iam、data、connector、processor、运维 |
 | 状态与日期 | 设计已确定，2026-12-28 |
-| 实施阶段 | P4 |
+| 实施阶段 | P4，批次 1 交付见[QT-1](../0277-p4-quota-contracts.md)、[QT-2](../0283-p4-quota-usage-libraries.md) |
 | 关联决策 | [ADR-0066](../adr/0066-tenant-quota-and-usage.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0026](../adr/0026-session-refresh-family-and-revocation-fanout.md) |
 | 契约 | [P4 跨服务契约](p4-contracts.md)第 4.4、8.1、9、10 节。配额键、权限码、内部方法、Valkey 键、开关与上线顺序以它为准 |
 | 相邻专题 | [设备凭据](p4-credentials.md)、[网关](p4-gateway.md)、[设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[IAM](p4-iam.md)、[数据面](p4-dataplane.md)、[清理与注销](p4-purge.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |

@@ -1,0 +1,220 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceFileService 管理单台设备已上传的文件。文件由设备上传，未经扫描，不提供预览。
+// 读取与签发下载地址按设备数据范围或 READ 资源授权判定，删除只使用数据范围。
+// 设备不可见返回 DEVICE_NOT_FOUND，文件不属于该设备或不可见返回 DEVICE_FILE_NOT_FOUND。
+service DeviceFileService {
+  // ListDeviceFiles 按创建时间倒序列出上传完成的文件。支持按 purpose 精确过滤。
+  rpc ListDeviceFiles(ListDeviceFilesRequest) returns (ListDeviceFilesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/files"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceFile:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetDeviceFile 读取文件元数据，不返回下载地址。
+  rpc GetDeviceFile(GetDeviceFileRequest) returns (DeviceFile) {
+    option (google.api.http) = {get: "/api/v1/{name=devices/*/files/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceFile:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GenerateDeviceFileDownloadUrl 签发 15 分钟有效的下载地址。文件由设备上传，未经扫描，
+  // 强制作为 application/octet-stream 附件下载。仅审计地址的签发，地址不可回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 自定义动词省略与资源重复的 DeviceFile。 --)
+  rpc GenerateDeviceFileDownloadUrl(GenerateDeviceFileDownloadUrlRequest) returns (GenerateDeviceFileDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*/files/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceFile:download"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // DeleteDeviceFile 删除独立的不可变文件，删除后不可见，对象由清理任务回收。
+  rpc DeleteDeviceFile(DeleteDeviceFileRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=devices/*/files/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceFile:delete"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceFile 是上传已完成的设备文件。文件名由设备提供，未经扫描，不可作为可信路径使用。
+message DeviceFile {
+  option (google.api.resource) = {
+    type: "device.iot/DeviceFile"
+    pattern: "devices/{device}/files/{file}"
+    singular: "deviceFile"
+    plural: "deviceFiles"
+  };
+
+  // 资源名，格式 devices/{device}/files/{file}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 设备指定的文件名，1～255 字节。
+  string file_name = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件用途，缺省为 other。
+  string purpose = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件大小，单位字节。
+  int64 size_bytes = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件 SHA-256 的小写十六进制表示。
+  string sha256 = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 上传会话创建时间。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 完成上传且核对成功的时间。
+  google.protobuf.Timestamp ready_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件保留期的截止时间，默认保留 30 天。
+  google.protobuf.Timestamp expire_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ListDeviceFilesRequest 请求分页读取设备文件。
+message ListDeviceFilesRequest {
+  // 所属设备资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).child_type = "device.iot/DeviceFile",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，0 取 50，最多 200。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 200
+    }
+  ];
+  // 上一页的 next_page_token，绑定设备与过滤条件。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+  // 精确过滤用途，例如 purpose="log"。用途仅含小写字母、数字、下划线和连字符，1～32 字节。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListDeviceFilesResponse 返回当前页的设备文件。
+message ListDeviceFilesResponse {
+  // 仅包含上传已完成的文件。
+  repeated DeviceFile device_files = 1 [(buf.validate.field).repeated.max_items = 200];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+}
+
+// GetDeviceFileRequest 请求获取设备文件元数据。
+message GetDeviceFileRequest {
+  // 设备文件资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceFile",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/files/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// GenerateDeviceFileDownloadUrlRequest 请求下载设备文件。
+message GenerateDeviceFileDownloadUrlRequest {
+  // 设备文件资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceFile",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/files/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID，由客户端生成 UUIDv4。重复提交不回放下载地址。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDeviceFileDownloadUrlResponse 返回文件下载凭据。
+message GenerateDeviceFileDownloadUrlResponse {
+  // 预签名 GET URL，不进入审计与日志。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 下载地址的到期时间。
+  google.protobuf.Timestamp expire_time = 2;
+}
+
+// DeleteDeviceFileRequest 请求删除设备文件。
+message DeleteDeviceFileRequest {
+  // 设备文件资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceFile",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/files/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}

@@ -1,0 +1,168 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling IAM API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "PlatformService",
+      "description": "PlatformService 提供平台级统计，仅限获授权的平台用户。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/platform/overview": {
+      "get": {
+        "summary": "GetPlatformOverview 实时读取租户数量，返回按租户汇总的最近一次用户和应用统计。\n设备及用量由 data 独立提供，不计入本接口。",
+        "operationId": "PlatformService_GetPlatformOverview",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.PlatformOverview"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "固定为 platform/overview。",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "PlatformService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.PlatformOverview": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "固定为 platform/overview。"
+        },
+        "tenantCounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.PlatformOverview.TenantCount"
+          },
+          "title": "按状态和套餐的组合统计租户数量。",
+          "readOnly": true
+        },
+        "dailyNewTenants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.PlatformOverview.DailyCount"
+          },
+          "title": "近 30 天每日新增租户数，按日期升序。",
+          "readOnly": true
+        },
+        "userTotal": {
+          "type": "string",
+          "format": "int64",
+          "title": "用户总数。",
+          "readOnly": true
+        },
+        "appTotal": {
+          "type": "string",
+          "format": "int64",
+          "title": "应用总数。",
+          "readOnly": true
+        },
+        "computeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "用户和应用总数的统计时间，尚未完成首轮汇总时为空。",
+          "readOnly": true
+        }
+      },
+      "title": "PlatformOverview 平台租户、用户及应用概览。"
+    },
+    "iot.iam.v1.PlatformOverview.DailyCount": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "当日 UTC 零时。",
+          "readOnly": true
+        },
+        "count": {
+          "type": "string",
+          "format": "int64",
+          "title": "该日新增租户数。",
+          "readOnly": true
+        }
+      },
+      "title": "DailyCount 一个 UTC 自然日的新增租户数。"
+    },
+    "iot.iam.v1.PlatformOverview.TenantCount": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.Tenant.State",
+          "title": "租户状态。",
+          "readOnly": true
+        },
+        "plan": {
+          "type": "string",
+          "title": "套餐资源名。",
+          "readOnly": true
+        },
+        "count": {
+          "type": "string",
+          "format": "int64",
+          "title": "符合该组合的租户数。",
+          "readOnly": true
+        }
+      },
+      "title": "TenantCount 按租户状态和套餐分组的实时计数。"
+    },
+    "iot.iam.v1.Tenant.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_DISABLED",
+        "STATE_DELETING",
+        "STATE_PURGING",
+        "STATE_DELETED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已停用。\n - STATE_DELETING: 注销冷静期内，只能撤回申请。\n - STATE_PURGING: 正在清除数据，不可撤回。\n - STATE_DELETED: 已注销，租户编码永久保留。",
+      "title": "State 租户状态。申请注销后，登录与设备接入均按停用处理。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

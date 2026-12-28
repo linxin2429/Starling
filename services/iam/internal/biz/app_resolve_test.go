@@ -78,7 +78,7 @@ func (e *appResolveEnv) resolver(metrics biz.AccessKeyMetrics) *biz.AccessKeyRes
 	cat, err := catalog.Load()
 	require.NoError(e.t, err)
 	return biz.NewAccessKeyResolver(biz.AccessKeyResolverDeps{
-		Tx: e.tx, Tenants: e.tenants, Features: biz.NewFeatureGate(cat, e.tenants, nil), Apps: e.apps, Keys: e.keys,
+		Tx: e.tx, Tenants: e.tenants, Features: biz.NewFeatureGate(cat, e.tenants), Apps: e.apps, Keys: e.keys,
 		Roles: e.roles, Users: e.users, Departments: e.deps, Sealer: e.sealer,
 		Composer: biz.NewDataScopeComposer(e.trunc), Metrics: metrics, Clock: clock.NewFake(appNow),
 	})
@@ -421,7 +421,7 @@ func TestAccessKeyResolverFound(t *testing.T) {
 			scopes: []string{"*"}, codes: []string{"d", "s"}, want: biz.ComposedScope{Scope: biz.DataScopeDepartment},
 		},
 		{
-			name:   "预留功能未打开平台开关不影响 open_api",
+			name:   "历史覆盖中的已移除功能不影响 open_api",
 			tenant: func(t *biz.Tenant) { t.FeatureOverrides = map[string]bool{"totp": true} },
 			roles:  []*biz.Role{role("a", biz.DataScopeAll)}, scopes: []string{"*"}, codes: []string{"a"},
 			want: biz.ComposedScope{Scope: biz.DataScopeAll},

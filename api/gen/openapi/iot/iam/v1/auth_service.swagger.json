@@ -19,7 +19,7 @@
   "paths": {
     "/api/v1/auth:changeExpiredPassword": {
       "post": {
-        "summary": "ChangeExpiredPassword 在口令过期或首次登录必须改密时，用原口令换新口令并完成登录。\n匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：\n限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、\n登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。\n只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。",
+        "summary": "ChangeExpiredPassword 在口令过期或首次登录必须改密时，用原口令换新口令并完成登录。\n匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：\n限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、\n登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。\n已绑定验证器的用户还需提交 mfa_code，否则返回 MFA_REQUIRED。首次强制绑定时返回挑战。\n只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。",
         "operationId": "AuthService_ChangeExpiredPassword",
         "responses": {
           "200": {
@@ -36,6 +36,60 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.iam.v1.ChangeExpiredPasswordRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:completeMfaEnrollment": {
+      "post": {
+        "summary": "CompleteLoginMfaEnrollment 用验证码确认绑定并完成登录。匿名理由：挑战代替尚未签发的访问令牌。",
+        "operationId": "AuthService_CompleteLoginMfaEnrollment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteLoginMfaEnrollmentResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteLoginMfaEnrollmentRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:completeOidcLogin": {
+      "post": {
+        "summary": "CompleteOidcLogin 核对单次状态和浏览器绑定，成功后返回令牌或挑战。匿名理由：用于浏览器登录回调。\n换码失败后须重新发起登录，不能重放同一授权码。",
+        "operationId": "AuthService_CompleteOidcLogin",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteOidcLoginRequest"
             }
           }
         ],
@@ -73,7 +127,7 @@
     },
     "/api/v1/auth:login": {
       "post": {
-        "summary": "Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。\n匿名理由：登录本身就是取得身份的过程。\n错误：LOGIN_FAILED（凭据错误，不区分租户 / 用户 / 口令；库内锁定期内不论口令对错同样返回它）、\nACCOUNT_LOCKED（只由口令校验前的锁标记产生，与口令是否正确无关）、CAPTCHA_REQUIRED、CAPTCHA_INVALID、\nPASSWORD_EXPIRED、TENANT_DISABLED、USER_DISABLED、LOGIN_IP_DENIED（这四类只在口令正确后返回）、RATE_LIMITED、\nUNAVAILABLE（锁定与验证码状态存储不可用而策略要求验证码，或平台租户在该状态下登录）。",
+        "summary": "Login 以「租户编码 + 登录名 + 口令」登录，需要第二步时只返回挑战，完成全部认证后才签发令牌。\n匿名理由：登录本身就是取得身份的过程。\n错误：LOGIN_FAILED（凭据错误，不区分租户 / 用户 / 口令；库内锁定期内不论口令对错同样返回它）、\nACCOUNT_LOCKED（只由口令校验前的锁标记产生，与口令是否正确无关）、CAPTCHA_REQUIRED、CAPTCHA_INVALID、\nPASSWORD_EXPIRED、TENANT_DISABLED、USER_DISABLED、LOGIN_IP_DENIED（这四类只在口令正确后返回）、RATE_LIMITED、\nUNAVAILABLE（锁定与验证码状态存储不可用而策略要求验证码，或平台租户在该状态下登录）。",
         "operationId": "AuthService_Login",
         "responses": {
           "200": {
@@ -90,6 +144,59 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.iam.v1.LoginRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:loginOptions": {
+      "get": {
+        "summary": "GetLoginOptions 列出租户已启用的身份源，不存在的租户返回空列表。匿名理由：登录前选择方式。",
+        "operationId": "AuthService_GetLoginOptions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginOptions"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "description": "登录租户编码。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:loginWithLdap": {
+      "post": {
+        "summary": "LoginWithLdap 仅向指定目录校验凭据，成功后返回令牌或挑战。匿名理由：尚未取得本地身份。\n空口令直接拒绝。目录不可用返回 IDENTITY_PROVIDER_UNAVAILABLE。",
+        "operationId": "AuthService_LoginWithLdap",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LoginWithLdapRequest"
             }
           }
         ],
@@ -127,7 +234,7 @@
     },
     "/api/v1/auth:refreshToken": {
       "post": {
-        "summary": "RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。\n匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。\n已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；\n为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。\n错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、\nUSER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；\n平台租户未配置白名单）、RATE_LIMITED（每会话限额）。\n会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。",
+        "summary": "RefreshToken 用 refresh token 换取新的访问令牌，并轮换 refresh token（旧令牌立即失效）。\n匿名理由：访问令牌已过期时调用，凭据是 refresh token 本身。\n已轮换的 refresh token 被再次使用时吊销整个会话并返回 REFRESH_TOKEN_REUSED；\n为兼容多个页签并发刷新，轮换后 5 秒（可配置）内重复提交同一令牌会得到相同的新令牌而不触发吊销。\n错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、\nUSER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；\n平台租户未配置白名单）、RATE_LIMITED（每会话限额）。\n现行策略要求第二步而会话未完成时返回 MFA_REQUIRED，须重新登录。\n会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。",
         "operationId": "AuthService_RefreshToken",
         "responses": {
           "200": {
@@ -144,6 +251,87 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/iot.iam.v1.RefreshTokenRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:startMfaEnrollment": {
+      "post": {
+        "summary": "StartLoginMfaEnrollment 为尚未绑定且必须绑定的用户生成验证器密钥。匿名理由：绑定完成前不签发令牌。",
+        "operationId": "AuthService_StartLoginMfaEnrollment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartLoginMfaEnrollmentResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartLoginMfaEnrollmentRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:startOidcLogin": {
+      "post": {
+        "summary": "StartOidcLogin 开始 OIDC 授权码登录，回调地址只取部署配置。匿名理由：尚无本地会话。",
+        "operationId": "AuthService_StartOidcLogin",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartOidcLoginResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartOidcLoginRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AuthService"
+        ]
+      }
+    },
+    "/api/v1/auth:verifyMfa": {
+      "post": {
+        "summary": "VerifyLoginMfa 核对动态验证码或一次性恢复码。匿名理由：挑战期间尚无会话。\n挑战过期、次数耗尽或来源变化返回 MFA_CHALLENGE_INVALID，验证码或恢复码已用过返回 MFA_CODE_INVALID。",
+        "operationId": "AuthService_VerifyLoginMfa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.VerifyLoginMfaResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.VerifyLoginMfaRequest"
             }
           }
         ],
@@ -192,7 +380,7 @@
         "passwordExpireTime": {
           "type": "string",
           "format": "date-time",
-          "title": "口令过期时间；为空表示口令不过期。客户端可据此提前提醒用户改密。",
+          "title": "口令过期时间。外部登录或口令不过期时为空。客户端可据此提前提醒用户改密。",
           "readOnly": true
         }
       },
@@ -224,6 +412,10 @@
         "captchaAnswer": {
           "type": "string",
           "title": "验证码答案。"
+        },
+        "mfaCode": {
+          "type": "string",
+          "title": "已绑定验证器时提供当前 6 位动态验证码。"
         }
       },
       "title": "ChangeExpiredPasswordRequest 过期改密并登录的请求。",
@@ -240,9 +432,82 @@
           "$ref": "#/definitions/iot.iam.v1.AuthTokens",
           "title": "改密成功后签发的令牌对。",
           "readOnly": true
+        },
+        "mfaChallenge": {
+          "$ref": "#/definitions/iot.iam.v1.MfaChallenge",
+          "title": "需要完成第二步时只返回挑战，不创建会话。",
+          "readOnly": true
         }
       },
       "title": "ChangeExpiredPasswordResponse 过期改密并登录的响应。"
+    },
+    "iot.iam.v1.CompleteLoginMfaEnrollmentRequest": {
+      "type": "object",
+      "properties": {
+        "challengeToken": {
+          "type": "string",
+          "title": "本次登录挑战的令牌。"
+        },
+        "code": {
+          "type": "string",
+          "title": "新验证器生成的 6 位动态验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CompleteLoginMfaEnrollmentRequest 确认验证器绑定。",
+      "required": [
+        "challengeToken",
+        "code"
+      ]
+    },
+    "iot.iam.v1.CompleteLoginMfaEnrollmentResponse": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/definitions/iot.iam.v1.AuthTokens",
+          "title": "完成认证后签发的令牌对。",
+          "readOnly": true
+        },
+        "recoveryCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "仅显示一次的 10 个恢复码，各为 16 位无填充 base32。",
+          "readOnly": true
+        }
+      },
+      "title": "CompleteLoginMfaEnrollmentResponse 绑定成功并建立会话。"
+    },
+    "iot.iam.v1.CompleteOidcLoginRequest": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "title": "发起授权时生成的单次状态，含租户路由信息。"
+        },
+        "code": {
+          "type": "string",
+          "title": "身份源返回的单次授权码。"
+        },
+        "browserBinding": {
+          "type": "string",
+          "title": "发起授权的浏览器会话持有的绑定值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CompleteOidcLoginRequest 提交 OIDC 回调。",
+      "required": [
+        "state",
+        "code",
+        "browserBinding"
+      ]
     },
     "iot.iam.v1.GenerateCaptchaRequest": {
       "type": "object",
@@ -275,6 +540,53 @@
         }
       },
       "title": "GenerateCaptchaResponse 生成验证码的响应。"
+    },
+    "iot.iam.v1.IdentityProvider.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_OIDC",
+        "TYPE_LDAP"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_OIDC: OpenID Connect 授权码流程。\n - TYPE_LDAP: LDAP 目录查询与用户绑定。",
+      "title": "Type 身份认证协议。"
+    },
+    "iot.iam.v1.LoginOptions": {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.LoginOptions.Provider"
+          },
+          "title": "当前可用的身份源，每个租户最多 5 个。",
+          "readOnly": true
+        }
+      },
+      "title": "LoginOptions 登录前公开的身份源信息，不包含端点、客户端或目录配置。"
+    },
+    "iot.iam.v1.LoginOptions.Provider": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "title": "身份源 UUID，可构造资源名 identityProviders/{id}。",
+          "readOnly": true
+        },
+        "type": {
+          "$ref": "#/definitions/iot.iam.v1.IdentityProvider.Type",
+          "title": "认证协议。",
+          "readOnly": true
+        },
+        "displayName": {
+          "type": "string",
+          "title": "身份源显示名。",
+          "readOnly": true
+        }
+      },
+      "title": "Provider 单个已启用的身份源。"
     },
     "iot.iam.v1.LoginRequest": {
       "type": "object",
@@ -313,9 +625,54 @@
           "$ref": "#/definitions/iot.iam.v1.AuthTokens",
           "title": "签发的令牌对。",
           "readOnly": true
+        },
+        "mfaChallenge": {
+          "$ref": "#/definitions/iot.iam.v1.MfaChallenge",
+          "title": "需要完成第二步时只返回挑战，不创建会话。",
+          "readOnly": true
         }
       },
       "title": "LoginResponse 登录响应。"
+    },
+    "iot.iam.v1.LoginWithLdapRequest": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string",
+          "title": "登录租户编码。"
+        },
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "username": {
+          "type": "string",
+          "title": "目录登录名。"
+        },
+        "password": {
+          "type": "string",
+          "title": "目录口令，不能为空。"
+        },
+        "captchaId": {
+          "type": "string",
+          "title": "需要图形验证码时提交 GenerateCaptcha 返回的标识。"
+        },
+        "captchaAnswer": {
+          "type": "string",
+          "title": "图形验证码答案。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "LoginWithLdapRequest 通过独立的 LDAP 入口登录，沿用登录锁定和验证码策略。",
+      "required": [
+        "tenant",
+        "provider",
+        "username",
+        "password"
+      ]
     },
     "iot.iam.v1.LogoutRequest": {
       "type": "object",
@@ -324,6 +681,47 @@
     "iot.iam.v1.LogoutResponse": {
       "type": "object",
       "title": "LogoutResponse 注销响应。"
+    },
+    "iot.iam.v1.MfaChallenge": {
+      "type": "object",
+      "properties": {
+        "challengeToken": {
+          "type": "string",
+          "title": "不透明挑战令牌，后续步骤原样提交，不能代替访问令牌。",
+          "readOnly": true
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.iam.v1.MfaChallenge.Method"
+          },
+          "title": "可用方式。连续失败 20 次后仅允许恢复码。",
+          "readOnly": true
+        },
+        "enrollmentRequired": {
+          "type": "boolean",
+          "title": "须先调用 StartLoginMfaEnrollment 并完成绑定。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "挑战的到期时间。",
+          "readOnly": true
+        }
+      },
+      "title": "MfaChallenge 登录第二步，绑定当前来源和凭据。有效期为 300 秒，最多尝试 5 次。"
+    },
+    "iot.iam.v1.MfaChallenge.Method": {
+      "type": "string",
+      "enum": [
+        "METHOD_UNSPECIFIED",
+        "METHOD_TOTP",
+        "METHOD_RECOVERY_CODE"
+      ],
+      "default": "METHOD_UNSPECIFIED",
+      "description": "- METHOD_UNSPECIFIED: 未指定。\n - METHOD_TOTP: 验证器的动态验证码。\n - METHOD_RECOVERY_CODE: 一次性恢复码。",
+      "title": "Method 可用于完成第二步的方式。"
     },
     "iot.iam.v1.RefreshTokenRequest": {
       "type": "object",
@@ -348,6 +746,119 @@
         }
       },
       "title": "RefreshTokenResponse 刷新令牌的响应。"
+    },
+    "iot.iam.v1.StartLoginMfaEnrollmentRequest": {
+      "type": "object",
+      "properties": {
+        "challengeToken": {
+          "type": "string",
+          "title": "本次登录挑战的令牌。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "StartLoginMfaEnrollmentRequest 开始绑定本次登录挑战的验证器。",
+      "required": [
+        "challengeToken"
+      ]
+    },
+    "iot.iam.v1.StartLoginMfaEnrollmentResponse": {
+      "type": "object",
+      "properties": {
+        "secret": {
+          "type": "string",
+          "title": "验证器密钥，20 字节随机值的无填充 base32 编码。",
+          "readOnly": true
+        },
+        "otpauthUri": {
+          "type": "string",
+          "title": "包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。",
+          "readOnly": true
+        }
+      },
+      "title": "StartLoginMfaEnrollmentResponse 验证器初始化材料，不得记录或缓存。"
+    },
+    "iot.iam.v1.StartOidcLoginRequest": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string",
+          "title": "登录租户编码。"
+        },
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "StartOidcLoginRequest 发起 OIDC 授权。",
+      "required": [
+        "tenant",
+        "provider"
+      ]
+    },
+    "iot.iam.v1.StartOidcLoginResponse": {
+      "type": "object",
+      "properties": {
+        "authorizationUrl": {
+          "type": "string",
+          "title": "带 state、nonce 与 PKCE 挑战值的授权地址。",
+          "readOnly": true
+        },
+        "browserBinding": {
+          "type": "string",
+          "title": "当前浏览器会话保存的随机绑定值，回调时原样提交。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "状态的到期时间，自签发起 10 分钟。",
+          "readOnly": true
+        }
+      },
+      "title": "StartOidcLoginResponse 当前浏览器使用的授权信息。"
+    },
+    "iot.iam.v1.VerifyLoginMfaRequest": {
+      "type": "object",
+      "properties": {
+        "challengeToken": {
+          "type": "string",
+          "title": "本次登录挑战的令牌。"
+        },
+        "code": {
+          "type": "string",
+          "title": "验证器当前的 6 位动态验证码。"
+        },
+        "recoveryCode": {
+          "type": "string",
+          "title": "一次性恢复码，16 位大写 base32。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "VerifyLoginMfaRequest 提交验证码或恢复码。",
+      "required": [
+        "challengeToken"
+      ]
+    },
+    "iot.iam.v1.VerifyLoginMfaResponse": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/definitions/iot.iam.v1.AuthTokens",
+          "title": "完成认证后签发的令牌对。",
+          "readOnly": true
+        }
+      },
+      "title": "VerifyLoginMfaResponse 第二步验证成功的结果。"
     }
   },
   "securityDefinitions": {

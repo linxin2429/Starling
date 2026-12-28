@@ -70,7 +70,7 @@ func newAppEnv(t *testing.T) *appEnv {
 	}).AnyTimes()
 	e.uc = biz.NewAppUsecase(biz.AppDeps{
 		Tx: e.tx, Callers: biz.NewCallerResolver(e.tx, e.roles, e.deps), Grants: biz.NewGrantChecker(cat),
-		Features: biz.NewFeatureGate(cat, e.tenants, nil), Apps: e.apps, Keys: e.keys, Roles: e.roles,
+		Features: biz.NewFeatureGate(cat, e.tenants), Apps: e.apps, Keys: e.keys, Roles: e.roles,
 		Users: e.users, Departments: e.deps,
 		Versions: biz.NewVersions(e.vrepo, mock.NewMockSessionRevokeRepo(ctrl), mock.NewMockAppOwnerRepo(ctrl),
 			e.events, nil),

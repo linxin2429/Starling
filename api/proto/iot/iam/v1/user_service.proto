@@ -56,7 +56,7 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 // UnlockUser、ForceLogoutUser 只恢复或降低目标自身的访问能力，只要求目标在调用方数据范围内（安全管理员可对系统管理员应急解锁、下线）。
 // 平台超级管理员（含代租户）豁免覆盖与数据范围判定，USER_PROTECTED 规则仍适用。
 // 调用方不能经本服务修改自己的部门、角色与状态（自助操作走 AccountService）。
-// 写方法只接受用户主体；读方法另接受应用主体（AK/SK 集成读取组织信息）。
+// 写方法、外部身份关联查询只接受用户主体。组织信息读取另接受应用主体。
 service UserService {
   // GetUser 获取单个用户；不存在或无权访问统一返回 USER_NOT_FOUND。邮箱、手机号以掩码形式返回。
   rpc GetUser(GetUserRequest) returns (User) {
@@ -72,7 +72,7 @@ service UserService {
   }
 
   // ListUsers 分页列出调用方数据范围内的用户。
-  // 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）。
+  // 可过滤字段：state、department（精确匹配部门资源名）、username（支持前缀，如 username = "zhang*"）、display_name（前缀）、mfa_enrolled（布尔值）。
   // 可排序字段：create_time（默认倒序）、username。
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
     option (google.api.http) = {get: "/api/v1/users"};
@@ -247,6 +247,89 @@ service UserService {
       principal_types: [PRINCIPAL_TYPE_USER]
     };
   }
+
+  // ResetUserMfa 清空用户的验证器绑定与恢复码并吊销全部会话，需完整目标可管理性。
+  rpc ResetUserMfa(ResetUserMfaRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:resetMfa"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:resetMfa"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // BatchResetUserPasswords 按请求顺序返回一次性临时口令。逐一核对可管理性，任一失败则整批不执行。
+  // 每个目标必须在下次登录时修改口令。响应含凭据，禁止回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 沿用用户资源的 :resetPassword 动作，批量方法使用 :batchResetPassword。 --)
+  rpc BatchResetUserPasswords(BatchResetUserPasswordsRequest) returns (BatchResetUserPasswordsResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/users:batchResetPassword"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:resetPassword"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // ListUserIdentities 按数据范围查询可见用户的身份源关联。
+  rpc ListUserIdentities(ListUserIdentitiesRequest) returns (ListUserIdentitiesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=users/*}/identities"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UnlinkUserIdentity 解除指定用户与身份源的关联，允许对已删除用户移除保留的关联。
+  rpc UnlinkUserIdentity(UnlinkUserIdentityRequest) returns (UnlinkUserIdentityResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:unlinkIdentity"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,provider";
+    option (iot.common.v1.auth) = {
+      permission: "iam:user:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // AppointUserOfficer 仅限数据范围为 ALL 的安全管理员任命他人。禁止目标已关联外部身份或违反三员互斥。
+  // 每次任命清空验证器绑定、吊销会话并重新签发一次性临时口令，不得缓存或回放。
+  rpc AppointUserOfficer(AppointUserOfficerRequest) returns (AppointUserOfficerResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:appointOfficer"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,officer";
+    option (iot.common.v1.auth) = {
+      permission: "iam:officer:appoint"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DismissUserOfficer 免去目标职务并吊销其全部会话。不能操作本人或免去最后一名在用安全管理员。
+  rpc DismissUserOfficer(DismissUserOfficerRequest) returns (User) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=users/*}:dismissOfficer"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,officer";
+    option (iot.common.v1.auth) = {
+      permission: "iam:officer:dismiss"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
 }
 
 // User 是租户内的控制台用户。
@@ -352,6 +435,10 @@ message User {
   google.protobuf.Timestamp update_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。
   string etag = 19 [(google.api.field_behavior) = OPTIONAL];
+  // 是否已绑定验证器。
+  bool mfa_enrolled = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已设置本地口令。通过外部身份源自动开通或导入的用户初始为 false。
+  bool local_password = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // GetUserRequest 获取用户的请求。
@@ -624,4 +711,224 @@ message AssignUserRolesRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
+}
+
+// ResetUserMfaRequest 管理员重置验证器绑定。
+message ResetUserMfaRequest {
+  // 用户资源名，格式 users/{user}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BatchResetUserPasswordsRequest 按资源名批量重置用户口令。
+message BatchResetUserPasswordsRequest {
+  // 待重置的用户资源名，1～100 个，不得重复。
+  repeated string names = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BatchResetUserPasswordsResponse 整批重置后的临时口令。
+message BatchResetUserPasswordsResponse {
+  // Result 单个用户的口令，只在本次响应中出现。
+  message Result {
+    // 目标用户资源名。
+    string user = 1 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (google.api.resource_reference).type = "iam.iot/User"
+    ];
+    // 只显示一次的临时口令。
+    string temporary_password = 2 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+  }
+
+  // 和请求中的 names 同序，全部成功时返回。
+  repeated Result results = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+}
+
+// UserIdentity 已关联外部身份的只读视图，同一用户在一个身份源至多一项。
+message UserIdentity {
+  // 身份源资源名。
+  string provider = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider"
+  ];
+  // 关联的外部登录名。
+  string external_username = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII
+  ];
+  // 建立关联的时间。
+  google.protobuf.Timestamp link_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 上次通过该身份源成功登录的时间。
+  google.protobuf.Timestamp last_login_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 目录核对导致账号被禁用的时间，未发生时为空。
+  google.protobuf.Timestamp directory_disable_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ListUserIdentitiesRequest 查询指定用户的外部身份。
+message ListUserIdentitiesRequest {
+  // 用户资源名，格式 users/{user}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，默认和上限均为 5。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListUserIdentitiesResponse 用户身份源关联，最多 5 项。
+message ListUserIdentitiesResponse {
+  // 该用户已关联的外部身份。
+  // (-- api-linter: core::0132::response-unknown-fields=disabled
+  //     aip.dev/not-precedent: 关联列表是外部身份的只读投影，沿用 URL 中的集合名 identities。 --)
+  repeated UserIdentity identities = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 5
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// UnlinkUserIdentityRequest 管理员解除外部身份关联。
+message UnlinkUserIdentityRequest {
+  // 用户资源名，格式 users/{user}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 身份源资源名，格式 identityProviders/{identity_provider}。
+  string provider = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UnlinkUserIdentityResponse 解除成功。
+message UnlinkUserIdentityResponse {}
+
+// AppointUserOfficerRequest 任命请求。
+message AppointUserOfficerRequest {
+  // 用户资源名，格式 users/{user}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 目标职务。
+  Officer officer = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DismissUserOfficerRequest 免职请求。
+message DismissUserOfficerRequest {
+  // 用户资源名，格式 users/{user}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/User",
+    (buf.validate.field).string.pattern = "^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 目标职务。
+  Officer officer = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AppointUserOfficerResponse 任命结果，临时口令须交给本人并在首次登录时修改。
+message AppointUserOfficerResponse {
+  // 目标用户资源名。
+  string user = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/User"
+  ];
+  // 只显示一次的临时口令。
+  string temporary_password = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// Officer 可由安全管理员任免的职务。系统管理员不通过本接口分配。
+enum Officer {
+  // 未指定。
+  OFFICER_UNSPECIFIED = 0;
+  // 安全管理员。
+  OFFICER_SECURITY = 1;
+  // 审计员。
+  OFFICER_AUDIT = 2;
 }

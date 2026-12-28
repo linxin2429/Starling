@@ -14,7 +14,7 @@
 
 > **P3 增量设计。** [P3 接入设计](p3-integration.md) §3 定义持续授权的代次、批量复核、APP 密钥引用、通知收件人解析与配额观测。权限目录和角色模板按契约增量登记。
 >
-> **P4 增量设计（待评审，尚未实施）。** 多因素认证、外部身份源、三员任免、资源授权、导入导出与审计完整性见 [P4 IAM 设计](p4-iam.md)，套餐限额见[配额与计量](p4-quota.md)，租户注销见[清理与注销](p4-purge.md)。本文正文描述已实现的行为，标注 P4 的内容以这三份设计为准。
+> **P4 增量设计。** 第 1 批已登记接口和权限目录第 9 版，业务能力按后续批次上线。多因素认证、外部身份源、三员任免、资源授权、导入导出与审计完整性见 [P4 IAM 设计](p4-iam.md)，套餐限额见[配额与计量](p4-quota.md)，租户注销见[清理与注销](p4-purge.md)。本文正文描述已实现的行为，标注 P4 的内容以这三份设计为准。
 
 ## 1. 背景
 
@@ -186,7 +186,7 @@ flowchart LR
   - **为什么先读 `perm_version`**：签发路径不锁 `tenant_setting`，READ COMMITTED 下每条语句各取一次快照。先读版本再读角色，交错时只会得到「旧 pv + 新数据范围」，authz 观察到新版本后判它陈旧、客户端刷新即可；反过来的顺序可能签出「新 pv + 旧数据范围」的令牌并一直有效到过期（违反 G5）。
   - **只读快照**：`ResolveRolePermissions` 与 `ExpandDepartments` 都以 `REPEATABLE READ` 只读事务在同一快照中读取结果与对应版本（`perm_version` / `org_tree_version`），缓存方不会把旧结果记在新版本下。登录、刷新、内部 RPC 一律走主库，不使用 PG-06 的只读副本。
   - 死锁与序列化失败（40P01 / 40001）由 `pkg/db.InTx` 重试兜底，但按上述顺序在正常路径上不应出现；并发集成测试断言不发生死锁重试（第 17 节）。
-- **平台目录同步**（取代「比对模板摘要」）：角色模板 YAML 带单调整数 `catalog_version`（单测校验：模板内容摘要变化而版本未递增则失败）。内置角色的权限像自定义角色一样存入 `role_permission`。leader `catalog.iam` 在启动与每 10 分钟逐租户执行：`WithTenant` 事务内 `SELECT … FROM tenant_setting … FOR UPDATE`，仅当库中 `catalog_version` **小于**二进制中的版本时，重写内置角色的权限与数据范围、补建新增的内置角色、递增 `perm_version`、写 `permission.changed`（`REASON_ROLE_TEMPLATE_CHANGED`）与平台审计，并把 `catalog_version` 设为新值。旧版本副本的版本更小，不会回退；所有副本都从库中读权限，滚动升级期间结果一致。`CreateTenant` 按当前目录直接写入并设置 `catalog_version`。
+- **平台目录同步**（取代「比对模板摘要」）：角色模板 YAML 带单调整数 `catalog_version`（单测校验：模板内容摘要变化而版本未递增则失败）。内置角色的权限像自定义角色一样存入 `role_permission`。leader `catalog.iam` 在启动与每 10 分钟逐租户执行：`WithTenant` 事务内 `SELECT … FROM tenant_setting … FOR UPDATE`，仅当库中 `catalog_version` **小于**二进制中的版本时，重写内置角色的权限与数据范围、补建新增的内置角色、递增 `perm_version`、写 `permission.changed`（`REASON_ROLE_TEMPLATE_CHANGED`）与平台审计，并把 `catalog_version` 设为新值。覆盖前逐个读取内置角色的实际权限和数据范围。只有权限减少或范围变化才递增 `grant_epoch`。旧版本副本的版本更小，不会回退；所有副本都从库中读权限，滚动升级期间结果一致。`CreateTenant` 按当前目录直接写入并设置 `catalog_version`。
 
 ### 5.4 持续授权
 
@@ -195,7 +195,7 @@ flowchart LR
 | 生效范围 | 数据库列 | 同事务递增的原因 |
 |---|---|---|
 | 整个租户 | `tenant.tenant_epoch` | 停用租户，同时更新会话分界时间和租户修订。重新启用时保留原代次 |
-| 共享授权 | `tenant_setting.grant_epoch` | 角色权限或范围收缩、删除角色、部门树变化、套餐或生效功能收缩。目录升级可能跨过撤权版本，逐租户同步时保守递增，P4 起只在内置角色的权限减少或范围变化时递增，见 [P4 IAM 设计](p4-iam.md) §8.2 |
+| 共享授权 | `tenant_setting.grant_epoch` | 角色权限或范围收缩、删除角色、部门树变化、套餐或生效功能收缩。目录升级以库中实际生效的权限为准，即使跨版本升级，也只在内置角色的权限减少或范围变化时递增，见 [P4 IAM 设计](p4-iam.md) §8.2 |
 | 单个主体 | `iam_user.principal_epoch`、`app.principal_epoch` | 停用、删除、移除角色、部门变化或其他不能证明原范围连续的变更。应用还包括更换负责人、收窄 scopes、撤销密钥。用户停用、删除或调部门时，同事务按 ID 加锁并推进其负责的应用 |
 
 各列初值为 1。授权变化、失效广播和 `grant_epoch.advanced` 审计在原事务内提交。审计按变化的资源逐项记录列名、原因和前后代次，值为十进制字符串。数据库错误、整数溢出或审计失败使整个变更回滚。归还权限不会恢复此前已失效的授权。
@@ -955,7 +955,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 `catalog_version` 在内置目录中取 1 至 2147483647。加载时拒绝超出 `tenant_setting.catalog_version integer` 存储范围的版本，避免目录同步将其截断。库中 0 仍表示尚未同步。
 
-角色模板（`internal/data/catalog/role_templates.yaml`，内置角色的 `code` = 模板编码，随版本升级自动生效）：
+下表列出截至 P2 的角色模板。内置角色的 `code` 等于模板编码。P3 扩展了 `tenant_admin`，P4 第 9 版的角色增量见 [IAM 管理接口](p4-iam.md#82-管理接口)，完整权限见 [role_templates.yaml](../../services/iam/internal/data/catalog/role_templates.yaml)。
 
 | 模板 | 适用 | 数据范围 | 权限（摘要） |
 |---|---|---|---|
@@ -988,11 +988,11 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 平台专用节点只在请求的租户是平台租户时返回。控制台以平台租户加载菜单，进入脚本熔断页签后只在调用熔断接口时携带 `X-Tenant-Id`（附录 B.3）。
 
-各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 数据面目录统一升级到 7（0148），P3 升级到 8（0244）。P3 只扩展 `tenant_admin`，包含数据降采样与导出、规则、订阅、告警和通知的租户操作。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`、`iot.scheduler.v1`、`iot.script.v1`，P3 追加 `iot.rule.v1`、`iot.alarm.v1`、`iot.notify.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须对应公开 RPC 或已登记的独立业务授权。后者为 `alarm:security:read`、`alarm:alarm:export`、`notify:route:use`、`rule:sink:use`、`rule:subscription:use`。菜单根隐式权限为 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
+各服务的内部权限码不上菜单。角色模板随 pki 接入递增到 `catalog_version` 4，随解析脚本的权限递增到 5（0117）、随在线调试的菜单操作递增到 6（0118），P2 数据面目录统一升级到 7（0148），P3 升级到 8（0244），P4 的各专题统一升级到 9（0285）。P3 只扩展 `tenant_admin`，包含数据降采样与导出、规则、订阅、告警和通知的租户操作。目录同步只更新内置角色。既有自定义管理角色若缺少新增权限，不能再授予相应模板，须逐项复核后再授权。目录一致性由单测保证：对账测试扫描的 proto 包（`iot.iam.v1`、`iot.product.v1`、`iot.device.v1`、`iot.pki.v1`，P2 追加 `iot.connector.v1`、`iot.processor.v1`、`iot.command.v1`、`iot.data.v1`、`iot.scheduler.v1`、`iot.script.v1`，P3 追加 `iot.rule.v1`、`iot.alarm.v1`、`iot.notify.v1`，P4 追加 `iot.ota.v1`，新服务接入时追加）中每个非内部方法的权限码都必须出现在某个页面或操作节点上，目录中的每个权限码都必须对应公开 RPC 或已登记的独立业务授权。后者为 `alarm:security:read`、`alarm:alarm:export`、`notify:route:use`、`rule:sink:use`、`rule:subscription:use`、`ota:package:deploy`。菜单根隐式权限为 `iam:menu:read`（`MenuService` 本身，控制台加载菜单树所需，作为根节点的隐式权限，所有控制台角色模板都包含它），在对账测试中显式列出并注明理由。
 
 P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
 
-套餐目录（`plans.yaml`）：`basic`（默认档位 `d30`，功能 无）、`standard`（`d90`，`open_api`）、`enterprise`（`d365`，`open_api`）；平台租户使用内部套餐 `platform`（不含 `open_api`：平台租户内不能创建应用，MFA 补偿控制）。P1 定义的功能编码：`open_api`（应用与 AK/SK）；`totp`、`oidc`、`ldap`、`user_import`、`log_export` 为 P4 预留，默认关闭。P4 只保留 `oidc`、`ldap` 作为套餐功能并加入 `enterprise`，移除其余三项，见 [P4 IAM 设计](p4-iam.md) §8.2。P4 的套餐另给出全部配额键的默认值，见[配额与计量](p4-quota.md)第 5.4 节。
+套餐目录（`plans.yaml`）定义三个对外套餐。`basic` 默认存储档位为 `d30`，不开通附加功能。`standard` 为 `d90`，开通 `open_api`。`enterprise` 为 `d365`，开通 `open_api`、`oidc` 和 `ldap`。平台租户使用内部套餐 `platform`，不能创建应用。租户可按 `feature_overrides` 覆盖套餐默认值。P4 移除 `totp`、`user_import` 与 `log_export`，忽略租户覆盖中残留的旧编码，见 [P4 IAM 设计](p4-iam.md) §8.2。套餐配额见[配额与计量](p4-quota.md)第 5.4 节。
 
 ### 9.6 错误原因
 
@@ -1140,7 +1140,7 @@ P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并�
 | `audit.consumer` | `mq.ConsumerSpec` 子集 | 见第 10 节 | — |
 | `audit.max_future_skew` / `audit.max_age` | duration | 5m / 30d（下限 15d，覆盖 DLQ 14 天重放窗口） | `occur_time` 相对接收时间的允许范围，超出进 DLQ |
 | `session.cleanup_interval` / `session.retention_after_end` | duration | 10m / 30d | 会话清理 |
-| `features` | `map[string]bool` | 全部 false | 平台级功能开关（`totp`、`oidc`、`ldap` 等 P4 能力）。P4 实施后本段只保留 `features.tenant_purge`，见 [P4 IAM 设计](p4-iam.md) §8.2 |
+| `features.tenant_purge` | `bool` | false | 租户注销与到期清除的部署开关，见 [P4 共享契约](p4-contracts.md) §10 |
 
 验证码限额（每 IP 20 / 分钟）、刷新限额（每会话 10 / 分钟）、`sessions_not_before` 比较的 5 秒余量与认证路径 Valkey 调用的 250ms 上限为协议常量，不设配置键；IP 维度的验证码阈值沿用租户策略的 `failure_threshold`。
 
@@ -1420,7 +1420,7 @@ services/iam/
 - **灰度**：iam 无状态，按副本滚动；令牌密钥轮换按第 14 节步骤，先发布公钥再切换。
 - **回滚**：回滚应用版本，不执行 down 迁移；refresh / JWT 的密钥配置保留新旧两版即可跨版本回滚。
 - **Helm**（N-15）随 0088 交付[服务模板](../../deploy/helm/starling/README.md)。P1 的全栈验收使用 Compose，另以实际配置加载器验证 Helm 凭据与启动参数。首次 bootstrap 由隔离作业执行，生产编排随 P5 演练。
-- **开关**：`features.*` 默认关闭；`login.default_tenant_code` 只用于私有化单租户部署；生产检测到默认密钥拒绝启动。
+- **开关**：`features.tenant_purge` 默认关闭；`login.default_tenant_code` 只用于私有化单租户部署；生产检测到默认密钥拒绝启动。
 
 ## 19. 实现任务拆分
 

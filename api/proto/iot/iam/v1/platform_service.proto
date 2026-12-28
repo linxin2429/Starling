@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/tenant_service.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling IAM API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// PlatformService 提供平台级统计，仅限获授权的平台用户。
+service PlatformService {
+  // GetPlatformOverview 实时读取租户数量，返回按租户汇总的最近一次用户和应用统计。
+  // 设备及用量由 data 独立提供，不计入本接口。
+  rpc GetPlatformOverview(GetPlatformOverviewRequest) returns (PlatformOverview) {
+    option (google.api.http) = {get: "/api/v1/{name=platform/overview}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:platformOverview:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// PlatformOverview 平台租户、用户及应用概览。
+// (-- api-linter: core::0123::resource-name-components-alternate=disabled
+//     api-linter: core::0123::resource-pattern-singular=disabled
+//     aip.dev/not-precedent: platform/overview 是平台级单例，不以租户或用户标识寻址。 --)
+message PlatformOverview {
+  option (google.api.resource) = {
+    type: "iam.iot/PlatformOverview"
+    pattern: "platform/overview"
+    singular: "platformOverview"
+    plural: "platformOverviews"
+  };
+
+  // TenantCount 按租户状态和套餐分组的实时计数。
+  message TenantCount {
+    // 租户状态。
+    Tenant.State state = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 套餐资源名。
+    string plan = 2 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (google.api.resource_reference).type = "iam.iot/Plan"
+    ];
+    // 符合该组合的租户数。
+    int64 count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // DailyCount 一个 UTC 自然日的新增租户数。
+  message DailyCount {
+    // 当日 UTC 零时。
+    google.protobuf.Timestamp start_time = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 该日新增租户数。
+    int64 count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // 固定为 platform/overview。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 按状态和套餐的组合统计租户数量。
+  repeated TenantCount tenant_counts = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 250
+  ];
+  // 近 30 天每日新增租户数，按日期升序。
+  repeated DailyCount daily_new_tenants = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 30
+  ];
+  // 用户总数。
+  int64 user_total = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 应用总数。
+  int64 app_total = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 用户和应用总数的统计时间，尚未完成首轮汇总时为空。
+  google.protobuf.Timestamp compute_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetPlatformOverviewRequest 查询平台总览。
+message GetPlatformOverviewRequest {
+  // 固定为 platform/overview。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/PlatformOverview",
+    (buf.validate.field).string.const = "platform/overview"
+  ];
+}

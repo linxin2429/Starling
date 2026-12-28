@@ -1,0 +1,398 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "MessageReplayTaskService",
+      "description": "MessageReplayTaskService 使用当前物模型和脚本，从已保存的完整上行原文重算历史属性与事件。\n不改变实时规则、推送、最新值或设备应答。新脚本没有产出的旧列，以及时间或编号变化前的旧事件仍保留。\n仅接受 USER，禁止平台管理员代租户操作。可见范围为创建者或全部数据权限。终态任务保留 30 天。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/messageReplayTasks": {
+      "get": {
+        "summary": "ListMessageReplayTasks 分页列出可见任务。过滤支持 state、create_time、creator。",
+        "operationId": "MessageReplayTaskService_ListMessageReplayTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListMessageReplayTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "默认 20，最大 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应的签名令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "最多跳过 10000 个结果。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "AIP-160 的 AND 子集，支持 state、create_time、creator。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "create_time 升序或降序，默认降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MessageReplayTaskService"
+        ]
+      },
+      "post": {
+        "summary": "CreateMessageReplayTask 创建重算任务，最多选择同产品的 100 台可见设备，每租户只能同时运行一个任务。\n没有原文返回 DATA_MESSAGE_REPLAY_SOURCE_EMPTY，候选超过上限返回 DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED。",
+        "operationId": "MessageReplayTaskService_CreateMessageReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "messageReplayTask",
+            "description": "产品、设备与接收时间范围必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageReplayTask"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MessageReplayTaskService"
+        ]
+      }
+    },
+    "/api/v1/messageReplayTasks/{messageReplayTask}": {
+      "get": {
+        "summary": "GetMessageReplayTask 获取任务元数据。不可见的任务返回 DATA_MESSAGE_REPLAY_TASK_NOT_FOUND。",
+        "operationId": "MessageReplayTaskService_GetMessageReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "messageReplayTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MessageReplayTaskService"
+        ]
+      }
+    },
+    "/api/v1/messageReplayTasks/{messageReplayTask}:cancel": {
+      "post": {
+        "summary": "CancelMessageReplayTask 取消未结束的任务。已取消时幂等返回，已完成或失败返回 DATA_MESSAGE_REPLAY_TASK_FINISHED。",
+        "operationId": "MessageReplayTaskService_CancelMessageReplayTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageReplayTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "messageReplayTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.MessageReplayTaskService.CancelMessageReplayTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "MessageReplayTaskService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.data.v1.ListMessageReplayTasksResponse": {
+      "type": "object",
+      "properties": {
+        "messageReplayTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.MessageReplayTask"
+          },
+          "title": "当前页。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示没有后续。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足条件的可见任务数。"
+        }
+      },
+      "title": "ListMessageReplayTasksResponse 可见任务列表。"
+    },
+    "iot.data.v1.MessageReplayResult": {
+      "type": "object",
+      "properties": {
+        "messageCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "扫描的报文数。",
+          "readOnly": true
+        },
+        "replayedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "成功重算的报文数。",
+          "readOnly": true
+        },
+        "truncatedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "原文被截断而未处理的报文数。",
+          "readOnly": true
+        },
+        "rejectedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "解码或校验未通过的报文数。",
+          "readOnly": true
+        },
+        "writtenRowCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "写入的行数。",
+          "readOnly": true
+        },
+        "expiredRowCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "超出保留期而跳过的行数。",
+          "readOnly": true
+        }
+      },
+      "title": "MessageReplayResult 分开统计报文处理与行写入，单条报文可产生多行。"
+    },
+    "iot.data.v1.MessageReplayTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "任务资源名，格式 messageReplayTasks/{message_replay_task}。"
+        },
+        "product": {
+          "type": "string",
+          "title": "产品资源名。"
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "同一产品的可见设备列表，不允许重复或已删除设备。"
+        },
+        "receiveStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "报文接收时间起点（含），不得早于创建时刻前 15 天。"
+        },
+        "receiveEndTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "报文接收时间终点（不含），不得晚于创建时刻。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.MessageReplayTask.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已提交的进度百分比。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "任务创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "实际开始时间。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败后提供脱敏错误状态。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "是否已请求取消。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者，格式 user:\u003cID\u003e。",
+          "readOnly": true
+        },
+        "result": {
+          "$ref": "#/definitions/iot.data.v1.MessageReplayResult",
+          "title": "已处理的报文与行数，不包含报文原文。",
+          "readOnly": true
+        }
+      },
+      "title": "MessageReplayTask 固定创建时的设备与接收时间范围，只重算未截断、非模拟且未命中去重窗口的报文。",
+      "required": [
+        "product",
+        "devices",
+        "receiveStartTime",
+        "receiveEndTime"
+      ]
+    },
+    "iot.data.v1.MessageReplayTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 等待执行。\n - STATE_RUNNING: 执行中。\n - STATE_SUCCEEDED: 重算成功。\n - STATE_FAILED: 重算失败。\n - STATE_CANCELED: 已取消，已经写入的结果仍然保留。",
+      "title": "State 是长任务状态。"
+    },
+    "iot.data.v1.MessageReplayTaskService.CancelMessageReplayTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的幂等 UUIDv4。"
+        }
+      },
+      "title": "CancelMessageReplayTaskRequest 请求取消任务。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

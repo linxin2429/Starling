@@ -305,11 +305,11 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 | 身份 | 变量 | 权限 |
 |---|---|---|
 | `admin` | `IOT_S3_ADMIN_ACCESS_KEY` / `IOT_S3_ADMIN_SECRET_KEY` | 全部（建桶、生命周期等运维操作） |
-| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 6 个非导出 bucket 的 Read、Write、List、Tagging；不能建删桶 |
-| `iot-device` | `IOT_S3_DEVICE_ACCESS_KEY` / `IOT_S3_DEVICE_SECRET_KEY` | 仅允许读写 `iot-exports/{tenant}/device/*` |
-| `iot-alarm` | `p3/s3_alarm_secret_key` | 仅允许读写 `iot-exports/{tenant}/alarm/*` |
-| `iot-data-api` | `p3/s3_data_api_secret_key` | 仅允许读写 `iot-exports/{tenant}/data/*`，暂存对象不签发 |
-| `iot-data-writer` | `p3/s3_data_writer_secret_key` | 只读 `iot-exports/{tenant}/data/rollup/*`，不能访问聚合暂存 |
+| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 允许读写、列举和标记固件、视频、边缘、归档及可观测性桶，无权访问 `iot-files` 和 `iot-exports`，不能建删桶 |
+| `iot-device` | `IOT_S3_DEVICE_ACCESS_KEY` / `IOT_S3_DEVICE_SECRET_KEY` | 仅允许读写和列举 `iot-exports/{tenant}/device/*` 与 `iot-files/{tenant}/device/*` |
+| `iot-alarm` | `p3/s3_alarm_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/alarm/*` |
+| `iot-data-api` | `p3/s3_data_api_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/data/*`，暂存对象不签发 |
+| `iot-data-writer` | `p3/s3_data_writer_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/data/*`，供清理导出结果、聚合暂存和降采样对象 |
 
 bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`、`iot-archive`、`iot-observability`（设计文档 §5.5），由 s3-init 幂等创建。客户端使用 path-style 访问，endpoint 为 `http://127.0.0.1:8333`，region 任意（如 `us-east-1`），校验和设为 `WhenRequired`。
 

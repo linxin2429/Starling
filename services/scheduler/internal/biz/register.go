@@ -16,6 +16,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/quota"
 )
 
 // RegisterOptions 是登记和取消共用的事务依赖及每次调用的并行上限。
@@ -34,13 +35,13 @@ type RegisterOptions struct {
 // Registrar 在每个租户的事务内合并同一身份的操作。
 type Registrar struct {
 	opts  RegisterOptions
-	quota quota
+	quota timerQuota
 }
 
 // NewRegistrar 创建进程内共享的登记用例和配额计数器。
 func NewRegistrar(o RegisterOptions) *Registrar {
-	return &Registrar{opts: o, quota: quota{
-		limit: o.Quota, clock: o.Clock, repo: o.Repo, logger: o.Logger, states: make(map[account]*estimate),
+	return &Registrar{opts: o, quota: timerQuota{
+		clock: o.Clock, repo: o.Repo, logger: o.Logger, states: new(quota.Counter[account]),
 	}}
 }
 
@@ -139,15 +140,15 @@ func (r *Registrar) write(ctx context.Context, b *tenantBatch) error {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
 	b.keys = slices.Compact(b.keys)
-	pending := reservation{account: b.account}
+	pending := r.quota.begin(b.account)
 	for retries := 0; ; retries++ {
 		err := r.opts.Tx.InTx(ctx, b.tenant, func(ctx context.Context) error {
 			// 死锁与序列化失败时，事务管理器也可能自行从头再执行回调。
-			r.quota.finish(ctx, &pending, false)
+			r.quota.finish(ctx, pending, false)
 			b.near = nil
-			return r.fold(ctx, b, &pending)
+			return r.fold(ctx, b, pending)
 		})
-		r.quota.finish(ctx, &pending, err == nil)
+		r.quota.finish(ctx, pending, err == nil)
 		if err == nil {
 			break
 		}
@@ -231,7 +232,7 @@ func (r *Registrar) decide(ctx context.Context, op operation, old *Timer, now ti
 	if !d.NeedsQuota {
 		return d, nil
 	}
-	ok, err := r.quota.take(ctx, p)
+	ok, err := p.Take(ctx, r.opts.Quota)
 	if err != nil {
 		return Decision{}, err
 	}

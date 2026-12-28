@@ -88,7 +88,7 @@ func (l *lab) lookup(ctx context.Context, d Device) (session.Session, error) {
 	if err != nil {
 		return session.Session{}, err
 	}
-	return session.Decode(fields)
+	return (session.DeviceKey{ProductKey: d.ProductKey, DeviceName: d.Name}).Decode(fields)
 }
 
 func parallel(ctx context.Context, count, workers int, rps float64, fn func(context.Context, int) error) error {

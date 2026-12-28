@@ -52,7 +52,7 @@ type AlarmPolicy struct {
 	Escalations []*AlarmEscalation `protobuf:"bytes,9,rep,name=escalations,proto3" json:"escalations,omitempty"`
 	// 存在时按阶段封桶，缺省直接通知。
 	Storm *AlarmStorm `protobuf:"bytes,10,opt,name=storm,proto3" json:"storm,omitempty"`
-	// 单层显式父离线抑制。
+	// 单层父设备离线抑制，可按网关归属自动确定父子关系。
 	Inhibition *AlarmInhibition `protobuf:"bytes,11,opt,name=inhibition,proto3" json:"inhibition,omitempty"`
 	// 最近提交的期望修订。
 	DesiredRevision int64 `protobuf:"varint,12,opt,name=desired_revision,json=desiredRevision,proto3" json:"desired_revision,omitempty"`
@@ -1607,17 +1607,21 @@ func (x *AlarmStorm) GetThreshold() int32 {
 	return 0
 }
 
-// AlarmInhibition 单层显式父子关系。
+// AlarmInhibition 通过显式列表或当前网关归属确定单层父子关系。
 type AlarmInhibition struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 父策略，必须为离线策略。
 	ParentPolicyId string `protobuf:"bytes,1,opt,name=parent_policy_id,json=parentPolicyId,proto3" json:"parent_policy_id,omitempty"`
-	// 父设备。
+	// 显式父设备 ID，仅 by_gateway 为假时必填。
 	ParentDeviceId string `protobuf:"bytes,2,opt,name=parent_device_id,json=parentDeviceId,proto3" json:"parent_device_id,omitempty"`
-	// 受该父设备抑制的子设备。
+	// 受该父设备抑制的子设备，仅 by_gateway 为假时必填。
 	ChildDeviceIds []string `protobuf:"bytes,3,rep,name=child_device_ids,json=childDeviceIds,proto3" json:"child_device_ids,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 按网关归属自动确定父子关系，缺省沿用显式列表。
+	// (-- api-linter: core::0140::prepositions=disabled
+	//     aip.dev/not-precedent: P4 共享契约固定使用 by_gateway 表示抑制关系取自网关归属。 --)
+	ByGateway     bool `protobuf:"varint,4,opt,name=by_gateway,json=byGateway,proto3" json:"by_gateway,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AlarmInhibition) Reset() {
@@ -1669,6 +1673,13 @@ func (x *AlarmInhibition) GetChildDeviceIds() []string {
 		return x.ChildDeviceIds
 	}
 	return nil
+}
+
+func (x *AlarmInhibition) GetByGateway() bool {
+	if x != nil {
+		return x.ByGateway
+	}
+	return false
 }
 
 var File_iot_alarm_v1_alarm_policy_service_proto protoreflect.FileDescriptor
@@ -1821,11 +1832,14 @@ const file_iot_alarm_v1_alarm_policy_service_proto_rawDesc = "" +
 	"AlarmStorm\x12F\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\x13\xe2A\x01\x01\xbaH\f\xaa\x01\t\"\x03\b\xac\x022\x02\b\x05R\x06window\x12/\n" +
 	"\tthreshold\x18\x02 \x01(\x05B\x11\xe2A\x01\x01\xbaH\n" +
-	"\xd8\x01\x01\x1a\x05\x18\xe8\a(\x02R\tthreshold\"\xc5\x01\n" +
+	"\xd8\x01\x01\x1a\x05\x18\xe8\a(\x02R\tthreshold\"\x8f\x04\n" +
 	"\x0fAlarmInhibition\x126\n" +
-	"\x10parent_policy_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x0eparentPolicyId\x126\n" +
-	"\x10parent_device_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x0eparentDeviceId\x12B\n" +
-	"\x10child_device_ids\x18\x03 \x03(\tB\x18\xe2A\x01\x02\xbaH\x11\x92\x01\x0e\b\x01\x10\xe8\a\x18\x01\"\x05r\x03\xb0\x01\x01R\x0echildDeviceIds2\xab\x13\n" +
+	"\x10parent_policy_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x0eparentPolicyId\x129\n" +
+	"\x10parent_device_id\x18\x02 \x01(\tB\x0f\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x0eparentDeviceId\x12@\n" +
+	"\x10child_device_ids\x18\x03 \x03(\tB\x16\xe2A\x01\x01\xbaH\x0f\x92\x01\f\x10\xe8\a\x18\x01\"\x05r\x03\xb0\x01\x01R\x0echildDeviceIds\x12#\n" +
+	"\n" +
+	"by_gateway\x18\x04 \x01(\bB\x04\xe2A\x01\x01R\tbyGateway:\xa1\x02\xbaH\x9d\x02\x1a\x9a\x02\n" +
+	"\x18alarm_inhibition.devices\x12i自动按网关抑制时禁止填写父子设备，显式抑制时必须同时指定父设备和子设备\x1a\x92\x01this.by_gateway ? this.parent_device_id == '' && size(this.child_device_ids) == 0 : this.parent_device_id != '' && size(this.child_device_ids) > 02\xab\x13\n" +
 	"\x12AlarmPolicyService\x12\x9e\x01\n" +
 	"\x0eGetAlarmPolicy\x12#.iot.alarm.v1.GetAlarmPolicyRequest\x1a\x19.iot.alarm.v1.AlarmPolicy\"L\xdaA\x04name\xc2\xf3\x18\x1b\n" +
 	"\x16alarm:alarmPolicy:read\"\x01\x01\x82\xd3\xe4\x93\x02 \x12\x1e/api/v1/{name=alarmPolicies/*}\x12\xa2\x01\n" +

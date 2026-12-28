@@ -63,7 +63,7 @@ service SecurityPolicyService {
   }
 
   // UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、
-  // captcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。
+  // captcha_policy、session_policy、mfa_policy、login_ip_allowlist（以及它们的子字段）。
   // 以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：
   // - 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；
   //   "*" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。
@@ -89,7 +89,7 @@ service SecurityPolicyService {
 
 // SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。
 // 下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，
-// 服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（MFA 偏差的补偿控制，设计文档第 14 节）：
+// 服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（设计文档第 14 节）：
 // max_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。
 message SecurityPolicy {
   option (google.api.resource) = {
@@ -213,7 +213,7 @@ message SecurityPolicy {
         lte: {seconds: 604800}
       }
     ];
-    // 绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时（MFA 前移前的补偿控制）。
+    // 绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时。
     google.protobuf.Duration absolute_timeout = 2 [
       (google.api.field_behavior) = OPTIONAL,
       (buf.validate.field).duration = {
@@ -229,6 +229,24 @@ message SecurityPolicy {
         lte: 50
       },
       (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+  }
+
+  // MfaPolicy 多因素认证策略，不能取消对管理员的要求。
+  message MfaPolicy {
+    // Enforcement 必须完成多因素认证的用户范围。
+    enum Enforcement {
+      // 未指定。
+      ENFORCEMENT_UNSPECIFIED = 0;
+      // 管理员和持有审计读取权限的用户（默认）。
+      ENFORCEMENT_ADMINS = 1;
+      // 全部用户。平台租户固定为此项。
+      ENFORCEMENT_ALL = 2;
+    }
+    // 强制启用范围，省略时按管理员必须启用处理。
+    Enforcement enforcement = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).enum.defined_only = true
     ];
   }
 
@@ -265,6 +283,8 @@ message SecurityPolicy {
   google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 乐观锁标记（AIP-154）。
   string etag = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 多因素认证策略，未指定时要求管理员启用。
+  MfaPolicy mfa_policy = 9 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // GetSecurityPolicyRequest 获取安全策略的请求。

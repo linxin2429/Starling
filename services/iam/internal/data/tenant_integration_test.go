@@ -326,7 +326,7 @@ func TestTenantProvisionRollback(t *testing.T) {
 	newUsecase := func(a biz.Auditor) *biz.TenantUsecase {
 		return biz.NewTenantUsecase(biz.TenantDeps{
 			Tx: e.tx, Tenants: tenants, Repo: data.NewTenantRepo(e.data), Catalog: cat,
-			Features: biz.NewFeatureGate(cat, tenants, nil),
+			Features: biz.NewFeatureGate(cat, tenants),
 			Templates: biz.NewCatalogSyncer(e.tx, cat, tenants, data.NewBuiltinRoleRepo(e.data), e.versions, a,
 				idgen.V7{}, nil),
 			Roles: data.NewRoleRepo(e.data), Users: data.NewUserRepo(e.data),

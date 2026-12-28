@@ -25,18 +25,33 @@ func NewBuiltinRoleRepo(d *Data) *BuiltinRoleRepo { return &BuiltinRoleRepo{d: d
 
 // ListBuiltinRoles 实现 biz.BuiltinRoleRepo。
 func (r *BuiltinRoleRepo) ListBuiltinRoles(ctx context.Context, tenantID uuid.UUID) ([]biz.BuiltinRole, error) {
-	var rows []roleModel
-	err := r.d.conn(ctx).Select("id", "code", "template_code", "data_scope").
-		Where("tenant_id = ? AND template_code IS NOT NULL", tenantID).Order("code").Find(&rows).Error
+	// 一次读取升级前的完整权限，保留尚未授予任何权限的角色。
+	var rows []struct {
+		ID           uuid.UUID
+		Code         string
+		TemplateCode string
+		DataScope    string
+		Permissions  textArray
+	}
+	err := r.d.conn(ctx).Table("role AS r").
+		Select(`r.id, r.code, r.template_code, r.data_scope,
+			array_agg(p.permission ORDER BY p.permission COLLATE "C")
+			FILTER (WHERE p.permission IS NOT NULL) AS permissions`).
+		Joins("LEFT JOIN role_permission AS p ON p.tenant_id = r.tenant_id AND p.role_id = r.id").
+		Where("r.tenant_id = ? AND r.template_code IS NOT NULL", tenantID).
+		Group("r.id").Order("r.code").Find(&rows).Error
 	if err != nil {
 		return nil, wrap("读取内置角色", err)
 	}
 	out := make([]biz.BuiltinRole, 0, len(rows))
 	for i := range rows {
 		row := &rows[i]
-		scope, _ := biz.ParseDataScope(row.DataScope)
+		scope, ok := biz.ParseDataScope(row.DataScope)
+		if !ok {
+			return nil, fmt.Errorf("内置角色 %s 的数据范围 %q 非法", row.ID, row.DataScope)
+		}
 		out = append(out, biz.BuiltinRole{
-			ID: row.ID, Code: row.Code, TemplateCode: deref(row.TemplateCode), DataScope: scope,
+			ID: row.ID, Code: row.Code, TemplateCode: row.TemplateCode, DataScope: scope, Permissions: row.Permissions,
 		})
 	}
 	return out, nil

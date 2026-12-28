@@ -17,6 +17,19 @@ var (
 	ErrFeatureNotEnabled       = errorx.FailedPrecondition("FEATURE_NOT_ENABLED", "租户未开通该功能")
 	ErrSecurityPolicyInvalid   = errorx.InvalidArgument("SECURITY_POLICY_INVALID", "安全策略超出平台允许的范围")
 
+	// ErrTenantNotDisabled 表示申请注销前必须先停用租户。
+	ErrTenantNotDisabled = errorx.FailedPrecondition("TENANT_NOT_DISABLED", "请先停用租户，再申请注销")
+	// ErrTenantDeleting 表示租户在注销冷静期内，不能被修改、停用或启用。
+	ErrTenantDeleting = errorx.FailedPrecondition("TENANT_DELETING", "租户处于注销冷静期")
+	// ErrTenantNotDeleting 表示没有可撤回的注销申请。
+	ErrTenantNotDeleting = errorx.FailedPrecondition("TENANT_NOT_DELETING", "租户没有可撤回的注销申请")
+	// ErrTenantPurgeStarted 表示已进入不可撤回的清除阶段。
+	ErrTenantPurgeStarted = errorx.FailedPrecondition("TENANT_PURGE_STARTED", "租户数据已开始清除")
+	// ErrTenantPurgeDisabled 表示平台尚未开放注销申请。
+	ErrTenantPurgeDisabled = errorx.FailedPrecondition("TENANT_PURGE_DISABLED", "租户注销功能未启用")
+	// ErrTenantPurgeNotFound 表示租户从未申请注销。
+	ErrTenantPurgeNotFound = errorx.NotFound("TENANT_PURGE_NOT_FOUND", "租户没有注销记录")
+
 	ErrUserNotFound        = errorx.NotFound("USER_NOT_FOUND", "用户不存在")
 	ErrUsernameDuplicated  = errorx.AlreadyExists("USERNAME_DUPLICATED", "登录名已存在")
 	ErrUserDisabled        = errorx.FailedPrecondition("USER_DISABLED", "用户已禁用")
@@ -32,6 +45,63 @@ var (
 	ErrRefreshTokenInvalid = errorx.Unauthenticated("REFRESH_TOKEN_INVALID", "登录已失效，请重新登录")
 	ErrRefreshTokenReused  = errorx.Unauthenticated("REFRESH_TOKEN_REUSED", "检测到令牌重复使用，会话已注销，请重新登录")
 	ErrSessionNotFound     = errorx.NotFound("USER_SESSION_NOT_FOUND", "会话不存在")
+
+	// ErrMFARequired 表示刷新令牌或过期改密需要完成第二步。
+	ErrMFARequired = errorx.Unauthenticated("MFA_REQUIRED", "请先完成多因素认证")
+	// ErrMFACodeInvalid 表示验证码校验失败或恢复码已使用。
+	ErrMFACodeInvalid = errorx.InvalidArgument("MFA_CODE_INVALID", "验证码或恢复码无效")
+	// ErrMFAChallengeInvalid 表示挑战过期、来源变化或验证次数用尽。
+	ErrMFAChallengeInvalid = errorx.Unauthenticated("MFA_CHALLENGE_INVALID", "多因素认证挑战已失效，请重新登录")
+	// ErrMFANotEnrolled 表示用户尚未绑定验证器。
+	ErrMFANotEnrolled = errorx.FailedPrecondition("MFA_NOT_ENROLLED", "尚未绑定验证器")
+	// ErrMFAAlreadyEnrolled 表示同一用户已绑定验证器。
+	ErrMFAAlreadyEnrolled = errorx.FailedPrecondition("MFA_ALREADY_ENROLLED", "已绑定验证器")
+	// ErrMFAEnforced 表示当前策略禁止停用验证器。
+	ErrMFAEnforced = errorx.FailedPrecondition("MFA_ENFORCED", "当前安全策略要求启用多因素认证")
+	// ErrReauthenticationRequired 表示无本地口令的用户须建立新会话。
+	ErrReauthenticationRequired = errorx.FailedPrecondition("REAUTHENTICATION_REQUIRED", "请重新登录后操作")
+
+	// ErrRoleSeparationConflict 表示角色权限并集违反职责分离约束。
+	ErrRoleSeparationConflict = errorx.FailedPrecondition("ROLE_SEPARATION_CONFLICT", "角色组合违反职责分离要求")
+	// ErrOfficerLastSecurityAdmin 防止免去最后一名在用的安全管理员。
+	ErrOfficerLastSecurityAdmin = errorx.FailedPrecondition("OFFICER_LAST_SECURITY_ADMIN", "不能免去最后一名在用的安全管理员")
+	// ErrOfficerIdentityLinked 表示已关联外部身份，不能担任安全管理员或审计员。
+	ErrOfficerIdentityLinked = errorx.FailedPrecondition("OFFICER_IDENTITY_LINKED", "已关联外部身份的用户不能担任该职务")
+
+	// ErrIdentityProviderNotFound 表示身份源不存在或不可见。
+	ErrIdentityProviderNotFound = errorx.NotFound("IDENTITY_PROVIDER_NOT_FOUND", "身份源不存在")
+	// ErrIdentityProviderNameDuplicated 表示同一租户已使用此身份源名称。
+	ErrIdentityProviderNameDuplicated = errorx.AlreadyExists("IDENTITY_PROVIDER_NAME_DUPLICATED", "身份源名称已存在")
+	// ErrIdentityProviderInUse 表示已存在关联，不能修改身份归属参数。
+	ErrIdentityProviderInUse = errorx.FailedPrecondition("IDENTITY_PROVIDER_IN_USE", "身份源仍在使用")
+	// ErrIdentityProviderUnavailable 表示目录或身份源连接、TLS 或协议失败。
+	ErrIdentityProviderUnavailable = errorx.Unavailable("IDENTITY_PROVIDER_UNAVAILABLE", "身份源暂不可用")
+	// ErrIdentityNotLinked 表示该外部身份尚未关联用户。
+	ErrIdentityNotLinked = errorx.FailedPrecondition("IDENTITY_NOT_LINKED", "尚未关联该外部身份")
+	// ErrIdentityAlreadyLinked 表示该外部身份或当前用户已有关联。
+	ErrIdentityAlreadyLinked = errorx.AlreadyExists("IDENTITY_ALREADY_LINKED", "外部身份已关联")
+	// ErrIdentityUsernameConflict 表示自动开通时用户名不合法或已被占用。
+	ErrIdentityUsernameConflict = errorx.AlreadyExists("IDENTITY_USERNAME_CONFLICT", "外部登录名不可用")
+	// ErrIdentityStateInvalid 表示 OIDC 授权状态或浏览器绑定校验失败。
+	ErrIdentityStateInvalid = errorx.Unauthenticated("IDENTITY_STATE_INVALID", "外部登录校验失败，请重新登录")
+	// ErrLastCredential 防止解除最后一种可用的登录方式。
+	ErrLastCredential = errorx.FailedPrecondition("LAST_CREDENTIAL", "不能解除最后一种登录方式")
+
+	// ErrResourceGrantNotFound 表示资源授权不存在或不可见。
+	ErrResourceGrantNotFound = errorx.NotFound("RESOURCE_GRANT_NOT_FOUND", "资源授权不存在")
+	// ErrResourceGrantDuplicated 表示主体对该分组已获授权。
+	ErrResourceGrantDuplicated = errorx.AlreadyExists("RESOURCE_GRANT_DUPLICATED", "资源授权已存在")
+
+	// ErrIAMTaskNotFound 表示导入或导出任务不存在或不可见。
+	ErrIAMTaskNotFound = errorx.NotFound("IAM_TASK_NOT_FOUND", "导入或导出任务不存在")
+	// ErrIAMTaskFinished 表示任务已结束，不能取消。
+	ErrIAMTaskFinished = errorx.FailedPrecondition("IAM_TASK_FINISHED", "导入或导出任务已结束")
+	// ErrIAMTaskFileUnavailable 表示结果文件未就绪、不存在或已过期。
+	ErrIAMTaskFileUnavailable = errorx.FailedPrecondition("IAM_TASK_FILE_UNAVAILABLE", "任务结果文件不可用")
+	// ErrUserImportFileInvalid 表示导入文件的格式或内容不符合约定。
+	ErrUserImportFileInvalid = errorx.InvalidArgument("USER_IMPORT_FILE_INVALID", "用户导入文件不合法")
+	// ErrLogExportTooLarge 表示导出的日志超过 100 万行。
+	ErrLogExportTooLarge = errorx.FailedPrecondition("LOG_EXPORT_TOO_LARGE", "导出超过 100 万行，请缩小范围")
 
 	ErrDepartmentNotFound       = errorx.NotFound("DEPARTMENT_NOT_FOUND", "部门不存在")
 	ErrDepartmentNameDuplicated = errorx.AlreadyExists("DEPARTMENT_NAME_DUPLICATED", "同级部门名称重复")

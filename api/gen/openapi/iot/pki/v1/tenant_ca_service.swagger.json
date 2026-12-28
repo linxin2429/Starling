@@ -1,0 +1,661 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling PKI API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "TenantCaService",
+      "description": "TenantCaService 管理租户自有 CA。读写均要求全部数据范围，平台管理员不能代租户变更信任。\n范围不足时列表为空，按名查询返回 PKI_TENANT_CA_NOT_FOUND，写入返回 PERMISSION_DENIED。\n所有写方法均审计。只有导入 CRL 可以由应用自动执行。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/tenantCas": {
+      "get": {
+        "summary": "ListTenantCas 列出租户 CA，按 state 和 product 过滤，默认按 create_time 降序。",
+        "operationId": "TenantCaService_ListTenantCas",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.ListTenantCasResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 时按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌，变更条件须重新查询。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数，不能与 page_token 同时使用。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件，支持 state 和 product 的等值条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序字段，支持 create_time 和 create_time desc（默认）。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      },
+      "post": {
+        "summary": "CreateTenantCa 登记 CA 与允许接入的产品，使用证书指纹与产品集合校验请求幂等。\n返回待验证的资源和有效期为 24 小时的验证码。持有证明通过前不能用于认证。",
+        "operationId": "TenantCaService_CreateTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "description": "待登记的 CA，必须提供显示名、证书和产品列表。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    },
+    "/api/v1/tenantCas/{tenantCa}": {
+      "get": {
+        "summary": "GetTenantCa 按资源名读取租户 CA。",
+        "operationId": "TenantCaService_GetTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteTenantCa 删除 CA，必须携带 etag。已验证的 CA 返回 DELETING 并异步吊销其证书。\n待验证的 CA 则立即删除，返回删除前的内容。",
+        "operationId": "TenantCaService_DeleteTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "必须携带资源版本，可由 REST 的 If-Match 传递。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateTenantCa 更新显示名或产品集合，必须携带 etag，证书不可变。\n移除某个产品后，该产品已绑定的证书一并失效，已建会话最迟在下次复核时断开。",
+        "operationId": "TenantCaService_UpdateTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "tenantCa",
+            "description": "待更新的租户 CA，name 和 etag 必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，1～64 字符。创建时及更新此字段时必填。"
+                },
+                "certificatePem": {
+                  "type": "string",
+                  "title": "单张 X.509 v3 CA 证书，PEM 不超过 16 KiB，解码后 DER 不超过 8192 字节。创建后不可修改。"
+                },
+                "products": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "允许接入的产品资源名，创建和更新此字段时须有 1～100 个不同的、已发布且开启 X.509 的本租户产品。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.pki.v1.TenantCa.State",
+                  "title": "管理状态。",
+                  "readOnly": true
+                },
+                "fingerprintSha256": {
+                  "type": "string",
+                  "title": "CA 证书 DER 的 SHA-256，64 位小写十六进制。",
+                  "readOnly": true
+                },
+                "subject": {
+                  "type": "string",
+                  "title": "CA 证书主体名称。",
+                  "readOnly": true
+                },
+                "verificationCode": {
+                  "type": "string",
+                  "title": "持有证明的验证码，32 位 Base62 随机串。仅待验证时返回。",
+                  "readOnly": true
+                },
+                "verificationExpireTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "验证码失效时刻，过期后需要删除并重新登记。",
+                  "readOnly": true
+                },
+                "crlNumber": {
+                  "type": "string",
+                  "title": "最近导入的 CRL 编号，十进制字符串，未导入时为空。",
+                  "readOnly": true
+                },
+                "crlUpdateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近导入的 CRL 的 thisUpdate。",
+                  "readOnly": true
+                },
+                "startTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "证书生效时间。",
+                  "readOnly": true
+                },
+                "expireTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "证书到期时间。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "登记时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后修改时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记。Update 和 Delete 必须携带本值，也可由 REST 的 If-Match 传递。"
+                }
+              },
+              "title": "待更新的租户 CA，name 和 etag 必填。",
+              "required": [
+                "displayName",
+                "certificatePem",
+                "products"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "只允许 display_name、products。省略时按非空可修改字段更新。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    },
+    "/api/v1/tenantCas/{tenantCa}:disable": {
+      "post": {
+        "summary": "DisableTenantCa 停用 CA，拒绝新的证书绑定。已有绑定可继续使用。",
+        "operationId": "TenantCaService_DisableTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCaService.DisableTenantCaBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    },
+    "/api/v1/tenantCas/{tenantCa}:enable": {
+      "post": {
+        "summary": "EnableTenantCa 重新启用已通过验证的 CA，允许新建证书绑定。",
+        "operationId": "TenantCaService_EnableTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCaService.EnableTenantCaBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    },
+    "/api/v1/tenantCas/{tenantCa}:importCrl": {
+      "post": {
+        "summary": "ImportTenantCaCrl 导入由该 CA 签发、包含编号的完整吊销列表，最多 10000 项。\n编号必须递增，同编号同摘要幂等。新列表缺失的旧序列号仍保持吊销。\n新绑定立即被拒绝，已绑定的证书在 1 分钟内吊销。",
+        "operationId": "TenantCaService_ImportTenantCaCrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCaService.ImportTenantCaCrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    },
+    "/api/v1/tenantCas/{tenantCa}:verify": {
+      "post": {
+        "summary": "VerifyTenantCa 核验由该 CA 直接签发、CN 等于验证码且在有效期内的验证证书。\n验证通过后启用。同一 CA 已启用时幂等返回，不保存验证证书。",
+        "operationId": "TenantCaService_VerifyTenantCa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenantCa",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.pki.v1.TenantCaService.VerifyTenantCaBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantCaService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.pki.v1.ListTenantCasResponse": {
+      "type": "object",
+      "properties": {
+        "tenantCas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.pki.v1.TenantCa"
+          },
+          "title": "当前页的 CA。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页的令牌，没有后续页时为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足过滤条件的总数。"
+        }
+      },
+      "title": "ListTenantCasResponse 返回当前页与符合条件的总数。"
+    },
+    "iot.pki.v1.TenantCa": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，由服务端分配。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，1～64 字符。创建时及更新此字段时必填。"
+        },
+        "certificatePem": {
+          "type": "string",
+          "title": "单张 X.509 v3 CA 证书，PEM 不超过 16 KiB，解码后 DER 不超过 8192 字节。创建后不可修改。"
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "允许接入的产品资源名，创建和更新此字段时须有 1～100 个不同的、已发布且开启 X.509 的本租户产品。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.pki.v1.TenantCa.State",
+          "title": "管理状态。",
+          "readOnly": true
+        },
+        "fingerprintSha256": {
+          "type": "string",
+          "title": "CA 证书 DER 的 SHA-256，64 位小写十六进制。",
+          "readOnly": true
+        },
+        "subject": {
+          "type": "string",
+          "title": "CA 证书主体名称。",
+          "readOnly": true
+        },
+        "verificationCode": {
+          "type": "string",
+          "title": "持有证明的验证码，32 位 Base62 随机串。仅待验证时返回。",
+          "readOnly": true
+        },
+        "verificationExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "验证码失效时刻，过期后需要删除并重新登记。",
+          "readOnly": true
+        },
+        "crlNumber": {
+          "type": "string",
+          "title": "最近导入的 CRL 编号，十进制字符串，未导入时为空。",
+          "readOnly": true
+        },
+        "crlUpdateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近导入的 CRL 的 thisUpdate。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "证书生效时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "证书到期时间。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "登记时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后修改时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记。Update 和 Delete 必须携带本值，也可由 REST 的 If-Match 传递。"
+        }
+      },
+      "title": "TenantCa 是租户登记的设备证书直接签发者，仅持有公开证书。",
+      "required": [
+        "displayName",
+        "certificatePem",
+        "products"
+      ]
+    },
+    "iot.pki.v1.TenantCa.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_PENDING_VERIFICATION",
+        "STATE_ENABLED",
+        "STATE_DISABLED",
+        "STATE_DELETING"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_PENDING_VERIFICATION: 等待证明 CA 私钥的持有权。\n - STATE_ENABLED: 允许校验已有绑定和新建绑定。\n - STATE_DISABLED: 只允许校验已有绑定。\n - STATE_DELETING: 不再信任该 CA，正在逐批吊销其签发的设备证书。",
+      "title": "State 为信任锚的管理状态。证书有效期独立于状态。"
+    },
+    "iot.pki.v1.TenantCaService.DisableTenantCaBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的资源版本，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableTenantCaRequest 停用租户 CA。"
+    },
+    "iot.pki.v1.TenantCaService.EnableTenantCaBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "期望的资源版本，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。"
+        }
+      },
+      "title": "EnableTenantCaRequest 启用已通过验证的租户 CA。"
+    },
+    "iot.pki.v1.TenantCaService.ImportTenantCaCrlBody": {
+      "type": "object",
+      "properties": {
+        "crl": {
+          "type": "string",
+          "format": "byte",
+          "title": "DER 格式的完整 CRL，最多 1 MiB、10000 项。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "期望的资源版本，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。"
+        }
+      },
+      "title": "ImportTenantCaCrlRequest 提交完整的吊销列表。",
+      "required": [
+        "crl"
+      ]
+    },
+    "iot.pki.v1.TenantCaService.VerifyTenantCaBody": {
+      "type": "object",
+      "properties": {
+        "verificationCertificatePem": {
+          "type": "string",
+          "title": "CN 为验证码的验证证书，PEM 格式，最多 16 KiB。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "期望的资源版本，不匹配时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成的 UUIDv4。"
+        }
+      },
+      "title": "VerifyTenantCaRequest 提交持有证明。",
+      "required": [
+        "verificationCertificatePem"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

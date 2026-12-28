@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 18 个，reason 207 个。
+- 错误枚举 19 个，reason 300 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -70,7 +70,7 @@
 
 - 定义：`iot/command/v1/errors.proto` 中的 `iot.command.v1.CommandErrorReason`
 - 默认类别：`FAILED_PRECONDITION`
-- 说明：CommandErrorReason 是 command 域（ErrorInfo.domain = command.iot）的错误原因。生成的 Reason() 去掉 COMMAND\_ERROR\_REASON\_ 前缀，例如 COMMAND\_NOT\_FOUND。同一组 reason 用于两处：北向方法返回的错误，以及指令记录的 error\_reason（Command.error\_reason、iot.event.v1.CommandRecord.error\_reason）。指令创建之后才失败时，错误的 metadata 带 command（commands/{command}），调用方可以据此读取记录。能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID\_ARGUMENT（metadata field.\*）；数据范围不足PERMISSION\_DENIED（metadata check=data\_scope）；下行限流、广播频率、同步调用与列表查询的并发 RATE\_LIMITED（metadata retry\_after\_ms）；同步调用超时、列表查询超时 TIMEOUT；scheduler、script-runner、接入节点等依赖不可用，以及 device、product 在指令创建之前超时 UNAVAILABLE；指令正在下发、request\_id 对应的请求仍在处理 CONFLICT。本服务返回 UNAVAILABLE、RATE\_LIMITED、COMMAND\_QUEUE\_FULL 时保证本次请求没有下发到设备，以后也不会下发，可以沿用同一 request\_id重试；下发与广播返回 TIMEOUT 时设备可能已执行或仍会执行，先按 metadata 的 command 或 broadcast 查询记录。没有 ErrorInfo 或 domain 为 apigw.iot 的 UNAVAILABLE、TIMEOUT 来自连接中断或网关超时，不适用上述保证，结果未知。设计见 docs/design/command.md 第 9.5 节。
+- 说明：CommandErrorReason 是 command 域（ErrorInfo.domain = command.iot）的错误原因。生成的 Reason() 去掉 COMMAND\_ERROR\_REASON\_ 前缀，例如 COMMAND\_NOT\_FOUND。同一组 reason 用于北向方法返回的错误、任务和执行明细的 error\_reason，以及指令记录的 error\_reason（Command.error\_reason、iot.event.v1.CommandRecord.error\_reason）。指令创建之后才失败时，错误的 metadata 带 command（commands/{command}），调用方可以据此读取记录。能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID\_ARGUMENT（metadata field.\*）；数据范围不足PERMISSION\_DENIED（metadata check=data\_scope）；下行限流、广播频率、同步调用与列表查询的并发 RATE\_LIMITED（metadata retry\_after\_ms）；同步调用超时、列表查询超时 TIMEOUT；scheduler、script-runner、接入节点等依赖不可用，以及 device、product 在指令创建之前超时 UNAVAILABLE；指令正在下发、request\_id 对应的请求仍在处理 CONFLICT。本服务返回 UNAVAILABLE、RATE\_LIMITED、COMMAND\_QUEUE\_FULL 时保证本次请求没有下发到设备，以后也不会下发，可以沿用同一 request\_id重试；下发与广播返回 TIMEOUT 时设备可能已执行或仍会执行，先按 metadata 的 command 或 broadcast 查询记录。没有 ErrorInfo 或 domain 为 apigw.iot 的 UNAVAILABLE、TIMEOUT 来自连接中断或网关超时，不适用上述保证，结果未知。设计见 docs/design/command.md 第 9.5 节与 docs/design/p4-jobs.md 第 7.3、7.4 节。
 
 | reason | 类别 | HTTP 状态 | 说明 |
 |---|---|---|---|
@@ -96,6 +96,20 @@
 | `COMMAND_ATTEMPTS_EXHAUSTED` | `FAILED_PRECONDITION` | 400 | 请求路径未能完成首次下发，后台重新投递达到次数上限。只出现在指令记录中。metadata：无。 |
 | `COMMAND_RULE_AUTHORIZATION_REVOKED` | `FAILED_PRECONDITION` | 400 | 已确定未写出，规则授权、成员身份、设备资格或原目标风险清单已失效。 |
 | `COMMAND_RULE_TARGET_UNSAFE` | `FAILED_PRECONDITION` | 400 | 规则目标缺少对应产品、版本或幂等证据的审核项，禁止下发。 |
+| `JOB_NOT_FOUND` | `NOT_FOUND` | 404 | 任务不存在、已过期、属于他租户或调用方不可见。 |
+| `JOB_STATE_CONFLICT` | `FAILED_PRECONDITION` | 400 | 任务当前状态不允许该操作。metadata：state。 |
+| `JOB_TARGET_INVALID` | `INVALID_ARGUMENT` | 400 | 目标列表为空、分组不存在或 CSV 格式错误。metadata：line 或 field。 |
+| `JOB_TARGET_TOO_LARGE` | `INVALID_ARGUMENT` | 400 | 匹配设备数超过任务上限。metadata：limit。 |
+| `JOB_REFERENCE_NOT_READY` | `FAILED_PRECONDITION` | 400 | 升级包状态不允许该用途，或配置不是当前生效版本。 |
+| `JOB_CONTINUOUS_CONFLICT` | `ALREADY_EXISTS` | 409 | 该产品模块已有持续型升级任务。metadata：job，仅调用方可见时提供。 |
+| `JOB_UPLOAD_NOT_READY` | `FAILED_PRECONDITION` | 400 | CSV 上传不存在、未完成、已过期或不是本人上传。 |
+| `JOB_DISABLED` | `FAILED_PRECONDITION` | 400 | 批量任务功能未开启。 |
+| `JOB_CONFIG_PUSH_CONFLICT` | `ALREADY_EXISTS` | 409 | 该产品已有未结束的配置推送任务。metadata：job，仅调用方可见时提供。 |
+| `JOB_CANCELED` | `FAILED_PRECONDITION` | 400 | 仅作执行记录原因。用户已取消任务。 |
+| `JOB_ENDED` | `FAILED_PRECONDITION` | 400 | 仅作执行记录原因。已到任务计划结束时间。 |
+| `JOB_TARGET_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 仅作执行记录原因。放行时设备已删除或超出当前授权范围。 |
+| `DEVICE_DELETED` | `FAILED_PRECONDITION` | 400 | 仅作执行记录原因。设备已被清理流程删除。 |
+| `ALREADY_APPLIED` | `FAILED_PRECONDITION` | 400 | 仅作成功记录原因。设备已经是目标版本，无须升级。 |
 
 ## iot.common.v1
 
@@ -124,6 +138,8 @@
 | `ROUTE_NOT_FOUND` | `NOT_FOUND` | 404 | HTTP 入口（pkg/httpx 的网关路由）没有与请求路径匹配的接口。metadata：无。 |
 | `METHOD_NOT_ALLOWED` | `UNIMPLEMENTED` | 405 | HTTP 入口的请求路径存在，但不接受该请求方法（含 form POST 到只有 GET 的路径）。没有对应的 gRPC 状态码，类别取 UNIMPLEMENTED。metadata：无。 |
 | `REQUEST_BODY_TOO_LARGE` | `INVALID_ARGUMENT` | 413 | 请求体超过入口配置的大小上限（SEC-62）。metadata：limit\_bytes（上限字节数）。 |
+| `PURGE_NOT_FOUND` | `NOT_FOUND` | 404 | 清理记录不存在或与目标租户不符。metadata：无。 |
+| `PURGE_ROUND_MISMATCH` | `ABORTED` | 409 | 回执轮次与编排方的当前轮次不符，参与方应重新核实。metadata：round（当前轮次）。 |
 
 ## iot.connector.v1
 
@@ -167,6 +183,10 @@
 | `DATA_INGEST_PENDING` | `UNAVAILABLE` | 503 | 数据尚未处理完毕，请在原读取轮次稍后重试。 |
 | `DATA_ROLLUP_POLICY_NOT_FOUND` | `NOT_FOUND` | 404 | 汇总策略不存在或不可见。 |
 | `DATA_ROLLUP_POLICY_EXISTS` | `ALREADY_EXISTS` | 409 | 该产品已有汇总策略。 |
+| `DATA_MESSAGE_REPLAY_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 重算任务不存在或不可见。 |
+| `DATA_MESSAGE_REPLAY_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 重算任务已成功或失败，不能取消。 |
+| `DATA_MESSAGE_REPLAY_SOURCE_EMPTY` | `FAILED_PRECONDITION` | 400 | 所选范围内没有保存的报文原文，请先开启产品调试。 |
+| `DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 重算候选报文数超过上限。metadata 为 limit 和 count。 |
 
 ## iot.device.v1
 
@@ -174,7 +194,7 @@
 
 - 定义：`iot/device/v1/errors.proto` 中的 `iot.device.v1.DeviceErrorReason`
 - 默认类别：`FAILED_PRECONDITION`
-- 说明：DeviceErrorReason 是 device 域（ErrorInfo.domain = device.iot）的错误原因。生成的 Reason() 去掉 DEVICE\_ERROR\_REASON\_ 前缀，例如 DEVICE\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA\_EXCEEDED（metadata quota：devices\_per\_tenant、device\_groups\_per\_tenant、devices\_per\_static\_group、active\_tasks\_per\_tenant、import\_uploads\_per\_tenant\_per\_day、export\_tasks\_per\_tenant\_per\_day）；批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 RATE\_LIMITED（metadata retry\_after\_ms）；字段格式与检索 DSL INVALID\_ARGUMENT（metadata field.\*，DSL 为 field.filter = "<rule> at <pos>"）；查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
+- 说明：DeviceErrorReason 是 device 域（ErrorInfo.domain = device.iot）的错误原因。生成的 Reason() 去掉 DEVICE\_ERROR\_REASON\_ 前缀，例如 DEVICE\_NOT\_FOUND。能用公共原因表达的场景不在此重复定义：etag 冲突 CONFLICT；配额 QUOTA\_EXCEEDED（metadata quota：devices\_per\_tenant、device\_groups\_per\_tenant、devices\_per\_static\_group、active\_tasks\_per\_tenant、import\_uploads\_per\_tenant\_per\_day、export\_tasks\_per\_tenant\_per\_day、sub\_devices\_per\_gateway）；批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 RATE\_LIMITED（metadata retry\_after\_ms）；字段格式与检索 DSL INVALID\_ARGUMENT（metadata field.\*，DSL 为 field.filter = "<rule> at <pos>"）；查询超过语句超时 TIMEOUT。设计见 docs/design/device.md 第 9.6 节。
 
 | reason | 类别 | HTTP 状态 | 说明 |
 |---|---|---|---|
@@ -197,6 +217,26 @@
 | `DEVICE_RULE_SCOPE_GAP` | `FAILED_PRECONDITION` | 400 | 规则范围增量超过保留水位、版本回退或事务分量不连续。重新建立基线，隔离不能证明的历史输入。 |
 | `DEVICE_ORG_TREE_CHANGED` | `FAILED_PRECONDITION` | 400 | 当前组织树与请求预期的版本不同，调用方须重新取得授权快照。 |
 | `DEVICE_SECURITY_WINDOW_CLOSED` | `FAILED_PRECONDITION` | 400 | 上报时已经超过分钟桶的封口时间，不再修改最终样本。 |
+| `DEVICE_NOT_GATEWAY` | `FAILED_PRECONDITION` | 400 | 指定的设备不属于网关产品。 |
+| `DEVICE_NOT_SUB_DEVICE` | `FAILED_PRECONDITION` | 400 | 指定的成员不属于子设备产品。metadata：device。 |
+| `DEVICE_ALREADY_ATTACHED` | `FAILED_PRECONDITION` | 400 | 子设备已挂载到其他网关。metadata：device，不泄露原网关的 ID。 |
+| `DEVICE_ALREADY_ACTIVATED` | `FAILED_PRECONDITION` | 400 | 设备已有激活时间或当前在线，不能再次动态注册。设备码 6601。 |
+| `DEVICE_REGISTRATION_NOT_ALLOWED` | `FAILED_PRECONDITION` | 400 | 注册方式未开启、产品不可用或设备不满足预注册要求。设备码 6600。 |
+| `DEVICE_REGISTRATION_SIGNATURE_INVALID` | `UNAUTHENTICATED` | 401 | 签名无效、已过期或随机串重复，不区分具体原因。设备码 6603。 |
+| `DEVICE_GROUP_GRANTED` | `PERMISSION_DENIED` | 403 | 分组仍被有效的资源授权引用，只有拥有全部数据范围的调用方可以调整成员。 |
+| `DEVICE_GROUP_IN_USE` | `FAILED_PRECONDITION` | 400 | 分组仍被有效的资源授权引用，删除分组前必须先撤销授权。 |
+| `DEVICE_SHADOW_VERSION_CONFLICT` | `ABORTED` | 409 | 设备写入的影子版本不符或无法判定写入顺序。metadata：version。设备码 6300。 |
+| `DEVICE_SHADOW_INVALID` | `INVALID_ARGUMENT` | 400 | 影子的结构、键名、数值、层数或键数不合法。metadata：rule。设备码 6301。 |
+| `DEVICE_SHADOW_TOO_LARGE` | `FAILED_PRECONDITION` | 400 | 合并后的影子超过 16 KiB，或设备上报的 params 超过 64 KiB。设备码 6302。 |
+| `DEVICE_SHADOW_WRITE_EXPIRED` | `FAILED_PRECONDITION` | 400 | 规则动作已超过截止时间，未写入期望值。 |
+| `DEVICE_PRODUCT_CONFIG_NOT_FOUND` | `NOT_FOUND` | 404 | 配置不存在，或产品没有生效版本。设备码 6700。 |
+| `DEVICE_PRODUCT_CONFIG_STATE_INVALID` | `FAILED_PRECONDITION` | 400 | 不能删除生效版本或推送非生效版本。metadata：state。 |
+| `DEVICE_FILE_NOT_FOUND` | `NOT_FOUND` | 404 | 文件不存在、不可见或未授权给请求分片的设备。设备码 404。 |
+| `DEVICE_FILE_UPLOAD_NOT_FOUND` | `NOT_FOUND` | 404 | 上传会话不存在、已放弃或过期。设备码 6501。 |
+| `DEVICE_FILE_TOO_LARGE` | `INVALID_ARGUMENT` | 400 | 单个设备文件超过大小上限。设备码 6500。 |
+| `DEVICE_FILE_QUOTA_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 租户或设备的文件用量超限。metadata：quota（file\_storage\_bytes\_per\_tenant、file\_bytes\_per\_device 或 files\_per\_device）、limit。设备码 412。 |
+| `DEVICE_FILE_CONTENT_MISMATCH` | `INVALID_ARGUMENT` | 400 | 上传的对象不存在，或大小、摘要与申请时不符。设备码 460。 |
+| `DEVICE_FILE_RANGE_INVALID` | `OUT_OF_RANGE` | 400 | 下载请求的偏移或分片大小越界。设备码 6401。 |
 
 ## iot.iam.v1
 
@@ -211,7 +251,7 @@
 | `TENANT_NOT_FOUND` | `NOT_FOUND` | 404 | 租户不存在，或调用方无权访问该租户。metadata：tenant\_id。 |
 | `TENANT_CODE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户编码已被占用（编码全平台唯一，删除后也不复用）。metadata：code。 |
 | `TENANT_DISABLED` | `FAILED_PRECONDITION` | 400 | 租户已停用：拒绝登录、刷新令牌与该租户内的写操作。只在凭据校验通过后返回，避免泄露租户状态。metadata：无。 |
-| `PLATFORM_TENANT_PROTECTED` | `FAILED_PRECONDITION` | 400 | 平台租户受保护，不能停用、修改套餐或功能覆盖（显示名可改；档位对所有租户都不可修改）。metadata：无。 |
+| `PLATFORM_TENANT_PROTECTED` | `FAILED_PRECONDITION` | 400 | 平台租户受保护，不能停用、注销或修改套餐、档位与覆盖项。metadata：无。 |
 | `PLAN_NOT_FOUND` | `NOT_FOUND` | 404 | 套餐不存在。metadata：plan。 |
 | `FEATURE_NOT_ENABLED` | `FAILED_PRECONDITION` | 400 | 租户未开通该功能（套餐与功能开关决定）。metadata：feature。 |
 | `SECURITY_POLICY_INVALID` | `INVALID_ARGUMENT` | 400 | 安全策略超出平台允许的范围（例如口令最小长度低于平台下限）。metadata：field。 |
@@ -230,6 +270,13 @@
 | `REFRESH_TOKEN_INVALID` | `UNAUTHENTICATED` | 401 | refresh token 无效、已过期，或所属会话已被吊销 / 过期（不区分）。不携带 metadata。 |
 | `REFRESH_TOKEN_REUSED` | `UNAUTHENTICATED` | 401 | 检测到已轮换的 refresh token 被重复使用，整个会话族已被吊销，必须重新登录。不携带 metadata。 |
 | `USER_SESSION_NOT_FOUND` | `NOT_FOUND` | 404 | 会话不存在、已结束，或不属于调用方可管理的用户。metadata：session\_id。 |
+| `MFA_REQUIRED` | `UNAUTHENTICATED` | 401 | 刷新时会话未满足现行策略，或过期改密缺少验证码。 |
+| `MFA_CODE_INVALID` | `INVALID_ARGUMENT` | 400 | 验证码或恢复码错误或已使用。TOTP 暂停时 metadata 为 methods=recovery\_code。 |
+| `MFA_CHALLENGE_INVALID` | `UNAUTHENTICATED` | 401 | 挑战无效、已过期、次数用尽或来源 IP 变化。 |
+| `MFA_NOT_ENROLLED` | `FAILED_PRECONDITION` | 400 | 尚未绑定验证器。 |
+| `MFA_ALREADY_ENROLLED` | `FAILED_PRECONDITION` | 400 | 已绑定验证器。 |
+| `MFA_ENFORCED` | `FAILED_PRECONDITION` | 400 | 当前安全策略要求启用多因素认证。 |
+| `REAUTHENTICATION_REQUIRED` | `FAILED_PRECONDITION` | 400 | 没有本地口令且当前会话已超过 10 分钟。 |
 | `DEPARTMENT_NOT_FOUND` | `NOT_FOUND` | 404 | 部门不存在，或调用方无权访问该部门。metadata：department\_id。 |
 | `DEPARTMENT_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 同一上级部门下显示名重复。metadata：display\_name。 |
 | `DEPARTMENT_NOT_EMPTY` | `FAILED_PRECONDITION` | 400 | 部门仍有下级部门或成员，不能删除。metadata：department\_id。 |
@@ -240,11 +287,36 @@
 | `ROLE_BUILTIN_IMMUTABLE` | `FAILED_PRECONDITION` | 400 | 内置角色的编码、权限与数据范围由平台维护，不能修改或删除。metadata：role。 |
 | `PERMISSION_PATTERN_INVALID` | `INVALID_ARGUMENT` | 400 | 权限模式格式非法（须为 {模块}:{资源}:{动作}，段可为 \*）。metadata：permission。 |
 | `PERMISSION_NOT_GRANTABLE` | `PERMISSION_DENIED` | 403 | 越权（防止越权提升）：授出的权限超出调用方自身拥有的权限或属于平台专用权限；授出的数据范围宽于调用方；或被操作的用户 / 应用的有效权限、数据范围未被调用方覆盖（目标可管理性）。metadata：check（permission / data\_scope / target），以及对应的 permission、department、user\_id 或 app\_id。 |
+| `ROLE_SEPARATION_CONFLICT` | `FAILED_PRECONDITION` | 400 | 角色权限并集跨越两类职责。metadata 包含冲突的两类名称。 |
+| `OFFICER_LAST_SECURITY_ADMIN` | `FAILED_PRECONDITION` | 400 | 不能免去最后一名在用的安全管理员。 |
+| `OFFICER_IDENTITY_LINKED` | `FAILED_PRECONDITION` | 400 | 已关联外部身份的用户不能担任该职务。 |
 | `APP_NOT_FOUND` | `NOT_FOUND` | 404 | 应用不存在，或调用方无权访问该应用。metadata：app\_id。 |
 | `APP_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 租户内应用显示名重复。metadata：display\_name。 |
 | `APP_DISABLED` | `FAILED_PRECONDITION` | 400 | 应用已禁用，不能创建或轮换访问密钥。metadata：app\_id。 |
 | `ACCESS_KEY_NOT_FOUND` | `NOT_FOUND` | 404 | 访问密钥不存在、已禁用或已过期（内部查询统一返回本原因，apigw 再映射为 SIGNATURE\_INVALID）。metadata：无。 |
 | `ACCESS_KEY_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。 |
+| `IDENTITY_PROVIDER_NOT_FOUND` | `NOT_FOUND` | 404 | 身份源不存在或不可见。 |
+| `IDENTITY_PROVIDER_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 身份源名称已存在。 |
+| `IDENTITY_PROVIDER_IN_USE` | `FAILED_PRECONDITION` | 400 | 已有关联用户，不允许修改可改变身份归属的参数。 |
+| `IDENTITY_PROVIDER_UNAVAILABLE` | `UNAVAILABLE` | 503 | 连接、TLS、协议或超时错误。metadata 只给出 stage，不回显外部响应。 |
+| `IDENTITY_NOT_LINKED` | `FAILED_PRECONDITION` | 400 | 尚未关联该外部身份。 |
+| `IDENTITY_ALREADY_LINKED` | `ALREADY_EXISTS` | 409 | 外部身份已关联。 |
+| `IDENTITY_USERNAME_CONFLICT` | `ALREADY_EXISTS` | 409 | 自动开通的登录名已被使用或格式非法，不能合并账号。 |
+| `IDENTITY_STATE_INVALID` | `UNAUTHENTICATED` | 401 | OIDC 状态、浏览器绑定、nonce 或令牌校验失败。 |
+| `LAST_CREDENTIAL` | `FAILED_PRECONDITION` | 400 | 不能解除最后一种登录方式。 |
+| `RESOURCE_GRANT_NOT_FOUND` | `NOT_FOUND` | 404 | 资源授权不存在或不可见。 |
+| `RESOURCE_GRANT_DUPLICATED` | `ALREADY_EXISTS` | 409 | 资源授权已存在。 |
+| `IAM_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 用户导入、审计或登录日志导出任务不存在或不可见。 |
+| `IAM_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 导入或导出任务已结束。 |
+| `IAM_TASK_FILE_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 结果文件未准备好、不存在或已过期。 |
+| `USER_IMPORT_FILE_INVALID` | `INVALID_ARGUMENT` | 400 | 用户导入文件不合法。metadata 为 rule。 |
+| `LOG_EXPORT_TOO_LARGE` | `FAILED_PRECONDITION` | 400 | 日志导出超过 100 万行。metadata 为 rule。 |
+| `TENANT_NOT_DISABLED` | `FAILED_PRECONDITION` | 400 | 申请注销前必须先停用租户。metadata：无。 |
+| `TENANT_DELETING` | `FAILED_PRECONDITION` | 400 | 租户处于注销冷静期，不能修改、启用或停用。metadata：无。 |
+| `TENANT_NOT_DELETING` | `FAILED_PRECONDITION` | 400 | 租户没有可撤回的注销申请。metadata：无。 |
+| `TENANT_PURGE_STARTED` | `FAILED_PRECONDITION` | 400 | 清除已开始或已完成，不能再撤回、修改或变更租户状态。metadata：无。 |
+| `TENANT_PURGE_DISABLED` | `FAILED_PRECONDITION` | 400 | 租户注销功能未启用。metadata：无。 |
+| `TENANT_PURGE_NOT_FOUND` | `NOT_FOUND` | 404 | 目标租户没有注销记录。metadata：无。 |
 
 ## iot.notify.v1
 
@@ -268,6 +340,28 @@
 | `NOTIFY_TARGET_UNVERIFIED` | `FAILED_PRECONDITION` | 400 | 地址所有权或同意尚未核实。 |
 | `NOTIFY_EGRESS_DENIED` | `PERMISSION_DENIED` | 403 | 不符合允许的出站身份、端点或一次性许可约束。 |
 
+## iot.ota.v1
+
+### OtaErrorReason
+
+- 定义：`iot/ota/v1/errors.proto` 中的 `iot.ota.v1.OtaErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：OtaErrorReason 为 ota.iot 的错误原因。字段格式错误使用公共 INVALID\_ARGUMENT，乐观锁冲突使用 CONFLICT，存储字节配额不足使用 QUOTA\_EXCEEDED，限额不可用使用 UNAVAILABLE。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `OTA_PACKAGE_NOT_FOUND` | `NOT_FOUND` | 404 | 升级包不存在、已删除或不属于当前租户。 |
+| `OTA_PRODUCT_NOT_FOUND` | `NOT_FOUND` | 404 | 产品不存在、已删除或不属于当前租户。 |
+| `OTA_DEVICE_NOT_FOUND` | `NOT_FOUND` | 404 | 设备不存在、已删除、跨租户或不在当前主体的数据范围内。 |
+| `OTA_PACKAGE_DUPLICATED` | `ALREADY_EXISTS` | 409 | 同一产品、模块、目标版本和差分源版本已存在未删除且未核对失败的升级包。 |
+| `OTA_PACKAGE_STATE_INVALID` | `FAILED_PRECONDITION` | 400 | 升级包当前状态不允许执行此操作。metadata.state 为当前状态。 |
+| `OTA_PACKAGE_UPLOAD_INVALID` | `FAILED_PRECONDITION` | 400 | 上传对象缺失或内容与声明不符。metadata.rule 为 not\_found、size\_mismatch 或 digest\_mismatch。 |
+| `OTA_PACKAGE_IN_USE` | `FAILED_PRECONDITION` | 400 | 未结束的任务仍在引用该包。metadata.job 为引用任务的资源名。 |
+| `OTA_PACKAGE_LIMIT_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 当前租户已达到 1000 个升级包的数量上限。 |
+| `OTA_SIGNING_KEY_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 创建时指定的签名密钥没有私钥，或升级包的签名密钥已移除。 |
+| `OTA_DOWNLOAD_PROTOCOL_UNSUPPORTED` | `FAILED_PRECONDITION` | 400 | 升级包超过 16 MiB，不能通过 MQTT 分片下载。 |
+| `OTA_JOB_ENDED` | `FAILED_PRECONDITION` | 400 | 任务已结束，不能再次准备升级。 |
+
 ## iot.pki.v1
 
 ### PkiErrorReason
@@ -284,6 +378,16 @@
 | `PKI_CSR_INVALID` | `INVALID_ARGUMENT` | 400 | CSR 的格式、签名、算法、公钥或 CN 不合规，不回显请求体。 |
 | `PKI_VALIDITY_INVALID` | `INVALID_ARGUMENT` | 400 | 有效期超出签发策略或 CA 的剩余有效期。 |
 | `PKI_ISSUER_NOT_FOUND` | `NOT_FOUND` | 404 | 中间 CA 不存在或不再提供吊销列表。 |
+| `PKI_TENANT_CA_NOT_FOUND` | `NOT_FOUND` | 404 | 租户 CA 不存在、已删除或对当前主体不可见。 |
+| `PKI_TENANT_CA_STATE_INVALID` | `FAILED_PRECONDITION` | 400 | 租户 CA 当前状态不允许此操作。 |
+| `PKI_TENANT_CA_INVALID` | `INVALID_ARGUMENT` | 400 | CA 证书不满足格式、用途、算法或有效期要求，metadata.rule 给出规则名。 |
+| `PKI_TENANT_CA_DUPLICATED` | `ALREADY_EXISTS` | 409 | 本租户已登记相同 CA 证书。 |
+| `PKI_VERIFICATION_FAILED` | `FAILED_PRECONDITION` | 400 | 验证证书的主体名、签名或有效期不符合要求。 |
+| `PKI_VERIFICATION_EXPIRED` | `FAILED_PRECONDITION` | 400 | 验证码已过期，须删除未验证的 CA 后重新登记。 |
+| `PKI_CRL_INVALID` | `INVALID_ARGUMENT` | 400 | 吊销列表的格式、签名、编号或时间不符合要求，metadata.rule 给出规则名。 |
+| `PKI_PRODUCT_NOT_ALLOWED` | `FAILED_PRECONDITION` | 400 | 产品不属于当前租户，或不满足 CA 的产品范围要求。 |
+| `PKI_CERTIFICATE_REVOKED` | `FAILED_PRECONDITION` | 400 | 内部校验发现指纹或序列号已吊销，不得再次绑定。 |
+| `PKI_CERTIFICATE_BOUND` | `FAILED_PRECONDITION` | 400 | 内部绑定发现指纹或同一签发者下的序列号冲突，不得改绑。 |
 
 ## iot.processor.v1
 

@@ -38,7 +38,7 @@ func block(ctx context.Context, release <-chan struct{}) {
 
 func TestServeDeviceOrderAndParallelism(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	first, second, other := message(systemReply), message(systemReply), message(command)
 	other.DeviceName = "device1"
 	require.NotEqual(t, shard(first, 2), shard(other, 2))
@@ -111,7 +111,7 @@ func request(msg *eventv1.DownlinkMessage) mq.Event {
 
 func TestBroadcastQueueIsolated(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var calls, rejections atomic.Int64
 	sub := serve(t, conn, testNode, func(ctx context.Context, m *eventv1.DownlinkMessage, wantAck bool) *eventv1.DeliveryAck {
@@ -152,7 +152,7 @@ func TestBroadcastQueueIsolated(t *testing.T) {
 
 func TestBroadcastParallelOutcomes(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	msg := message(broadcast)
 	first, second := make(chan struct{}), make(chan struct{})
 	for i, node := range []string{testNode, "connector-2"} {
@@ -188,7 +188,7 @@ func TestBroadcastParallelOutcomes(t *testing.T) {
 
 func TestOrderedQueueBackpressure(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	reg := prometheus.NewRegistry()
 	const pending = queueSize + 4
 	const burst = 100
@@ -237,7 +237,7 @@ func TestServeStopCancelsWorker(t *testing.T) {
 	for _, method := range []string{"unsubscribe", "timeout", "closed"} {
 		t.Run(method, func(t *testing.T) {
 			conn := connect(t, mqtest.RunServer(t))
-			client := NewClient(conn, ClientOptions{})
+			client := NewClient(conn, ClientOptions{Service: "command"})
 			entered, returned := make(chan struct{}), make(chan struct{})
 			sub := serve(t, conn, testNode, func(ctx context.Context, _ *eventv1.DownlinkMessage, _ bool) *eventv1.DeliveryAck {
 				close(entered)

@@ -1,0 +1,147 @@
+syntax = "proto3";
+
+package iot.ota.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling OTA API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// OtaDeviceModuleService 查询设备当前上报的版本和升级占用。历史记录由 data 提供。
+service OtaDeviceModuleService {
+  // ListOtaDeviceModules 返回一台设备的全部模块。每台设备最多 20 个模块，无需分页。
+  // 通过 device.ResolveDeviceTargets 核对当前数据范围。设备不可见、跨租户或不存在均返回 OTA_DEVICE_NOT_FOUND。
+  rpc ListOtaDeviceModules(ListOtaDeviceModulesRequest) returns (ListOtaDeviceModulesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/otaModules"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "ota:deviceModule:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// ListOtaDeviceModulesRequest 以设备资源名查询模块版本。
+// (-- api-linter: core::0158::request-page-size-field=disabled
+//     api-linter: core::0158::request-page-token-field=disabled
+//     aip.dev/not-precedent: 单台设备最多登记 20 个模块，API-53 允许一次完整返回。 --)
+message ListOtaDeviceModulesRequest {
+  // 设备资源名，格式 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListOtaDeviceModulesResponse 不含下载地址和设备令牌。
+// (-- api-linter: core::0158::response-next-page-token-field=disabled
+//     aip.dev/not-precedent: 单台设备最多 20 个模块，响应始终包含完整列表。 --)
+message ListOtaDeviceModulesResponse {
+  // 设备已上报过的模块。
+  repeated OtaDeviceModule ota_device_modules = 1 [(buf.validate.field).repeated.max_items = 20];
+}
+
+// OtaDeviceModule 描述设备正在运行的固件。设备未指定模块时使用 default。
+message OtaDeviceModule {
+  // 模块标识。
+  string module = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备实际运行的版本，保留上报原文。
+  string version = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次被采纳的版本上报时间。
+  google.protobuf.Timestamp version_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 模块版本变化或一次升级占用结束时递增，与归档记录的修订号一致。
+  int64 revision = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前升级占用，空表示没有升级。
+  OtaModuleUpgrade upgrade = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// OtaModuleUpgrade 是当前占用该模块的升级信息。执行状态及重试以 command 为准。
+message OtaModuleUpgrade {
+  // State 是模块的占用阶段。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 已准备好通知。
+    STATE_PREPARED = 1;
+    // 设备已开始升级。
+    STATE_UPGRADING = 2;
+    // 结果已判定，等待 command 确认。
+    STATE_SETTLED = 3;
+  }
+
+  // 占用模块的任务资源名。
+  string job = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "command.iot/Job"
+  ];
+  // 任务使用的升级包资源名。
+  // (-- api-linter: core::0140::reserved-words=disabled
+  //     aip.dev/not-precedent: 沿用 ota 设计第 9.1 节的 upgrade.package 字段。 --)
+  string package = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage"
+  ];
+  // 本次升级开始前的运行版本。
+  string source_version = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 目标版本。
+  string target_version = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前占用阶段。
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备最近一次上报的升级步骤。负值表示失败，100 表示烧写完成，成功仍需核对实际版本。
+  optional int32 step = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: -4
+      lte: 100
+      not_in: [0]
+    }
+  ];
+  // 首次收到进度或取到升级通知的时间，尚未开始时为空。
+  google.protobuf.Timestamp start_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前占用的截止时间。
+  google.protobuf.Timestamp deadline_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 判定失败的原因，不含设备原始报文。
+  string error_reason = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

@@ -1,0 +1,485 @@
+syntax = "proto3";
+
+package iot.pki.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling PKI API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// TenantCaService 管理租户自有 CA。读写均要求全部数据范围，平台管理员不能代租户变更信任。
+// 范围不足时列表为空，按名查询返回 PKI_TENANT_CA_NOT_FOUND，写入返回 PERMISSION_DENIED。
+// 所有写方法均审计。只有导入 CRL 可以由应用自动执行。
+service TenantCaService {
+  // CreateTenantCa 登记 CA 与允许接入的产品，使用证书指纹与产品集合校验请求幂等。
+  // 返回待验证的资源和有效期为 24 小时的验证码。持有证明通过前不能用于认证。
+  rpc CreateTenantCa(CreateTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      post: "/api/v1/tenantCas"
+      body: "tenant_ca"
+    };
+    option (google.api.method_signature) = "tenant_ca";
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetTenantCa 按资源名读取租户 CA。
+  rpc GetTenantCa(GetTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {get: "/api/v1/{name=tenantCas/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListTenantCas 列出租户 CA，按 state 和 product 过滤，默认按 create_time 降序。
+  rpc ListTenantCas(ListTenantCasRequest) returns (ListTenantCasResponse) {
+    option (google.api.http) = {get: "/api/v1/tenantCas"};
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UpdateTenantCa 更新显示名或产品集合，必须携带 etag，证书不可变。
+  // 移除某个产品后，该产品已绑定的证书一并失效，已建会话最迟在下次复核时断开。
+  rpc UpdateTenantCa(UpdateTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      patch: "/api/v1/{tenant_ca.name=tenantCas/*}"
+      body: "tenant_ca"
+    };
+    option (google.api.method_signature) = "tenant_ca,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteTenantCa 删除 CA，必须携带 etag。已验证的 CA 返回 DELETING 并异步吊销其证书。
+  // 待验证的 CA 则立即删除，返回删除前的内容。
+  rpc DeleteTenantCa(DeleteTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {delete: "/api/v1/{name=tenantCas/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // VerifyTenantCa 核验由该 CA 直接签发、CN 等于验证码且在有效期内的验证证书。
+  // 验证通过后启用。同一 CA 已启用时幂等返回，不保存验证证书。
+  rpc VerifyTenantCa(VerifyTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenantCas/*}:verify"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:verify"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // EnableTenantCa 重新启用已通过验证的 CA，允许新建证书绑定。
+  rpc EnableTenantCa(EnableTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenantCas/*}:enable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DisableTenantCa 停用 CA，拒绝新的证书绑定。已有绑定可继续使用。
+  rpc DisableTenantCa(DisableTenantCaRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenantCas/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ImportTenantCaCrl 导入由该 CA 签发、包含编号的完整吊销列表，最多 10000 项。
+  // 编号必须递增，同编号同摘要幂等。新列表缺失的旧序列号仍保持吊销。
+  // 新绑定立即被拒绝，已绑定的证书在 1 分钟内吊销。
+  rpc ImportTenantCaCrl(ImportTenantCaCrlRequest) returns (TenantCa) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenantCas/*}:importCrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantCa:importCrl"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// TenantCa 是租户登记的设备证书直接签发者，仅持有公开证书。
+message TenantCa {
+  option (google.api.resource) = {
+    type: "pki.iot/TenantCa"
+    pattern: "tenantCas/{tenant_ca}"
+    singular: "tenantCa"
+    plural: "tenantCas"
+  };
+
+  // State 为信任锚的管理状态。证书有效期独立于状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待证明 CA 私钥的持有权。
+    STATE_PENDING_VERIFICATION = 1;
+    // 允许校验已有绑定和新建绑定。
+    STATE_ENABLED = 2;
+    // 只允许校验已有绑定。
+    STATE_DISABLED = 3;
+    // 不再信任该 CA，正在逐批吊销其签发的设备证书。
+    STATE_DELETING = 4;
+  }
+
+  // 资源名，由服务端分配。
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名，1～64 字符。创建时及更新此字段时必填。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 单张 X.509 v3 CA 证书，PEM 不超过 16 KiB，解码后 DER 不超过 8192 字节。创建后不可修改。
+  string certificate_pem = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.max_bytes = 16384
+  ];
+  // 允许接入的产品资源名，创建和更新此字段时须有 1～100 个不同的、已发布且开启 X.509 的本租户产品。
+  repeated string products = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^products/[0-9a-f-]{36}$"}
+      }
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 管理状态。
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // CA 证书 DER 的 SHA-256，64 位小写十六进制。
+  string fingerprint_sha256 = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // CA 证书主体名称。
+  string subject = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 持有证明的验证码，32 位 Base62 随机串。仅待验证时返回。
+  string verification_code = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 验证码失效时刻，过期后需要删除并重新登记。
+  google.protobuf.Timestamp verification_expire_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近导入的 CRL 编号，十进制字符串，未导入时为空。
+  string crl_number = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近导入的 CRL 的 thisUpdate。
+  google.protobuf.Timestamp crl_update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 证书生效时间。
+  google.protobuf.Timestamp start_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 证书到期时间。
+  google.protobuf.Timestamp expire_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 登记时间。
+  google.protobuf.Timestamp create_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后修改时间。
+  google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记。Update 和 Delete 必须携带本值，也可由 REST 的 If-Match 传递。
+  string etag = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// CreateTenantCaRequest 登记租户 CA。
+message CreateTenantCaRequest {
+  // 待登记的 CA，必须提供显示名、证书和产品列表。
+  TenantCa tenant_ca = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetTenantCaRequest 请求获取租户 CA。
+message GetTenantCaRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListTenantCasRequest 按条件查询本租户登记的 CA。
+message ListTenantCasRequest {
+  option (buf.validate.message).cel = {
+    id: "tenant_ca_list.cursor"
+    message: "skip 不能与 page_token 同时使用"
+    expression: "this.skip == 0 || this.page_token == ''"
+  };
+
+  // 每页条数，默认 20，超过 500 时按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的令牌，变更条件须重新查询。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+  // 跳过的条数，不能与 page_token 同时使用。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件，支持 state 和 product 的等值条件。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段，支持 create_time 和 create_time desc（默认）。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListTenantCasResponse 返回当前页与符合条件的总数。
+message ListTenantCasResponse {
+  // 当前页的 CA。
+  repeated TenantCa tenant_cas = 1;
+  // 下一页的令牌，没有后续页时为空。
+  string next_page_token = 2;
+  // 满足过滤条件的总数。
+  int32 total_size = 3;
+}
+
+// UpdateTenantCaRequest 修改租户 CA。
+message UpdateTenantCaRequest {
+  option (buf.validate.message).cel = {
+    id: "tenant_ca_update.fields"
+    message: "只能更新 display_name 和 products"
+    expression: "!has(this.update_mask) || this.update_mask.paths.all(p, p in ['display_name','products'])"
+  };
+
+  // 待更新的租户 CA，name 和 etag 必填。
+  TenantCa tenant_ca = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 只允许 display_name、products。省略时按非空可修改字段更新。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 调用方生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DeleteTenantCaRequest 删除租户 CA。
+message DeleteTenantCaRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+  // 必须携带资源版本，可由 REST 的 If-Match 传递。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// VerifyTenantCaRequest 提交持有证明。
+message VerifyTenantCaRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+  // CN 为验证码的验证证书，PEM 格式，最多 16 KiB。
+  string verification_certificate_pem = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 16384
+    }
+  ];
+  // 期望的资源版本，不匹配时返回 CONFLICT。
+  string etag = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableTenantCaRequest 启用已通过验证的租户 CA。
+message EnableTenantCaRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+  // 期望的资源版本，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableTenantCaRequest 停用租户 CA。
+message DisableTenantCaRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+  // 期望的资源版本，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ImportTenantCaCrlRequest 提交完整的吊销列表。
+message ImportTenantCaCrlRequest {
+  // 租户 CA 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "pki.iot/TenantCa",
+    (buf.validate.field).string.pattern = "^tenantCas/[0-9a-f-]{36}$"
+  ];
+  // DER 格式的完整 CRL，最多 1 MiB、10000 项。
+  bytes crl = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 1048576
+    }
+  ];
+  // 期望的资源版本，不匹配时返回 CONFLICT。
+  string etag = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

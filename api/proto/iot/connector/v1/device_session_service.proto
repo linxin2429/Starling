@@ -117,6 +117,11 @@ message DeviceSession {
   string mqtt_version = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 上线时间。
   google.protobuf.Timestamp connect_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 网关设备的资源名 devices/{device}，直连时为空。
+  string gateway = 10 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
 }
 
 // GetDeviceSessionRequest 请求读取一台设备的当前会话。

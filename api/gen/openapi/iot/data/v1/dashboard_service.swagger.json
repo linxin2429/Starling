@@ -1,0 +1,312 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DashboardService",
+      "description": "DashboardService 管理租户内共享的仪表盘。布局不授予数据访问权，组件查询须以实际查看者的权限执行。\n创建、修改和删除只审计名称与布局大小，不记录布局内容。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/dashboards": {
+      "get": {
+        "summary": "ListDashboards 按创建时间倒序列出本租户的仪表盘，列表不含 layout。",
+        "operationId": "DashboardService_ListDashboards",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDashboardsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "默认 20 项，最多 100 项。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的翻页令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的结果数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "DashboardService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDashboard 创建仪表盘。同一租户最多 100 份，超过时返回 QUOTA_EXCEEDED。",
+        "operationId": "DashboardService_CreateDashboard",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.Dashboard"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dashboard",
+            "description": "创建时须提供 display_name 和 layout。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.Dashboard"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID，客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DashboardService"
+        ]
+      }
+    },
+    "/api/v1/dashboards/{dashboard}": {
+      "get": {
+        "summary": "GetDashboard 读取本租户的一份仪表盘，包含布局。",
+        "operationId": "DashboardService_GetDashboard",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.Dashboard"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dashboard",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DashboardService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteDashboard 删除一份仪表盘，不影响组件引用的设备和数据。etag 不符返回 CONFLICT。",
+        "operationId": "DashboardService_DeleteDashboard",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dashboard",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "期望的并发控制标记。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DashboardService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateDashboard 根据掩码更新 display_name 或整体替换 layout。etag 不符返回 CONFLICT。",
+        "operationId": "DashboardService_UpdateDashboard",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.Dashboard"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dashboard",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "dashboard",
+            "description": "资源名、待更新字段和可选 etag。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "名称，1～64 个字符，允许同租户重名。"
+                },
+                "layout": {
+                  "type": "object",
+                  "title": "前端定义的 JSON 布局对象，序列化后不得超过 256 KiB，超过返回 INVALID_ARGUMENT。\n服务端在写入前检查大小，不解释或执行其内容。列表省略该字段。"
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记。"
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后修改时间。",
+                  "readOnly": true
+                }
+              },
+              "title": "资源名、待更新字段和可选 etag。",
+              "required": [
+                "displayName",
+                "layout"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "省略时只更新已提供的字段，星号表示替换全部可写字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DashboardService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.data.v1.Dashboard": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名 dashboards/{dashboard}，由服务端分配 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "名称，1～64 个字符，允许同租户重名。"
+        },
+        "layout": {
+          "type": "object",
+          "title": "前端定义的 JSON 布局对象，序列化后不得超过 256 KiB，超过返回 INVALID_ARGUMENT。\n服务端在写入前检查大小，不解释或执行其内容。列表省略该字段。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后修改时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Dashboard 表示一份租户内共享的前端布局定义。",
+      "required": [
+        "displayName",
+        "layout"
+      ]
+    },
+    "iot.data.v1.ListDashboardsResponse": {
+      "type": "object",
+      "properties": {
+        "dashboards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.Dashboard"
+          },
+          "title": "不含布局的仪表盘列表。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "租户内的仪表盘总数。"
+        }
+      },
+      "title": "ListDashboardsResponse 当前页仪表盘摘要。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

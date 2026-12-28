@@ -59,10 +59,11 @@ func TestEncoding(t *testing.T) {
 	assert.False(t, (session.Session{}).Matches(uuid.Nil, uuid.Nil))
 
 	s.MQTTVersion = "3.1.1"
+	s.ConnectionID = "gateway01.box-42#42"
 	s.GatewayID = uuid.MustParse("0190a6b2-6c1e-7cc0-8000-000000000004")
 	fields = session.Encode(s)
 	assert.Equal(t, "0190a6b26c1e7cc08000000000000004", fields["gw"])
-	got, err = session.Decode(fields)
+	got, err = (session.DeviceKey{ProductKey: productKey, DeviceName: deviceName}).Decode(fields)
 	require.NoError(t, err)
 	assert.Equal(t, s, got)
 }
@@ -115,6 +116,7 @@ func FuzzDecode(f *testing.F) {
 	}
 	f.Add(byte(3), valid["did"])
 	f.Add(byte(9), "3.1.1")
+	f.Add(byte(6), "gateway01.box-42#42")
 	f.Fuzz(func(t *testing.T, selector byte, value string) {
 		fields := maps.Clone(valid)
 		fields[keys[int(selector)%len(keys)]] = value
@@ -123,6 +125,16 @@ func FuzzDecode(f *testing.F) {
 			require.ErrorIs(t, err, session.ErrInvalidSession)
 			require.Zero(t, s)
 			return
+		}
+		key := session.DeviceKey{ProductKey: productKey, DeviceName: deviceName}
+		checked, err := key.Decode(fields)
+		own := strings.HasPrefix(s.ConnectionID, productKey+"."+deviceName+"#")
+		if own == (s.GatewayID == uuid.Nil) {
+			require.NoError(t, err)
+			assert.Equal(t, s, checked)
+		} else {
+			require.ErrorIs(t, err, session.ErrInvalidSession)
+			require.Zero(t, checked)
 		}
 		roundTrip, err := session.Decode(session.Encode(s))
 		require.NoError(t, err)

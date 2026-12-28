@@ -1,0 +1,361 @@
+syntax = "proto3";
+
+package iot.command.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "iot/command/v1/job.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Command API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// JobService 管理批量设备任务（ADR-0061）。仅全部数据范围可查看、暂停和取消本租户的全部任务，
+// 其余主体只能操作自己创建的任务。不存在、已过期、他租户或不可见的任务均返回 JOB_NOT_FOUND。
+// 创建和恢复只接受本租户的用户或应用，另行校验操作权限及应用密钥范围。平台管理员代管时不能创建或恢复。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: 逐台执行仅支持按任务分页、按设备筛选。CSV 预签名上传只签发，不提供凭据读取或列举接口。 --)
+service JobService {
+  // CreateJob 冻结操作参数与创建者范围，返回待调度任务。每批放行都按授权人的当前权限与设备范围复核。
+  // 附加权限见 Job.operation。validate_only 只预检，不创建任务，两种响应均含目标摘要以便核对分组。
+  rpc CreateJob(CreateJobRequest) returns (Job) {
+    option (google.api.http) = {
+      post: "/api/v1/jobs"
+      body: "job"
+    };
+    option (google.api.method_signature) = "job";
+    option (iot.common.v1.auth) = {
+      permission: "command:job:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetJob 读取任务详情，包括操作、目标、执行统计和最近一次熔断快照。
+  rpc GetJob(GetJobRequest) returns (Job) {
+    option (google.api.http) = {get: "/api/v1/{name=jobs/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "command:job:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListJobs 按创建时间倒序列出可见任务，可按 state、type、product、create_time 过滤。
+  // 列表中的任务只返回 type 与 target_kind，不返回 operation 与 target 的内容。
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse) {
+    option (google.api.http) = {get: "/api/v1/jobs"};
+    option (iot.common.v1.auth) = {
+      permission: "command:job:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // PauseJob 停止目标展开、放行、重试及重新通知，保留在途执行。已暂停时返回当前任务。
+  rpc PauseJob(PauseJobRequest) returns (Job) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=jobs/*}:pause"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:job:pause"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ResumeJob 以恢复者作为新授权人，另需 command:job:create 与相应操作权限。
+  // 已运行时直接返回当前任务，不再推进阶段。已过计划结束时间返回 JOB_STATE_CONFLICT。
+  rpc ResumeJob(ResumeJobRequest) returns (Job) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=jobs/*}:resume"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:job:resume"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CancelJob 取消任务。已取消时返回当前任务，取消中可将 force 从 false 改为 true。
+  rpc CancelJob(CancelJobRequest) returns (Job) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=jobs/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "command:job:cancel"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListJobExecutions 按设备 ID 游标列出执行明细。可按 state 或 device 过滤，两者不能同时使用。
+  // 按状态翻页期间状态发生变化的设备可能遗漏或重复，不带条件按设备 ID 翻页则不受状态变化影响。
+  rpc ListJobExecutions(ListJobExecutionsRequest) returns (ListJobExecutionsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=jobs/*}/executions"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "command:job:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // CreateJobTargetUpload 创建 CSV 上传资源。通过返回的预签名 PUT 地址上传后，可在 CreateJob 中引用。
+  // 每租户未到期且未使用的上传最多 20 个。响应含短期凭据，apigw 不回放。
+  rpc CreateJobTargetUpload(CreateJobTargetUploadRequest) returns (JobTargetUpload) {
+    option (google.api.http) = {
+      post: "/api/v1/jobTargetUploads"
+      body: "job_target_upload"
+    };
+    option (google.api.method_signature) = "job_target_upload";
+    option (iot.common.v1.auth) = {
+      permission: "command:job:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// CreateJobRequest 创建或预检一个任务。
+message CreateJobRequest {
+  // 待创建的任务，须指定显示名、一种操作和一种目标。
+  // 创建时才要求两个分支都有值，ListJobs 返回的精简任务不含这两个分支。
+  Job job = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "create_job.operation"
+      message: "必须选择一种操作"
+      expression: "has(this.property_set) || has(this.service_invoke) || has(this.message) || has(this.config_push) || has(this.shadow_update) || has(this.ota_upgrade)"
+    },
+    (buf.validate.field).cel = {
+      id: "create_job.target"
+      message: "必须指定一种目标"
+      expression: "has(this.filter) || has(this.group) || has(this.product_scope) || has(this.device_ids) || has(this.device_names) || has(this.target_upload)"
+    }
+  ];
+  // 客户端生成的幂等请求 ID，重复请求的内容必须一致。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 为 true 时只校验权限、参数和目标，不创建任务。预检最多读取 10 页目标。
+  bool validate_only = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// GetJobRequest 读取任务详情。
+message GetJobRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListJobsRequest 按游标或偏移量查询任务。
+message ListJobsRequest {
+  // 每页条数，默认 20，上限 100。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 上一页返回的游标，条件变化后失效。
+  string page_token = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 跳过的任务数，最多 10000 条。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // AIP-160 过滤条件，可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListJobsResponse 是一页任务摘要。
+message ListJobsResponse {
+  // 当前页的任务，不含操作与目标正文。
+  repeated Job jobs = 1 [(buf.validate.field).repeated.max_items = 100];
+  // 下一页游标，空表示没有更多数据。
+  string next_page_token = 2;
+  // 符合过滤条件的可见任务总数。
+  int32 total_size = 3;
+}
+
+// PauseJobRequest 暂停任务。
+message PauseJobRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f-]{36}$"
+  ];
+  // 客户端生成的幂等请求 ID。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResumeJobRequest 恢复任务并重置本轮评估计数。
+message ResumeJobRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f-]{36}$"
+  ];
+  // 为 true 时同时进入下一阶段。未设阶段返回 INVALID_ARGUMENT，展开未完成或已全部放开返回 JOB_STATE_CONFLICT。
+  // 因阶段结束而暂停时，即使未指定本字段也进入下一阶段，两个条件同时满足只推进一次。
+  bool advance_stage = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 客户端生成的幂等请求 ID。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CancelJobRequest 请求取消任务。
+message CancelJobRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f-]{36}$"
+  ];
+  // 默认等待在途执行结束。为 true 时同时取消在途执行，已写出的报文无法撤回。
+  bool force = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 客户端生成的幂等请求 ID。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ListJobExecutionsRequest 按游标查询一项任务的执行明细。
+message ListJobExecutionsRequest {
+  // 所属任务资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 500
+    }
+  ];
+  // 上一页返回的游标，条件变化后失效。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+  // AIP-160 过滤条件，只能按 state 或 device 之一过滤。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListJobExecutionsResponse 是一页执行明细。
+message ListJobExecutionsResponse {
+  // 每台设备一条执行。
+  repeated JobExecution job_executions = 1 [(buf.validate.field).repeated.max_items = 500];
+  // 下一页游标，空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// CreateJobTargetUploadRequest 申请 CSV 上传凭据。
+message CreateJobTargetUploadRequest {
+  // 待创建的上传资源，必须提供 size_bytes。
+  JobTargetUpload job_target_upload = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 客户端生成的幂等请求 ID。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

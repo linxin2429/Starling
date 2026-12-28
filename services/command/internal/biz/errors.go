@@ -36,6 +36,38 @@ var (
 	ErrRuleUnsafe = errorx.FailedPrecondition("COMMAND_RULE_TARGET_UNSAFE", "目标未通过规则下发审核")
 )
 
+// 批量任务错误及执行记录原因，对应 Jobs 设计第 7.3、7.4 节。
+var (
+	// ErrJobNotFound 任务不存在、已过期、属于他租户或调用方不可见。
+	ErrJobNotFound = errorx.NotFound("JOB_NOT_FOUND", "任务不存在")
+	// ErrJobStateConflict 任务当前状态不允许该操作。metadata：state。
+	ErrJobStateConflict = errorx.FailedPrecondition("JOB_STATE_CONFLICT", "任务当前状态不允许该操作")
+	// ErrJobTargetInvalid 目标列表为空、分组不存在或 CSV 格式错误。metadata：line 或 field。
+	ErrJobTargetInvalid = errorx.InvalidArgument("JOB_TARGET_INVALID", "任务目标无效")
+	// ErrJobTargetTooLarge 匹配设备数超过任务上限。metadata：limit。
+	ErrJobTargetTooLarge = errorx.InvalidArgument("JOB_TARGET_TOO_LARGE", "任务设备数超过上限")
+	// ErrJobReferenceNotReady 升级包状态不允许该用途，或配置不是当前生效版本。
+	ErrJobReferenceNotReady = errorx.FailedPrecondition("JOB_REFERENCE_NOT_READY", "升级包或配置当前不可用")
+	// ErrJobContinuousConflict 该产品模块已有持续型升级任务。metadata：job，仅调用方可见时提供。
+	ErrJobContinuousConflict = errorx.AlreadyExists("JOB_CONTINUOUS_CONFLICT", "该产品模块已有持续型升级任务")
+	// ErrJobUploadNotReady CSV 上传不存在、未完成、已过期或不是本人上传。
+	ErrJobUploadNotReady = errorx.FailedPrecondition("JOB_UPLOAD_NOT_READY", "目标文件尚不可用")
+	// ErrJobDisabled 批量任务功能未开启。
+	ErrJobDisabled = errorx.FailedPrecondition("JOB_DISABLED", "批量任务功能未开启")
+	// ErrJobConfigPushConflict 该产品已有未结束的配置推送任务。metadata：job，仅调用方可见时提供。
+	ErrJobConfigPushConflict = errorx.AlreadyExists("JOB_CONFIG_PUSH_CONFLICT", "该产品已有未结束的配置推送任务")
+	// ErrJobCanceled 仅作执行记录原因。用户已取消任务。
+	ErrJobCanceled = errorx.FailedPrecondition("JOB_CANCELED", "任务已取消")
+	// ErrJobEnded 仅作执行记录原因。已到任务计划结束时间。
+	ErrJobEnded = errorx.FailedPrecondition("JOB_ENDED", "已到任务结束时间")
+	// ErrJobTargetUnavailable 仅作执行记录原因。放行时设备已删除或超出当前授权范围。
+	ErrJobTargetUnavailable = errorx.FailedPrecondition("JOB_TARGET_UNAVAILABLE", "目标设备已不可用")
+	// ErrDeviceDeleted 仅作执行记录原因。设备已被清理流程删除。
+	ErrDeviceDeleted = errorx.FailedPrecondition("DEVICE_DELETED", "设备已删除")
+	// ErrAlreadyApplied 仅作成功记录原因。设备已经是目标版本，无须升级。
+	ErrAlreadyApplied = errorx.FailedPrecondition("ALREADY_APPLIED", "设备已是目标版本")
+)
+
 // 公共错误与内部幂等冲突标记。
 var (
 	ErrUnavailable = errorx.Unavailable(errorx.ReasonUnavailable, "依赖暂不可用")

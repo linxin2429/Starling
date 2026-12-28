@@ -105,7 +105,9 @@ type RuleScopeDevice struct {
 	// 位于目标租户且未删除。为 false 时除标识外不提供其他数据。
 	Found bool `protobuf:"varint,10,opt,name=found,proto3" json:"found,omitempty"`
 	// 仅批量复核按需提供，缺失不能推断离线。
-	Connectivity  *DeviceConnectivity `protobuf:"bytes,11,opt,name=connectivity,proto3" json:"connectivity,omitempty"`
+	Connectivity *DeviceConnectivity `protobuf:"bytes,11,opt,name=connectivity,proto3" json:"connectivity,omitempty"`
+	// 设备自行上报的标签。旧消息缺少时视为空，不覆盖用户标签。
+	ReportedTags  map[string]string `protobuf:"bytes,12,rep,name=reported_tags,json=reportedTags,proto3" json:"reported_tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -213,6 +215,13 @@ func (x *RuleScopeDevice) GetFound() bool {
 func (x *RuleScopeDevice) GetConnectivity() *DeviceConnectivity {
 	if x != nil {
 		return x.Connectivity
+	}
+	return nil
+}
+
+func (x *RuleScopeDevice) GetReportedTags() map[string]string {
+	if x != nil {
+		return x.ReportedTags
 	}
 	return nil
 }
@@ -1212,7 +1221,7 @@ var File_iot_device_v1_rule_scope_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_rule_scope_proto_rawDesc = "" +
 	"\n" +
-	"\x1eiot/device/v1/rule_scope.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a(iot/device/v1/device_group_service.proto\x1a\x19iot/device/v1/types.proto\"\xe3\x03\n" +
+	"\x1eiot/device/v1/rule_scope.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a(iot/device/v1/device_group_service.proto\x1a\x19iot/device/v1/types.proto\"\xb4\x05\n" +
 	"\x0fRuleScopeDevice\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +
@@ -1228,8 +1237,12 @@ const file_iot_device_v1_rule_scope_proto_rawDesc = "" +
 	"\brevision\x18\t \x01(\x03R\brevision\x12\x14\n" +
 	"\x05found\x18\n" +
 	" \x01(\bR\x05found\x12E\n" +
-	"\fconnectivity\x18\v \x01(\v2!.iot.device.v1.DeviceConnectivityR\fconnectivity\x1a7\n" +
+	"\fconnectivity\x18\v \x01(\v2!.iot.device.v1.DeviceConnectivityR\fconnectivity\x12\x8d\x01\n" +
+	"\rreported_tags\x18\f \x03(\v20.iot.device.v1.RuleScopeDevice.ReportedTagsEntryB6\xe2A\x01\x03\xbaH/\x9a\x01,\x10d\"!r\x1f2\x1d^[A-Za-z_][A-Za-z0-9_]{0,63}$*\x05r\x03(\x80\x02R\freportedTags\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a?\n" +
+	"\x11ReportedTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xaa\x01\n" +
 	"\x0eRuleScopeGroup\x12\x19\n" +
@@ -1330,7 +1343,7 @@ func file_iot_device_v1_rule_scope_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_device_v1_rule_scope_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_device_v1_rule_scope_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_iot_device_v1_rule_scope_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_iot_device_v1_rule_scope_proto_goTypes = []any{
 	(RuleScopeSection)(0),                // 0: iot.device.v1.RuleScopeSection
 	(*RuleScopeDevice)(nil),              // 1: iot.device.v1.RuleScopeDevice
@@ -1347,33 +1360,35 @@ var file_iot_device_v1_rule_scope_proto_goTypes = []any{
 	(*ReportSecurityWindowRequest)(nil),  // 12: iot.device.v1.ReportSecurityWindowRequest
 	(*ReportSecurityWindowResponse)(nil), // 13: iot.device.v1.ReportSecurityWindowResponse
 	nil,                                  // 14: iot.device.v1.RuleScopeDevice.TagsEntry
-	(*DeviceConnectivity)(nil),           // 15: iot.device.v1.DeviceConnectivity
-	(DeviceGroup_Type)(0),                // 16: iot.device.v1.DeviceGroup.Type
-	(*timestamppb.Timestamp)(nil),        // 17: google.protobuf.Timestamp
+	nil,                                  // 15: iot.device.v1.RuleScopeDevice.ReportedTagsEntry
+	(*DeviceConnectivity)(nil),           // 16: iot.device.v1.DeviceConnectivity
+	(DeviceGroup_Type)(0),                // 17: iot.device.v1.DeviceGroup.Type
+	(*timestamppb.Timestamp)(nil),        // 18: google.protobuf.Timestamp
 }
 var file_iot_device_v1_rule_scope_proto_depIdxs = []int32{
 	14, // 0: iot.device.v1.RuleScopeDevice.tags:type_name -> iot.device.v1.RuleScopeDevice.TagsEntry
-	15, // 1: iot.device.v1.RuleScopeDevice.connectivity:type_name -> iot.device.v1.DeviceConnectivity
-	16, // 2: iot.device.v1.RuleScopeGroup.type:type_name -> iot.device.v1.DeviceGroup.Type
-	1,  // 3: iot.device.v1.RuleScopeRow.device:type_name -> iot.device.v1.RuleScopeDevice
-	2,  // 4: iot.device.v1.RuleScopeRow.group:type_name -> iot.device.v1.RuleScopeGroup
-	3,  // 5: iot.device.v1.RuleScopeRow.member:type_name -> iot.device.v1.RuleScopeMember
-	17, // 6: iot.device.v1.RuleScopeChange.changed_at:type_name -> google.protobuf.Timestamp
-	4,  // 7: iot.device.v1.RuleScopeChange.before:type_name -> iot.device.v1.RuleScopeRow
-	4,  // 8: iot.device.v1.RuleScopeChange.after:type_name -> iot.device.v1.RuleScopeRow
-	0,  // 9: iot.device.v1.ListRuleScopeRequest.section:type_name -> iot.device.v1.RuleScopeSection
-	4,  // 10: iot.device.v1.ListRuleScopeResponse.rows:type_name -> iot.device.v1.RuleScopeRow
-	0,  // 11: iot.device.v1.ListRuleScopeResponse.next_section:type_name -> iot.device.v1.RuleScopeSection
-	5,  // 12: iot.device.v1.ListRuleScopeChangesResponse.changes:type_name -> iot.device.v1.RuleScopeChange
-	1,  // 13: iot.device.v1.BatchGetRuleScopeResponse.devices:type_name -> iot.device.v1.RuleScopeDevice
-	2,  // 14: iot.device.v1.BatchGetRuleScopeResponse.groups:type_name -> iot.device.v1.RuleScopeGroup
-	17, // 15: iot.device.v1.ReportSecurityWindowRequest.window_start:type_name -> google.protobuf.Timestamp
-	17, // 16: iot.device.v1.ReportSecurityWindowRequest.window_end:type_name -> google.protobuf.Timestamp
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	16, // 1: iot.device.v1.RuleScopeDevice.connectivity:type_name -> iot.device.v1.DeviceConnectivity
+	15, // 2: iot.device.v1.RuleScopeDevice.reported_tags:type_name -> iot.device.v1.RuleScopeDevice.ReportedTagsEntry
+	17, // 3: iot.device.v1.RuleScopeGroup.type:type_name -> iot.device.v1.DeviceGroup.Type
+	1,  // 4: iot.device.v1.RuleScopeRow.device:type_name -> iot.device.v1.RuleScopeDevice
+	2,  // 5: iot.device.v1.RuleScopeRow.group:type_name -> iot.device.v1.RuleScopeGroup
+	3,  // 6: iot.device.v1.RuleScopeRow.member:type_name -> iot.device.v1.RuleScopeMember
+	18, // 7: iot.device.v1.RuleScopeChange.changed_at:type_name -> google.protobuf.Timestamp
+	4,  // 8: iot.device.v1.RuleScopeChange.before:type_name -> iot.device.v1.RuleScopeRow
+	4,  // 9: iot.device.v1.RuleScopeChange.after:type_name -> iot.device.v1.RuleScopeRow
+	0,  // 10: iot.device.v1.ListRuleScopeRequest.section:type_name -> iot.device.v1.RuleScopeSection
+	4,  // 11: iot.device.v1.ListRuleScopeResponse.rows:type_name -> iot.device.v1.RuleScopeRow
+	0,  // 12: iot.device.v1.ListRuleScopeResponse.next_section:type_name -> iot.device.v1.RuleScopeSection
+	5,  // 13: iot.device.v1.ListRuleScopeChangesResponse.changes:type_name -> iot.device.v1.RuleScopeChange
+	1,  // 14: iot.device.v1.BatchGetRuleScopeResponse.devices:type_name -> iot.device.v1.RuleScopeDevice
+	2,  // 15: iot.device.v1.BatchGetRuleScopeResponse.groups:type_name -> iot.device.v1.RuleScopeGroup
+	18, // 16: iot.device.v1.ReportSecurityWindowRequest.window_start:type_name -> google.protobuf.Timestamp
+	18, // 17: iot.device.v1.ReportSecurityWindowRequest.window_end:type_name -> google.protobuf.Timestamp
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_iot_device_v1_rule_scope_proto_init() }
@@ -1394,7 +1409,7 @@ func file_iot_device_v1_rule_scope_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_device_v1_rule_scope_proto_rawDesc), len(file_iot_device_v1_rule_scope_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/codes"
@@ -23,9 +24,10 @@ const queueSize = 8
 var inboxPattern = regexp.MustCompile(`^_INBOX(\.[A-Za-z0-9_-]+)+$`)
 
 type delivery struct {
-	req    *mq.Message
-	msg    *eventv1.DownlinkMessage
-	parent trace.Span
+	req     *mq.Message
+	msg     *eventv1.DownlinkMessage
+	parent  trace.Span
+	service string
 }
 
 type dispatcher struct {
@@ -57,11 +59,12 @@ func (d *dispatcher) enqueue(ctx context.Context, req *mq.Message) {
 	err := req.Unmarshal(msg)
 	req.Data = nil // 解析后不在队列里保留第二份报文。
 	kind := routeOf(msg)
-	if err != nil || !validEnvelope(req, msg, kind) || !validRequest(msg, kind) {
+	service := strings.TrimPrefix(req.Source(), "/iot/")
+	if err != nil || !validEnvelope(req, msg, kind, service) || !validRequest(msg, kind) {
 		d.reject(ctx, req, kind, "request_invalid")
 		return
 	}
-	item := delivery{req: req, msg: msg, parent: trace.SpanFromContext(ctx)}
+	item := delivery{req: req, msg: msg, service: service, parent: trace.SpanFromContext(ctx)}
 	if kind == broadcast {
 		select {
 		case d.broadcasts <- item:
@@ -83,14 +86,15 @@ func shard(msg *eventv1.DownlinkMessage, workers int) int64 {
 	return int64(h.Sum32()) % int64(workers)
 }
 
-func validEnvelope(req *mq.Message, msg *eventv1.DownlinkMessage, kind route) bool {
-	if req.ID() != msg.Mid || req.Header.Get(mq.HeaderTenant) != msg.TenantId {
+func validEnvelope(req *mq.Message, msg *eventv1.DownlinkMessage, kind route, service string) bool {
+	if req.ID() != msg.Mid || req.Header.Get(mq.HeaderTenant) != msg.TenantId ||
+		!allowsService(msg.Kind, service) || !validHeaders(req, mq.CETypeDownlinkRequested, service) {
 		return false
 	}
 	if kind == systemReply {
-		return req.Reply == "" && validHeaders(req, mq.CETypeDownlinkRequested, "processor")
+		return req.Reply == ""
 	}
-	return inboxPattern.MatchString(req.Reply) && validHeaders(req, mq.CETypeDownlinkRequested, "command")
+	return inboxPattern.MatchString(req.Reply)
 }
 
 func (d *dispatcher) reject(ctx context.Context, req *mq.Message, kind route, detail string) {
@@ -132,6 +136,7 @@ func (d *dispatcher) deliver(ctx context.Context, item delivery) {
 
 	wantAck := item.req.Reply != ""
 	fanout := item.msg.DeviceId == ""
+	ctx = context.WithValue(ctx, sourceKey{}, item.service)
 	result := d.handler(ctx, item.msg, wantAck)
 	if !wantAck {
 		return

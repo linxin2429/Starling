@@ -24,7 +24,7 @@ const (
 
 // CommandErrorReason 是 command 域（ErrorInfo.domain = command.iot）的错误原因。
 // 生成的 Reason() 去掉 COMMAND_ERROR_REASON_ 前缀，例如 COMMAND_NOT_FOUND。
-// 同一组 reason 用于两处：北向方法返回的错误，以及指令记录的 error_reason（Command.error_reason、
+// 同一组 reason 用于北向方法返回的错误、任务和执行明细的 error_reason，以及指令记录的 error_reason（Command.error_reason、
 // iot.event.v1.CommandRecord.error_reason）。指令创建之后才失败时，错误的 metadata 带 command（commands/{command}），
 // 调用方可以据此读取记录。
 // 能用公共原因表达的场景不在此重复定义：请求字段不合法 INVALID_ARGUMENT（metadata field.*）；数据范围不足
@@ -34,7 +34,7 @@ const (
 // 本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL 时保证本次请求没有下发到设备，以后也不会下发，可以沿用同一 request_id
 // 重试；下发与广播返回 TIMEOUT 时设备可能已执行或仍会执行，先按 metadata 的 command 或 broadcast 查询记录。
 // 没有 ErrorInfo 或 domain 为 apigw.iot 的 UNAVAILABLE、TIMEOUT 来自连接中断或网关超时，不适用上述保证，结果未知。
-// 设计见 docs/design/command.md 第 9.5 节。
+// 设计见 docs/design/command.md 第 9.5 节与 docs/design/p4-jobs.md 第 7.3、7.4 节。
 type CommandErrorReason int32
 
 const (
@@ -92,6 +92,34 @@ const (
 	CommandErrorReason_COMMAND_ERROR_REASON_COMMAND_RULE_AUTHORIZATION_REVOKED CommandErrorReason = 35
 	// 规则目标缺少对应产品、版本或幂等证据的审核项，禁止下发。
 	CommandErrorReason_COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE CommandErrorReason = 36
+	// 任务不存在、已过期、属于他租户或调用方不可见。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_NOT_FOUND CommandErrorReason = 40
+	// 任务当前状态不允许该操作。metadata：state。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_STATE_CONFLICT CommandErrorReason = 41
+	// 目标列表为空、分组不存在或 CSV 格式错误。metadata：line 或 field。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_TARGET_INVALID CommandErrorReason = 42
+	// 匹配设备数超过任务上限。metadata：limit。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_TARGET_TOO_LARGE CommandErrorReason = 43
+	// 升级包状态不允许该用途，或配置不是当前生效版本。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_REFERENCE_NOT_READY CommandErrorReason = 44
+	// 该产品模块已有持续型升级任务。metadata：job，仅调用方可见时提供。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_CONTINUOUS_CONFLICT CommandErrorReason = 45
+	// CSV 上传不存在、未完成、已过期或不是本人上传。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_UPLOAD_NOT_READY CommandErrorReason = 46
+	// 批量任务功能未开启。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_DISABLED CommandErrorReason = 47
+	// 该产品已有未结束的配置推送任务。metadata：job，仅调用方可见时提供。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_CONFIG_PUSH_CONFLICT CommandErrorReason = 48
+	// 仅作执行记录原因。用户已取消任务。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_CANCELED CommandErrorReason = 50
+	// 仅作执行记录原因。已到任务计划结束时间。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_ENDED CommandErrorReason = 51
+	// 仅作执行记录原因。放行时设备已删除或超出当前授权范围。
+	CommandErrorReason_COMMAND_ERROR_REASON_JOB_TARGET_UNAVAILABLE CommandErrorReason = 52
+	// 仅作执行记录原因。设备已被清理流程删除。
+	CommandErrorReason_COMMAND_ERROR_REASON_DEVICE_DELETED CommandErrorReason = 53
+	// 仅作成功记录原因。设备已经是目标版本，无须升级。
+	CommandErrorReason_COMMAND_ERROR_REASON_ALREADY_APPLIED CommandErrorReason = 54
 )
 
 // Enum value maps for CommandErrorReason.
@@ -120,6 +148,20 @@ var (
 		34: "COMMAND_ERROR_REASON_COMMAND_ATTEMPTS_EXHAUSTED",
 		35: "COMMAND_ERROR_REASON_COMMAND_RULE_AUTHORIZATION_REVOKED",
 		36: "COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE",
+		40: "COMMAND_ERROR_REASON_JOB_NOT_FOUND",
+		41: "COMMAND_ERROR_REASON_JOB_STATE_CONFLICT",
+		42: "COMMAND_ERROR_REASON_JOB_TARGET_INVALID",
+		43: "COMMAND_ERROR_REASON_JOB_TARGET_TOO_LARGE",
+		44: "COMMAND_ERROR_REASON_JOB_REFERENCE_NOT_READY",
+		45: "COMMAND_ERROR_REASON_JOB_CONTINUOUS_CONFLICT",
+		46: "COMMAND_ERROR_REASON_JOB_UPLOAD_NOT_READY",
+		47: "COMMAND_ERROR_REASON_JOB_DISABLED",
+		48: "COMMAND_ERROR_REASON_JOB_CONFIG_PUSH_CONFLICT",
+		50: "COMMAND_ERROR_REASON_JOB_CANCELED",
+		51: "COMMAND_ERROR_REASON_JOB_ENDED",
+		52: "COMMAND_ERROR_REASON_JOB_TARGET_UNAVAILABLE",
+		53: "COMMAND_ERROR_REASON_DEVICE_DELETED",
+		54: "COMMAND_ERROR_REASON_ALREADY_APPLIED",
 	}
 	CommandErrorReason_value = map[string]int32{
 		"COMMAND_ERROR_REASON_UNSPECIFIED":                        0,
@@ -145,6 +187,20 @@ var (
 		"COMMAND_ERROR_REASON_COMMAND_ATTEMPTS_EXHAUSTED":         34,
 		"COMMAND_ERROR_REASON_COMMAND_RULE_AUTHORIZATION_REVOKED": 35,
 		"COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE":         36,
+		"COMMAND_ERROR_REASON_JOB_NOT_FOUND":                      40,
+		"COMMAND_ERROR_REASON_JOB_STATE_CONFLICT":                 41,
+		"COMMAND_ERROR_REASON_JOB_TARGET_INVALID":                 42,
+		"COMMAND_ERROR_REASON_JOB_TARGET_TOO_LARGE":               43,
+		"COMMAND_ERROR_REASON_JOB_REFERENCE_NOT_READY":            44,
+		"COMMAND_ERROR_REASON_JOB_CONTINUOUS_CONFLICT":            45,
+		"COMMAND_ERROR_REASON_JOB_UPLOAD_NOT_READY":               46,
+		"COMMAND_ERROR_REASON_JOB_DISABLED":                       47,
+		"COMMAND_ERROR_REASON_JOB_CONFIG_PUSH_CONFLICT":           48,
+		"COMMAND_ERROR_REASON_JOB_CANCELED":                       50,
+		"COMMAND_ERROR_REASON_JOB_ENDED":                          51,
+		"COMMAND_ERROR_REASON_JOB_TARGET_UNAVAILABLE":             52,
+		"COMMAND_ERROR_REASON_DEVICE_DELETED":                     53,
+		"COMMAND_ERROR_REASON_ALREADY_APPLIED":                    54,
 	}
 )
 
@@ -179,7 +235,7 @@ var File_iot_command_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_command_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/command/v1/errors.proto\x12\x0eiot.command.v1\x1a\x1fiot/common/v1/annotations.proto*\xbe\t\n" +
+	"\x1biot/command/v1/errors.proto\x12\x0eiot.command.v1\x1a\x1fiot/common/v1/annotations.proto*\xc9\x0e\n" +
 	"\x12CommandErrorReason\x12$\n" +
 	" COMMAND_ERROR_REASON_UNSPECIFIED\x10\x00\x120\n" +
 	"&COMMAND_ERROR_REASON_COMMAND_NOT_FOUND\x10\x01\x1a\x04\xd0\xf3\x18\x05\x127\n" +
@@ -204,7 +260,21 @@ const file_iot_command_v1_errors_proto_rawDesc = "" +
 	"'COMMAND_ERROR_REASON_COMMAND_SUPERSEDED\x10!\x123\n" +
 	"/COMMAND_ERROR_REASON_COMMAND_ATTEMPTS_EXHAUSTED\x10\"\x12;\n" +
 	"7COMMAND_ERROR_REASON_COMMAND_RULE_AUTHORIZATION_REVOKED\x10#\x123\n" +
-	"/COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE\x10$\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
+	"/COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE\x10$\x12,\n" +
+	"\"COMMAND_ERROR_REASON_JOB_NOT_FOUND\x10(\x1a\x04\xd0\xf3\x18\x05\x12+\n" +
+	"'COMMAND_ERROR_REASON_JOB_STATE_CONFLICT\x10)\x121\n" +
+	"'COMMAND_ERROR_REASON_JOB_TARGET_INVALID\x10*\x1a\x04\xd0\xf3\x18\x03\x123\n" +
+	")COMMAND_ERROR_REASON_JOB_TARGET_TOO_LARGE\x10+\x1a\x04\xd0\xf3\x18\x03\x120\n" +
+	",COMMAND_ERROR_REASON_JOB_REFERENCE_NOT_READY\x10,\x126\n" +
+	",COMMAND_ERROR_REASON_JOB_CONTINUOUS_CONFLICT\x10-\x1a\x04\xd0\xf3\x18\x06\x12-\n" +
+	")COMMAND_ERROR_REASON_JOB_UPLOAD_NOT_READY\x10.\x12%\n" +
+	"!COMMAND_ERROR_REASON_JOB_DISABLED\x10/\x127\n" +
+	"-COMMAND_ERROR_REASON_JOB_CONFIG_PUSH_CONFLICT\x100\x1a\x04\xd0\xf3\x18\x06\x12%\n" +
+	"!COMMAND_ERROR_REASON_JOB_CANCELED\x102\x12\"\n" +
+	"\x1eCOMMAND_ERROR_REASON_JOB_ENDED\x103\x12/\n" +
+	"+COMMAND_ERROR_REASON_JOB_TARGET_UNAVAILABLE\x104\x12'\n" +
+	"#COMMAND_ERROR_REASON_DEVICE_DELETED\x105\x12(\n" +
+	"$COMMAND_ERROR_REASON_ALREADY_APPLIED\x106\x1a\x04\xc8\xf3\x18\tB\xbf\x01\n" +
 	"\x12com.iot.command.v1B\vErrorsProtoP\x01ZBgithub.com/linxin2429/Starling/api/gen/go/iot/command/v1;commandv1\xa2\x02\x03ICX\xaa\x02\x0eIot.Command.V1\xca\x02\x0eIot\\Command\\V1\xe2\x02\x1aIot\\Command\\V1\\GPBMetadata\xea\x02\x10Iot::Command::V1b\x06proto3"
 
 var (

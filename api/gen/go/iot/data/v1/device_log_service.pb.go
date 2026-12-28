@@ -149,6 +149,254 @@ func (ConnectionLog_Kind) EnumDescriptor() ([]byte, []int) {
 	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{3, 0}
 }
 
+// Type 是本次操作的种类。
+type JobLog_Type int32
+
+const (
+	// 未指定。
+	JobLog_TYPE_UNSPECIFIED JobLog_Type = 0
+	// 设置属性。
+	JobLog_TYPE_PROPERTY_SET JobLog_Type = 1
+	// 调用服务。
+	JobLog_TYPE_SERVICE_INVOKE JobLog_Type = 2
+	// 发送任务文档。
+	JobLog_TYPE_MESSAGE JobLog_Type = 3
+	// 推送配置。
+	JobLog_TYPE_CONFIG_PUSH JobLog_Type = 4
+	// 写入影子期望值。
+	JobLog_TYPE_SHADOW_UPDATE JobLog_Type = 5
+	// 升级固件。
+	JobLog_TYPE_OTA_UPGRADE JobLog_Type = 6
+)
+
+// Enum value maps for JobLog_Type.
+var (
+	JobLog_Type_name = map[int32]string{
+		0: "TYPE_UNSPECIFIED",
+		1: "TYPE_PROPERTY_SET",
+		2: "TYPE_SERVICE_INVOKE",
+		3: "TYPE_MESSAGE",
+		4: "TYPE_CONFIG_PUSH",
+		5: "TYPE_SHADOW_UPDATE",
+		6: "TYPE_OTA_UPGRADE",
+	}
+	JobLog_Type_value = map[string]int32{
+		"TYPE_UNSPECIFIED":    0,
+		"TYPE_PROPERTY_SET":   1,
+		"TYPE_SERVICE_INVOKE": 2,
+		"TYPE_MESSAGE":        3,
+		"TYPE_CONFIG_PUSH":    4,
+		"TYPE_SHADOW_UPDATE":  5,
+		"TYPE_OTA_UPGRADE":    6,
+	}
+)
+
+func (x JobLog_Type) Enum() *JobLog_Type {
+	p := new(JobLog_Type)
+	*p = x
+	return p
+}
+
+func (x JobLog_Type) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (JobLog_Type) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_data_v1_device_log_service_proto_enumTypes[2].Descriptor()
+}
+
+func (JobLog_Type) Type() protoreflect.EnumType {
+	return &file_iot_data_v1_device_log_service_proto_enumTypes[2]
+}
+
+func (x JobLog_Type) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use JobLog_Type.Descriptor instead.
+func (JobLog_Type) EnumDescriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{13, 0}
+}
+
+// State 沿用 command.JobExecution.State 的终态编号。排队与进行中不归档。
+type JobLog_State int32
+
+const (
+	// 未指定。
+	JobLog_STATE_UNSPECIFIED JobLog_State = 0
+	// 成功，包括已经满足目标版本。
+	JobLog_STATE_SUCCEEDED JobLog_State = 3
+	// 失败。
+	JobLog_STATE_FAILED JobLog_State = 4
+	// 超时。
+	JobLog_STATE_TIMED_OUT JobLog_State = 5
+	// 设备拒绝。
+	JobLog_STATE_REJECTED JobLog_State = 6
+	// 取消或跳过。
+	JobLog_STATE_CANCELED JobLog_State = 7
+)
+
+// Enum value maps for JobLog_State.
+var (
+	JobLog_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		3: "STATE_SUCCEEDED",
+		4: "STATE_FAILED",
+		5: "STATE_TIMED_OUT",
+		6: "STATE_REJECTED",
+		7: "STATE_CANCELED",
+	}
+	JobLog_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_SUCCEEDED":   3,
+		"STATE_FAILED":      4,
+		"STATE_TIMED_OUT":   5,
+		"STATE_REJECTED":    6,
+		"STATE_CANCELED":    7,
+	}
+)
+
+func (x JobLog_State) Enum() *JobLog_State {
+	p := new(JobLog_State)
+	*p = x
+	return p
+}
+
+func (x JobLog_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (JobLog_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_data_v1_device_log_service_proto_enumTypes[3].Descriptor()
+}
+
+func (JobLog_State) Type() protoreflect.EnumType {
+	return &file_iot_data_v1_device_log_service_proto_enumTypes[3]
+}
+
+func (x JobLog_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use JobLog_State.Descriptor instead.
+func (JobLog_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{13, 1}
+}
+
+// Kind 是记录种类。
+type OtaLog_Kind int32
+
+const (
+	// 未指定。
+	OtaLog_KIND_UNSPECIFIED OtaLog_Kind = 0
+	// 模块版本变化。
+	OtaLog_KIND_VERSION_CHANGED OtaLog_Kind = 1
+	// 升级占用结束，可能伴随版本变化。
+	OtaLog_KIND_UPGRADE_FINISHED OtaLog_Kind = 2
+)
+
+// Enum value maps for OtaLog_Kind.
+var (
+	OtaLog_Kind_name = map[int32]string{
+		0: "KIND_UNSPECIFIED",
+		1: "KIND_VERSION_CHANGED",
+		2: "KIND_UPGRADE_FINISHED",
+	}
+	OtaLog_Kind_value = map[string]int32{
+		"KIND_UNSPECIFIED":      0,
+		"KIND_VERSION_CHANGED":  1,
+		"KIND_UPGRADE_FINISHED": 2,
+	}
+)
+
+func (x OtaLog_Kind) Enum() *OtaLog_Kind {
+	p := new(OtaLog_Kind)
+	*p = x
+	return p
+}
+
+func (x OtaLog_Kind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OtaLog_Kind) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_data_v1_device_log_service_proto_enumTypes[4].Descriptor()
+}
+
+func (OtaLog_Kind) Type() protoreflect.EnumType {
+	return &file_iot_data_v1_device_log_service_proto_enumTypes[4]
+}
+
+func (x OtaLog_Kind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OtaLog_Kind.Descriptor instead.
+func (OtaLog_Kind) EnumDescriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{14, 0}
+}
+
+// State 是升级结束状态。
+type OtaLog_State int32
+
+const (
+	// 仅版本变化。
+	OtaLog_STATE_UNSPECIFIED OtaLog_State = 0
+	// 成功。
+	OtaLog_STATE_SUCCEEDED OtaLog_State = 1
+	// 失败。
+	OtaLog_STATE_FAILED OtaLog_State = 2
+	// 占用过期。
+	OtaLog_STATE_EXPIRED OtaLog_State = 3
+	// 释放占用。
+	OtaLog_STATE_RELEASED OtaLog_State = 4
+)
+
+// Enum value maps for OtaLog_State.
+var (
+	OtaLog_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		1: "STATE_SUCCEEDED",
+		2: "STATE_FAILED",
+		3: "STATE_EXPIRED",
+		4: "STATE_RELEASED",
+	}
+	OtaLog_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_SUCCEEDED":   1,
+		"STATE_FAILED":      2,
+		"STATE_EXPIRED":     3,
+		"STATE_RELEASED":    4,
+	}
+)
+
+func (x OtaLog_State) Enum() *OtaLog_State {
+	p := new(OtaLog_State)
+	*p = x
+	return p
+}
+
+func (x OtaLog_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OtaLog_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_data_v1_device_log_service_proto_enumTypes[5].Descriptor()
+}
+
+func (OtaLog_State) Type() protoreflect.EnumType {
+	return &file_iot_data_v1_device_log_service_proto_enumTypes[5]
+}
+
+func (x OtaLog_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OtaLog_State.Descriptor instead.
+func (OtaLog_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{14, 1}
+}
+
 // EventLog 是一条设备事件。
 type EventLog struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -388,7 +636,9 @@ type MessageLog struct {
 	// 被丢弃的数据点（宽松校验模式）：属性标识符或 {identifier}@{time}。
 	Dropped []string `protobuf:"bytes,17,rep,name=dropped,proto3" json:"dropped,omitempty"`
 	// 被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。
-	DroppedCount  int32 `protobuf:"varint,18,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
+	DroppedCount int32 `protobuf:"varint,18,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
+	// 网关设备的资源名 devices/{device}，直连时为空。
+	Gateway       string `protobuf:"bytes,19,opt,name=gateway,proto3" json:"gateway,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -549,6 +799,13 @@ func (x *MessageLog) GetDroppedCount() int32 {
 	return 0
 }
 
+func (x *MessageLog) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
 // ConnectionLog 是一条连接事件。
 type ConnectionLog struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -579,7 +836,9 @@ type ConnectionLog struct {
 	// 认证方式，如 secret、x509。
 	AuthMethod string `protobuf:"bytes,13,opt,name=auth_method,json=authMethod,proto3" json:"auth_method,omitempty"`
 	// 协商后的 Keep Alive，只在连接建立时有值。
-	Keepalive     *durationpb.Duration `protobuf:"bytes,14,opt,name=keepalive,proto3" json:"keepalive,omitempty"`
+	Keepalive *durationpb.Duration `protobuf:"bytes,14,opt,name=keepalive,proto3" json:"keepalive,omitempty"`
+	// 网关设备的资源名 devices/{device}，直连时为空。
+	Gateway       string `protobuf:"bytes,15,opt,name=gateway,proto3" json:"gateway,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -710,6 +969,13 @@ func (x *ConnectionLog) GetKeepalive() *durationpb.Duration {
 		return x.Keepalive
 	}
 	return nil
+}
+
+func (x *ConnectionLog) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
 }
 
 // ListEventLogsRequest 列出设备事件的请求。
@@ -1339,6 +1605,920 @@ func (x *ListConnectionLogsResponse) GetNextPageToken() string {
 	return ""
 }
 
+// DeviceLog 是一条设备日志，平台不解析日志正文。
+type DeviceLog struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 单条日志的标识，不能用于 GetMessageTrace，定位原报文请按 receive_time 查询报文日志。
+	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
+	// 修正后的记录时间。
+	// (-- api-linter: core::0142::time-field-names=disabled
+	//     aip.dev/not-precedent: 与设备日志 DeviceLogEntry.time 的契约字段一致。 --)
+	Time *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
+	// 设备时间是否因越界而修正。
+	TimeCorrected bool `protobuf:"varint,3,opt,name=time_corrected,json=timeCorrected,proto3" json:"time_corrected,omitempty"`
+	// 平台接收报文的时间。
+	ReceiveTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=receive_time,json=receiveTime,proto3" json:"receive_time,omitempty"`
+	// 设备上报的级别，ERROR、WARN、INFO 或 DEBUG。
+	Level string `protobuf:"bytes,5,opt,name=level,proto3" json:"level,omitempty"`
+	// 模块名。
+	Module string `protobuf:"bytes,6,opt,name=module,proto3" json:"module,omitempty"`
+	// 日志码。
+	Code string `protobuf:"bytes,7,opt,name=code,proto3" json:"code,omitempty"`
+	// 设备定义的追踪 ID。
+	TraceId string `protobuf:"bytes,8,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
+	// 原始日志内容。
+	Content       string `protobuf:"bytes,9,opt,name=content,proto3" json:"content,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceLog) Reset() {
+	*x = DeviceLog{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceLog) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceLog) ProtoMessage() {}
+
+func (x *DeviceLog) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceLog.ProtoReflect.Descriptor instead.
+func (*DeviceLog) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DeviceLog) GetMid() string {
+	if x != nil {
+		return x.Mid
+	}
+	return ""
+}
+
+func (x *DeviceLog) GetTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Time
+	}
+	return nil
+}
+
+func (x *DeviceLog) GetTimeCorrected() bool {
+	if x != nil {
+		return x.TimeCorrected
+	}
+	return false
+}
+
+func (x *DeviceLog) GetReceiveTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ReceiveTime
+	}
+	return nil
+}
+
+func (x *DeviceLog) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *DeviceLog) GetModule() string {
+	if x != nil {
+		return x.Module
+	}
+	return ""
+}
+
+func (x *DeviceLog) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *DeviceLog) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
+func (x *DeviceLog) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+// JobLog 是一次任务执行尝试的归档，当前执行状态以 command 为准。
+type JobLog struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本次尝试的归档 mid。
+	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
+	// 所属任务，格式 jobs/{job}。
+	Job string `protobuf:"bytes,2,opt,name=job,proto3" json:"job,omitempty"`
+	// 逐设备执行，格式 jobs/{job}/executions/{execution}。
+	Execution string `protobuf:"bytes,3,opt,name=execution,proto3" json:"execution,omitempty"`
+	// 从 1 开始的尝试序号。
+	Attempt int32 `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// 操作类型。
+	Type JobLog_Type `protobuf:"varint,5,opt,name=type,proto3,enum=iot.data.v1.JobLog_Type" json:"type,omitempty"`
+	// 本次尝试的结束状态。
+	State JobLog_State `protobuf:"varint,6,opt,name=state,proto3,enum=iot.data.v1.JobLog_State" json:"state,omitempty"`
+	// 仅任务文档与升级操作可能返回，未报告时缺省。
+	Progress *int32 `protobuf:"varint,7,opt,name=progress,proto3,oneof" json:"progress,omitempty"`
+	// 结束原因。
+	ErrorReason string `protobuf:"bytes,8,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	// 属性设置或服务调用的指令 mid。
+	CommandMid string `protobuf:"bytes,9,opt,name=command_mid,json=commandMid,proto3" json:"command_mid,omitempty"`
+	// 执行创建时间。
+	CreateTime *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 本次尝试的发送时间，未写出时为空。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 本次尝试的结束时间。
+	EndTime       *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobLog) Reset() {
+	*x = JobLog{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobLog) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobLog) ProtoMessage() {}
+
+func (x *JobLog) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobLog.ProtoReflect.Descriptor instead.
+func (*JobLog) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *JobLog) GetMid() string {
+	if x != nil {
+		return x.Mid
+	}
+	return ""
+}
+
+func (x *JobLog) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+func (x *JobLog) GetExecution() string {
+	if x != nil {
+		return x.Execution
+	}
+	return ""
+}
+
+func (x *JobLog) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *JobLog) GetType() JobLog_Type {
+	if x != nil {
+		return x.Type
+	}
+	return JobLog_TYPE_UNSPECIFIED
+}
+
+func (x *JobLog) GetState() JobLog_State {
+	if x != nil {
+		return x.State
+	}
+	return JobLog_STATE_UNSPECIFIED
+}
+
+func (x *JobLog) GetProgress() int32 {
+	if x != nil && x.Progress != nil {
+		return *x.Progress
+	}
+	return 0
+}
+
+func (x *JobLog) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *JobLog) GetCommandMid() string {
+	if x != nil {
+		return x.CommandMid
+	}
+	return ""
+}
+
+func (x *JobLog) GetCreateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreateTime
+	}
+	return nil
+}
+
+func (x *JobLog) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *JobLog) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+// OtaLog 是一次模块版本变化或升级占用结束的归档，版本保留设备原文。
+type OtaLog struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 归档 mid。
+	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
+	// 变化发生的时间。
+	EventTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=event_time,json=eventTime,proto3" json:"event_time,omitempty"`
+	// 模块的单调递增修订号。
+	Revision int64 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 记录种类。
+	Kind OtaLog_Kind `protobuf:"varint,4,opt,name=kind,proto3,enum=iot.data.v1.OtaLog_Kind" json:"kind,omitempty"`
+	// 模块名。
+	Module string `protobuf:"bytes,5,opt,name=module,proto3" json:"module,omitempty"`
+	// 变化前版本，首次报告为空。
+	PreviousVersion string `protobuf:"bytes,6,opt,name=previous_version,json=previousVersion,proto3" json:"previous_version,omitempty"`
+	// 当前实际版本，可能与目标不同。
+	Version string `protobuf:"bytes,7,opt,name=version,proto3" json:"version,omitempty"`
+	// 目标版本，仅占用结束时填写。
+	TargetVersion string `protobuf:"bytes,8,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
+	// 所属任务，格式 jobs/{job}，仅占用结束时填写。
+	Job string `protobuf:"bytes,9,opt,name=job,proto3" json:"job,omitempty"`
+	// 逐设备执行资源名，仅占用结束时填写。
+	Execution string `protobuf:"bytes,10,opt,name=execution,proto3" json:"execution,omitempty"`
+	// 尝试序号，纯版本变化时为 0。
+	Attempt int32 `protobuf:"varint,11,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// 升级结果，纯版本变化时为 STATE_UNSPECIFIED。
+	State OtaLog_State `protobuf:"varint,12,opt,name=state,proto3,enum=iot.data.v1.OtaLog_State" json:"state,omitempty"`
+	// 失败原因。
+	ErrorReason   string `protobuf:"bytes,13,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OtaLog) Reset() {
+	*x = OtaLog{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OtaLog) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OtaLog) ProtoMessage() {}
+
+func (x *OtaLog) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OtaLog.ProtoReflect.Descriptor instead.
+func (*OtaLog) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *OtaLog) GetMid() string {
+	if x != nil {
+		return x.Mid
+	}
+	return ""
+}
+
+func (x *OtaLog) GetEventTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EventTime
+	}
+	return nil
+}
+
+func (x *OtaLog) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *OtaLog) GetKind() OtaLog_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return OtaLog_KIND_UNSPECIFIED
+}
+
+func (x *OtaLog) GetModule() string {
+	if x != nil {
+		return x.Module
+	}
+	return ""
+}
+
+func (x *OtaLog) GetPreviousVersion() string {
+	if x != nil {
+		return x.PreviousVersion
+	}
+	return ""
+}
+
+func (x *OtaLog) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *OtaLog) GetTargetVersion() string {
+	if x != nil {
+		return x.TargetVersion
+	}
+	return ""
+}
+
+func (x *OtaLog) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+func (x *OtaLog) GetExecution() string {
+	if x != nil {
+		return x.Execution
+	}
+	return ""
+}
+
+func (x *OtaLog) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *OtaLog) GetState() OtaLog_State {
+	if x != nil {
+		return x.State
+	}
+	return OtaLog_STATE_UNSPECIFIED
+}
+
+func (x *OtaLog) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+// ListDeviceLogsRequest 列出设备日志的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//
+//	api-linter: core::0132::request-required-fields=disabled
+//	aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+type ListDeviceLogsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 设备资源名，格式 devices/{device}。
+	Parent string `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
+	// 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// 起始时间（含），不早于保留期。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 结束时间（不含），必须晚于 start_time。
+	EndTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	// 排序方向，未指定时按时间倒序。
+	SortDirection SortDirection `protobuf:"varint,6,opt,name=sort_direction,json=sortDirection,proto3,enum=iot.data.v1.SortDirection" json:"sort_direction,omitempty"`
+	// 按设备协议日志级别精确匹配，省略时不限级别。
+	Level string `protobuf:"bytes,7,opt,name=level,proto3" json:"level,omitempty"`
+	// 按模块名精确匹配。
+	Module string `protobuf:"bytes,8,opt,name=module,proto3" json:"module,omitempty"`
+	// 按日志码精确匹配。
+	Code          string `protobuf:"bytes,9,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDeviceLogsRequest) Reset() {
+	*x = ListDeviceLogsRequest{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeviceLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeviceLogsRequest) ProtoMessage() {}
+
+func (x *ListDeviceLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeviceLogsRequest.ProtoReflect.Descriptor instead.
+func (*ListDeviceLogsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ListDeviceLogsRequest) GetParent() string {
+	if x != nil {
+		return x.Parent
+	}
+	return ""
+}
+
+func (x *ListDeviceLogsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListDeviceLogsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListDeviceLogsRequest) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *ListDeviceLogsRequest) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+func (x *ListDeviceLogsRequest) GetSortDirection() SortDirection {
+	if x != nil {
+		return x.SortDirection
+	}
+	return SortDirection_SORT_DIRECTION_UNSPECIFIED
+}
+
+func (x *ListDeviceLogsRequest) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *ListDeviceLogsRequest) GetModule() string {
+	if x != nil {
+		return x.Module
+	}
+	return ""
+}
+
+func (x *ListDeviceLogsRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+// ListDeviceLogsResponse 列出设备日志的响应。
+type ListDeviceLogsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前页的记录。
+	DeviceLogs []*DeviceLog `protobuf:"bytes,1,rep,name=device_logs,json=deviceLogs,proto3" json:"device_logs,omitempty"`
+	// 下一页令牌，为空表示没有更多数据。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDeviceLogsResponse) Reset() {
+	*x = ListDeviceLogsResponse{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDeviceLogsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDeviceLogsResponse) ProtoMessage() {}
+
+func (x *ListDeviceLogsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDeviceLogsResponse.ProtoReflect.Descriptor instead.
+func (*ListDeviceLogsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ListDeviceLogsResponse) GetDeviceLogs() []*DeviceLog {
+	if x != nil {
+		return x.DeviceLogs
+	}
+	return nil
+}
+
+func (x *ListDeviceLogsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// ListJobLogsRequest 列出任务执行流水的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//
+//	api-linter: core::0132::request-required-fields=disabled
+//	aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+type ListJobLogsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 设备资源名，格式 devices/{device}。
+	Parent string `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
+	// 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// 起始时间（含），不早于保留期。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 结束时间（不含），必须晚于 start_time。
+	EndTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	// 排序方向，未指定时按时间倒序。
+	SortDirection SortDirection `protobuf:"varint,6,opt,name=sort_direction,json=sortDirection,proto3,enum=iot.data.v1.SortDirection" json:"sort_direction,omitempty"`
+	// 可选的任务资源名，格式 jobs/{job}。
+	Job           string `protobuf:"bytes,7,opt,name=job,proto3" json:"job,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListJobLogsRequest) Reset() {
+	*x = ListJobLogsRequest{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListJobLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListJobLogsRequest) ProtoMessage() {}
+
+func (x *ListJobLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListJobLogsRequest.ProtoReflect.Descriptor instead.
+func (*ListJobLogsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListJobLogsRequest) GetParent() string {
+	if x != nil {
+		return x.Parent
+	}
+	return ""
+}
+
+func (x *ListJobLogsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListJobLogsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListJobLogsRequest) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *ListJobLogsRequest) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+func (x *ListJobLogsRequest) GetSortDirection() SortDirection {
+	if x != nil {
+		return x.SortDirection
+	}
+	return SortDirection_SORT_DIRECTION_UNSPECIFIED
+}
+
+func (x *ListJobLogsRequest) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+// ListJobLogsResponse 列出任务执行流水的响应。
+type ListJobLogsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前页的记录。
+	JobLogs []*JobLog `protobuf:"bytes,1,rep,name=job_logs,json=jobLogs,proto3" json:"job_logs,omitempty"`
+	// 下一页令牌，为空表示没有更多数据。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListJobLogsResponse) Reset() {
+	*x = ListJobLogsResponse{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListJobLogsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListJobLogsResponse) ProtoMessage() {}
+
+func (x *ListJobLogsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListJobLogsResponse.ProtoReflect.Descriptor instead.
+func (*ListJobLogsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ListJobLogsResponse) GetJobLogs() []*JobLog {
+	if x != nil {
+		return x.JobLogs
+	}
+	return nil
+}
+
+func (x *ListJobLogsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// ListOtaLogsRequest 列出模块版本与升级流水的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//
+//	api-linter: core::0132::request-required-fields=disabled
+//	aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+type ListOtaLogsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 设备资源名，格式 devices/{device}。
+	Parent string `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
+	// 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// 起始时间（含），不早于保留期。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 结束时间（不含），必须晚于 start_time。
+	EndTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	// 排序方向，未指定时按时间倒序。
+	SortDirection SortDirection `protobuf:"varint,6,opt,name=sort_direction,json=sortDirection,proto3,enum=iot.data.v1.SortDirection" json:"sort_direction,omitempty"`
+	// 按固件模块名精确匹配。
+	Module        string `protobuf:"bytes,7,opt,name=module,proto3" json:"module,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOtaLogsRequest) Reset() {
+	*x = ListOtaLogsRequest{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOtaLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOtaLogsRequest) ProtoMessage() {}
+
+func (x *ListOtaLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOtaLogsRequest.ProtoReflect.Descriptor instead.
+func (*ListOtaLogsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ListOtaLogsRequest) GetParent() string {
+	if x != nil {
+		return x.Parent
+	}
+	return ""
+}
+
+func (x *ListOtaLogsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListOtaLogsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListOtaLogsRequest) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *ListOtaLogsRequest) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+func (x *ListOtaLogsRequest) GetSortDirection() SortDirection {
+	if x != nil {
+		return x.SortDirection
+	}
+	return SortDirection_SORT_DIRECTION_UNSPECIFIED
+}
+
+func (x *ListOtaLogsRequest) GetModule() string {
+	if x != nil {
+		return x.Module
+	}
+	return ""
+}
+
+// ListOtaLogsResponse 列出模块版本与升级流水的响应。
+type ListOtaLogsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前页的记录。
+	OtaLogs []*OtaLog `protobuf:"bytes,1,rep,name=ota_logs,json=otaLogs,proto3" json:"ota_logs,omitempty"`
+	// 下一页令牌，为空表示没有更多数据。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOtaLogsResponse) Reset() {
+	*x = ListOtaLogsResponse{}
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOtaLogsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOtaLogsResponse) ProtoMessage() {}
+
+func (x *ListOtaLogsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_device_log_service_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOtaLogsResponse.ProtoReflect.Descriptor instead.
+func (*ListOtaLogsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_device_log_service_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ListOtaLogsResponse) GetOtaLogs() []*OtaLog {
+	if x != nil {
+		return x.OtaLogs
+	}
+	return nil
+}
+
+func (x *ListOtaLogsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
 var File_iot_data_v1_device_log_service_proto protoreflect.FileDescriptor
 
 const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
@@ -1367,7 +2547,7 @@ const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ONLINE\x10\x01\x12\x11\n" +
 	"\rSTATE_OFFLINE\x10\x02\x12\x0f\n" +
-	"\vSTATE_SLEEP\x10\x03\"\xcd\x04\n" +
+	"\vSTATE_SLEEP\x10\x03\"\x83\x05\n" +
 	"\n" +
 	"MessageLog\x12\x10\n" +
 	"\x03mid\x18\x01 \x01(\tR\x03mid\x12=\n" +
@@ -1389,7 +2569,9 @@ const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
 	"\tsimulated\x18\x0f \x01(\bR\tsimulated\x12\x1c\n" +
 	"\tduplicate\x18\x10 \x01(\bR\tduplicate\x12\x18\n" +
 	"\adropped\x18\x11 \x03(\tR\adropped\x12#\n" +
-	"\rdropped_count\x18\x12 \x01(\x05R\fdroppedCount\"\x8e\x05\n" +
+	"\rdropped_count\x18\x12 \x01(\x05R\fdroppedCount\x124\n" +
+	"\agateway\x18\x13 \x01(\tB\x1a\xe2A\x01\x03\xfaA\x13\n" +
+	"\x11device.iot/DeviceR\agateway\"\xc4\x05\n" +
 	"\rConnectionLog\x12\x10\n" +
 	"\x03mid\x18\x01 \x01(\tR\x03mid\x123\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1f.iot.data.v1.ConnectionLog.KindR\x04kind\x129\n" +
@@ -1409,7 +2591,9 @@ const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
 	"\x10occurrence_count\x18\f \x01(\x05R\x0foccurrenceCount\x12\x1f\n" +
 	"\vauth_method\x18\r \x01(\tR\n" +
 	"authMethod\x127\n" +
-	"\tkeepalive\x18\x0e \x01(\v2\x19.google.protobuf.DurationR\tkeepalive\"\x9a\x01\n" +
+	"\tkeepalive\x18\x0e \x01(\v2\x19.google.protobuf.DurationR\tkeepalive\x124\n" +
+	"\agateway\x18\x0f \x01(\tB\x1a\xe2A\x01\x03\xfaA\x13\n" +
+	"\x11device.iot/DeviceR\agateway\"\x9a\x01\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eKIND_CONNECTED\x10\x01\x12\x19\n" +
@@ -1490,7 +2674,139 @@ const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
 	"time_range\x12 end_time 必须晚于 start_time\x1aO!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time\"\x89\x01\n" +
 	"\x1aListConnectionLogsResponse\x12C\n" +
 	"\x0fconnection_logs\x18\x01 \x03(\v2\x1a.iot.data.v1.ConnectionLogR\x0econnectionLogs\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xba\x06\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xaa\x02\n" +
+	"\tDeviceLog\x12\x10\n" +
+	"\x03mid\x18\x01 \x01(\tR\x03mid\x12.\n" +
+	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12%\n" +
+	"\x0etime_corrected\x18\x03 \x01(\bR\rtimeCorrected\x12=\n" +
+	"\freceive_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vreceiveTime\x12\x14\n" +
+	"\x05level\x18\x05 \x01(\tR\x05level\x12\x16\n" +
+	"\x06module\x18\x06 \x01(\tR\x06module\x12\x12\n" +
+	"\x04code\x18\a \x01(\tR\x04code\x12\x19\n" +
+	"\btrace_id\x18\b \x01(\tR\atraceId\x12\x18\n" +
+	"\acontent\x18\t \x01(\tR\acontent\"\xd5\x06\n" +
+	"\x06JobLog\x12\x10\n" +
+	"\x03mid\x18\x01 \x01(\tR\x03mid\x12&\n" +
+	"\x03job\x18\x02 \x01(\tB\x14\xfaA\x11\n" +
+	"\x0fcommand.iot/JobR\x03job\x12;\n" +
+	"\texecution\x18\x03 \x01(\tB\x1d\xfaA\x1a\n" +
+	"\x18command.iot/JobExecutionR\texecution\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x05R\aattempt\x12,\n" +
+	"\x04type\x18\x05 \x01(\x0e2\x18.iot.data.v1.JobLog.TypeR\x04type\x125\n" +
+	"\x05state\x18\x06 \x01(\x0e2\x19.iot.data.v1.JobLog.StateB\x04\xe2A\x01\x03R\x05state\x12\x1f\n" +
+	"\bprogress\x18\a \x01(\x05H\x00R\bprogress\x88\x01\x01\x12!\n" +
+	"\ferror_reason\x18\b \x01(\tR\verrorReason\x12\x1f\n" +
+	"\vcommand_mid\x18\t \x01(\tR\n" +
+	"commandMid\x12;\n" +
+	"\vcreate_time\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"createTime\x129\n" +
+	"\n" +
+	"start_time\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tstartTime\x125\n" +
+	"\bend_time\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\aendTime\"\xa2\x01\n" +
+	"\x04Type\x12\x14\n" +
+	"\x10TYPE_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11TYPE_PROPERTY_SET\x10\x01\x12\x17\n" +
+	"\x13TYPE_SERVICE_INVOKE\x10\x02\x12\x10\n" +
+	"\fTYPE_MESSAGE\x10\x03\x12\x14\n" +
+	"\x10TYPE_CONFIG_PUSH\x10\x04\x12\x16\n" +
+	"\x12TYPE_SHADOW_UPDATE\x10\x05\x12\x14\n" +
+	"\x10TYPE_OTA_UPGRADE\x10\x06\"\x8e\x01\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x13\n" +
+	"\x0fSTATE_SUCCEEDED\x10\x03\x12\x10\n" +
+	"\fSTATE_FAILED\x10\x04\x12\x13\n" +
+	"\x0fSTATE_TIMED_OUT\x10\x05\x12\x12\n" +
+	"\x0eSTATE_REJECTED\x10\x06\x12\x12\n" +
+	"\x0eSTATE_CANCELED\x10\a\"\x04\b\x01\x10\x01\"\x04\b\x02\x10\x02B\v\n" +
+	"\t_progress\"\xbd\x05\n" +
+	"\x06OtaLog\x12\x10\n" +
+	"\x03mid\x18\x01 \x01(\tR\x03mid\x129\n" +
+	"\n" +
+	"event_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\teventTime\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\x12,\n" +
+	"\x04kind\x18\x04 \x01(\x0e2\x18.iot.data.v1.OtaLog.KindR\x04kind\x12\x16\n" +
+	"\x06module\x18\x05 \x01(\tR\x06module\x12)\n" +
+	"\x10previous_version\x18\x06 \x01(\tR\x0fpreviousVersion\x12\x18\n" +
+	"\aversion\x18\a \x01(\tR\aversion\x12%\n" +
+	"\x0etarget_version\x18\b \x01(\tR\rtargetVersion\x12&\n" +
+	"\x03job\x18\t \x01(\tB\x14\xfaA\x11\n" +
+	"\x0fcommand.iot/JobR\x03job\x12;\n" +
+	"\texecution\x18\n" +
+	" \x01(\tB\x1d\xfaA\x1a\n" +
+	"\x18command.iot/JobExecutionR\texecution\x12\x18\n" +
+	"\aattempt\x18\v \x01(\x05R\aattempt\x125\n" +
+	"\x05state\x18\f \x01(\x0e2\x19.iot.data.v1.OtaLog.StateB\x04\xe2A\x01\x03R\x05state\x12!\n" +
+	"\ferror_reason\x18\r \x01(\tR\verrorReason\"Q\n" +
+	"\x04Kind\x12\x14\n" +
+	"\x10KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14KIND_VERSION_CHANGED\x10\x01\x12\x19\n" +
+	"\x15KIND_UPGRADE_FINISHED\x10\x02\"l\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x13\n" +
+	"\x0fSTATE_SUCCEEDED\x10\x01\x12\x10\n" +
+	"\fSTATE_FAILED\x10\x02\x12\x11\n" +
+	"\rSTATE_EXPIRED\x10\x03\x12\x12\n" +
+	"\x0eSTATE_RELEASED\x10\x04\"\xc3\x05\n" +
+	"\x15ListDeviceLogsRequest\x12l\n" +
+	"\x06parent\x18\x01 \x01(\tBT\xe2A\x01\x02\xfaA\x13\n" +
+	"\x11device.iot/Device\xbaH7r523^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$R\x06parent\x12(\n" +
+	"\tpage_size\x18\x02 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80 R\tpageToken\x12E\n" +
+	"\n" +
+	"start_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\tstartTime\x12A\n" +
+	"\bend_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\aendTime\x12O\n" +
+	"\x0esort_direction\x18\x06 \x01(\x0e2\x1a.iot.data.v1.SortDirectionB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\rsortDirection\x12<\n" +
+	"\x05level\x18\a \x01(\tB&\xe2A\x01\x01\xbaH\x1f\xd8\x01\x01r\x1aR\x05ERRORR\x04WARNR\x04INFOR\x05DEBUGR\x05level\x12#\n" +
+	"\x06module\x18\b \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02(@R\x06module\x12\x1f\n" +
+	"\x04code\x18\t \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02(@R\x04code:\x85\x01\xbaH\x81\x01\x1a\x7f\n" +
+	"\n" +
+	"time_range\x12 end_time 必须晚于 start_time\x1aO!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time\"\x84\x01\n" +
+	"\x16ListDeviceLogsResponse\x12B\n" +
+	"\vdevice_logs\x18\x01 \x03(\v2\x16.iot.data.v1.DeviceLogB\t\xbaH\x06\x92\x01\x03\x10\xc8\x01R\n" +
+	"deviceLogs\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xa2\x05\n" +
+	"\x12ListJobLogsRequest\x12l\n" +
+	"\x06parent\x18\x01 \x01(\tBT\xe2A\x01\x02\xfaA\x13\n" +
+	"\x11device.iot/Device\xbaH7r523^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$R\x06parent\x12(\n" +
+	"\tpage_size\x18\x02 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80 R\tpageToken\x12E\n" +
+	"\n" +
+	"start_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\tstartTime\x12A\n" +
+	"\bend_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\aendTime\x12O\n" +
+	"\x0esort_direction\x18\x06 \x01(\x0e2\x1a.iot.data.v1.SortDirectionB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\rsortDirection\x12d\n" +
+	"\x03job\x18\a \x01(\tBR\xe2A\x01\x01\xfaA\x11\n" +
+	"\x0fcommand.iot/Job\xbaH7\xd8\x01\x01r220^jobs/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$R\x03job:\x85\x01\xbaH\x81\x01\x1a\x7f\n" +
+	"\n" +
+	"time_range\x12 end_time 必须晚于 start_time\x1aO!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time\"x\n" +
+	"\x13ListJobLogsResponse\x129\n" +
+	"\bjob_logs\x18\x01 \x03(\v2\x13.iot.data.v1.JobLogB\t\xbaH\x06\x92\x01\x03\x10\xc8\x01R\ajobLogs\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xfa\x04\n" +
+	"\x12ListOtaLogsRequest\x12l\n" +
+	"\x06parent\x18\x01 \x01(\tBT\xe2A\x01\x02\xfaA\x13\n" +
+	"\x11device.iot/Device\xbaH7r523^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$R\x06parent\x12(\n" +
+	"\tpage_size\x18\x02 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80 R\tpageToken\x12E\n" +
+	"\n" +
+	"start_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\tstartTime\x12A\n" +
+	"\bend_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\aendTime\x12O\n" +
+	"\x0esort_direction\x18\x06 \x01(\x0e2\x1a.iot.data.v1.SortDirectionB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\rsortDirection\x12<\n" +
+	"\x06module\x18\a \x01(\tB$\xe2A\x01\x01\xbaH\x1d\xd8\x01\x01r\x182\x16^[A-Za-z0-9._-]{1,64}$R\x06module:\x85\x01\xbaH\x81\x01\x1a\x7f\n" +
+	"\n" +
+	"time_range\x12 end_time 必须晚于 start_time\x1aO!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time\"x\n" +
+	"\x13ListOtaLogsResponse\x129\n" +
+	"\bota_logs\x18\x01 \x03(\v2\x13.iot.data.v1.OtaLogB\t\xbaH\x06\x92\x01\x03\x10\xc8\x01R\aotaLogs\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xeb\n" +
+	"\n" +
 	"\x10DeviceLogService\x12\xbd\x01\n" +
 	"\rListEventLogs\x12!.iot.data.v1.ListEventLogsRequest\x1a\".iot.data.v1.ListEventLogsResponse\"e\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x18\n" +
 	"\x12data:eventLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02&\x12$/api/v1/{parent=devices/*}/eventLogs\x12\xc2\x01\n" +
@@ -1499,7 +2815,13 @@ const file_iot_data_v1_device_log_service_proto_rawDesc = "" +
 	"\x0fListMessageLogs\x12#.iot.data.v1.ListMessageLogsRequest\x1a$.iot.data.v1.ListMessageLogsResponse\"i\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x1a\n" +
 	"\x14data:messageLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02(\x12&/api/v1/{parent=devices/*}/messageLogs\x12\xd6\x01\n" +
 	"\x12ListConnectionLogs\x12&.iot.data.v1.ListConnectionLogsRequest\x1a'.iot.data.v1.ListConnectionLogsResponse\"o\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x1d\n" +
-	"\x17data:connectionLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02+\x12)/api/v1/{parent=devices/*}/connectionLogsB\x82\x05\x92A\xca\x03\x12\x17\n" +
+	"\x17data:connectionLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02+\x12)/api/v1/{parent=devices/*}/connectionLogs\x12\xc2\x01\n" +
+	"\x0eListDeviceLogs\x12\".iot.data.v1.ListDeviceLogsRequest\x1a#.iot.data.v1.ListDeviceLogsResponse\"g\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x19\n" +
+	"\x13data:deviceLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02'\x12%/api/v1/{parent=devices/*}/deviceLogs\x12\xb3\x01\n" +
+	"\vListJobLogs\x12\x1f.iot.data.v1.ListJobLogsRequest\x1a .iot.data.v1.ListJobLogsResponse\"a\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x16\n" +
+	"\x10data:jobLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02$\x12\"/api/v1/{parent=devices/*}/jobLogs\x12\xb3\x01\n" +
+	"\vListOtaLogs\x12\x1f.iot.data.v1.ListOtaLogsRequest\x1a .iot.data.v1.ListOtaLogsResponse\"a\xdaA\x1aparent,start_time,end_time\xc2\xf3\x18\x16\n" +
+	"\x10data:otaLog:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02$\x12\"/api/v1/{parent=devices/*}/otaLogsB\x82\x05\x92A\xca\x03\x12\x17\n" +
 	"\x11Starling Data API2\x02v1Z\x9c\x03\n" +
 	"\xed\x01\n" +
 	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
@@ -1523,66 +2845,107 @@ func file_iot_data_v1_device_log_service_proto_rawDescGZIP() []byte {
 	return file_iot_data_v1_device_log_service_proto_rawDescData
 }
 
-var file_iot_data_v1_device_log_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_iot_data_v1_device_log_service_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_iot_data_v1_device_log_service_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_iot_data_v1_device_log_service_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_iot_data_v1_device_log_service_proto_goTypes = []any{
 	(StatusLog_State)(0),               // 0: iot.data.v1.StatusLog.State
 	(ConnectionLog_Kind)(0),            // 1: iot.data.v1.ConnectionLog.Kind
-	(*EventLog)(nil),                   // 2: iot.data.v1.EventLog
-	(*StatusLog)(nil),                  // 3: iot.data.v1.StatusLog
-	(*MessageLog)(nil),                 // 4: iot.data.v1.MessageLog
-	(*ConnectionLog)(nil),              // 5: iot.data.v1.ConnectionLog
-	(*ListEventLogsRequest)(nil),       // 6: iot.data.v1.ListEventLogsRequest
-	(*ListEventLogsResponse)(nil),      // 7: iot.data.v1.ListEventLogsResponse
-	(*ListStatusLogsRequest)(nil),      // 8: iot.data.v1.ListStatusLogsRequest
-	(*ListStatusLogsResponse)(nil),     // 9: iot.data.v1.ListStatusLogsResponse
-	(*ListMessageLogsRequest)(nil),     // 10: iot.data.v1.ListMessageLogsRequest
-	(*ListMessageLogsResponse)(nil),    // 11: iot.data.v1.ListMessageLogsResponse
-	(*ListConnectionLogsRequest)(nil),  // 12: iot.data.v1.ListConnectionLogsRequest
-	(*ListConnectionLogsResponse)(nil), // 13: iot.data.v1.ListConnectionLogsResponse
-	(*timestamppb.Timestamp)(nil),      // 14: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),        // 15: google.protobuf.Duration
-	(SortDirection)(0),                 // 16: iot.data.v1.SortDirection
+	(JobLog_Type)(0),                   // 2: iot.data.v1.JobLog.Type
+	(JobLog_State)(0),                  // 3: iot.data.v1.JobLog.State
+	(OtaLog_Kind)(0),                   // 4: iot.data.v1.OtaLog.Kind
+	(OtaLog_State)(0),                  // 5: iot.data.v1.OtaLog.State
+	(*EventLog)(nil),                   // 6: iot.data.v1.EventLog
+	(*StatusLog)(nil),                  // 7: iot.data.v1.StatusLog
+	(*MessageLog)(nil),                 // 8: iot.data.v1.MessageLog
+	(*ConnectionLog)(nil),              // 9: iot.data.v1.ConnectionLog
+	(*ListEventLogsRequest)(nil),       // 10: iot.data.v1.ListEventLogsRequest
+	(*ListEventLogsResponse)(nil),      // 11: iot.data.v1.ListEventLogsResponse
+	(*ListStatusLogsRequest)(nil),      // 12: iot.data.v1.ListStatusLogsRequest
+	(*ListStatusLogsResponse)(nil),     // 13: iot.data.v1.ListStatusLogsResponse
+	(*ListMessageLogsRequest)(nil),     // 14: iot.data.v1.ListMessageLogsRequest
+	(*ListMessageLogsResponse)(nil),    // 15: iot.data.v1.ListMessageLogsResponse
+	(*ListConnectionLogsRequest)(nil),  // 16: iot.data.v1.ListConnectionLogsRequest
+	(*ListConnectionLogsResponse)(nil), // 17: iot.data.v1.ListConnectionLogsResponse
+	(*DeviceLog)(nil),                  // 18: iot.data.v1.DeviceLog
+	(*JobLog)(nil),                     // 19: iot.data.v1.JobLog
+	(*OtaLog)(nil),                     // 20: iot.data.v1.OtaLog
+	(*ListDeviceLogsRequest)(nil),      // 21: iot.data.v1.ListDeviceLogsRequest
+	(*ListDeviceLogsResponse)(nil),     // 22: iot.data.v1.ListDeviceLogsResponse
+	(*ListJobLogsRequest)(nil),         // 23: iot.data.v1.ListJobLogsRequest
+	(*ListJobLogsResponse)(nil),        // 24: iot.data.v1.ListJobLogsResponse
+	(*ListOtaLogsRequest)(nil),         // 25: iot.data.v1.ListOtaLogsRequest
+	(*ListOtaLogsResponse)(nil),        // 26: iot.data.v1.ListOtaLogsResponse
+	(*timestamppb.Timestamp)(nil),      // 27: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),        // 28: google.protobuf.Duration
+	(SortDirection)(0),                 // 29: iot.data.v1.SortDirection
 }
 var file_iot_data_v1_device_log_service_proto_depIdxs = []int32{
-	14, // 0: iot.data.v1.EventLog.event_time:type_name -> google.protobuf.Timestamp
-	14, // 1: iot.data.v1.EventLog.receive_time:type_name -> google.protobuf.Timestamp
+	27, // 0: iot.data.v1.EventLog.event_time:type_name -> google.protobuf.Timestamp
+	27, // 1: iot.data.v1.EventLog.receive_time:type_name -> google.protobuf.Timestamp
 	0,  // 2: iot.data.v1.StatusLog.state:type_name -> iot.data.v1.StatusLog.State
-	14, // 3: iot.data.v1.StatusLog.change_time:type_name -> google.protobuf.Timestamp
-	14, // 4: iot.data.v1.MessageLog.receive_time:type_name -> google.protobuf.Timestamp
-	15, // 5: iot.data.v1.MessageLog.process_latency:type_name -> google.protobuf.Duration
+	27, // 3: iot.data.v1.StatusLog.change_time:type_name -> google.protobuf.Timestamp
+	27, // 4: iot.data.v1.MessageLog.receive_time:type_name -> google.protobuf.Timestamp
+	28, // 5: iot.data.v1.MessageLog.process_latency:type_name -> google.protobuf.Duration
 	1,  // 6: iot.data.v1.ConnectionLog.kind:type_name -> iot.data.v1.ConnectionLog.Kind
-	14, // 7: iot.data.v1.ConnectionLog.occur_time:type_name -> google.protobuf.Timestamp
-	15, // 8: iot.data.v1.ConnectionLog.keepalive:type_name -> google.protobuf.Duration
-	14, // 9: iot.data.v1.ListEventLogsRequest.start_time:type_name -> google.protobuf.Timestamp
-	14, // 10: iot.data.v1.ListEventLogsRequest.end_time:type_name -> google.protobuf.Timestamp
-	16, // 11: iot.data.v1.ListEventLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
-	2,  // 12: iot.data.v1.ListEventLogsResponse.event_logs:type_name -> iot.data.v1.EventLog
-	14, // 13: iot.data.v1.ListStatusLogsRequest.start_time:type_name -> google.protobuf.Timestamp
-	14, // 14: iot.data.v1.ListStatusLogsRequest.end_time:type_name -> google.protobuf.Timestamp
-	16, // 15: iot.data.v1.ListStatusLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
-	3,  // 16: iot.data.v1.ListStatusLogsResponse.status_logs:type_name -> iot.data.v1.StatusLog
-	14, // 17: iot.data.v1.ListMessageLogsRequest.start_time:type_name -> google.protobuf.Timestamp
-	14, // 18: iot.data.v1.ListMessageLogsRequest.end_time:type_name -> google.protobuf.Timestamp
-	16, // 19: iot.data.v1.ListMessageLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
-	4,  // 20: iot.data.v1.ListMessageLogsResponse.message_logs:type_name -> iot.data.v1.MessageLog
-	14, // 21: iot.data.v1.ListConnectionLogsRequest.start_time:type_name -> google.protobuf.Timestamp
-	14, // 22: iot.data.v1.ListConnectionLogsRequest.end_time:type_name -> google.protobuf.Timestamp
-	16, // 23: iot.data.v1.ListConnectionLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
-	5,  // 24: iot.data.v1.ListConnectionLogsResponse.connection_logs:type_name -> iot.data.v1.ConnectionLog
-	6,  // 25: iot.data.v1.DeviceLogService.ListEventLogs:input_type -> iot.data.v1.ListEventLogsRequest
-	8,  // 26: iot.data.v1.DeviceLogService.ListStatusLogs:input_type -> iot.data.v1.ListStatusLogsRequest
-	10, // 27: iot.data.v1.DeviceLogService.ListMessageLogs:input_type -> iot.data.v1.ListMessageLogsRequest
-	12, // 28: iot.data.v1.DeviceLogService.ListConnectionLogs:input_type -> iot.data.v1.ListConnectionLogsRequest
-	7,  // 29: iot.data.v1.DeviceLogService.ListEventLogs:output_type -> iot.data.v1.ListEventLogsResponse
-	9,  // 30: iot.data.v1.DeviceLogService.ListStatusLogs:output_type -> iot.data.v1.ListStatusLogsResponse
-	11, // 31: iot.data.v1.DeviceLogService.ListMessageLogs:output_type -> iot.data.v1.ListMessageLogsResponse
-	13, // 32: iot.data.v1.DeviceLogService.ListConnectionLogs:output_type -> iot.data.v1.ListConnectionLogsResponse
-	29, // [29:33] is the sub-list for method output_type
-	25, // [25:29] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	27, // 7: iot.data.v1.ConnectionLog.occur_time:type_name -> google.protobuf.Timestamp
+	28, // 8: iot.data.v1.ConnectionLog.keepalive:type_name -> google.protobuf.Duration
+	27, // 9: iot.data.v1.ListEventLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 10: iot.data.v1.ListEventLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 11: iot.data.v1.ListEventLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	6,  // 12: iot.data.v1.ListEventLogsResponse.event_logs:type_name -> iot.data.v1.EventLog
+	27, // 13: iot.data.v1.ListStatusLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 14: iot.data.v1.ListStatusLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 15: iot.data.v1.ListStatusLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	7,  // 16: iot.data.v1.ListStatusLogsResponse.status_logs:type_name -> iot.data.v1.StatusLog
+	27, // 17: iot.data.v1.ListMessageLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 18: iot.data.v1.ListMessageLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 19: iot.data.v1.ListMessageLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	8,  // 20: iot.data.v1.ListMessageLogsResponse.message_logs:type_name -> iot.data.v1.MessageLog
+	27, // 21: iot.data.v1.ListConnectionLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 22: iot.data.v1.ListConnectionLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 23: iot.data.v1.ListConnectionLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	9,  // 24: iot.data.v1.ListConnectionLogsResponse.connection_logs:type_name -> iot.data.v1.ConnectionLog
+	27, // 25: iot.data.v1.DeviceLog.time:type_name -> google.protobuf.Timestamp
+	27, // 26: iot.data.v1.DeviceLog.receive_time:type_name -> google.protobuf.Timestamp
+	2,  // 27: iot.data.v1.JobLog.type:type_name -> iot.data.v1.JobLog.Type
+	3,  // 28: iot.data.v1.JobLog.state:type_name -> iot.data.v1.JobLog.State
+	27, // 29: iot.data.v1.JobLog.create_time:type_name -> google.protobuf.Timestamp
+	27, // 30: iot.data.v1.JobLog.start_time:type_name -> google.protobuf.Timestamp
+	27, // 31: iot.data.v1.JobLog.end_time:type_name -> google.protobuf.Timestamp
+	27, // 32: iot.data.v1.OtaLog.event_time:type_name -> google.protobuf.Timestamp
+	4,  // 33: iot.data.v1.OtaLog.kind:type_name -> iot.data.v1.OtaLog.Kind
+	5,  // 34: iot.data.v1.OtaLog.state:type_name -> iot.data.v1.OtaLog.State
+	27, // 35: iot.data.v1.ListDeviceLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 36: iot.data.v1.ListDeviceLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 37: iot.data.v1.ListDeviceLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	18, // 38: iot.data.v1.ListDeviceLogsResponse.device_logs:type_name -> iot.data.v1.DeviceLog
+	27, // 39: iot.data.v1.ListJobLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 40: iot.data.v1.ListJobLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 41: iot.data.v1.ListJobLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	19, // 42: iot.data.v1.ListJobLogsResponse.job_logs:type_name -> iot.data.v1.JobLog
+	27, // 43: iot.data.v1.ListOtaLogsRequest.start_time:type_name -> google.protobuf.Timestamp
+	27, // 44: iot.data.v1.ListOtaLogsRequest.end_time:type_name -> google.protobuf.Timestamp
+	29, // 45: iot.data.v1.ListOtaLogsRequest.sort_direction:type_name -> iot.data.v1.SortDirection
+	20, // 46: iot.data.v1.ListOtaLogsResponse.ota_logs:type_name -> iot.data.v1.OtaLog
+	10, // 47: iot.data.v1.DeviceLogService.ListEventLogs:input_type -> iot.data.v1.ListEventLogsRequest
+	12, // 48: iot.data.v1.DeviceLogService.ListStatusLogs:input_type -> iot.data.v1.ListStatusLogsRequest
+	14, // 49: iot.data.v1.DeviceLogService.ListMessageLogs:input_type -> iot.data.v1.ListMessageLogsRequest
+	16, // 50: iot.data.v1.DeviceLogService.ListConnectionLogs:input_type -> iot.data.v1.ListConnectionLogsRequest
+	21, // 51: iot.data.v1.DeviceLogService.ListDeviceLogs:input_type -> iot.data.v1.ListDeviceLogsRequest
+	23, // 52: iot.data.v1.DeviceLogService.ListJobLogs:input_type -> iot.data.v1.ListJobLogsRequest
+	25, // 53: iot.data.v1.DeviceLogService.ListOtaLogs:input_type -> iot.data.v1.ListOtaLogsRequest
+	11, // 54: iot.data.v1.DeviceLogService.ListEventLogs:output_type -> iot.data.v1.ListEventLogsResponse
+	13, // 55: iot.data.v1.DeviceLogService.ListStatusLogs:output_type -> iot.data.v1.ListStatusLogsResponse
+	15, // 56: iot.data.v1.DeviceLogService.ListMessageLogs:output_type -> iot.data.v1.ListMessageLogsResponse
+	17, // 57: iot.data.v1.DeviceLogService.ListConnectionLogs:output_type -> iot.data.v1.ListConnectionLogsResponse
+	22, // 58: iot.data.v1.DeviceLogService.ListDeviceLogs:output_type -> iot.data.v1.ListDeviceLogsResponse
+	24, // 59: iot.data.v1.DeviceLogService.ListJobLogs:output_type -> iot.data.v1.ListJobLogsResponse
+	26, // 60: iot.data.v1.DeviceLogService.ListOtaLogs:output_type -> iot.data.v1.ListOtaLogsResponse
+	54, // [54:61] is the sub-list for method output_type
+	47, // [47:54] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_iot_data_v1_device_log_service_proto_init() }
@@ -1591,13 +2954,14 @@ func file_iot_data_v1_device_log_service_proto_init() {
 		return
 	}
 	file_iot_data_v1_types_proto_init()
+	file_iot_data_v1_device_log_service_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_data_v1_device_log_service_proto_rawDesc), len(file_iot_data_v1_device_log_service_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   12,
+			NumEnums:      6,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

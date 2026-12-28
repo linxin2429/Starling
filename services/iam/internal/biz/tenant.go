@@ -152,7 +152,7 @@ func (uc *TenantUsecase) checkPlan(field, code string) (Plan, error) {
 	return plan, nil
 }
 
-// checkFeatures 校验功能覆盖的键都是目录中的功能编码（预留功能可存，生效仍受平台开关约束）。
+// checkFeatures 校验新提交的功能覆盖只包含当前目录中的功能编码。
 func (uc *TenantUsecase) checkFeatures(field string, m map[string]bool) error {
 	for _, code := range slices.Sorted(maps.Keys(m)) {
 		if _, ok := uc.d.Catalog.Feature(code); !ok {

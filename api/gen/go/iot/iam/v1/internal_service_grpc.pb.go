@@ -8,6 +8,7 @@ package iamv1
 
 import (
 	context "context"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -19,12 +20,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	InternalService_BatchGetTenantUsage_FullMethodName           = "/iot.iam.v1.InternalService/BatchGetTenantUsage"
+	InternalService_BatchGetTenantQuotas_FullMethodName          = "/iot.iam.v1.InternalService/BatchGetTenantQuotas"
 	InternalService_BatchCheckGrants_FullMethodName              = "/iot.iam.v1.InternalService/BatchCheckGrants"
 	InternalService_ResolveNotificationRecipients_FullMethodName = "/iot.iam.v1.InternalService/ResolveNotificationRecipients"
 	InternalService_ResolveRolePermissions_FullMethodName        = "/iot.iam.v1.InternalService/ResolveRolePermissions"
 	InternalService_ExpandDepartments_FullMethodName             = "/iot.iam.v1.InternalService/ExpandDepartments"
 	InternalService_ResolveAccessKey_FullMethodName              = "/iot.iam.v1.InternalService/ResolveAccessKey"
 	InternalService_ListTenantStates_FullMethodName              = "/iot.iam.v1.InternalService/ListTenantStates"
+	InternalService_ResolvePurge_FullMethodName                  = "/iot.iam.v1.InternalService/ResolvePurge"
+	InternalService_ReportPurge_FullMethodName                   = "/iot.iam.v1.InternalService/ReportPurge"
+	InternalService_ResolveResourceGrants_FullMethodName         = "/iot.iam.v1.InternalService/ResolveResourceGrants"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -40,7 +46,20 @@ const (
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceClient interface {
-	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+	// BatchGetTenantUsage 仅供 data 采样。返回 users_per_tenant、apps_per_tenant，包含已停用的用户和应用。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
+	// BatchGetTenantQuotas 从主库读取每个已知租户的全部有效限额，不经本地缓存。
+	// 调用方仅限 device、product、connector、processor、rule、command、ota、data、pki。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	BatchGetTenantQuotas(ctx context.Context, in *BatchGetTenantQuotasRequest, opts ...grpc.CallOption) (*BatchGetTenantQuotasResponse, error)
+	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data、device 调用。
+	// device 只允许复核 device:device:read 和 device:deviceShadow:update，rule 增加后者。
+	// command 增加 command:job:create、device:productConfig:publish、device:deviceShadow:update、ota:package:deploy。
 	// 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
 	// 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -86,6 +105,21 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ListTenantStates(ctx context.Context, in *ListTenantStatesRequest, opts ...grpc.CallOption) (*ListTenantStatesResponse, error)
+	// ResolvePurge 供租户清理参与方（product、pki、command、data、rule、alarm、notify、ota、device、scheduler）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的租户清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error)
+	// ResolveResourceGrants 仅供 device 解析当前主体的有效授权或反查分组是否仍被引用。两个模式互斥。
+	// 主体查询可缓存至最早到期时间与五分钟中的较早者。反查不缓存。两者均在同一快照取得授权版本。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ResolveResourceGrants(ctx context.Context, in *ResolveResourceGrantsRequest, opts ...grpc.CallOption) (*ResolveResourceGrantsResponse, error)
 }
 
 type internalServiceClient struct {
@@ -94,6 +128,26 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchGetTenantQuotas(ctx context.Context, in *BatchGetTenantQuotasRequest, opts ...grpc.CallOption) (*BatchGetTenantQuotasResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchGetTenantQuotasResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantQuotas_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) BatchCheckGrants(ctx context.Context, in *BatchCheckGrantsRequest, opts ...grpc.CallOption) (*BatchCheckGrantsResponse, error) {
@@ -156,6 +210,36 @@ func (c *internalServiceClient) ListTenantStates(ctx context.Context, in *ListTe
 	return out, nil
 }
 
+func (c *internalServiceClient) ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ResolvePurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ResolvePurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ReportPurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportPurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ResolveResourceGrants(ctx context.Context, in *ResolveResourceGrantsRequest, opts ...grpc.CallOption) (*ResolveResourceGrantsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveResourceGrantsResponse)
+	err := c.cc.Invoke(ctx, InternalService_ResolveResourceGrants_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
@@ -169,7 +253,20 @@ func (c *internalServiceClient) ListTenantStates(ctx context.Context, in *ListTe
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceServer interface {
-	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+	// BatchGetTenantUsage 仅供 data 采样。返回 users_per_tenant、apps_per_tenant，包含已停用的用户和应用。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
+	// BatchGetTenantQuotas 从主库读取每个已知租户的全部有效限额，不经本地缓存。
+	// 调用方仅限 device、product、connector、processor、rule、command、ota、data、pki。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	BatchGetTenantQuotas(context.Context, *BatchGetTenantQuotasRequest) (*BatchGetTenantQuotasResponse, error)
+	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data、device 调用。
+	// device 只允许复核 device:device:read 和 device:deviceShadow:update，rule 增加后者。
+	// command 增加 command:job:create、device:productConfig:publish、device:deviceShadow:update、ota:package:deploy。
 	// 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
 	// 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -215,6 +312,21 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ListTenantStates(context.Context, *ListTenantStatesRequest) (*ListTenantStatesResponse, error)
+	// ResolvePurge 供租户清理参与方（product、pki、command、data、rule、alarm、notify、ota、device、scheduler）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的租户清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error)
+	// ResolveResourceGrants 仅供 device 解析当前主体的有效授权或反查分组是否仍被引用。两个模式互斥。
+	// 主体查询可缓存至最早到期时间与五分钟中的较早者。反查不缓存。两者均在同一快照取得授权版本。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ResolveResourceGrants(context.Context, *ResolveResourceGrantsRequest) (*ResolveResourceGrantsResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -225,6 +337,12 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchGetTenantQuotas(context.Context, *BatchGetTenantQuotasRequest) (*BatchGetTenantQuotasResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantQuotas not implemented")
+}
 func (UnimplementedInternalServiceServer) BatchCheckGrants(context.Context, *BatchCheckGrantsRequest) (*BatchCheckGrantsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BatchCheckGrants not implemented")
 }
@@ -242,6 +360,15 @@ func (UnimplementedInternalServiceServer) ResolveAccessKey(context.Context, *Res
 }
 func (UnimplementedInternalServiceServer) ListTenantStates(context.Context, *ListTenantStatesRequest) (*ListTenantStatesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListTenantStates not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePurge not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportPurge not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolveResourceGrants(context.Context, *ResolveResourceGrantsRequest) (*ResolveResourceGrantsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveResourceGrants not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -262,6 +389,42 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchGetTenantQuotas_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchGetTenantQuotasRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantQuotas(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantQuotas_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantQuotas(ctx, req.(*BatchGetTenantQuotasRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_BatchCheckGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -372,6 +535,60 @@ func _InternalService_ListTenantStates_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ResolvePurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ResolvePurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolvePurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, req.(*v1.ResolvePurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ReportPurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ReportPurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportPurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportPurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportPurge(ctx, req.(*v1.ReportPurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ResolveResourceGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveResourceGrantsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolveResourceGrants(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolveResourceGrants_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolveResourceGrants(ctx, req.(*ResolveResourceGrantsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -379,6 +596,14 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.iam.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
+		{
+			MethodName: "BatchGetTenantQuotas",
+			Handler:    _InternalService_BatchGetTenantQuotas_Handler,
+		},
 		{
 			MethodName: "BatchCheckGrants",
 			Handler:    _InternalService_BatchCheckGrants_Handler,
@@ -402,6 +627,18 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListTenantStates",
 			Handler:    _InternalService_ListTenantStates_Handler,
+		},
+		{
+			MethodName: "ResolvePurge",
+			Handler:    _InternalService_ResolvePurge_Handler,
+		},
+		{
+			MethodName: "ReportPurge",
+			Handler:    _InternalService_ReportPurge_Handler,
+		},
+		{
+			MethodName: "ResolveResourceGrants",
+			Handler:    _InternalService_ResolveResourceGrants_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

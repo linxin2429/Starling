@@ -5,7 +5,7 @@
 | 范围 | `services/connector`、`services/device`、`services/pki`，共享库 `protocol/devicesign`、`pkg/crypto`、`pkg/ratelimit`，`sdk/device-go`、`apps/simulator`。rule 与 alarm 只增加两类安全样本 |
 | 负责人 / 评审人 | 接入组 / 架构组 |
 | 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[CR-1](../0273-p4-credential-contracts.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0058](../adr/0058-device-registration-and-tenant-ca.md)、[ADR-0059](../adr/0059-certificate-renewal-and-crl-scope.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §2.6、§2.7、§7.6、§9.3，[connector 设计](connector.md)、[device 设计](device.md)、[PKI 设计](pki.md) |
 | 改动记录 | [0265](../0265-p4-detailed-design.md) |

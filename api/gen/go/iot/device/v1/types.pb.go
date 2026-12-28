@@ -233,9 +233,9 @@ func (x *TaskResultFile) GetExpired() bool {
 	return false
 }
 
-// TargetScope 是设备集合解析与设备身份查询时使用的数据范围快照（设计文档第 6.11 节）：调用方在用户创建 Job、OTA 任务、
-// 签发证书等时取自用户主体并随任务保存，执行时原样传入。device 信任白名单内调用方提供的快照（无法核实它来自真实用户），
-// 只保证结果不超出快照；调用方须保存并审计快照的来源用户。data_scope 为 DATA_SCOPE_UNSPECIFIED 时 fail closed，结果为空集。
+// TargetScope 是设备集合解析与身份查询的数据范围快照。调用方从已认证主体取得并审计来源。
+// 只有指定 action 时才合并该主体及角色在当前租户的有效资源授权。授权只放宽数据范围，不能代替功能权限。
+// 批量任务的目标展开、规则保存等操作不填 action。data_scope 未指定时结果为空集。
 type TargetScope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 数据范围（数值与 pkg/principal.DataScope 一致）；未指定时结果为空集（fail closed）。
@@ -245,7 +245,13 @@ type TargetScope struct {
 	DepartmentIds []string `protobuf:"bytes,2,rep,name=department_ids,json=departmentIds,proto3" json:"department_ids,omitempty"`
 	// 发起者的主体标识（PG-15 的 created_by 格式 user:<ID> 或 app:<ID>），DATA_SCOPE_SELF 时必填（由服务端判定，缺失返回
 	// INVALID_ARGUMENT），只匹配 created_by 等于它的设备。
-	Creator       string `protobuf:"bytes,3,opt,name=creator,proto3" json:"creator,omitempty"`
+	Creator string `protobuf:"bytes,3,opt,name=creator,proto3" json:"creator,omitempty"`
+	// 授权主体，格式为 user:<UUID> 或 app:<UUID>。与仅用于本人范围判断的 creator 分开传递。
+	Subject string `protobuf:"bytes,4,opt,name=subject,proto3" json:"subject,omitempty"`
+	// 主体在当前租户的角色编码，最多 50 个。应用可以凭所绑定角色取得授权。
+	RoleCodes []string `protobuf:"bytes,5,rep,name=role_codes,json=roleCodes,proto3" json:"role_codes,omitempty"`
+	// 待核对的资源授权动作。旧调用方的缺省值只保留原有数据范围。
+	Action        v1.ResourceGrantAction `protobuf:"varint,6,opt,name=action,proto3,enum=iot.iam.v1.ResourceGrantAction" json:"action,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -301,6 +307,27 @@ func (x *TargetScope) GetCreator() string {
 	return ""
 }
 
+func (x *TargetScope) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *TargetScope) GetRoleCodes() []string {
+	if x != nil {
+		return x.RoleCodes
+	}
+	return nil
+}
+
+func (x *TargetScope) GetAction() v1.ResourceGrantAction {
+	if x != nil {
+		return x.Action
+	}
+	return v1.ResourceGrantAction(0)
+}
+
 var File_iot_device_v1_types_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_types_proto_rawDesc = "" +
@@ -323,12 +350,17 @@ const file_iot_device_v1_types_proto_rawDesc = "" +
 	"size_bytes\x18\x01 \x01(\x03B\x04\xe2A\x01\x03R\tsizeBytes\x12A\n" +
 	"\vexpire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"expireTime\x12\x1e\n" +
-	"\aexpired\x18\x03 \x01(\bB\x04\xe2A\x01\x03R\aexpired\"\xd5\x01\n" +
+	"\aexpired\x18\x03 \x01(\bB\x04\xe2A\x01\x03R\aexpired\"\x81\x05\n" +
 	"\vTargetScope\x12B\n" +
 	"\n" +
 	"data_scope\x18\x01 \x01(\x0e2\x15.iot.iam.v1.DataScopeB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\tdataScope\x12<\n" +
 	"\x0edepartment_ids\x18\x02 \x03(\tB\x15\xe2A\x01\x01\xbaH\x0e\x92\x01\v\x102\x18\x01\"\x05r\x03\xb0\x01\x01R\rdepartmentIds\x12D\n" +
-	"\acreator\x18\x03 \x01(\tB*\xe2A\x01\x01\xbaH#\xd8\x01\x01r\x1e\x18@2\x1a^(user|app):[0-9a-f-]{36}$R\acreatorB\xb7\x01\n" +
+	"\acreator\x18\x03 \x01(\tB*\xe2A\x01\x01\xbaH#\xd8\x01\x01r\x1e\x18@2\x1a^(user|app):[0-9a-f-]{36}$R\acreator\x12q\n" +
+	"\asubject\x18\x04 \x01(\tBW\xe2A\x01\x01\xbaHP\xd8\x01\x01rK2I^(user|app):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\asubject\x12I\n" +
+	"\n" +
+	"role_codes\x18\x05 \x03(\tB*\xe2A\x01\x01\xbaH#\x92\x01 \x102\x18\x01\"\x1ar\x182\x16^[a-z][a-z0-9_]{1,63}$R\troleCodes\x12E\n" +
+	"\x06action\x18\x06 \x01(\x0e2\x1f.iot.iam.v1.ResourceGrantActionB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\x06action:\xa4\x01\xbaH\xa0\x01\x1a\x9d\x01\n" +
+	"\x1atarget_scope.grant_subject\x126指定资源授权动作或角色时必须提供主体\x1aGthis.subject != '' || (this.action == 0 && this.role_codes.size() == 0)B\xb7\x01\n" +
 	"\x11com.iot.device.v1B\n" +
 	"TypesProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/device/v1;devicev1\xa2\x02\x03IDX\xaa\x02\rIot.Device.V1\xca\x02\rIot\\Device\\V1\xe2\x02\x19Iot\\Device\\V1\\GPBMetadata\xea\x02\x0fIot::Device::V1b\x06proto3"
 
@@ -353,17 +385,19 @@ var file_iot_device_v1_types_proto_goTypes = []any{
 	(*TargetScope)(nil),           // 3: iot.device.v1.TargetScope
 	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
 	(v1.DataScope)(0),             // 5: iot.iam.v1.DataScope
+	(v1.ResourceGrantAction)(0),   // 6: iot.iam.v1.ResourceGrantAction
 }
 var file_iot_device_v1_types_proto_depIdxs = []int32{
 	0, // 0: iot.device.v1.DeviceConnectivity.state:type_name -> iot.device.v1.DeviceConnectivity.State
 	4, // 1: iot.device.v1.DeviceConnectivity.change_time:type_name -> google.protobuf.Timestamp
 	4, // 2: iot.device.v1.TaskResultFile.expire_time:type_name -> google.protobuf.Timestamp
 	5, // 3: iot.device.v1.TargetScope.data_scope:type_name -> iot.iam.v1.DataScope
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6, // 4: iot.device.v1.TargetScope.action:type_name -> iot.iam.v1.ResourceGrantAction
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_iot_device_v1_types_proto_init() }

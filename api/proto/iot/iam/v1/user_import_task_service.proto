@@ -1,0 +1,375 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/task.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling IAM API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// UserImportTaskService 管理用户导入任务，终态任务保留 30 天。创建时还须持有 iam:user:create。
+// 仅创建者或数据范围为 ALL 的用户可读、取消或下载。不可见的任务按 IAM_TASK_NOT_FOUND 处理。
+// 下载地址不进入任务详情，签发时单独写审计，文件未就绪或已过期时返回 IAM_TASK_FILE_UNAVAILABLE。
+service UserImportTaskService {
+  // GenerateUserImportUploadUrl 为当前用户签发 UTF-8 CSV 上传地址，最大 5 MiB。上传标识仅供本人创建导入任务。
+  // 文件不含口令列，最多 1 万行，任务首步解析后删除源文件。未使用的上传保留 24 小时。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 用户导入任务集合的动作省略与集合名重复的部分。 --)
+  rpc GenerateUserImportUploadUrl(GenerateUserImportUploadUrlRequest) returns (GenerateUserImportUploadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/userImportTasks:generateUploadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CreateUserImportTask 创建用户导入任务，立即返回排队状态。
+  // 后台按行处理，每步不超过 500 行，允许部分成功。
+  rpc CreateUserImportTask(CreateUserImportTaskRequest) returns (UserImportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/userImportTasks"
+      body: "user_import_task"
+    };
+    option (google.api.method_signature) = "user_import_task";
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetUserImportTask 查询任务状态及结果文件元数据。
+  rpc GetUserImportTask(GetUserImportTaskRequest) returns (UserImportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=userImportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListUserImportTasks 按创建时间倒序列出可见任务，支持按 state 过滤。
+  rpc ListUserImportTasks(ListUserImportTasksRequest) returns (ListUserImportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/userImportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CancelUserImportTask 请求取消任务，重复请求返回当前状态，已完成的任务返回 IAM_TASK_FINISHED。
+  rpc CancelUserImportTask(CancelUserImportTaskRequest) returns (UserImportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=userImportTasks/*}:cancel"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:cancel"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GenerateUserImportTaskDownloadUrl 签发任务结果文件的短期下载地址，响应不可回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 任务资源的动作省略与资源名重复的部分。 --)
+  rpc GenerateUserImportTaskDownloadUrl(GenerateUserImportTaskDownloadUrlRequest) returns (GenerateUserImportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=userImportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "iam:userImportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// UserImportTask 用户导入任务，异步分步处理并推送进度。
+message UserImportTask {
+  option (google.api.resource) = {
+    type: "iam.iot/UserImportTask"
+    pattern: "userImportTasks/{user_import_task}"
+    singular: "userImportTask"
+    plural: "userImportTasks"
+  };
+
+  // State 任务状态（API-72）。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成。可能有失败行，见 result.failed_count。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 任务资源名，格式 userImportTasks/{user_import_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100。
+  int32 progress_percent = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始时间，排队时为空。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间，非终态为空。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // GenerateUserImportUploadUrl 返回的上传 ID。
+  string upload_id = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 累计计数及生成的结果文件。
+  UserImportResult result = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时的错误，details 包含 ErrorInfo。
+  google.rpc.Status error = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务创建者，格式 user:<uuid>。
+  string creator = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// UserImportResult 按行部分成功的导入结果。
+message UserImportResult {
+  // 源文件行数，不含表头。
+  int32 total_rows = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 成功创建且未设置本地口令的用户数。
+  int32 created_count = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败的行数。
+  int32 failed_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败明细 failures.csv，仅含行号、用户名和原因。
+  TaskResultFile failure_file = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 成功明细 result.csv，含已创建的用户，不含任何口令。
+  TaskResultFile result_file = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GenerateUserImportUploadUrlRequest 申请上传导入文件。
+message GenerateUserImportUploadUrlRequest {
+  // 文件大小，1 字节至 5 MiB，上传时必须一致。
+  int64 content_length_bytes = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64 = {
+      gte: 1
+      lte: 5242880
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateUserImportUploadUrlResponse 上传凭据及关联的请求头。
+message GenerateUserImportUploadUrlResponse {
+  // 创建任务时引用的上传 ID。
+  string upload_id = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 预签名 PUT URL。
+  string upload_url = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 上传时必须原样提交的请求头，包括签发者和文件类型。
+  map<string, string> headers = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 8
+  ];
+  // 上传地址的到期时间。
+  google.protobuf.Timestamp expire_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateUserImportTaskRequest 创建用户导入任务。
+message CreateUserImportTaskRequest {
+  // 待创建的任务。
+  UserImportTask user_import_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetUserImportTaskRequest 读取用户导入任务。
+message GetUserImportTaskRequest {
+  // 资源名，格式 userImportTasks/{user_import_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/UserImportTask",
+    (buf.validate.field).string.pattern = "^userImportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListUserImportTasksRequest 查询用户导入任务。
+message ListUserImportTasksRequest {
+  // 每页条数，默认 20，超过 500 按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 按偏移翻页时跳过的条数，不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），支持的字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListUserImportTasksResponse 用户导入任务列表。
+message ListUserImportTasksResponse {
+  // 当前页的记录。
+  repeated UserImportTask user_import_tasks = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 符合查询条件的总条数。
+  int32 total_size = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CancelUserImportTaskRequest 取消用户导入任务。
+message CancelUserImportTaskRequest {
+  // 资源名，格式 userImportTasks/{user_import_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/UserImportTask",
+    (buf.validate.field).string.pattern = "^userImportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateUserImportTaskDownloadUrlRequest 申请用户导入结果文件的下载地址。
+message GenerateUserImportTaskDownloadUrlRequest {
+  // File 申请下载的结果文件。
+  enum File {
+    // 未指定。
+    FILE_UNSPECIFIED = 0;
+    // 失败明细 failures.csv。
+    FILE_FAILURES = 1;
+    // 成功明细 result.csv。
+    FILE_RESULT = 2;
+  }
+
+  // 资源名，格式 userImportTasks/{user_import_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/UserImportTask",
+    (buf.validate.field).string.pattern = "^userImportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 申请下载的文件。
+  File file = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateUserImportTaskDownloadUrlResponse 下载结果文件的凭据。
+message GenerateUserImportTaskDownloadUrlResponse {
+  // 预签名 GET URL，不得写入审计或日志。
+  string download_url = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 下载地址的到期时间。
+  google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

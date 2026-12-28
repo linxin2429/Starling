@@ -148,6 +148,63 @@ func (StorageTier) EnumDescriptor() ([]byte, []int) {
 	return file_iot_iam_v1_types_proto_rawDescGZIP(), []int{1}
 }
 
+// ResourceGrantAction 是静态分组授权可放宽的设备操作范围。各业务仍须另行核对功能权限码。
+type ResourceGrantAction int32
+
+const (
+	// 未指定。解析目标时只按原有数据范围判断。
+	ResourceGrantAction_RESOURCE_GRANT_ACTION_UNSPECIFIED ResourceGrantAction = 0
+	// 查看授权范围内的设备或关联数据。
+	ResourceGrantAction_RESOURCE_GRANT_ACTION_READ ResourceGrantAction = 1
+	// 更新设备资料，修改所属部门除外。
+	ResourceGrantAction_RESOURCE_GRANT_ACTION_UPDATE ResourceGrantAction = 2
+	// 控制设备或写入影子期望值。
+	ResourceGrantAction_RESOURCE_GRANT_ACTION_CONTROL ResourceGrantAction = 3
+)
+
+// Enum value maps for ResourceGrantAction.
+var (
+	ResourceGrantAction_name = map[int32]string{
+		0: "RESOURCE_GRANT_ACTION_UNSPECIFIED",
+		1: "RESOURCE_GRANT_ACTION_READ",
+		2: "RESOURCE_GRANT_ACTION_UPDATE",
+		3: "RESOURCE_GRANT_ACTION_CONTROL",
+	}
+	ResourceGrantAction_value = map[string]int32{
+		"RESOURCE_GRANT_ACTION_UNSPECIFIED": 0,
+		"RESOURCE_GRANT_ACTION_READ":        1,
+		"RESOURCE_GRANT_ACTION_UPDATE":      2,
+		"RESOURCE_GRANT_ACTION_CONTROL":     3,
+	}
+)
+
+func (x ResourceGrantAction) Enum() *ResourceGrantAction {
+	p := new(ResourceGrantAction)
+	*p = x
+	return p
+}
+
+func (x ResourceGrantAction) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ResourceGrantAction) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_types_proto_enumTypes[2].Descriptor()
+}
+
+func (ResourceGrantAction) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_types_proto_enumTypes[2]
+}
+
+func (x ResourceGrantAction) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ResourceGrantAction.Descriptor instead.
+func (ResourceGrantAction) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_types_proto_rawDescGZIP(), []int{2}
+}
+
 var File_iot_iam_v1_types_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_types_proto_rawDesc = "" +
@@ -166,7 +223,12 @@ const file_iot_iam_v1_types_proto_rawDesc = "" +
 	"\x10STORAGE_TIER_D30\x10\x01\x12\x14\n" +
 	"\x10STORAGE_TIER_D90\x10\x02\x12\x15\n" +
 	"\x11STORAGE_TIER_D365\x10\x03\x12\x16\n" +
-	"\x12STORAGE_TIER_D1095\x10\x04B\xa2\x01\n" +
+	"\x12STORAGE_TIER_D1095\x10\x04*\xa1\x01\n" +
+	"\x13ResourceGrantAction\x12%\n" +
+	"!RESOURCE_GRANT_ACTION_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aRESOURCE_GRANT_ACTION_READ\x10\x01\x12 \n" +
+	"\x1cRESOURCE_GRANT_ACTION_UPDATE\x10\x02\x12!\n" +
+	"\x1dRESOURCE_GRANT_ACTION_CONTROL\x10\x03B\xa2\x01\n" +
 	"\x0ecom.iot.iam.v1B\n" +
 	"TypesProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
@@ -184,10 +246,11 @@ func file_iot_iam_v1_types_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_types_proto_rawDescData
 }
 
-var file_iot_iam_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_iot_iam_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_iot_iam_v1_types_proto_goTypes = []any{
-	(DataScope)(0),   // 0: iot.iam.v1.DataScope
-	(StorageTier)(0), // 1: iot.iam.v1.StorageTier
+	(DataScope)(0),           // 0: iot.iam.v1.DataScope
+	(StorageTier)(0),         // 1: iot.iam.v1.StorageTier
+	(ResourceGrantAction)(0), // 2: iot.iam.v1.ResourceGrantAction
 }
 var file_iot_iam_v1_types_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -207,7 +270,7 @@ func file_iot_iam_v1_types_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_types_proto_rawDesc), len(file_iot_iam_v1_types_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   0,
 			NumExtensions: 0,
 			NumServices:   0,

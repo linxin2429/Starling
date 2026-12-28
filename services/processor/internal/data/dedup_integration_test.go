@@ -40,7 +40,7 @@ func TestValkeyAdapters(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, client.Set(ctx, session.Key("Product1", "meter1"), "broken", time.Minute).Err())
 	online := session.Session{
-		TenantID: idgen.New(), DeviceID: idgen.New(), ProductID: idgen.New(), Node: "node-1", ConnectionID: "meter2#9",
+		TenantID: idgen.New(), DeviceID: idgen.New(), ProductID: idgen.New(), Node: "node-1", ConnectionID: "Product1.meter2#9",
 		Epoch: 9, ConnectTime: clk.Now(), Revision: 1, MQTTVersion: "3.1.1",
 	}
 	require.NoError(t, client.HSet(ctx, session.Key("Product1", "meter2"), session.Encode(online)).Err())

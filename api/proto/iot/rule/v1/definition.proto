@@ -1137,6 +1137,12 @@ message RuleOffline {
 
 // RuleActionNode 冻结单一效果及其继续条件。地址、密钥和租户均不由映射决定。
 message RuleActionNode {
+  option (buf.validate.message).cel = {
+    id: "rule_action_node.write_shadow"
+    message: "写影子需要 1～32 个不重复的标量键，完成条件只允许已受理"
+    expression: "!has(this.write_shadow) || (this.inputs.size() >= 1 && this.inputs.map(i, i.key).unique() && this.inputs.all(i, i.type != 8) && (!has(this.completion) || this.completion == 1))"
+  };
+
   // Completion 区分受理和可证明的业务完成。
   enum Completion {
     // 未指定。
@@ -1213,6 +1219,25 @@ message RuleActionNode {
     RuleTarget sink = 17 [(google.api.field_behavior) = OPTIONAL];
     // 托管订阅投递。
     RuleTarget subscription = 18 [(google.api.field_behavior) = OPTIONAL];
+    // 合并设备影子的期望值，输入来自 inputs，写入成功表示已保存期望。
+    RuleShadowAction write_shadow = 19 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RuleShadowAction 只接受固定设备或当前设备。取值由 inputs 的标量映射提供，
+// 只允许写入或覆盖顶层键，日期与时长转成毫秒整数。不能通过该动作删除键。
+message RuleShadowAction {
+  // 在授权范围内选择设备。
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // 固定设备资源名。
+    string device = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (google.api.resource_reference).type = "device.iot/Device",
+      (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    ];
+    // 已经授权的当前设备。
+    google.protobuf.Empty current = 2 [(google.api.field_behavior) = OPTIONAL];
   }
 }
 

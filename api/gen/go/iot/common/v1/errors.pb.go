@@ -63,6 +63,10 @@ const (
 	CommonErrorReason_COMMON_ERROR_REASON_METHOD_NOT_ALLOWED CommonErrorReason = 16
 	// 请求体超过入口配置的大小上限（SEC-62）。metadata：limit_bytes（上限字节数）。
 	CommonErrorReason_COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE CommonErrorReason = 17
+	// 清理记录不存在或与目标租户不符。metadata：无。
+	CommonErrorReason_COMMON_ERROR_REASON_PURGE_NOT_FOUND CommonErrorReason = 18
+	// 回执轮次与编排方的当前轮次不符，参与方应重新核实。metadata：round（当前轮次）。
+	CommonErrorReason_COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH CommonErrorReason = 19
 )
 
 // Enum value maps for CommonErrorReason.
@@ -86,6 +90,8 @@ var (
 		15: "COMMON_ERROR_REASON_ROUTE_NOT_FOUND",
 		16: "COMMON_ERROR_REASON_METHOD_NOT_ALLOWED",
 		17: "COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE",
+		18: "COMMON_ERROR_REASON_PURGE_NOT_FOUND",
+		19: "COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH",
 	}
 	CommonErrorReason_value = map[string]int32{
 		"COMMON_ERROR_REASON_UNSPECIFIED":            0,
@@ -106,6 +112,8 @@ var (
 		"COMMON_ERROR_REASON_ROUTE_NOT_FOUND":        15,
 		"COMMON_ERROR_REASON_METHOD_NOT_ALLOWED":     16,
 		"COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE": 17,
+		"COMMON_ERROR_REASON_PURGE_NOT_FOUND":        18,
+		"COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH":   19,
 	}
 )
 
@@ -140,7 +148,7 @@ var File_iot_common_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_common_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/common/v1/errors.proto\x12\riot.common.v1\x1a\x1fiot/common/v1/annotations.proto*\xcb\x06\n" +
+	"\x1aiot/common/v1/errors.proto\x12\riot.common.v1\x1a\x1fiot/common/v1/annotations.proto*\xae\a\n" +
 	"\x11CommonErrorReason\x12#\n" +
 	"\x1fCOMMON_ERROR_REASON_UNSPECIFIED\x10\x00\x12.\n" +
 	"$COMMON_ERROR_REASON_INVALID_ARGUMENT\x10\x01\x1a\x04\xd0\xf3\x18\x03\x12-\n" +
@@ -161,7 +169,10 @@ const file_iot_common_v1_errors_proto_rawDesc = "" +
 	"#COMMON_ERROR_REASON_TENANT_MISMATCH\x10\x0e\x1a\x04\xd0\xf3\x18\a\x12-\n" +
 	"#COMMON_ERROR_REASON_ROUTE_NOT_FOUND\x10\x0f\x1a\x04\xd0\xf3\x18\x05\x125\n" +
 	"&COMMON_ERROR_REASON_METHOD_NOT_ALLOWED\x10\x10\x1a\t\xd0\xf3\x18\f\xe0\xf3\x18\x95\x03\x129\n" +
-	"*COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE\x10\x11\x1a\t\xd0\xf3\x18\x03\xe0\xf3\x18\x9d\x03\x1a\x04\xc8\xf3\x18\rB\xb8\x01\n" +
+	"*COMMON_ERROR_REASON_REQUEST_BODY_TOO_LARGE\x10\x11\x1a\t\xd0\xf3\x18\x03\xe0\xf3\x18\x9d\x03\x12-\n" +
+	"#COMMON_ERROR_REASON_PURGE_NOT_FOUND\x10\x12\x1a\x04\xd0\xf3\x18\x05\x122\n" +
+	"(COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH\x10\x13\x1a\x04\xd0\xf3\x18\n" +
+	"\x1a\x04\xc8\xf3\x18\rB\xb8\x01\n" +
 	"\x11com.iot.common.v1B\vErrorsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/common/v1;commonv1\xa2\x02\x03ICX\xaa\x02\rIot.Common.V1\xca\x02\rIot\\Common\\V1\xe2\x02\x19Iot\\Common\\V1\\GPBMetadata\xea\x02\x0fIot::Common::V1b\x06proto3"
 
 var (

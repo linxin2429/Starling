@@ -1,0 +1,558 @@
+syntax = "proto3";
+
+package iot.ota.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling OTA API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// OtaPackageService 按租户管理升级包，包的标识和内容在创建时固定。批量部署或验证由 command.CreateJob 发起，
+// 另需 ota:package:deploy。请求中的 request_id 只作接收，REST 重试须携带 Idempotency-Key。
+// 短期地址仅交付一次，网关不保存含地址的响应，重复使用同一键返回 CONFLICT。
+service OtaPackageService {
+  // CreateOtaPackage 创建待上传的升级包并预留存储配额。相同产品、模块、版本和源版本重复时返回
+  // OTA_PACKAGE_DUPLICATED，产品不可见时返回 OTA_PRODUCT_NOT_FOUND。
+  rpc CreateOtaPackage(CreateOtaPackageRequest) returns (OtaPackage) {
+    option (google.api.http) = {
+      post: "/api/v1/otaPackages"
+      body: "ota_package"
+    };
+    option (google.api.method_signature) = "ota_package";
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:create"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+
+  // GenerateOtaPackageUploadUrl 签发 PUT 地址。创建后 24 小时内可重复签发，每次最多有效 2 小时。
+  rpc GenerateOtaPackageUploadUrl(GenerateOtaPackageUploadUrlRequest) returns (GenerateOtaPackageUploadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=otaPackages/*}:generateUploadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:create"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+
+  // CompleteOtaPackage 比对已上传对象的长度和 SHA-256，成功后异步核对文件内容。
+  // 对象缺失或不符返回 OTA_PACKAGE_UPLOAD_INVALID。已离开上传状态时返回当前资源，不重复创建任务。
+  rpc CompleteOtaPackage(CompleteOtaPackageRequest) returns (OtaPackage) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=otaPackages/*}:complete"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:create"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+
+  // GetOtaPackage 获取升级包及核对进度。升级包不存在、已删除或跨租户均返回 OTA_PACKAGE_NOT_FOUND。
+  rpc GetOtaPackage(GetOtaPackageRequest) returns (OtaPackage) {
+    option (google.api.http) = {get: "/api/v1/{name=otaPackages/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListOtaPackages 按创建时间倒序列出升级包。支持对 product、module、version、state 作等值过滤。
+  rpc ListOtaPackages(ListOtaPackagesRequest) returns (ListOtaPackagesResponse) {
+    option (google.api.http) = {get: "/api/v1/otaPackages"};
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // UpdateOtaPackage 仅修改显示名与描述。etag 不符返回 CONFLICT。
+  rpc UpdateOtaPackage(UpdateOtaPackageRequest) returns (OtaPackage) {
+    option (google.api.http) = {
+      patch: "/api/v1/{ota_package.name=otaPackages/*}"
+      body: "ota_package"
+    };
+    option (google.api.method_signature) = "ota_package,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:update"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+
+  // DeleteOtaPackage 删除升级包并安排对象清理。核对中返回 OTA_PACKAGE_STATE_INVALID，
+  // 有未结束任务引用时返回 OTA_PACKAGE_IN_USE。
+  rpc DeleteOtaPackage(DeleteOtaPackageRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=otaPackages/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:delete"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+
+  // GenerateOtaPackageDownloadUrl 签发供控制台下载的地址，有效期 15 分钟。设备通过升级通知获得独立地址。
+  rpc GenerateOtaPackageDownloadUrl(GenerateOtaPackageDownloadUrlRequest) returns (GenerateOtaPackageDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=otaPackages/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "ota:package:download"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+      audit: true
+    };
+  }
+}
+
+// OtaPackage 表示某产品模块的一个升级包。创建时须填写 product、version、size_bytes 和 sha256。
+// 除 display_name 与 description 外，创建后不可修改。更新时可省略未变字段（API-113）。
+message OtaPackage {
+  option (google.api.resource) = {
+    type: "ota.iot/OtaPackage"
+    pattern: "otaPackages/{ota_package}"
+    singular: "otaPackage"
+    plural: "otaPackages"
+  };
+
+  // Kind 由是否指定差分源版本决定。
+  enum Kind {
+    // 未指定。
+    KIND_UNSPECIFIED = 0;
+    // 整包。
+    KIND_FULL = 1;
+    // 差分包。
+    KIND_DIFF = 2;
+  }
+
+  // SignMethod 是通知中的摘要算法。
+  enum SignMethod {
+    // 未指定时使用 SHA-256。
+    SIGN_METHOD_UNSPECIFIED = 0;
+    // 下发 SHA-256 摘要及 Ed25519 平台签名。
+    SIGN_METHOD_SHA256 = 1;
+    // 兼容旧设备，仅下发 MD5 摘要，无平台签名和真实性保证。
+    SIGN_METHOD_MD5 = 2;
+  }
+
+  // State 区分上传、服务端文件核对与测试设备验证。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待上传或确认上传。
+    STATE_UPLOADING = 1;
+    // 正在读取文件、核对内容并按选定算法签名。
+    STATE_CHECKING = 2;
+    // 核对失败，详见 check_error。
+    STATE_CHECK_FAILED = 3;
+    // 文件核对通过，仅可创建验证任务。
+    STATE_UNVERIFIED = 4;
+    // 已经测试设备验证，可以部署。
+    STATE_VERIFIED = 5;
+  }
+
+  // CheckError 标识异步内容核对的失败原因。
+  enum CheckError {
+    // 无核对失败。
+    CHECK_ERROR_UNSPECIFIED = 0;
+    // 文件摘要不符。
+    CHECK_ERROR_DIGEST_MISMATCH = 1;
+    // 文件大小不符。
+    CHECK_ERROR_SIZE_MISMATCH = 2;
+    // 文件不存在。
+    CHECK_ERROR_OBJECT_MISSING = 3;
+    // 签名密钥不可用。
+    CHECK_ERROR_SIGNING_KEY_UNAVAILABLE = 4;
+    // 内容核对超时。
+    CHECK_ERROR_CHECK_TIMEOUT = 5;
+    // 对象存储不可用。
+    CHECK_ERROR_STORAGE_UNAVAILABLE = 6;
+  }
+
+  // 资源名，格式 otaPackages/{ota_package}。
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 产品资源名，创建时必填。
+  string product = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 创建时从产品配置取得的产品标识，参与平台签名。
+  string product_key = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 目标模块，省略时为 default。
+  string module = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 目标版本，创建时必填。版本排序遵循检索 DSL，相等按原字符串逐字节判断。
+  string version = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string = {
+      max_bytes: 64
+      pattern: "^[A-Za-z0-9_]+([.-][A-Za-z0-9_]+)*([+][A-Za-z0-9_]+([.-][A-Za-z0-9_]+)*)?$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 差分源版本，逐字节匹配设备上报值。整包留空。
+  string base_version = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[!-~]{0,64}$"
+  ];
+  // 文件类型。
+  Kind kind = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 显示名，最多 64 个字符。
+  string display_name = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 描述，最多 1024 个字符。
+  string description = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 文件字节数，创建时必填，最大 1 GiB。
+  int64 size_bytes = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).int64 = {
+      gte: 1
+      lte: 1073741824
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 文件 SHA-256，64 位小写十六进制。即使使用 MD5 下发，创建时也必须提供。
+  string sha256 = 11 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 核对内容通过后计算的 MD5，32 位小写十六进制。
+  string md5 = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备支持的摘要算法。默认使用 SHA-256。
+  SignMethod sign_method = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 平台签名密钥的 key_id。SHA-256 包省略时取当前密钥，MD5 包必须留空。
+  string signing_key = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[a-z0-9]{0,32}$"
+  ];
+  // 当前状态。
+  State state = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅在核对失败时给出具体原因。
+  CheckError check_error = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可用的设备下载协议，超过 16 MiB 时不包含 MQTT。
+  repeated DownloadProtocol download_protocols = 17 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 2
+  ];
+  // 上传截止时间，创建后 24 小时。
+  google.protobuf.Timestamp upload_expire_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 测试设备验证通过的时间，尚未通过时为空。
+  google.protobuf.Timestamp verify_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近修改时间。
+  google.protobuf.Timestamp update_time = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 用于乐观并发控制的版本标记。
+  string etag = 22 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// CreateOtaPackageRequest 为一个产品和模块登记文件，内容另经预签名 PUT 上传。
+message CreateOtaPackageRequest {
+  // 升级包定义。
+  OtaPackage ota_package = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选请求标识，采用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "ota.create.required"
+    message: "创建时必须指定产品、目标版本、文件大小和 SHA-256"
+    expression: "!has(this.ota_package) || (this.ota_package.product != '' && this.ota_package.version != '' && this.ota_package.size_bytes > 0 && this.ota_package.sha256 != '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.create.base_version"
+    message: "差分源版本必须与目标版本不同"
+    expression: "!has(this.ota_package) || this.ota_package.base_version == '' || this.ota_package.base_version != this.ota_package.version"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.create.signing_key"
+    message: "MD5 包不允许指定平台签名密钥"
+    expression: "!has(this.ota_package) || this.ota_package.sign_method != 2 || this.ota_package.signing_key == ''"
+  };
+}
+
+// GetOtaPackageRequest 按名称读取当前租户的升级包。
+message GetOtaPackageRequest {
+  // 升级包资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListOtaPackagesRequest 查询升级包列表。
+message ListOtaPackagesRequest {
+  // 每页条数，默认 20，超过 500 时按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的令牌。后续页须使用相同的筛选条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 额外跳过的条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // product、module、version、state 的等值过滤表达式。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 按创建时间倒序排列，仅支持 create_time desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "",
+        "create_time desc"
+      ]
+    }
+  ];
+}
+
+// ListOtaPackagesResponse 为当前租户的升级包分页。
+message ListOtaPackagesResponse {
+  // 当前页的升级包。
+  repeated OtaPackage ota_packages = 1 [(buf.validate.field).repeated.max_items = 500];
+  // 下一页令牌，空表示末页。
+  string next_page_token = 2;
+  // 满足筛选条件的升级包总数。
+  int32 total_size = 3;
+}
+
+// UpdateOtaPackageRequest 使用部分更新，省略掩码时只改有值的可变字段。
+message UpdateOtaPackageRequest {
+  // name 指定目标升级包，etag 用于检测并发修改。
+  OtaPackage ota_package = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 允许 display_name 和 description，单独的 * 替换两个可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+
+  option (buf.validate.message).cel = {
+    id: "ota.update.name"
+    message: "请指定升级包资源名"
+    expression: "!has(this.ota_package) || this.ota_package.name != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "ota.update.mask"
+    message: "只能修改显示名与描述"
+    expression: "!has(this.update_mask) || this.update_mask.paths == ['*'] || this.update_mask.paths.all(p, p in ['display_name', 'description'])"
+  };
+}
+
+// DeleteOtaPackageRequest 删除尚未被活动任务引用的升级包。
+message DeleteOtaPackageRequest {
+  // 升级包资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 乐观锁标记。与当前值不符时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GenerateOtaPackageUploadUrlRequest 签发上传地址。
+message GenerateOtaPackageUploadUrlRequest {
+  // 等待上传的升级包资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 可选请求标识，采用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateOtaPackageUploadUrlResponse 仅供本次上传使用，禁止记录或回放。
+message GenerateOtaPackageUploadUrlResponse {
+  // 短期预签名 PUT 地址。
+  string upload_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 上传时须原样携带 Content-Length、Content-Type 和 x-amz-checksum-sha256。
+  map<string, string> headers = 2 [(buf.validate.field).map.max_pairs = 3];
+  // 地址过期时间，不晚于升级包的上传截止时间。
+  google.protobuf.Timestamp expire_time = 3;
+}
+
+// CompleteOtaPackageRequest 确认对象已上传。
+message CompleteOtaPackageRequest {
+  // 升级包资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 可选请求标识，采用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 乐观锁标记。
+  string etag = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GenerateOtaPackageDownloadUrlRequest 仅供具有下载权限的主体使用。
+message GenerateOtaPackageDownloadUrlRequest {
+  // 升级包资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "ota.iot/OtaPackage",
+    (buf.validate.field).string.pattern = "^otaPackages/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 可选请求标识，采用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateOtaPackageDownloadUrlResponse 为控制台签发下载地址。
+message GenerateOtaPackageDownloadUrlResponse {
+  // 短期预签名 GET 地址，禁止记录或回放。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 地址过期时间，签发后 15 分钟。
+  google.protobuf.Timestamp expire_time = 2;
+}
+
+// DownloadProtocol 是设备端获取升级包的方式。
+enum DownloadProtocol {
+  // 未指定。
+  DOWNLOAD_PROTOCOL_UNSPECIFIED = 0;
+  // 经 HTTPS 下载。
+  DOWNLOAD_PROTOCOL_HTTPS = 1;
+  // 经 MQTT 分片下载，仅限不超过 16 MiB 的文件。
+  DOWNLOAD_PROTOCOL_MQTT = 2;
+}

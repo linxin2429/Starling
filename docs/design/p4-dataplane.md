@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/processor`、`services/data`（data-writer、data-api），`services/rule` 的一处前置修改，`pkg/mq` |
-| 状态 | 设计已确定，2026-12-28。尚未实施 |
+| 状态 | 批次 1 已交付 [DP-1](../0286-p4-dataplane-contracts.md)，读者与发布路径按后续批次接入 |
 | 实施阶段 | P4 |
 | 基线 | `main` 的 `62fcc7b9` |
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
@@ -18,7 +18,7 @@
 P2 与 P3 的上行只覆盖属性、事件、批量、指令应答、透传和自定义 Topic。其余 P4 Topic 在 processor 中停在 `unsupported` 分支，回 501 或只计数。直接打开它们会遇到四个问题：
 
 1. **冻结计划只认一台设备。** [`plan_output.go`](../../services/processor/internal/data/plan_output.go) 恢复输出时要求事件的产品、设备、网关与信封完全一致，迟到阈值和物模型版本也只有一份。网关报文拆出的子设备事件在重投时会被判为损坏，进入死信。
-2. **data-writer 把不认识的类型当成缺口。** [`ingest_decode.go`](../../services/data/internal/service/ingest_decode.go) 只认八种 ce-type。未知类型登记覆盖缺口，[`ingest_progress.go`](../../services/data/internal/service/ingest_progress.go) 的 `gapScope` 又要求 subject 恰好六段，而 `req.<name>` 有七段。解析失败会冻结整个分区的来源证明，影响全部租户的周期规则。
+2. **基线中的 data-writer 把不认识的类型当成缺口。** [`ingest_decode.go`](../../services/data/internal/service/ingest_decode.go) 只认八种 ce-type。未知类型登记覆盖缺口，[`ingest_progress.go`](../../services/data/internal/service/ingest_progress.go) 的 `gapScope` 又要求 subject 恰好六段，而 `req.<name>` 有七段。解析失败会冻结整个分区的来源证明，影响全部租户的周期规则。
 3. **rule-eval 拒绝重复的属性标识符。** 一条 PROPERTY 内同一标识符出现两次即按永久错误进入死信，并把该 EVENTS 分区的来源进度登记为丢失。分区内此前已生效的窗口规则全部冻结，不区分租户。历史补传正是同一属性的多个采样时间。`batch/post` 已在 [`normalize.go`](../../services/processor/internal/biz/normalize.go) 中合并时间相同的点（[0270](../0270-merge-duplicate-batch-points.md)），拆分类报文须遵守同一规则。
 4. **一个采样点过期会丢掉整条上报，还会停住来源证明。** data-writer 发现任一点早于写入界限时整条不写，登记缺口且不确认序号，该分区的连续前缀停在此处，全部租户的周期规则随之停止。[协议 4.6 节](../protocol/device-protocol-v1.md)规定只丢弃该数据点。实时上报几乎不会触发，历史补传会经常触发。
 
@@ -102,7 +102,7 @@ flowchart LR
 
 | 位置 | 改动 |
 |---|---|
-| `pkg/mq` | 四个 ce-type 常量、`EventTypeLog`、`ParseEventSubject` |
+| `pkg/mq` | 四个 ce-type 常量、`EventTypeLog`、`ParseEventSubject`、`EventGapScope` |
 | processor `biz` | 路由增加 `request`、`split`、`logs`、`clock` 四种处理，并标明各类报文能否因日配额被拒绝；拆分、丢弃清单、限速；复用 `batch/post` 的重复点合并 |
 | processor `data` | 计划格式 2 的编码与校验；接入子设备缓存；会话读取增加网关字段；限速器 |
 | processor `service` | 新增内部 gRPC `InternalService.RenderUplink` |
@@ -496,7 +496,7 @@ P4 不在 processor 内增加按租户排队。单租户过载已有四层约束
 
 ### 8.1 识别新类型
 
-`pkg/mq` 新增 `ParseEventSubject(subject) (EventAddress, bool)`。它从尾部取租户与产品，中间剩余部分作为类型并用 `ValidEventType` 校验，返回分区、类型、租户与产品。`gapScope` 与 DLQ 重放的 `device()` 都改用它，不再假定段数。
+`pkg/mq` 新增 `ParseEventSubject(subject) (EventAddress, bool)`。它从尾部取租户与产品，中间剩余部分作为类型并用 `ValidEventType` 校验，返回分区、类型、租户与产品。DLQ 重放的 `device()` 仅接受完整解析成功的地址。`gapScope` 通过同一解析器的 `EventGapScope` 定界覆盖缺口。仅产品段损坏时，若租户段有效且与消息头一致，则覆盖该租户的全部产品。无法确认租户时覆盖整个分区。部分解析结果只用于缺口定界。
 
 | 类型 | 允许的来源 | 写入 | 行主键 |
 |---|---|---|---|

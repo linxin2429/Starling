@@ -14,7 +14,7 @@ import (
 
 // 使用 API 模块已冻结的二进制样本，确保实际消息头常量与接收方校验规则一致。
 // 运行期校验器是 pkg 的依赖，api 模块仅包含协议及生成代码。
-func p3Sample[T proto.Message](t *testing.T, typ string, msg T) T {
+func validatedEventSample[T proto.Message](t *testing.T, typ string, msg T) T {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "..", "api", "testdata", "events", typ+".binpb"))
 	require.NoError(t, err)
@@ -26,7 +26,7 @@ func p3Sample[T proto.Message](t *testing.T, typ string, msg T) T {
 func TestP3EventSecuritySample(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"iam", "device", "pki"} {
-		outer := p3Sample(t, "iot."+source+".security.sampled.v1", &eventv1.DomainEvent{})
+		outer := validatedEventSample(t, "iot."+source+".security.sampled.v1", &eventv1.DomainEvent{})
 		var sample eventv1.SecuritySample
 		require.NoError(t, outer.GetPayload().UnmarshalTo(&sample))
 		require.NoError(t, protovalidate.Validate(&sample))
@@ -46,7 +46,7 @@ func TestP3EventSecuritySample(t *testing.T) {
 
 func TestP3EventDelivery(t *testing.T) {
 	t.Parallel()
-	sink := p3Sample(t, CETypeSinkRequested, &eventv1.SinkDelivery{})
+	sink := validatedEventSample(t, CETypeSinkRequested, &eventv1.SinkDelivery{})
 	sink.ObjectId = sink.GetTargetId()
 	require.Error(t, protovalidate.Validate(sink))
 	sink.ProductId, sink.DeviceId, sink.ObjectType = "", "", "alarm"
@@ -55,7 +55,7 @@ func TestP3EventDelivery(t *testing.T) {
 		sink.Group = group
 		require.Error(t, protovalidate.Validate(sink), "group=%q", group)
 	}
-	sub := p3Sample(t, CETypeSubscriptionPublished, &eventv1.SubscriptionMessage{})
+	sub := validatedEventSample(t, CETypeSubscriptionPublished, &eventv1.SubscriptionMessage{})
 	sub.ProductId = ""
 	require.Error(t, protovalidate.Validate(sub))
 	sub.ObjectId, sub.DeviceId, sub.ObjectType = sub.DeviceId, "", "alarm"
@@ -66,7 +66,7 @@ func TestP3EventDelivery(t *testing.T) {
 
 func TestP3EventExecutionAndReceipt(t *testing.T) {
 	t.Parallel()
-	record := p3Sample(t, CETypeRuleExecutionRecorded, &eventv1.RuleExecutionRecorded{})
+	record := validatedEventSample(t, CETypeRuleExecutionRecorded, &eventv1.RuleExecutionRecorded{})
 	record.SourceKind = eventv1.RuleExecutionRecorded_SOURCE_KIND_SECURITY
 	require.Error(t, protovalidate.Validate(record))
 	record.Restricted = true
@@ -74,7 +74,7 @@ func TestP3EventExecutionAndReceipt(t *testing.T) {
 	record.FailedCount = record.GetActionCount() + 1
 	require.Error(t, protovalidate.Validate(record))
 
-	receipt := p3Sample(t, CETypeIngestConfirmed, &eventv1.IngestReceiptBatch{})
+	receipt := validatedEventSample(t, CETypeIngestConfirmed, &eventv1.IngestReceiptBatch{})
 	receipt.Source = &eventv1.IngestReceiptBatch_SourcePartition{SourcePartition: 2}
 	require.Error(t, protovalidate.Validate(receipt))
 	receipt.SourceKind = eventv1.IngestReceiptBatch_SOURCE_KIND_SCRIPT_RETRY
@@ -86,15 +86,15 @@ func TestP3EventExecutionAndReceipt(t *testing.T) {
 
 func TestP3EventNotifyAndRealtime(t *testing.T) {
 	t.Parallel()
-	request := p3Sample(t, CETypeNotificationRequested, &eventv1.NotificationRequested{})
+	request := validatedEventSample(t, CETypeNotificationRequested, &eventv1.NotificationRequested{})
 	request.ExpiresAt = request.OccurredAt
 	require.Error(t, protovalidate.Validate(request))
-	alarm := p3Sample(t, CETypeAlarmUpdated, &eventv1.AlarmUpdate{})
+	alarm := validatedEventSample(t, CETypeAlarmUpdated, &eventv1.AlarmUpdate{})
 	alarm.Platform = true
 	require.Error(t, protovalidate.Validate(alarm))
 	alarm.DeviceId = ""
 	require.NoError(t, protovalidate.Validate(alarm))
-	inbox := p3Sample(t, CETypeInboxUpdated, &eventv1.InboxUpdate{})
+	inbox := validatedEventSample(t, CETypeInboxUpdated, &eventv1.InboxUpdate{})
 	inbox.Change = eventv1.InboxUpdate_CHANGE_UNSPECIFIED
 	require.Error(t, protovalidate.Validate(inbox))
 }

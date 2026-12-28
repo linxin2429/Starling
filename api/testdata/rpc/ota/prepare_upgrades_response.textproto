@@ -1,0 +1,26 @@
+# 与设备协议第 8.2 节整包向量对应，下载地址为示例占位值。
+results: {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000101"
+  outcome: OUTCOME_READY
+  payload: '{"id":"0190f3f3-2c3d-7e4f-9051-627384950617","version":"1.0","ts":1794211140000,"method":"ota.device.upgrade",'
+           '"params":{"jobId":"0190f3f3-0000-7a00-8000-000000000001","module":"default","version":"1.3.0","size":30,'
+           '"isDiff":false,"signMethod":"SHA256","sign":"adaa5f412a639e2a11941b367dc86812ca82b5e60d5a0ac3cfa7561fd6d35d34",'
+           '"platformSign":"Vzn5JseMdoEnlBwo469TUS1+v6rJR30tZt8KhKekKfFRX8GfzAUwZ2odkdr7SIxNGZwuRlrAftv7ekp5p6qGDQ==",'
+           '"platformSignKeyId":"ota202601","dProtocol":"https","url":"https://cdn.example.com/presigned-firmware-url",'
+           '"urlExpireAt":1794297600000,"extData":{}}}'
+}
+results: {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000112"
+  outcome: OUTCOME_ALREADY_APPLIED
+}
+results: {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000113"
+  outcome: OUTCOME_SKIPPED
+  reason: "MODULE_OCCUPIED"
+  conflict_job_id: "0190f3f3-0000-7a00-8000-000000000004"
+}
+results: {
+  execution_id: "0190f3f3-0000-7a00-8000-000000000114"
+  outcome: OUTCOME_DEFERRED
+  reason: "VERSION_NOT_REPORTED"
+}

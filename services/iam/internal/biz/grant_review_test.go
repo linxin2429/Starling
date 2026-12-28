@@ -51,7 +51,7 @@ func newGrantReviewFixture(t *testing.T) *grantReviewFixture {
 	e.reviewer = biz.NewGrantReviewer(biz.GrantReviewDeps{
 		Tx: e.tx, Tenants: tenants, Settings: settings,
 		Reader: e, Composer: biz.NewDataScopeComposer(nil), Catalog: cat,
-		Features: biz.NewFeatureGate(cat, tenants, nil), Clock: clock.NewFake(userNow),
+		Features: biz.NewFeatureGate(cat, tenants), Clock: clock.NewFake(userNow),
 	})
 	return e
 }

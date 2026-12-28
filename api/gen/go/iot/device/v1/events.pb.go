@@ -8,8 +8,8 @@
 // 主题、ce-type 与 DomainEvent.type 使用同一组 token（MQ-29），登记见 docs/standards/messaging-nats.md 与 docs/design/device.md 第 10 节。
 // 载荷不含 deviceSecret（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为设备所属租户，认证与删除事件 aggregate_type 为 device，
 // aggregate_id 为设备 ID，aggregate_version 为变化后的设备 revision。
-// 每次写操作发布哪些事件见设计文档第 6.4 节：创建（含批量创建与导入）、禁用、启用、重置密钥、删除发布 device.changed；
-// 禁用、重置密钥、删除另发布 device.access_revoked；删除另发布 device.deleted。修改昵称、标签、部门只发范围失效提示，位置与查看密钥不发布。
+// 每次写操作发布哪些事件见设计文档第 6.4 节：创建（含批量创建与导入）、禁用、启用、重置密钥、删除与子设备归属变化发布 device.changed；
+// 禁用、重置密钥、删除、解除与改挂另发布 device.access_revoked；删除另发布 device.deleted。修改昵称、标签、部门只发范围失效提示，位置与查看密钥不发布。
 // 发布授权：dom.device.> 只允许 device 的 NATS 用户发布（messaging-nats.md 第 13 节）。
 
 package devicev1
@@ -46,6 +46,8 @@ const (
 	DeviceChangedPayload_CHANGE_SECRET_RESET DeviceChangedPayload_Change = 4
 	// 设备已删除。
 	DeviceChangedPayload_CHANGE_DELETED DeviceChangedPayload_Change = 5
+	// 子设备挂载、改挂或解除归属。connector、processor 按 revision 失效缓存。
+	DeviceChangedPayload_CHANGE_TOPOLOGY DeviceChangedPayload_Change = 6
 )
 
 // Enum value maps for DeviceChangedPayload_Change.
@@ -57,6 +59,7 @@ var (
 		3: "CHANGE_ENABLED",
 		4: "CHANGE_SECRET_RESET",
 		5: "CHANGE_DELETED",
+		6: "CHANGE_TOPOLOGY",
 	}
 	DeviceChangedPayload_Change_value = map[string]int32{
 		"CHANGE_UNSPECIFIED":  0,
@@ -65,6 +68,7 @@ var (
 		"CHANGE_ENABLED":      3,
 		"CHANGE_SECRET_RESET": 4,
 		"CHANGE_DELETED":      5,
+		"CHANGE_TOPOLOGY":     6,
 	}
 )
 
@@ -95,7 +99,7 @@ func (DeviceChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
 	return file_iot_device_v1_events_proto_rawDescGZIP(), []int{0, 0}
 }
 
-// Reason 断开原因，对应设备协议 §11.7 的原因 disabled / credential_reset / deleted。
+// Reason 断开原因，对应设备协议 §11.7 与 §9.7。
 type DeviceAccessRevokedPayload_Reason int32
 
 const (
@@ -107,6 +111,8 @@ const (
 	DeviceAccessRevokedPayload_REASON_CREDENTIAL_RESET DeviceAccessRevokedPayload_Reason = 2
 	// 设备已删除。
 	DeviceAccessRevokedPayload_REASON_DELETED DeviceAccessRevokedPayload_Reason = 3
+	// 归属解除或已改挂，只断开子设备的旧会话。
+	DeviceAccessRevokedPayload_REASON_TOPO_REMOVED DeviceAccessRevokedPayload_Reason = 4
 )
 
 // Enum value maps for DeviceAccessRevokedPayload_Reason.
@@ -116,12 +122,14 @@ var (
 		1: "REASON_DISABLED",
 		2: "REASON_CREDENTIAL_RESET",
 		3: "REASON_DELETED",
+		4: "REASON_TOPO_REMOVED",
 	}
 	DeviceAccessRevokedPayload_Reason_value = map[string]int32{
 		"REASON_UNSPECIFIED":      0,
 		"REASON_DISABLED":         1,
 		"REASON_CREDENTIAL_RESET": 2,
 		"REASON_DELETED":          3,
+		"REASON_TOPO_REMOVED":     4,
 	}
 )
 
@@ -475,10 +483,8 @@ func (x *DeviceAccessRevokedPayload) GetCredentialRevision() int64 {
 }
 
 // DeviceDeletedPayload 对应 dom.device.device.deleted（iot.device.device.deleted.v1）：设备已删除（软删除）。
-// 删除是终态，事件天然幂等。P4 删除 saga 的各参与方据此清理设备数据（data 删除子表 TD-60、command 清理离线队列、ota 等）；
-// P1 没有消费者。同名设备之后可以重新创建，新设备的 device_id 不同，消费者必须按 device_id 清理。
-// 持有 dom.> 重放权的 data-api 可以伪造本事件，参与方执行不可逆清理前必须先向 device 核实设备确已删除（P4 以兼容新增的
-// 内部方法提供，设计文档附录 A D-N-5）。
+// 删除是终态，事件天然幂等。同名设备可以重新创建，新设备的 device_id 不同。
+// 不得据此执行不可逆清理。设备批次由 dom.device.device.purge_requested 提醒，参与方必须先经 ResolvePurge 核实。
 type DeviceDeletedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 设备 ID。
@@ -582,7 +588,7 @@ type DeviceUpdatedPayload struct {
 	ChangedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
 	// 实际变化的设备 ID，最多 500 个。
 	DeviceIds []string `protobuf:"bytes,3,rep,name=device_ids,json=deviceIds,proto3" json:"device_ids,omitempty"`
-	// 字段类别及变化的标签键，不传标签值。
+	// 字段类别及变化的标签键。上报标签使用 reported_tags.<key>，不传标签值。
 	ChangedFields []string `protobuf:"bytes,4,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
 	// 超出预算时整段失效，不传截断的 ID 清单。
 	FullRefresh   bool `protobuf:"varint,5,opt,name=full_refresh,json=fullRefresh,proto3" json:"full_refresh,omitempty"`
@@ -762,7 +768,7 @@ var File_iot_device_v1_events_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/device/v1/events.proto\x12\riot.device.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb2\x03\n" +
+	"\x1aiot/device/v1/events.proto\x12\riot.device.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc7\x03\n" +
 	"\x14DeviceChangedPayload\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +
@@ -773,14 +779,15 @@ const file_iot_device_v1_events_proto_rawDesc = "" +
 	"deviceName\x12\x1a\n" +
 	"\brevision\x18\x05 \x01(\x03R\brevision\x12B\n" +
 	"\x06change\x18\x06 \x01(\x0e2*.iot.device.v1.DeviceChangedPayload.ChangeR\x06change\x12/\n" +
-	"\x13credential_revision\x18\a \x01(\x03R\x12credentialRevision\"\x8a\x01\n" +
+	"\x13credential_revision\x18\a \x01(\x03R\x12credentialRevision\"\x9f\x01\n" +
 	"\x06Change\x12\x16\n" +
 	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eCHANGE_CREATED\x10\x01\x12\x13\n" +
 	"\x0fCHANGE_DISABLED\x10\x02\x12\x12\n" +
 	"\x0eCHANGE_ENABLED\x10\x03\x12\x17\n" +
 	"\x13CHANGE_SECRET_RESET\x10\x04\x12\x12\n" +
-	"\x0eCHANGE_DELETED\x10\x05\"\x99\x03\n" +
+	"\x0eCHANGE_DELETED\x10\x05\x12\x13\n" +
+	"\x0fCHANGE_TOPOLOGY\x10\x06\"\xb2\x03\n" +
 	"\x1aDeviceAccessRevokedPayload\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +
@@ -791,12 +798,13 @@ const file_iot_device_v1_events_proto_rawDesc = "" +
 	"deviceName\x12H\n" +
 	"\x06reason\x18\x05 \x01(\x0e20.iot.device.v1.DeviceAccessRevokedPayload.ReasonR\x06reason\x12\x1a\n" +
 	"\brevision\x18\x06 \x01(\x03R\brevision\x12/\n" +
-	"\x13credential_revision\x18\a \x01(\x03R\x12credentialRevision\"f\n" +
+	"\x13credential_revision\x18\a \x01(\x03R\x12credentialRevision\"\x7f\n" +
 	"\x06Reason\x12\x16\n" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fREASON_DISABLED\x10\x01\x12\x1b\n" +
 	"\x17REASON_CREDENTIAL_RESET\x10\x02\x12\x12\n" +
-	"\x0eREASON_DELETED\x10\x03\"\xdd\x02\n" +
+	"\x0eREASON_DELETED\x10\x03\x12\x17\n" +
+	"\x13REASON_TOPO_REMOVED\x10\x04\"\xdd\x02\n" +
 	"\x14DeviceDeletedPayload\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +

@@ -164,9 +164,28 @@ func TestGapScope(t *testing.T) {
 	tenant, product := gapScope(d)
 	require.Equal(t, m.Tenant(), tenant)
 	require.Equal(t, ev.GetProductId(), product.String())
-	d.Subject = strings.TrimSuffix(d.Subject, idgen.Compact(product)) + "bad"
-	_, product = gapScope(d)
-	require.Equal(t, uuid.Nil, product)
+	d.Subject = mq.EventSubject(0, mq.RequestEventType("shadow"), tenant, product)
+	gotTenant, gotProduct := gapScope(d)
+	require.Equal(t, tenant, gotTenant)
+	require.Equal(t, product, gotProduct)
+	d.Subject = mq.EventSubject(0, mq.RequestEventType("file"), idgen.New(), product)
+	gotTenant, gotProduct = gapScope(d)
+	require.Equal(t, uuid.Nil, gotTenant)
+	require.Equal(t, uuid.Nil, gotProduct)
+	// 产品损坏只扩大到当前租户，头与主题租户不一致才升级到分区。
+	for _, typ := range []string{mq.EventTypeProp, mq.EventTypeStatus, mq.RequestEventType("shadow")} {
+		for _, id := range []uuid.UUID{tenant, idgen.New()} {
+			subject := mq.EventSubject(0, typ, id, product)
+			d.Subject = strings.TrimSuffix(subject, idgen.Compact(product)) + "bad"
+			gotTenant, gotProduct = gapScope(d)
+			if id == tenant {
+				require.Equal(t, tenant, gotTenant)
+			} else {
+				require.Equal(t, uuid.Nil, gotTenant)
+			}
+			require.Equal(t, uuid.Nil, gotProduct)
+		}
+	}
 	d.Subject = "iot.evt.0"
 	tenant, _ = gapScope(d)
 	require.Equal(t, uuid.Nil, tenant)

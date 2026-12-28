@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
 	"github.com/linxin2429/Starling/pkg/app"
@@ -79,10 +80,31 @@ func (e *testEnv) internalCallers(t *testing.T, c *pkiv1.DeviceCertificate) {
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
 	_, err = e.internal.ResolveCertificateRevocationList(gw, &pkiv1.ResolveCertificateRevocationListRequest{IssuerId: c.GetIssuerId()})
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
+	// 契约先行期间，尚未开放的方法即使由 connector 调用也须在参数校验之前拒绝。
+	conn, err := grpcx.Dial(grpcx.DefaultClientConfig(e.handle.GRPCAddr()), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	enabled := func(name string) bool {
+		return name == pkiv1.InternalService_ResolveCertificateBinding_FullMethodName ||
+			name == pkiv1.InternalService_ResolveCertificateRevocationList_FullMethodName
+	}
+	for _, name := range internalMethods() {
+		if enabled(name) {
+			continue
+		}
+		for _, ctx := range []context.Context{gw, e.backend(t)} {
+			err := conn.Invoke(ctx, name, &emptypb.Empty{}, &emptypb.Empty{})
+			require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)), name)
+		}
+	}
 	metrics := e.adminGet(t, "/metrics")
 	for _, name := range internalMethods() {
 		assert.Contains(t, metrics, `iot_pki_internal_calls_total{caller="unknown",method="`+name+`",result="denied"} 1`)
-		assert.Contains(t, metrics, `iot_pki_internal_calls_total{caller="connector",method="`+name+`",result="allowed"} `)
+		if enabled(name) {
+			assert.Contains(t, metrics, `iot_pki_internal_calls_total{caller="connector",method="`+name+`",result="allowed"} `)
+		} else {
+			assert.Contains(t, metrics, `iot_pki_internal_calls_total{caller="connector",method="`+name+`",result="denied"} 1`)
+		}
 	}
 }
 

@@ -1,0 +1,278 @@
+syntax = "proto3";
+
+package iot.common.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+
+// PurgeRequestedPayload 是三个 DOMAIN 事件共用的提醒，不能作为删除依据（ADR-0067）。
+// dom.device.device.purge_requested 对应 iot.device.device.purge_requested.v1，范围为 DEVICE_BATCH。
+// dom.product.product.purge_requested 对应 iot.product.product.purge_requested.v1，范围为 PRODUCT。
+// dom.iam.tenant.purge_requested 对应 iot.iam.tenant.purge_requested.v1，范围为 TENANT。
+// DomainEvent 的 aggregate_id 为 purge_id，aggregate_version 为 0，每次重发使用新的事件 ID。
+// 参与方按来源服务核对主题，向编排方调用 ResolvePurge 核实租户、当前轮次与实际目标。
+message PurgeRequestedPayload {
+  // 清理编号（UUIDv7），不含设备或产品标识。
+  string purge_id = 1 [(buf.validate.field).string.uuid = true];
+  // 编排范围。
+  PurgeScope scope = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 本阶段发布次数，从 1 开始。不得据此推断轮次或跳过核实。
+  int32 attempt = 3 [(buf.validate.field).int32.gt = 0];
+}
+
+// ResolvePurgeRequest 依据清理编号回源核实，参与方取自主体身份。
+message ResolvePurgeRequest {
+  // 清理编号。
+  string purge_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 目标租户 ID。与编排记录不符时和记录不存在一样返回 PURGE_NOT_FOUND。
+  string tenant_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// ResolvePurgeResponse 是编排方核实后的权威范围，仅在调用方所处阶段允许时执行。
+message ResolvePurgeResponse {
+  option (buf.validate.message).cel = {
+    id: "resolve_purge.device_batch"
+    message: "只有设备批次需要非空设备清单"
+    expression: "(this.scope == 1) == (this.device_ids.size() > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "resolve_purge.product"
+    message: "产品清理必须同时指定产品 ID 和标识，其他范围不得携带"
+    expression: "(this.scope == 2) == (this.product_id != '') && (this.scope == 2) == (this.product_key != '')"
+  };
+
+  // State 表示此次清理相对于当前调用方的状态。
+  enum State {
+    // 未指定，不接受。
+    STATE_UNSPECIFIED = 0;
+    // 尚未到调用方所在阶段，不执行、不上报。
+    STATE_WAITING = 1;
+    // 调用方应当执行。
+    STATE_RUNNING = 2;
+    // 调用方在当前轮次已完成，或整个清理已结束。
+    STATE_COMPLETED = 3;
+  }
+
+  // 当前状态。
+  State state = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 本次清理范围。
+  PurgeScope scope = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 当前轮次，从 1 开始；恢复后可能小于参与方记录的值。
+  int32 round = 3 [(buf.validate.field).int32.gt = 0];
+  // 仅设备批次，1～500 个同租户设备 ID。
+  repeated string device_ids = 4 [(buf.validate.field).repeated = {
+    max_items: 500
+    unique: true
+    items: {
+      string: {uuid: true}
+    }
+  }];
+  // 仅产品清理，目标产品 ID。
+  string product_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 仅产品清理，目标产品标识。
+  string product_key = 6 [
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 用户发起删除的时间，设备批次取最早一台的删除时间。
+  google.protobuf.Timestamp request_time = 7 [(buf.validate.field).required = true];
+}
+
+// PurgeItem 是清理清单中一类数据的处置与核实结果。
+message PurgeItem {
+  option (buf.validate.message).cel = {
+    id: "purge_item.expiration"
+    message: "保留或自然过期的数据必须给出到期时间"
+    expression: "!(this.disposition in [3, 4]) || has(this.expire_time)"
+  };
+
+  // TDengine 的两类产品超级表以紧凑产品 ID 结尾，允许使用实际表名。
+  option (buf.validate.message).cel = {
+    id: "purge_item.object_pattern"
+    message: "清理对象须使用模式，不得传入租户或设备的 UUID"
+    expression:
+      "!this.object.matches('(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}') || "
+      "(this.store == 2 && this.object.matches('^(iot_d[0-9]+[.])?r?prop_[a-f0-9]{32}$'))"
+  };
+
+  // Store 是数据所在的存储系统。
+  enum Store {
+    // 未指定，不接受。
+    STORE_UNSPECIFIED = 0;
+    // PostgreSQL 行。
+    STORE_POSTGRESQL = 1;
+    // TDengine 子表。
+    STORE_TDENGINE = 2;
+    // Valkey 键。
+    STORE_VALKEY = 3;
+    // 对象存储中的对象。
+    STORE_OBJECT_STORAGE = 4;
+  }
+
+  // Disposition 区分立即删除、去标识与延期清除。
+  enum Disposition {
+    // 未指定，不接受。
+    DISPOSITION_UNSPECIFIED = 0;
+    // 删除，只有剩余数为零才能报告完成。
+    DISPOSITION_DELETED = 1;
+    // 保留行，已去除可识别内容。
+    DISPOSITION_ANONYMIZED = 2;
+    // 依法或依审计要求保留到 expire_time。
+    DISPOSITION_RETAINED = 3;
+    // 不主动处理，最迟在 expire_time 消失。
+    DISPOSITION_EXPIRES = 4;
+  }
+
+  // 存储系统。
+  Store store = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 表名、超级表名、键模式或对象前缀，1～128 字节。只使用模式，不含设备或租户 ID。
+  string object = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 128
+    }
+  ];
+  // 处置方式。
+  Disposition disposition = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 本轮已删数量下限，执行中断时可能少计。
+  int64 deleted_count = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 核实后的剩余数量。
+  int64 remaining_count = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 保留或自然过期的数据最迟清除时间。
+  google.protobuf.Timestamp expire_time = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ReportPurgeRequest 上报一轮的清理进度或回执。参与方由服务身份确定，不能自报。
+message ReportPurgeRequest {
+  option (buf.validate.message).cel = {
+    id: "report_purge.blocked"
+    message: "受阻时必须上报原因"
+    expression: "this.state != 3 || this.error_reason != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "report_purge.completed"
+    message: "报告完成时所有删除项的剩余数量必须为零"
+    expression: "this.state != 4 || this.items.all(i, i.disposition != 1 || i.remaining_count == 0)"
+  };
+
+  // State 是参与方向编排方上报的执行状态。
+  enum State {
+    // 未指定，不接受。
+    STATE_UNSPECIFIED = 0;
+    // 执行中。
+    STATE_RUNNING = 1;
+    // 第一遍已完成，等待复查或引用结束。
+    STATE_VERIFYING = 2;
+    // 受阻，后续仍可重试。
+    STATE_BLOCKED = 3;
+    // 已完成。编排方不再改变本轮该参与方的回执。
+    STATE_COMPLETED = 4;
+  }
+
+  // 清理编号。
+  string purge_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 目标租户 ID，必须与清理记录一致。
+  string tenant_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 经 ResolvePurge 核实的轮次；失配返回 PURGE_ROUND_MISMATCH。
+  int32 round = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32.gt = 0
+  ];
+  // 该参与方在本轮的状态。
+  // (-- api-linter: core::0216::state-field-output-only=disabled
+  //     aip.dev/not-precedent: 回执状态是参与方主动提交的输入，不是对资源状态的直接修改。 --)
+  State state = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 最多 200 个处置结果，同一存储系统的同名对象只能出现一次。
+  repeated PurgeItem items = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 200,
+    (buf.validate.field).cel = {
+      id: "report_purge.unique_item"
+      message: "同一存储系统的处置对象不得重复"
+      expression: "this.map(i, string(i.store) + ':' + i.object).unique()"
+    }
+  ];
+  // 受阻原因，大写蛇形，3～63 字节。
+  string error_reason = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      pattern: "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$"
+      min_bytes: 3
+      max_bytes: 63
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本次上报的幂等请求 ID，重试沿用同一 UUIDv4。
+  string request_id = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ReportPurgeResponse 表示编排方已接收回执，重复上报已完成的同一轮次也返回成功。
+message ReportPurgeResponse {}
+
+// PurgeScope 指明负责核实清理范围和接收回执的服务。
+enum PurgeScope {
+  // 未指定，不接受。
+  PURGE_SCOPE_UNSPECIFIED = 0;
+  // device 编排同一租户内的一批设备。
+  PURGE_SCOPE_DEVICE_BATCH = 1;
+  // product 编排一个产品。
+  PURGE_SCOPE_PRODUCT = 2;
+  // iam 编排一个租户。
+  PURGE_SCOPE_TENANT = 3;
+}

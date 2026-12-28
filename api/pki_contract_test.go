@@ -23,6 +23,7 @@ func TestPKIBoundaries(t *testing.T) {
 		write      bool
 	}
 	policies := map[protoreflect.Name]rule{
+		"BatchGetTenantUsage":              {"pki:tenantUsage:read", []commonv1.PrincipalType{service}, false},
 		"GetDeviceCertificate":             {"pki:deviceCertificate:read", []commonv1.PrincipalType{user, app}, false},
 		"ListDeviceCertificates":           {"pki:deviceCertificate:read", []commonv1.PrincipalType{user, app}, false},
 		"IssueDeviceCertificate":           {"pki:deviceCertificate:issue", []commonv1.PrincipalType{user, app}, true},
@@ -30,10 +31,25 @@ func TestPKIBoundaries(t *testing.T) {
 		"RevokeDeviceCertificate":          {"pki:deviceCertificate:revoke", []commonv1.PrincipalType{user, app}, true},
 		"ResolveCertificateBinding":        {"pki:certificateBinding:resolve", []commonv1.PrincipalType{service}, false},
 		"ResolveCertificateRevocationList": {"pki:certificateRevocationList:read", []commonv1.PrincipalType{service}, false},
+		"ListTrustedTenantCas":             {"pki:trustedCa:read", []commonv1.PrincipalType{service}, false},
+		"AuthorizeCertificateProvisioning": {"pki:certificate:provision", []commonv1.PrincipalType{service}, false},
+		"BindDeviceCertificate":            {"pki:certificate:bind", []commonv1.PrincipalType{service}, true},
+		"ReportCertificateFirstUse":        {"pki:certificate:reportUse", []commonv1.PrincipalType{service}, true},
+		"BatchResolveCertificateBindings":  {"pki:certificate:resolve", []commonv1.PrincipalType{service}, false},
+		"CreateTenantCa":                   {"pki:tenantCa:create", []commonv1.PrincipalType{user}, true},
+		"GetTenantCa":                      {"pki:tenantCa:read", []commonv1.PrincipalType{user, app}, false},
+		"ListTenantCas":                    {"pki:tenantCa:read", []commonv1.PrincipalType{user, app}, false},
+		"UpdateTenantCa":                   {"pki:tenantCa:update", []commonv1.PrincipalType{user}, true},
+		"DeleteTenantCa":                   {"pki:tenantCa:delete", []commonv1.PrincipalType{user}, true},
+		"VerifyTenantCa":                   {"pki:tenantCa:verify", []commonv1.PrincipalType{user}, true},
+		"EnableTenantCa":                   {"pki:tenantCa:update", []commonv1.PrincipalType{user}, true},
+		"DisableTenantCa":                  {"pki:tenantCa:update", []commonv1.PrincipalType{user}, true},
+		"ImportTenantCaCrl":                {"pki:tenantCa:importCrl", []commonv1.PrincipalType{user, app}, true},
 	}
 	for _, file := range []protoreflect.FileDescriptor{
 		pkiv1.File_iot_pki_v1_device_certificate_service_proto,
 		pkiv1.File_iot_pki_v1_internal_service_proto,
+		pkiv1.File_iot_pki_v1_tenant_ca_service_proto,
 	} {
 		methods := file.Services().Get(0).Methods()
 		for i := range methods.Len() {
@@ -67,6 +83,7 @@ func TestPKIBoundaries(t *testing.T) {
 func TestPKIPrivateKeySensitivity(t *testing.T) {
 	for _, msg := range []proto.Message{
 		&pkiv1.DeviceCertificate{}, &pkiv1.CertificateAuditSummary{}, &pkiv1.CertificateRevokedPayload{},
+		&pkiv1.TenantCa{}, &pkiv1.TrustedTenantCa{}, &pkiv1.TenantCaChangedPayload{}, &pkiv1.TenantCaAuditSummary{},
 	} {
 		if msg.ProtoReflect().Descriptor().Fields().ByName("private_key_pem") != nil {
 			t.Errorf("%T 不得持有私钥", msg)

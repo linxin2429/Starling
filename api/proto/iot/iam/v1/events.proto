@@ -9,6 +9,7 @@ syntax = "proto3";
 
 package iot.iam.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/iam/v1/types.proto";
 
@@ -21,7 +22,7 @@ message TenantCreatedPayload {
   string code = 1;
   // 显示名。
   string display_name = 2;
-  // 套餐编码。
+  // 套餐资源名，如 plans/standard。历史消息可只含套餐编码。
   string plan = 3;
   // 存储档位。
   StorageTier storage_tier = 4;
@@ -29,14 +30,14 @@ message TenantCreatedPayload {
   repeated string features = 5;
 }
 
-// TenantUpdatedPayload 对应 dom.iam.tenant.updated（iot.iam.tenant.updated.v1）：租户套餐、功能开关或显示名变更。
+// TenantUpdatedPayload 对应 dom.iam.tenant.updated（iot.iam.tenant.updated.v1）：租户套餐、覆盖值、存储档位或显示名变更。
 // aggregate_version 为租户 revision，订阅方必须只接受版本更大的事件。关闭 open_api 时 iam 另发布 app_id 为空的 dom.iam.app.changed。
 message TenantUpdatedPayload {
-  // 套餐编码（变更后）。
+  // 变更后的套餐资源名，如 plans/standard。历史消息可只含套餐编码。
   string plan = 1;
   // 生效的功能编码（变更后）。
   repeated string features = 2;
-  // 发生变化的字段路径，如 plan、feature_overrides。
+  // 发生变化的字段路径。plan、quota_overrides 触发限额缓存失效，storage_tier 触发档位对账。
   repeated string changed_fields = 3;
 }
 
@@ -57,10 +58,10 @@ message TenantStateChangedPayload {
   int64 tenant_epoch = 3;
 }
 
-// PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限版本或部门树版本已递增。
+// PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限、部门树或资源授权版本已递增。
 // 每个使用 pkg/authz 的服务副本都要收到（core 订阅广播，ADR-0026）：perm_version 变大时调用
 // Authorizer.ObserveVersion(tenant, perm_version)；org_tree_version 变大时清除该租户的部门展开缓存。
-// aggregate 为 tenant_authz，aggregate_version 为 0：两个版本各自单调，消费者对每个版本取最大值合并，重复与乱序都安全。
+// aggregate 为 tenant_authz，aggregate_version 为 0：三个版本各自单调，消费者对每个版本取最大值合并，重复与乱序都安全。
 // 单次跳变超过订阅端上限（默认 1000）时只清缓存、不提升版本，并记 WARN 与指标（防误发或伪造的超大版本造成持续拒绝）。
 message PermissionChangedPayload {
   // Reason 递增版本的原因。
@@ -80,6 +81,8 @@ message PermissionChangedPayload {
     // 无会话用户被禁用或删除、租户权益收缩，授权代次已推进（递增 perm_version）。
     // 各副本使既有授权租约和在途复核失效，不改变其他用户的登录会话。
     REASON_GRANT_EPOCH_CHANGED = 6;
+    // 创建、撤销或清理到期资源授权。只重新解析可见资源，不使令牌与授权租约失效。
+    REASON_RESOURCE_GRANT_CHANGED = 7;
   }
 
   // 租户当前权限版本（未变化时为当前值）。
@@ -90,6 +93,51 @@ message PermissionChangedPayload {
   repeated string role_codes = 3;
   // 租户当前部门树版本（未变化时为当前值）。
   int64 org_tree_version = 4;
+  // 租户资源授权版本，旧事件为零，消费者只接受更高版本。
+  int64 resource_grant_version = 5 [(buf.validate.field).int64.gte = 0];
+}
+
+// UserCredentialChangedPayload 对应 dom.iam.user.credential_changed（iot.iam.user.credential_changed.v1）。
+// notify 按事件 ID 去重，只向本人通知变化类型和时间，不携带凭据或个人联系方式。
+message UserCredentialChangedPayload {
+  // Change 凭据或职务变化类型。
+  enum Change {
+    // 未指定。
+    CHANGE_UNSPECIFIED = 0;
+    // 口令已重置。
+    CHANGE_PASSWORD_RESET = 1;
+    // 已绑定验证器。
+    CHANGE_MFA_ENROLLED = 2;
+    // 管理员已重置绑定。
+    CHANGE_MFA_RESET = 3;
+    // 已停用验证器。
+    CHANGE_MFA_DISABLED = 4;
+    // 已使用一个恢复码。
+    CHANGE_RECOVERY_CODE_USED = 5;
+    // 已重新生成恢复码。
+    CHANGE_RECOVERY_CODES_REGENERATED = 6;
+    // 已关联外部身份。
+    CHANGE_IDENTITY_LINKED = 7;
+    // 已解除外部身份关联。
+    CHANGE_IDENTITY_UNLINKED = 8;
+    // 已任命安全管理员或审计员。
+    CHANGE_OFFICER_APPOINTED = 9;
+    // 已免去安全管理员或审计员职务。
+    CHANGE_OFFICER_DISMISSED = 10;
+  }
+
+  // 受影响的用户 ID。
+  string user_id = 1 [(buf.validate.field).string.uuid = true];
+  // 变化类型。
+  Change change = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 变化发生时间。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: P4 共享契约第 7.2 节固定凭据通知载荷的字段名为 occurred_at。 --)
+  google.protobuf.Timestamp occurred_at = 3 [(buf.validate.field).required = true];
 }
 
 // TokenRevokedPayload 对应 dom.iam.token.revoked（iot.iam.token.revoked.v1）：某用户的部分访问令牌失效。

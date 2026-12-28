@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -354,7 +355,8 @@ func (f *flow) checkStatus(t *testing.T) {
 
 	val := session.Encode(session.Session{
 		TenantID: f.tenant, ProductID: f.product, DeviceID: f.device, Epoch: e.Epoch + 1,
-		ConnectTime: e.ReceiveTime.AsTime(), Node: "connector-2", ConnectionID: "client#9", Revision: 1, MQTTVersion: "5",
+		ConnectTime: e.ReceiveTime.AsTime(), Node: "connector-2", Revision: 1, MQTTVersion: "5",
+		ConnectionID: e.ProductKey + "." + e.DeviceName + "#" + strconv.FormatInt(e.Epoch+1, 10),
 	})
 	require.NoError(t, f.store.HSet(t.Context(), session.Key(e.ProductKey, e.DeviceName), val).Err())
 	e.Mid = idgen.NewString()

@@ -26,7 +26,7 @@ type Downlink struct {
 
 // NewDownlink 对每个节点设置独立的两秒下行超时。
 func NewDownlink(c *mq.Conn, clk clock.Clock, logger *slog.Logger) *Downlink {
-	client := downlink.NewClient(c, downlink.ClientOptions{Timeout: 2 * time.Second})
+	client := downlink.NewClient(c, downlink.ClientOptions{Service: "command", Timeout: 2 * time.Second})
 	return &Downlink{client: client, conn: c, clock: clk, log: logger}
 }
 

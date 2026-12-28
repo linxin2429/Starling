@@ -233,7 +233,7 @@ func FuzzCorrelationData(f *testing.F) {
 	})
 }
 
-func (n *deliveryNode) serve(t *testing.T) (*delivery.Client, *delivery.Subscription) {
+func (n *deliveryNode) serve(t *testing.T, service string) (*delivery.Client, *delivery.Subscription) {
 	t.Helper()
 	cfg := mq.DefaultConfig()
 	cfg.Servers = []string{mqtest.RunServer(t)}
@@ -250,7 +250,7 @@ func (n *deliveryNode) serve(t *testing.T) (*delivery.Client, *delivery.Subscrip
 		assert.NoError(t, sub.Unsubscribe())
 		<-sub.Closed()
 	})
-	return delivery.NewClient(conn, delivery.ClientOptions{Timeout: 5 * time.Second}), sub
+	return delivery.NewClient(conn, delivery.ClientOptions{Service: service, Timeout: 5 * time.Second}), sub
 }
 
 func TestDownlinkDuringBroadcast(t *testing.T) {
@@ -283,7 +283,7 @@ func TestDownlinkDuringBroadcast(t *testing.T) {
 		}
 		return biz.Receipt{Result: biz.Written}
 	}
-	client, sub := n.serve(t)
+	client, sub := n.serve(t, "command")
 	node := n.session.Node
 	var wg sync.WaitGroup
 	var results []delivery.BroadcastResult
@@ -310,4 +310,44 @@ func TestDownlinkDuringBroadcast(t *testing.T) {
 	require.NoError(t, sub.Drain(ctx))
 	assert.Equal(t, 3.0, testutil.ToFloat64(n.metrics.Downlink.WithLabelValues(biz.Written)))
 	assert.Equal(t, 1.0, testutil.ToFloat64(n.metrics.BroadcastSkipped))
+}
+
+func TestNotificationSource(t *testing.T) {
+	t.Parallel()
+	for _, service := range []string{"command", "device"} {
+		t.Run(service, func(t *testing.T) {
+			n := newDeliveryNode()
+			written := make(chan uuid.UUID, 1)
+			n.deliver = func(pkt *biz.Outbound, _ bool) biz.Receipt {
+				written <- pkt.MID
+				return biz.Receipt{Result: biz.Written}
+			}
+			client, _ := n.serve(t, service)
+			send := func(path string) {
+				t.Helper()
+				msg := n.message()
+				msg.Kind = eventv1.DownlinkKind_DOWNLINK_KIND_NOTIFY
+				msg.Topic = "/sys/Star1234/sensor1/thing/" + path
+				ack, err := client.Send(t.Context(), n.session.Node, msg)
+				require.NoError(t, err)
+				if service == "command" && path != "job/notify" {
+					require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_ERROR, ack.GetResult())
+					require.Equal(t, "topic_not_allowed", ack.GetDetail())
+					require.Empty(t, written)
+				} else {
+					require.Equal(t, eventv1.DeliveryResult_DELIVERY_RESULT_WRITTEN, ack.GetResult())
+					require.Equal(t, msg.Mid, ack.GetMid())
+					require.Len(t, written, 1)
+					if service == "command" {
+						require.Equal(t, msg.Mid, (<-written).String())
+					} else {
+						require.Equal(t, uuid.Nil, <-written)
+					}
+				}
+			}
+			for _, path := range []string{"job/notify", "disable", "enable", "credential_reset", "delete"} {
+				send(path)
+			}
+		})
+	}
 }

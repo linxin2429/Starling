@@ -43,7 +43,7 @@
         ]
       },
       "patch": {
-        "summary": "UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、\ncaptcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。\n以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：\n- 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；\n  \"*\" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。\n- 省略 update_mask：只取请求中非零的字段（数值非 0、bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、白名单非空），零值视为未提供；\n  Duration 字段已设置即视为提供（含 0s），如 max_age 设为 0s 不需要显式掩码。\n- 平台禁止租户自定义登录策略时，普通租户的 lockout_policy、captcha_policy 只能取平台默认值（可原样提交 Get 的结果），\n  否则返回 SECURITY_POLICY_INVALID；保存时这两组一律写入平台默认值。\n- 平台部署配置收紧边界后，已存储的越界字段须在下一次更新中一并修正，否则返回 SECURITY_POLICY_INVALID（metadata field 指明该字段）。\n- 合并后与当前生效策略相同时幂等返回（etag 不变）。",
+        "summary": "UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、\ncaptcha_policy、session_policy、mfa_policy、login_ip_allowlist（以及它们的子字段）。\n以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：\n- 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；\n  \"*\" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。\n- 省略 update_mask：只取请求中非零的字段（数值非 0、bool 为 true、Duration 已设置、枚举非 UNSPECIFIED、白名单非空），零值视为未提供；\n  Duration 字段已设置即视为提供（含 0s），如 max_age 设为 0s 不需要显式掩码。\n- 平台禁止租户自定义登录策略时，普通租户的 lockout_policy、captcha_policy 只能取平台默认值（可原样提交 Get 的结果），\n  否则返回 SECURITY_POLICY_INVALID；保存时这两组一律写入平台默认值。\n- 平台部署配置收紧边界后，已存储的越界字段须在下一次更新中一并修正，否则返回 SECURITY_POLICY_INVALID（metadata field 指明该字段）。\n- 合并后与当前生效策略相同时幂等返回（etag 不变）。",
         "operationId": "SecurityPolicyService_UpdateSecurityPolicy",
         "responses": {
           "200": {
@@ -101,6 +101,10 @@
                 "etag": {
                   "type": "string",
                   "title": "乐观锁标记（AIP-154）。"
+                },
+                "mfaPolicy": {
+                  "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.MfaPolicy",
+                  "title": "多因素认证策略，未指定时要求管理员启用。"
                 }
               },
               "title": "要更新的安全策略，etag 用于乐观锁。"
@@ -160,9 +164,13 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154）。"
+        },
+        "mfaPolicy": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.MfaPolicy",
+          "title": "多因素认证策略，未指定时要求管理员启用。"
         }
       },
-      "title": "SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。\n下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，\n服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（MFA 偏差的补偿控制，设计文档第 14 节）：\nmax_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。"
+      "title": "SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。\n下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，\n服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（设计文档第 14 节）：\nmax_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。"
     },
     "iot.iam.v1.SecurityPolicy.CaptchaPolicy": {
       "type": "object",
@@ -210,6 +218,27 @@
       },
       "title": "LockoutPolicy 登录失败锁定策略。锁定一律自动到期（不提供「须管理员解锁」，防止匿名攻击者永久锁定管理员）；\n失败次数达到验证码阈值后，只有验证码正确的失败尝试才计入锁定计数，提高恶意锁定的成本。\n锁定状态只由锁定到期时间决定：加锁的同一步清零失败计数，锁定期间的尝试不计数、不延长锁定；\n锁定期间无论口令对错都不签发令牌，响应与口令错误一致或为 ACCOUNT_LOCKED（与口令是否正确无关，不构成口令预言机）。"
     },
+    "iot.iam.v1.SecurityPolicy.MfaPolicy": {
+      "type": "object",
+      "properties": {
+        "enforcement": {
+          "$ref": "#/definitions/iot.iam.v1.SecurityPolicy.MfaPolicy.Enforcement",
+          "title": "强制启用范围，省略时按管理员必须启用处理。"
+        }
+      },
+      "title": "MfaPolicy 多因素认证策略，不能取消对管理员的要求。"
+    },
+    "iot.iam.v1.SecurityPolicy.MfaPolicy.Enforcement": {
+      "type": "string",
+      "enum": [
+        "ENFORCEMENT_UNSPECIFIED",
+        "ENFORCEMENT_ADMINS",
+        "ENFORCEMENT_ALL"
+      ],
+      "default": "ENFORCEMENT_UNSPECIFIED",
+      "description": "- ENFORCEMENT_UNSPECIFIED: 未指定。\n - ENFORCEMENT_ADMINS: 管理员和持有审计读取权限的用户（默认）。\n - ENFORCEMENT_ALL: 全部用户。平台租户固定为此项。",
+      "title": "Enforcement 必须完成多因素认证的用户范围。"
+    },
     "iot.iam.v1.SecurityPolicy.PasswordPolicy": {
       "type": "object",
       "properties": {
@@ -248,7 +277,7 @@
         },
         "absoluteTimeout": {
           "type": "string",
-          "title": "绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时（MFA 前移前的补偿控制）。"
+          "title": "绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时。"
         },
         "maxSessionsPerUser": {
           "type": "integer",

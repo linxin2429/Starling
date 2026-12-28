@@ -5,7 +5,7 @@
 | 服务 | `services/ota`（新增），单一部署单元，含 gRPC、消费者、长任务执行者与后台循环 |
 | 负责人 | OTA 服务维护团队 |
 | 评审人 | 架构组及 command、device、processor、connector、data、product、iam 维护者 |
-| 状态 | 设计已确定，2026-12-28。本文规定 P4 实施方案，服务代码、proto 与迁移尚未编写 |
+| 状态 | 设计已确定，2026-12-28。批次 1 交付见[OT-1](../0276-p4-ota-contracts.md)、[OT-2](../0280-p4-ota-signature.md)、[OT-3](../0281-p4-ota-download-limits.md)，服务实现与迁移见后续批次 |
 | 日期 | 2026-12-27 |
 | 实施阶段 | P4 |
 | 关联 ADR | [0062 归属与签名](../adr/0062-ota-ownership-and-signing.md)、[0056 设备请求事件](../adr/0056-device-request-events.md)、[0061 Jobs 引擎](../adr/0061-command-jobs-engine.md)、[0066 配额与用量](../adr/0066-tenant-quota-and-usage.md)、[0067 级联清理](../adr/0067-cascading-purge.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0041 幂等](../adr/0041-state-conditional-update-idempotency.md)、[0037 对象存储](../adr/0037-self-hosted-object-storage.md) |
