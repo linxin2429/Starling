@@ -2,7 +2,9 @@ package biz
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/linxin2429/Starling/protocol/alink"
@@ -229,10 +231,53 @@ func (a *accumulator) addProperty(pt Point, t sampleTime) {
 	}
 	group := &a.events[i]
 	group.Corrected = group.Corrected || t.corrected
+	// 只有批量上报能给出同名的多个点，其他报文的重复键在解析时已被拒绝。
+	if a.mode.batch {
+		if j := slices.IndexFunc(group.Points, func(p Point) bool { return p.Identifier == pt.Identifier }); j >= 0 {
+			group.Points[j].Value = overlay(group.Points[j].Value, pt.Value)
+			return
+		}
+	}
 	// 保留原报文的补传判定。点时间只使用经过校正的毫秒值，不信任设备自报的资格。
 	pt.RuleEligible = Eligible(group.Simulated, group.Backfill, group.ReceiveTime, pt.Time,
 		a.product.Config.EffectiveThreshold())
 	group.Points = append(group.Points, pt)
+}
+
+// overlay 合并同一时刻的两个取值，与时序库按列覆盖的结果一致：struct 逐字段取靠后的值，其他类型整体取靠后的值。
+func overlay(prev, next tsl.Value) tsl.Value {
+	if next.Type != tsl.TypeStruct {
+		return next
+	}
+	later := make(map[string]jsontext.Value)
+	for id, raw := range members(next.JSON) {
+		later[id] = raw
+	}
+	merged := make(jsontext.Value, 0, len(prev.JSON)+len(next.JSON))
+	add := func(id string, raw jsontext.Value) {
+		sep := byte(',')
+		if len(merged) == 0 {
+			sep = '{'
+		}
+		// 字段名已通过物模型校验，只含字母、数字与下划线，不需要转义。
+		merged = append(append(append(merged, sep, '"'), id...), '"', ':')
+		merged = append(merged, raw...)
+	}
+	for id, raw := range members(prev.JSON) {
+		if v, ok := later[id]; ok {
+			raw = v
+			delete(later, id)
+		}
+		add(id, raw)
+	}
+	for id, raw := range members(next.JSON) {
+		if _, ok := later[id]; ok {
+			add(id, raw)
+		}
+	}
+	merged = append(merged, '}')
+	next.JSON = merged
+	return next
 }
 
 // Eligible 用原接收时间与已选阈值逐点判定，区间两端均闭。

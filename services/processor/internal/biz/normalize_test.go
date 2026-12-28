@@ -24,6 +24,16 @@ func sampleProduct(t testing.TB) Product {
 			{Identifier: "power", Name: "电量", AccessMode: tsl.ReadOnly, DataType: integer},
 			{Identifier: "active", Name: "启用", AccessMode: tsl.ReadWrite, DataType: tsl.DataType{Type: tsl.TypeBool}},
 			{Identifier: "count", Name: "总数", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{Type: tsl.TypeLong}},
+			{Identifier: "meter", Name: "读数", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{
+				Type: tsl.TypeStruct, Struct: &tsl.StructSpecs{Fields: []tsl.Field{
+					{Identifier: "voltage", Name: "电压", DataType: tsl.DataType{Type: tsl.TypeInt}},
+					{Identifier: "current", Name: "电流", DataType: tsl.DataType{Type: tsl.TypeInt}},
+					{Identifier: "phase", Name: "相序", DataType: tsl.DataType{Type: tsl.TypeInt}},
+				}},
+			}},
+			{Identifier: "levels", Name: "档位", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{
+				Type: tsl.TypeArray, Array: &tsl.ArraySpecs{MaxSize: 4, Item: tsl.DataType{Type: tsl.TypeInt}},
+			}},
 		},
 		Events: []tsl.Event{{Identifier: "warn", Name: "告警", Level: tsl.LevelAlert, Outputs: []tsl.Field{
 			{Identifier: "value", Name: "结果", DataType: integer},
@@ -194,6 +204,75 @@ func TestBatchOrder(t *testing.T) {
 	require.Empty(t, v.events[1].Dropped)
 	require.Equal(t, &Report{ID: "warn", Level: "alert", ParamsJSON: `{"value":2}`}, v.events[2].Report)
 	require.Equal(t, v, evaluate(e, p))
+}
+
+// 规则运行时把同一事件内重复的标识符判为永久错误，并冻结该分区的窗口规则，因此同一时刻只能输出一个点。
+func TestBatchMergesSameTime(t *testing.T) {
+	t.Parallel()
+	p := sampleProduct(t)
+	for _, tc := range []struct {
+		name, properties string
+		lenient          bool
+		want             map[string]string
+		dropped          []string
+		corrected        bool
+	}{
+		{
+			"超前的点都改为接收时间",
+			`"power":[{"value":1,"time":1700000600000},{"value":2,"time":1700000660000}]`,
+			false,
+			map[string]string{"power": "2"},
+			nil, true,
+		},
+		{
+			"时间写法不同但相同",
+			`"power":[{"value":3,"time":1700000000000},{"value":4,"time":"1700000000000"}],"active":[{"value":1,"time":1700000000000}]`,
+			false,
+			map[string]string{"power": "4", "active": "true"},
+			nil, false,
+		},
+		{
+			"struct 按字段合并",
+			`"meter":[{"value":{"voltage":220,"phase":1},"time":1700000600000},{"value":{"phase":2,"current":3},"time":1700000660000}]`,
+			false,
+			map[string]string{"meter": `{"voltage":220,"phase":2,"current":3}`},
+			nil, true,
+		},
+		{
+			"数组整体取靠后的值",
+			`"levels":[{"value":[1,2],"time":1700000000000},{"value":[3],"time":1700000000000}]`,
+			false,
+			map[string]string{"levels": "[3]"},
+			nil, false,
+		},
+		{
+			"靠后的点不合法时保留靠前的点",
+			`"power":[{"value":5,"time":1700000000000},{"value":101,"time":1700000000000}]`,
+			true,
+			map[string]string{"power": "5"},
+			[]string{"power@1700000000000"},
+			false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			product := p
+			product.Config.Lenient = tc.lenient
+			e := sampleEnv(product, "thing/batch/post", `{"id":1,"params":{"properties":{`+tc.properties+`}}}`)
+			v := evaluate(e, product)
+			require.Equal(t, alink.CodeOK, v.code)
+			require.Len(t, v.events, 1)
+			require.Equal(t, tc.corrected, v.events[0].Corrected)
+			require.Equal(t, tc.dropped, v.events[0].Dropped)
+			require.Len(t, v.events[0].Points, len(tc.want))
+			for _, pt := range v.events[0].Points {
+				require.Equal(t, tc.want[pt.Identifier], string(pt.Value.AppendJSON(nil)), pt.Identifier)
+				require.Equal(t, e.ReceiveTime, pt.Time)
+				require.True(t, pt.RuleEligible)
+			}
+			require.Equal(t, v, evaluate(e, product))
+		})
+	}
 }
 
 func TestRepliesAndModels(t *testing.T) {
