@@ -229,6 +229,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | [服务设计](docs/design/) | 各阶段服务和消息总线的设计、时序、模型与容量假设，P2 的跨服务约定见[数据面契约](docs/design/data-plane.md) |
 | [设备 SDK 与模拟器](docs/design/device-sdk.md) | 接入方式、重连、去重、负载场景和数据核对方法 |
 | [P3 详细设计](docs/design/p3.md) | [规则](docs/design/rule.md)、[告警](docs/design/alarm.md)、[通知](docs/design/notify.md)及配套能力，[跨服务契约](docs/design/p3-contracts.md)、[部署与容量](docs/design/p3-operations.md)、[验收设计](docs/design/p3-acceptance.md) |
+| [P4 详细设计](docs/design/p4.md)（待评审） | [网关与子设备](docs/design/p4-gateway.md)、[设备凭据](docs/design/p4-credentials.md)、[设备数据与文件](docs/design/p4-device-ops.md)、[数据面](docs/design/p4-dataplane.md)、[Jobs](docs/design/p4-jobs.md)、[OTA](docs/design/ota.md)、[IAM](docs/design/p4-iam.md)、[配额与计量](docs/design/p4-quota.md)、[清理与注销](docs/design/p4-purge.md)，[跨服务契约](docs/design/p4-contracts.md)、[部署与运维](docs/design/p4-operations.md)、[验收设计](docs/design/p4-acceptance.md) |
 | [RuleGo 调研](docs/design/rulego-research.md) | P3 规则编排、模板、时间条件、可靠动作与试跑的候选需求，附[复现实验](docs/design/rulego-experiments.md) |
 | [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
 | [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |
@@ -245,6 +246,8 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | P3 规则、告警和通知 | 统一运行时、转发、托管订阅、分级处置、公告与回执、时间窗口分析、降采样和导出 | [功能与边界](docs/ops/p3-acceptance.md)、[部署与回退](docs/ops/p3-upgrade.md)、[模拟器](docs/ops/p3-simulator.md) |
 
 P2 的验收目标为 10 万连接、每秒 1 万条消息持续 30 分钟零丢失。按设备、分钟和报文类型核对持久化结果。另需验证进程中断后的会话回收、重投和死信重放、时序库停机补写与脚本资源隔离。实测条件与结果见上表的专项记录。
+
+P4 设计待评审，尚未实施。范围、实施批次与完成判据见 [P4 详细设计](docs/design/p4.md)。
 
 ```mermaid
 gantt

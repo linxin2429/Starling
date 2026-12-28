@@ -52,7 +52,7 @@
 | 业务审计（除代租户的非审计方法外） | 不写（总体设计 §7.4、ADR-0028）；只对代租户请求（主体带 `htid`）中 `AuthRule.audit = false` 的方法（即后端不写审计的读方法）各写一条 `AuditRecord`（第 5.4 节，ADR-0032）；`audit = true` 的方法仍由后端审计，不重复；保留 `audit.apigw.>` 发布授权 | SEC-51 要求代租户访问都记录审计，后端只审计 `audit = true` 的变更方法（`actor_tenant_id` 取 `htid`），代租户读操作只能在全部代租户请求的必经之处补齐；访问日志不能代替业务审计（LOG-01） |
 | 证书绑定核验与 CRL | 由 connector 走 pki 的内部 gRPC | 只开放五个管理接口，内部方法无 HTTP 注解 |
 | 请求体中 `request_id` 字段的去重 | 不在 apigw 处理（第 8.6 节）；服务间调用（API-83）的去重由各服务自行实现 | apigw 处理 `Idempotency-Key` 头。第 5.2 节的签名动作校验正文格式，业务去重归所属服务 |
-| 租户配额（`QUOTA_EXCEEDED`） | P4 | 设计 §10 P4「配额」；P1 的租户层限流只是速率保护 |
+| 租户配额（`QUOTA_EXCEEDED`） | 不在 apigw 实现 | 由资源所属服务判断，apigw 只透传错误，P4 的套餐限额同样如此（[配额与计量](p4-quota.md)）；租户层限流只是速率保护 |
 | 北向 TLS 终止与 HSTS | 由 Ingress 负责（SEC-110） | apigw 位于 Ingress 之后，监听明文 HTTP |
 | OpenAPI 3、AK/SK 在 Swagger UI 中在线调试 | 不做 | protoc-gen-openapiv2 只能输出 2.0（API-150 已知限制）；签名需要 SK，不应在浏览器中录入 |
 | Helm 生产部署 | P5 | 0088 已提供服务模板，P5 集成全量依赖并演练 |

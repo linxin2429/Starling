@@ -21,7 +21,7 @@
 - **业务场景**：平台有一类工作需要「到某个时刻再做」：设备断开后等 5 秒，没有重连才算离线；同步调用 30 秒没有应答就超时；设备上线 5 秒后补发排队的指令；失败的指令按退避时间重试；异步指令到有效期后过期。这些定时器丢失会直接变成用户看得到的错误：设备一直显示在线，指令永远停在「执行中」。
 - **为什么是独立服务**：在进程内存里计时，进程退出就丢；各服务各自实现持久化定时器，会重复建设分片、接管、积压监控与幂等投递。scheduler 统一承担这些工作，登记方只负责登记、取消和处理到期消息。
 - **规模特点**：绝大多数定时器登记后几秒内就到期或被取消（离线防抖），另有一部分挂起数小时到数天（异步指令有效期）。登记高峰来自故障：10 万设备在 60 秒内重连时，登记与取消各约 1700 条/秒。
-- **与其他服务的关系**：processor、command 经内部 gRPC 登记与取消；到期消息经 TIMERS 流交回登记方自己的消费者。scheduler 不调用任何业务服务，不解析载荷，没有北向接口。
+- **与其他服务的关系**：processor、command 经内部 gRPC 登记与取消；到期消息经 TIMERS 流交回登记方自己的消费者。scheduler 不调用任何业务服务，不解析载荷，没有北向接口。P4 起它只在租户注销时调用 iam 核实清理请求并回执（[清理与注销](p4-purge.md)第 5.1 节）。
 
 ## 2. 目标
 
@@ -54,7 +54,7 @@
 | cron（带时区） | **P3**，随 rule；data 的降采样同样依赖它 | 只给出扩展点（第 5.6 节），P2 不建表、不加接口 |
 | 持续时长（条件持续 N 秒才触发） | **P3**，随 rule | 可由一次性定时器加版本取消实现（第 5.6 节） |
 | 定时器查询接口 | **P3**，随 rule 按需提供 | P2 的登记方都有自己的业务记录（指令、设备状态），用户查询业务记录而不是定时器；排障用只读账号与 runbook |
-| 租户注销时清理定时器 | **P4**，随租户注销 saga | 停用租户的定时器照常到期，到期处理由登记方复核（附录 A SCH-N-3） |
+| 租户注销时清理定时器 | **P4**，见[清理与注销](p4-purge.md)第 7.3 节 | 停用租户的定时器照常到期，到期处理由登记方复核（附录 A SCH-N-3） |
 
 ### 3.2 非目标
 
@@ -559,7 +559,7 @@ TDengine 与 S3 不涉及。
 | `CancelTimers` | `scheduler:timer:cancel` | processor、command | 同上 | 同上 |
 
 - **调用方白名单**由 `internal.callers` 配置，经 `pkg/authz.NewCallerAuthorizer` 逐方法判定。配置校验要求：权限码只能是上面两个，不接受通配；服务名符合 `owner` 的格式；每个调用方在 `principal_token.keys` 中有对应的 kid。
-- **非服务主体**在 `principal_types` 校验处被拒。鉴权器的用户授权部分使用没有任何权限的角色提供方，scheduler 不访问 iam。
+- **非服务主体**在 `principal_types` 校验处被拒。鉴权器的用户授权部分使用没有任何权限的角色提供方，scheduler 鉴权不访问 iam。
 - **错误**：没有专属 reason。
 
 | 情况 | 返回 |
@@ -581,7 +581,7 @@ TDengine 与 S3 不涉及。
 | `TIMERS` | `timer.{owner}.{kind}` | `iot.scheduler.timer.fired.v1` | `iot.event.v1.TimerFired` | `fire_id` | `processor-timer`、`command-timer` |
 | `AUDIT` | `audit.scheduler.shard.acquired`、`audit.scheduler.shard.released` | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 审计记录 ID | iam |
 
-**消费**：无。scheduler 不订阅任何 subject。
+**消费**：无。scheduler 不订阅任何 subject。P4 新增 `scheduler-dom-purge`，只接收租户注销的清理请求（[清理与注销](p4-purge.md)第 11 节）。
 
 - 投递循环直接发布 `TimerFired`；补投递的 `TimerFired` 与审计记录由 outbox relay 发布。
 - 事件样例 `iot.scheduler.timer.fired.v1` 已随 0100 提交。
@@ -1057,7 +1057,7 @@ S2、S3、S4 可并行，文件互不重叠：
 |---|---|---|---|
 | SCH-N-1 | cron 定义、时区、错过触发的处理与登记接口（第 5.6 节） | P3，rule 与 scheduler 设计修订 | 夏令时切换与停机跨越触发点的用例 |
 | SCH-N-2 | 登记方增加 rule、data：白名单、公钥、`<svc>-timer` 消费者与 NATS 授权 | P3 | 先有消费者再放开登记 |
-| SCH-N-3 | 租户注销时删除该租户的定时器 | P4，租户注销 saga | 注销后该租户没有 `pending` 行，saga 回执包含删除数 |
+| SCH-N-3 | 租户注销时删除该租户的定时器与周期计划 | P4 已设计，见[清理与注销](p4-purge.md)第 7.3 节 | 注销后该租户在 scheduler 没有任何行，回执包含删除数 |
 | SCH-N-4 | 定时器查询接口 | P3，按 rule 的需要 | 只能查询自己名下的定时器 |
 | SCH-N-5 | 百万设备规模的分区与同步复制（第 20 节 Q2、Q3） | P5 | 10 倍尖峰下 G3、G6 满足 |
 

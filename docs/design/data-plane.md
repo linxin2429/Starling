@@ -51,18 +51,18 @@
 
 | 项 | 承接阶段 | P2 的行为 |
 |---|---|---|
-| command 通用 Jobs 引擎（设备群批量操作） | P4（与 Jobs / OTA 同批） | 只支持单设备指令与按产品广播 |
-| data-api 状态分析、统计计量、异步导出、降采样、仪表盘配置 | 由 data 设计按依赖确定，不早于 P3（降采样依赖 scheduler cron，见 ADR-0040 落地约定 10） | 不提供 |
+| command 通用 Jobs 引擎（设备群批量操作） | P4（与 OTA 同批），见 [Jobs 设计](p4-jobs.md) | 只支持单设备指令与按产品广播 |
+| data-api 状态分析、统计计量、异步导出、降采样、仪表盘配置 | 状态分析、异步导出、降采样为 P3（降采样依赖 scheduler cron，见 ADR-0040 落地约定 10）；统计计量与仪表盘配置为 P4，见[配额与计量](p4-quota.md)第 9、13 节 | 不提供 |
 | connector 的节点列表、连接统计与黑名单管理 API | P5 | 只提供单设备的会话查询与踢线（第 8.5 节） |
 | push 告警、站内信 | P3（alarm、notify） | 不提供 |
-| 网关子设备（`combine/*`、拓扑、`pack/post`、子设备注册、生命周期通知） | P4 | connector 对 `combine/*` 直接回 501；契约字段（`gateway_id`、`SUB_LOGIN`、`SUB_LOGOUT`、`gateway_offline` 防抖）在本文冻结 |
-| 影子、远程配置、标签、文件、证书轮换、OTA、Job 报文 | P4 | processor 对能推导应答 Topic 的请求回 501，其余计数后丢弃（第 7.1 节） |
-| NTP | P4（总体设计 §10） | processor 不应答，计数；应答路径在本文冻结（第 5.11 节） |
-| 设备日志 `thing/log/post` | P4（与协议 §7 其他设备侧能力同批，data 在 P4 增加日志存储） | 产品未开启回 412，开启回 501 |
-| 历史补传 `thing/history/post` | P4（身份校验依赖拓扑） | 回 501 |
-| 动态注册、JITP | P4 | connector 拒绝注册方式的连接（CONNACK 0x87 / 0x05） |
-| 租户日消息配额（6900） | P4（配额） | 不检查 |
-| 租户在线连接数配额（协议 §11.6，CONNACK 0x97 / 0x03） | P4（配额） | connector 不计数、不检查；租户停用仍按 P2 的停用处置回 0x97 / 0x03 |
+| 网关子设备（`combine/*`、拓扑、`pack/post`、子设备注册、生命周期通知） | P4 | connector 对 `combine/*` 直接回 501；契约字段（`gateway_id`、`SUB_LOGIN`、`SUB_LOGOUT`、`gateway_offline` 防抖）在本文冻结。实现设计见[网关与子设备](p4-gateway.md) |
+| 影子、远程配置、标签、文件、证书轮换、OTA、Job 报文 | P4，分派与属主见 [P4 跨服务契约](p4-contracts.md)第 3 节 | processor 对能推导应答 Topic 的请求回 501，其余计数后丢弃（第 7.1 节） |
+| NTP | P4（总体设计 §10），见 [P4 数据面](p4-dataplane.md)第 4.2 节 | processor 不应答，计数；应答路径在本文冻结（第 5.11 节） |
+| 设备日志 `thing/log/post` | P4，见 [P4 数据面](p4-dataplane.md)第 4.3、9 节 | 产品未开启回 412，开启回 501 |
+| 历史补传 `thing/history/post` | P4（身份校验依赖拓扑），见 [P4 数据面](p4-dataplane.md)第 5 节 | 回 501 |
+| 动态注册、JITP | P4，见[设备凭据](p4-credentials.md) | connector 拒绝注册方式的连接（CONNACK 0x87 / 0x05） |
+| 租户日消息配额（6900） | P4，见[配额与计量](p4-quota.md)第 8 节 | 不检查 |
+| 租户在线连接数配额（协议 §11.6，CONNACK 0x97 / 0x03） | P4，见[配额与计量](p4-quota.md)第 7 节 | connector 不计数、不检查；租户停用仍按 P2 的停用处置回 0x97 / 0x03 |
 | HTTP、CoAP、LwM2M、TCP 接入，`UPLINK_KIND_SLEEP`，长轮询拉取接口 | P6 | 不提供；本文的会话与下行契约按 P6 可复用设计 |
 | 定时器 cron 与持续时长 | P3（随 rule） | 只提供一次性定时器 |
 | 全链路掉电零丢失 | 不承诺（第 12.6 节） | kill -9 验收只覆盖进程崩溃 |
@@ -711,7 +711,7 @@ sequenceDiagram
 | 全部元素合计超过 500 个数据点：属性与批量上报按数据点计，属性获取应答计 2，其他元素与没有数据点的上报计 1 | 全部元素 413，不产出任何事件；先计数，再逐元素判定 |
 | 元素不是对象，缺 `method`，或 `method` 不是字符串 | 按脚本输出不合法处理，该元素结果 6801（责任在租户脚本，不在设备报文，因此不回 400） |
 | `method` 能被 `protocol/topic` 识别，但不属于透传允许的物模型类：下行方法（`thing.property.set`、`thing.property.get`、`thing.service.{sid}` 的请求），以及 OTA、NTP、拓扑、影子、远程配置、设备日志等非物模型方法 | 400，与「method 与 Topic 不一致」同义 |
-| `method` 为 P4 才实现的上行方法（`thing.history.post`、`thing.pack.post`） | 501，与第 7.1 节一致 |
+| `method` 为 `thing.history.post` 或 `thing.pack.post` | 501：不支持透传形式，P4 起由设备与网关直接发布 JSON（[P4 数据面](p4-dataplane.md)第 5.6 节） |
 | 未知 `method` | 501（协议 §4.4「平台未实现该方法」） |
 | 物模型类的合法元素 | 按 `method` 分派，校验、错误码与产出等同在对应 Topic 收到该 JSON |
 
@@ -733,9 +733,11 @@ sequenceDiagram
 
 ### 5.11 NTP（P4 实现，应答路径在本文冻结）
 
-设备在 `/ext/ntp/{pk}/{dn}/request` 发 `{"deviceSendTime":…}`；processor 以信封 `receive_time` 为 `serverRecvTime`、发出时刻为 `serverSendTime`，直接以 `DOWNLINK_KIND_SYSTEM_REPLY`（QoS0，`connection_id` 为原连接）发往 `/ext/ntp/{pk}/{dn}/response`，不产出 `DeviceEvent`，`MessageTrace` 按 D13 记录（协议 §7.2、§14.6）。P2 的 processor 对该 Topic 不应答，只计数与记录追踪（501）。
+设备在 `/ext/ntp/{pk}/{dn}/request` 发 `{"deviceSendTime":…}`；processor 以信封 `receive_time` 为 `serverRecvTime`、发出时刻为 `serverSendTime`，直接以 `DOWNLINK_KIND_SYSTEM_REPLY`（QoS0，`connection_id` 为原连接）发往 `/ext/ntp/{pk}/{dn}/response`，不产出 `DeviceEvent`，`MessageTrace` 按 D13 记录（协议 §7.2、§14.6）。P2 的 processor 对该 Topic 不应答，只计数与记录追踪（501）。P4 在发送时刻晚于接收时间 10 秒以上时不应答，规则见 [P4 数据面](p4-dataplane.md)第 4.2 节。
 
 ### 5.12 网关子设备（P4 实现，契约在本文冻结）
+
+归属随 `ResolveDeviceAuthContext` 的 `gateway_id` 取得，生命周期通知由 device 发送。登录、接管、级联下线与通知的完整规则见[网关与子设备](p4-gateway.md)。
 
 ```mermaid
 sequenceDiagram
@@ -872,7 +874,7 @@ sequenceDiagram
 
 ### 6.1 流
 
-流定义的唯一来源是 `pkg/mq`（MQ-11），由 `iotctl nats init` 创建，服务启动只校验。分区数 P 每环境固定（生产 8，本机 8，MQ-12）；设备维度的消息一律用 `mq.Partition(device_id, P)` 选分区：网关代理、`SUB_LOGIN` / `SUB_LOGOUT` 与经网关下发的指令类下行产生的 `DELIVERED`（P4）取子设备 ID，`pack/post`、`history/post`（P4）的信封取网关 ID，拆出的子设备事件取子设备 ID。
+流定义的唯一来源是 `pkg/mq`（MQ-11），由 `iotctl nats init` 创建，服务启动只校验。分区数 P 每环境固定（生产 8，本机 8，MQ-12）；设备维度的消息一律用 `mq.Partition(device_id, P)` 选分区：网关代理、`SUB_LOGIN` / `SUB_LOGOUT` 与经网关下发的指令类下行产生的 `DELIVERED`（P4）取子设备 ID，`pack/post`、`history/post`（P4）的信封取发布者 ID，拆出的子设备事件取子设备 ID。
 
 | Stream | Subject | 保留 | Discard | 去重窗口 | MaxAge | P2 本机 MaxBytes | 生产者 → 消费者 | 变化 |
 |---|---|---|---|---|---|---|---|---|
@@ -1026,7 +1028,7 @@ P2 新增的 MQ-19 受控例外只有 push 的 `dom.iam.token.revoked` 与 `dom.
 
 ### 7.1 设备报文映射
 
-`S` = `/sys/{pk}/{dn}`。「上」为设备发布，「下」为平台下发。method 以 Topic 推导为准，报文 `method` 不一致回 400（协议 §3.2）。P4 及以后的上行在 P2 照常经 ACL 与上行提交（设备收到 PUBACK），由 processor 给出确定的拒绝应答。
+`S` = `/sys/{pk}/{dn}`。「上」为设备发布，「下」为平台下发。method 以 Topic 推导为准，报文 `method` 不一致回 400（协议 §3.2）。P4 及以后的上行在 P2 照常经 ACL 与上行提交（设备收到 PUBACK），由 processor 给出确定的拒绝应答。下表的 P4 行只描述 P2 的行为，P4 启用后的事件类型、属主与应答以 [P4 跨服务契约](p4-contracts.md)第 3 节为准。
 
 | Topic 或连接事件 | 方向 | 信封或下行类别 | processor 产出（DeviceEventType） | 去向 | 应答 | 阶段 |
 |---|---|---|---|---|---|---|
@@ -1103,7 +1105,7 @@ P2 新增的 MQ-19 受控例外只有 push 的 `dom.iam.token.revoked` 与 `dom.
 平台下行 QoS 只取 0 或 1。
 
 - 会话核对：指令类与 `NOTIFY` 下行（`device_id` 非空、`gateway_id` 为空）只写给本节点上 `tenant_id`、`device_id` 都与消息一致的当前会话（被取代的连接除外）。本节点该 `{pk}.{dn}` 的会话属于其他设备（设备删除后按同名重建并重新上线）时，视为本节点没有该设备的会话：回执 `NO_SESSION`，计 `iot_connector_downlink_session_mismatch_total`。不用 `ERROR`（`request_invalid`）：它是永久错误，会把正常的竞态处理成指令失败。
-- 经网关下发（`gateway_id` 非空，P4）：投递目标为本节点上 `tenant_id` 与消息一致、`device_id = gateway_id` 的网关当前会话（被取代的连接除外），网关没有会话时回执 `NO_SESSION`。另按类别核对：
+- 经网关下发（`gateway_id` 非空，P4）：投递目标为本节点上 `tenant_id` 与消息一致、`device_id = gateway_id` 的网关当前会话（被取代的连接除外），网关没有会话时回执 `NO_SESSION`。P4 新增的下行来源与其他类别的规则见 [P4 跨服务契约](p4-contracts.md)第 5 节、[网关与子设备](p4-gateway.md)第 5.9 节。另按类别核对：
   - 指令类：还要求子设备（`device_id`）当前经这条网关连接登录，否则回执 `NO_SESSION`，command 按协议 §9.5 把异步指令留在离线队列、同步调用直接失败。
   - `NOTIFY` 的生命周期通知（`thing/disable`、`enable`、`credential_reset`、`delete`）：不要求子设备会话，只在网关没有会话时回执 `NO_SESSION`，发送方不补发（协议 §9.8）。
 - 广播（`device_id` 为空）仍按订阅扇出；`SYSTEM_REPLY` 仍按 `connection_id` 投递（连接 ID 含 epoch），不受上一条影响。
@@ -1652,7 +1654,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | script-runner | 约 2000 次/秒，单次典型 < 1 ms，2 个池 × 2 副本 |
 | device 认证上下文 | 稳态约 333 次/秒（5 分钟 TTL 主动复核），单节点冷启动约 830 次/秒（device 设计 §12） |
 | device-status | 尖峰约 3400 条/秒，60 s 内清空积压（D-N-16 压测确认） |
-| device `ResolveDeviceTargets` | 对照 device 查询池（每副本 8 个连接）与每副本每租户并发 2（device D16）按 Little 定律估算：command 稳态下行 100 次/秒，每次是单个 `device_ids` 的主键查找（约 2 ms），经第 8.1 节 10 s 缓存后回源 < 100 次/秒，约 0.2 个并发；data-api 查询与 P2 Job 合计 < 50 页/秒（约 20 ms/页），约 1 个并发；push 在订阅时、每 5 分钟与部门树变化时刷新，1 万个连接按 5 分钟摊平约 33 次/秒，部门树变化时按范围快照合并且每副本每租户并发 ≤ 1，约 0.1～1 个并发；合计约 2 个并发，加上北向列表约 10 个并发后每副本约 6 个，查询池 8 个连接约 1.3 倍余量（device 设计第 12 节）。单租户集中下发（例如 1000 条/秒指向不同设备）时约 2 个并发，正好用满该租户在一个副本上的名额，超出的请求得到 `RATE_LIMITED` 并原样返回北向调用方 |
+| device `ResolveDeviceTargets` | 对照 device 查询池（每副本 8 个连接）与每副本每租户并发 2（device D16）按 Little 定律估算：command 稳态下行 100 次/秒，每次是单个 `device_ids` 的主键查找（约 2 ms），经第 8.1 节 10 s 缓存后回源 < 100 次/秒，约 0.2 个并发；data-api 查询与 P4 的 Job 合计 < 50 页/秒（约 20 ms/页），约 1 个并发；push 在订阅时、每 5 分钟与部门树变化时刷新，1 万个连接按 5 分钟摊平约 33 次/秒，部门树变化时按范围快照合并且每副本每租户并发 ≤ 1，约 0.1～1 个并发；合计约 2 个并发，加上北向列表约 10 个并发后每副本约 6 个，查询池 8 个连接约 1.3 倍余量（device 设计第 12 节）。单租户集中下发（例如 1000 条/秒指向不同设备）时约 2 个并发，正好用满该租户在一个副本上的名额，超出的请求得到 `RATE_LIMITED` 并原样返回北向调用方 |
 
 生产容量（百万设备、10 万 msg/s）由 P5 按本节公式与压测实测的消息大小重算：MaxBytes = 峰值字节速率 × 目标缓冲时长 × 1.2，目标缓冲时长不少于 TDengine 维护窗口的 1.5 倍（TD-04）。
 
@@ -1717,7 +1719,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | L-04 | 本文已决定 | `iot:proc:*`（第 9.1 节） |
 | L-01 | 本文已决定 | 第 7.6 节 |
 | L-51（processor 部分） | processor、T2-14 | 超长字符串按物模型拒绝 |
-| D-N-24 | P4 | — |
+| D-N-24 | P4 | [设备凭据](p4-credentials.md)第 8 节 |
 
 ### 15.4 data
 
@@ -1734,7 +1736,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | ADR-0019 全部约定 | data-writer、data-api | 第 5.14、10 节 |
 | P-N-17 | data、command | 第 7.4、10.2 节 |
 | iam 租户事件与 `ListTenantStates` 对账 | data-writer | — |
-| 设备日志 | P4 | 第 3.2 节 |
+| 设备日志 | P4 | [P4 数据面](p4-dataplane.md)第 4.3、9 节 |
 | L-51（吞吐复测、taosWS 超时、`MaxStmtsPerConn`） | data（P2 压测），生产规格复测 P5 | — |
 | 产品配置字段（`device_log_enabled`、`debug_enabled`） | data（P4 日志）、processor（调试报文） | — |
 | `tsl.published` 进 DLQ 告警 | data | — |
@@ -1751,7 +1753,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | `ResolveThingModel` 缓存 | command | 按（产品, 版本）缓存 |
 | apigw Q2：服务间 `request_id` 去重 | command 设计 | — |
 | 离线队列 `iot:cq:*` | command | 第 9.1 节 |
-| D-N-5、D-N-25 | P4、P3 / P4 | — |
+| D-N-5、D-N-25 | P4、P3 / P4 | P4 部分见[清理与注销](p4-purge.md)第 7.1 节、[Jobs 设计](p4-jobs.md)第 5.10 节 |
 | 离线防抖托管 | scheduler、processor | ADR-0040；10 万重连尖峰不丢定时 |
 | `iot:sch:*` | scheduler | — |
 | P-N-10 | product（0117，任务 PS-1～PS-4）、script-runner | 第 8.3、8.4 节 |
@@ -2351,7 +2353,7 @@ var (
 
 ### 16.18 T2-18 `pkg/audit` 支持失败结果
 
-`Entry` 增加 `Result`（零值为成功）与 `ErrorReason`：结果为失败时必填，为成功时必须为空，由校验保证。业务代码在明确的失败点提交失败记录；P4 的失败审计拦截器（ADR-0028 约定 4）在事务外记录被拒绝的 RPC，两者互不替代。验收：成功与失败记录的 `result`、`error_reason` 正确，非法组合返回错误，现有调用方不改代码。
+`Entry` 增加 `Result`（零值为成功）与 `ErrorReason`：结果为失败时必填，为成功时必须为空，由校验保证。业务代码在明确的失败点提交失败记录；P4 的失败审计（ADR-0028 约定 4，见 [P4 IAM 设计](p4-iam.md)第 5.11 节）在事务外记录被拒绝的 RPC，两者互不替代。验收：成功与失败记录的 `result`、`error_reason` 正确，非法组合返回错误，现有调用方不改代码。
 
 ## 17. 各服务设计的接手事项与开放问题
 

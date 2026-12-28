@@ -186,7 +186,7 @@ flowchart LR
 - 订阅中没有权限的类型列入 `denied_types`，不影响同一订阅的其他类型。`TASK` 只要有一个任务种类被允许就生效，逐条消息再按种类过滤。
 - 平台管理员（`padm`）在自己的租户内旁路权限码，也不受权限版本影响，与 `pkg/authz` 一致；`uv` 的核对同样适用于它，因为 `padm` 由角色绑定决定。
 - 契约测试核对各资源读权限码与 proto 的 `auth` 注解。安全读权 `alarm:security:read` 由 alarm 在对象级额外校验，随 IAM 目录登记。
-- 新增任务种类（例如 P4 的 iam 用户导入）时，在此表与代码常量中同时登记；未登记的种类不推送并计入 `iot_push_messages_total{result="unregistered"}`。
+- 新增任务种类（P4 的种类见附录 A PS-N-4）时，在此表与代码常量中同时登记；未登记的种类不推送并计入 `iot_push_messages_total{result="unregistered"}`。
 
 ### 5.4 对象级授权
 
@@ -1301,7 +1301,7 @@ PU-8 之前，device 为公开资源 `iot.device.v1.DeviceConnectivity` 增加�
 | 编号 | 事项 | 承接阶段与验收 |
 |---|---|---|
 | PS-N-3 | 大租户拆分 | P5，Q1。验收：10 万 msg/s 下单副本 CPU 与 NATS 出流量不随副本数重复增长 |
-| PS-N-4 | iam 用户导入等新任务种类 | 随对应服务（P4）在第 5.3 节登记 |
+| PS-N-4 | iam 用户导入等新任务种类，任务状态 `STATE_PAUSED` | 随对应服务（P4）在第 5.3 节登记。iam 的三种见 [P4 IAM 设计](p4-iam.md)第 9 节，`(command, job)` 见 [Jobs 设计](p4-jobs.md)第 8.1 节，`(data, message_replay)` 见 [P4 数据面](p4-dataplane.md)第 10.3 节。`STATE_PAUSED` 须在 command 发布之前支持（[P4 跨服务契约](p4-contracts.md)第 7.1 节） |
 
 ## 附录 B 随实现任务登记的共享配置与代码
 

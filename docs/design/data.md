@@ -54,7 +54,7 @@
 | 报文与连接追踪写 `iot_trace` | **P2** | 第 6.1 节 |
 | Valkey 最新值与回填 | **P2** | 第 6.4 节 |
 | schema 管理器、`data-dom-tsl`、写入补偿、DDL 审计 | **P2** | 第 6.5 节 |
-| 租户档位路由、换档后多库归并 | **P2** | 第 6.11 节；iam 到 P4 才开放修改档位，P2 以集成测试验证换档 |
+| 租户档位路由、换档后多库归并 | **P2** | 第 6.11 节；修改档位的接口在 P4 开放，见[配额与计量](p4-quota.md)第 5.6 节，P2 以集成测试验证换档 |
 | 最新值查询（单台、批量）、原始数据、窗口聚合 | **P2** | 第 6.6、6.7 节 |
 | 事件、上下线、报文、连接日志查询 | **P2** | 第 6.6 节 |
 | 按 mid 查全链路 | **P2** | 第 6.8 节 |
@@ -63,9 +63,9 @@
 | 降采样（`iot_rollup`，scheduler 触发）、SQL 周期聚合的内部接口 | P3 | TD-56 |
 | 数据异步导出 | P3 | `pkg/lro` + 自托管对象存储的 `iot-exports` |
 | 规则执行与告警流水查询 | P3 | 表 `rule_exec` 由 rule 的事件写入 |
-| 统计计量（`usage`、设备概览、消息量 Top N）、仪表盘配置 | P4 | — |
-| 设备日志、Job 与 OTA 流水、报文重放与重算 | P4 | 数据面契约 §3.2 |
-| 设备、产品、租户删除的数据清理 | P4 | 删除 saga；P2 不清理子表，已删除设备的数据按 KEEP 过期 |
+| 统计计量（`usage`、设备概览、消息量 Top N）、仪表盘配置 | P4 | 见[配额与计量](p4-quota.md) |
+| 设备日志、Job 与 OTA 流水、报文重放与重算 | P4 | 见 [P4 数据面](p4-dataplane.md)第 8～10 节 |
+| 设备、产品、租户删除的数据清理 | P4 | 见[清理与注销](p4-purge.md)第 6 节；P2 不清理子表，已删除设备的数据按 KEEP 过期，P4 上线后补清 |
 | 轨迹回放、资产指标 | P7 | — |
 | 百万设备的生产规格复测 | P5 | ADR-0019 |
 
@@ -75,7 +75,7 @@
 - 不承诺 `msg_log`、`conn_log` 完整：TRACE 是辅助数据，TDengine 停机期间写满后丢弃较早的追踪，按上限流量约保留最近 13 分钟（数据面契约 §13.2）。`msg_log` 默认也不含成功报文（D13），因此不能用它统计租户的消息数，按租户的用量由 P4 的计量提供。
 - 指令的当前状态以 command 的 PostgreSQL 为准；`cmd_log` 是归档流水，可能落后。
 - 不提供死信的批量丢弃：未处理的死信 14 天后过期。
-- 不修正设备时间：超前或过旧的判定由 processor 完成（TD-39），writer 只丢弃早于 KEEP 的数据。
+- 不修正设备时间：超前或过旧的判定由 processor 完成（TD-39），writer 只丢弃早于 KEEP 的数据。P4 的设备日志例外：过旧的记录改用接收时间写入，见 [P4 数据面](p4-dataplane.md)第 8.3 节。
 
 ## 4. 架构
 
@@ -291,7 +291,7 @@ sequenceDiagram
 2. PROPERTY 事件的每个时间组拆为 `prop_{pid}` 的一行与 `prop_ext` 的若干行；EVENT 写 `event`；STATUS 写 `status_log`。
 3. 同一批内同一设备同一 ts 的属性行合并，后到的值覆盖先到的；列按字典序排列，只列出实际上报的列，从不绑定 NULL（TD-35）。
 4. 一条消息可能分到多个组，全部组写入成功后才 ack。部分组失败时整条重投，已写入的组由覆盖写吸收。
-5. 早于 `NotBefore`（当前 − KEEP + 1 天）的行计数后丢弃，不进 DLQ。KEEP 取自第 5.3 节的常量表。
+5. 早于 `NotBefore`（当前 − KEEP + 1 天）的行计数后丢弃，不进 DLQ。KEEP 取自第 5.3 节的常量表。启用 P3 来源证明后，属性事件只要有一个数据点过期就整条不写，并登记保留期缺口。P4 改为按数据点处理：早于「接收时间 − KEEP + 2 天」的点只丢弃该点，不登记缺口；其余的点从接收到写入超过 1 天才会越过 `NotBefore`，这时仍整条不写并登记缺口。设备日志不丢弃，改用接收时间。见 [P4 数据面](p4-dataplane.md)第 8.3 节。
 
 **合并执行**（D11）：`pkg/tdx` 按语句哈希固定写会话，因此同一条语句同一时刻只有一次执行。执行期间，其他分区的批次提交的同语句分组进入等待队列，在下一次执行中合并写入，每次 ≤ 1000 行且 < 1 MB。同一设备总在同一分区，合并不会产生重复主键。合并后的执行返回 `ErrInvalidData`、`ErrExpired` 或 `ErrSchemaMismatch` 时，各批次用自己的分组单独重写一次，再按下表处理。等待合并的时间计入该批次自己的 10 s，到期按单批超时处理。
 
@@ -824,7 +824,7 @@ stateDiagram-v2
 | `auth_method` | `VARCHAR(16)` | 认证方式 |
 | `keepalive_s` | `INT` | 保活时长 |
 
-P4 的网关子设备字段以加列方式增加。
+P4 在 `msg_log`、`conn_log` 增加 `gateway_id` 列，并新增 `device_log`、`job_log`、`ota_log` 三张设备超级表，列定义见 [P4 数据面](p4-dataplane.md)第 9.1 节。
 
 ### 8.2 PostgreSQL
 
@@ -868,8 +868,8 @@ erDiagram
 
 | 表 | 类别 | 索引 | 清理 |
 |---|---|---|---|
-| `tenant_storage` | 平台级（PG-27）：writer 须读取全部租户的路由，不带 `tenant_id` 列，主键即租户 ID | 主键 | 不清理；已过 KEEP 的旧段由对账任务移除 |
-| `super_table` | 平台级：结构登记（第 6.5 节），每个超级表一行 | `uk_super_table_database_name_stable_name` | 随 P4 删除 saga 删除 |
+| `tenant_storage` | 平台级（PG-27）：writer 须读取全部租户的路由，不带 `tenant_id` 列，主键即租户 ID | 主键 | 不清理；已过 KEEP 的旧段由对账任务移除。P4 租户注销时最后删除该租户的行（[清理与注销](p4-purge.md)第 7.3 节） |
+| `super_table` | 平台级：结构登记（第 6.5 节），每个超级表一行 | `uk_super_table_database_name_stable_name` | P4 产品清理或租户注销时，先删超级表再删登记（[清理与注销](p4-purge.md)第 6.3 节） |
 | `schema_request` | 平台级：DDL 是平台运维动作，不对租户开放；每个超级表一行，不随请求次数增长 | `uk_schema_request_database_name_stable_name`；`idx_schema_request_next_attempt_at (next_attempt_at) WHERE state = 'pending'` | 同上 |
 | `data_tenant_usage` | 租户级 + RLS；目前只有平台租户的一行，第一次创建任务时插入 | `uk_data_tenant_usage_tenant_id` | 不清理 |
 | `data_task` | `pkg/lro` 的任务表，租户级 + RLS | 由 `lro.Migration` 创建 | `pkg/lro` 清理者，30 天 |
@@ -1029,7 +1029,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `tenant_storage.changed` | 换档的同一事务 | 成功 | 该租户 | `system:data` | `TenantStorageAuditSummary` |
 
 - 「已请求」类记录表示动作已获授权并即将执行，不表示已经成功。
-- 失败记录由业务代码在明确的失败点提交，需要 `pkg/audit` 支持结果与失败原因（第 16 节）。它与 P4 的失败审计拦截器（ADR-0028 约定 4，事务外记录被拒绝的 RPC）不重叠。
+- 失败记录由业务代码在明确的失败点提交，需要 `pkg/audit` 支持结果与失败原因（第 16 节）。它与 P4 的失败审计（ADR-0028 约定 4，事务外记录被拒绝的 RPC，见 [P4 IAM 设计](p4-iam.md)第 5.11 节）不重叠。
 
 ## 11. 配置
 
@@ -1449,7 +1449,7 @@ DA-1 完成后，DA-2、DA-4、DA-8 可以并行；DA-2 完成后，DA-3 与 DA-
 
 | 编号 | 事项 | 承接 |
 |---|---|---|
-| DT-N-1 | 设备、产品、租户删除后清理子表与最新值；清理前向 device 核实；删除超级表时先删表、再删它的结构登记 | P4 删除 saga |
+| DT-N-1 | 设备、产品、租户删除后清理子表与最新值；清理前向编排方（设备为 device，产品为 product，租户为 iam）核实；删除超级表时先删表、再删它的结构登记 | P4，见[清理与注销](p4-purge.md)第 6 节 |
 | DT-N-2 | 导出、降采样、状态分析 | P3 |
 | DT-N-3 | 不改变结构的 schemaless 写入检测不到（ADR-0046）；关注上游版本是否支持按接口关闭 | P5 |
 | DT-N-4 | 生产规格下的写入会话数、副本数与 EVENTS 容量 | P5 |

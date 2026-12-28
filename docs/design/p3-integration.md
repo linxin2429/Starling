@@ -23,7 +23,7 @@
 | [script](script.md) S-N-1 | 主线 [ScriptRef](../../api/proto/iot/script/v1/internal_service.proto) 与 P2 的 `internal/biz/script.go` 均按产品建键，P2 在 `internal/data/source.go` 核对摘要 | 规则脚本独立建键、限额和熔断。重投复用首份已提交的转换结果 |
 | [push](push.md) PS-N-1、PS-N-2 | [realtime.proto](../../api/proto/iot/push/v1/realtime.proto) 只有四种更新。P2 的 `internal/data/realtime.go` 对非任务消息尝试解码设备事件，`internal/biz/access.go` 只认三类任务 | 健康连接下告警提交至客户端收到提示 ≤ 5 秒。无权限、设备不可见或非接收人均收不到 |
 
-[调度](p3-scheduler.md) 与 [数据查询和导出](p3-data.md) 单列设计。Q4 选择整体后移，P3 发布时拒绝影子写入。P4 再交付 D-N-8、Jobs、网关拓扑和注销清理。资产指标与围栏在 P7，离线规则包在 P8。保留 R9 的缺报判断，效果确认、跨流关联、R8 的可移植规则包不进入本次验收。
+[调度](p3-scheduler.md) 与 [数据查询和导出](p3-data.md) 单列设计。Q4 选择整体后移，P3 发布时拒绝影子写入。D-N-8、Jobs、网关拓扑和注销清理归 P4，见 [P4 设计](p4.md)。资产指标与围栏在 P7，离线规则包在 P8。保留 R9 的缺报判断，效果确认、跨流关联、R8 的可移植规则包不进入本次验收。
 
 ## 2. 架构与信任边界
 
@@ -155,7 +155,7 @@ stateDiagram-v2
 
 ### 3.4 平台安全样本
 
-认证失败、连接抖动、证书将过期、配额逼近的阈值和清除条件归 [alarm](alarm.md)。仅有可信租户归属的计数进入 `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled`。各自 PG 的 outbox 发布 `DomainEvent`，载荷为 `iot.event.v1.SecuritySample`，由 `rule-security` 消费。未知租户、平台根 CA 只进运维指标。
+认证失败、连接抖动、证书将过期、配额逼近的阈值和清除条件归 [alarm](alarm.md)。仅有可信租户归属的计数进入 `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled`，P4 增加配额用量的 `dom.data.security.sampled`（[配额与计量](p4-quota.md)第 9.4 节）。各自 PG 的 outbox 发布 `DomainEvent`，载荷为 `iot.event.v1.SecuritySample`，由 `rule-security` 消费。未知租户、平台根 CA 只进运维指标。
 
 - connector 没有业务 PG，按启动实例 `boot_id` 与已知租户汇总 1 分钟的 MQTT 认证失败及短连接。独立工作池调用 `device.ReportSecurityWindow(tenant_id, window_start, window_end, boot_id, auth_failures, short_sessions, complete, request_id, retired)`，权限 `device:security:report` 只给 connector。计数非负，按 UTC 分钟对齐。窗口封桶时固定 UUIDv4 请求 ID、计数和退场标记，进程内限时重试。仅在无活动会话且连续第 5 个完整空闲零桶封口时允许 `retired=true`。未提供退场标记的旧客户端按仍参与处理。实例重启换新 boot_id，不重构丢失的计数。device 在窗口结束 30 秒后汇总，按租户和启动实例去重。源中断、缺桶、晚到和覆盖不完整不得推导恢复。采样故障不阻断设备认证。
 - iam 按已知租户统计登录失败，device 从本库用量和生效配额取数，pki 读取租户叶证书状态，吊销或替换时给原证书 ID 发解除样本。固定 `kind, scope, subject_id, window_start, window_end, value, limit, complete, resolved`，不得带账号、IP、凭据、设备密钥或伪造设备 ID。同一来源、对象、类型和窗口只生成一次 outbox 事实。平台监控面保留独立故障告警。
@@ -169,7 +169,7 @@ stateDiagram-v2
 1. 建设备、批量导入、更新标签、昵称和部门、启停、软删除及产品删除清理，分组创建、改条件、成员实际增删和删除，均写范围变化。未实际变更、仅查密钥、轮换凭据、连接状态和位置变化不推进序号。设备 ID 永不靠名字复用。
 2. 保持原设备、分组、成员和配额加锁顺序。已有业务写完成后，最后按租户锁 `device_scope_clock`，空行先以 `ON CONFLICT DO NOTHING` 建立。每个有变更的事务仅一次条件更新 `head_seq=head_seq+1 RETURNING head_seq`，随后只追加本次变化、outbox 与审计，严禁再获取设备锁或发 RPC。事务回滚不留洞。`changed_at` 取注入时钟与前条时间加 1 微秒的较大值，只用于观测。它不代表数据库精确提交时间。
 3. 按 `(scope_seq,ordinal)` 保存变更前后稳定列或成员增删操作，`ordinal` 从 0 连续递增，随记录带 `part_count`。批量导入沿用已有分批事务。设备删除只写设备墓碑，规则侧通过反向索引失效该 ID 的静态关系。整组删除只写组墓碑，禁止对十万成员逐行发消息。墓碑保留旧版本的逻辑关联，供历史决定查询。
-4. 每次事务按涉及的实体种类追加失效提示。两类提示可能乱序、重复或全部缺失。rule-eval 每个副本通过 [MQ-19](../standards/messaging-nats.md) 的 core 广播订阅，只安排后台追赶，不用广播内容替换授权或变更索引。无新增 durable，禁止给 data-api 这两个提示的直接发布权。
+4. 每次事务按涉及的实体种类追加失效提示。两类提示可能乱序、重复或全部缺失。rule-eval 每个副本通过 [MQ-19](../standards/messaging-nats.md) 的 core 广播订阅，只安排后台追赶，不用广播内容替换授权或变更索引。P3 不为它们新增 durable，禁止给 data-api 这两个提示的直接发布权。P4 的持续型任务另用 `command-dom-device` 消费，只把其中的设备 ID 当作候选，回源判定，见 [Jobs 设计](p4-jobs.md)第 5.10 节。
 
 | subject 与 ce-type | `DomainEvent.payload` | 载荷约束 |
 |---|---|---|
@@ -193,7 +193,7 @@ stateDiagram-v2
 
 `ResolveDeviceTargets.include_connectivity=true` 仅开放给 data 的明确设备 ID 批次，要求 `require_current_scope=true`。按当前权限在同一快照左联 `device_connectivity`，为已授权目标给出 `DeviceConnectivity{state,epoch,change_time}`。对象存在且 `state=UNSPECIFIED,epoch=0` 并且无时刻，专指已查明无连接记录。整个字段缺失、只给部分状态或读错均为未知。P2 数据库按 `(epoch,online=1/sleeping=2/offline=3)` 合并。切换时封上行并排空包括 `device-status` 的在途输入，只给可核对的切换后区间建立基线。禁止从当前在线状态倒推旧历史。
 
-在独立的规则目录查询中，仅 `BatchGetRuleScope` 可设 `include_connectivity=true`，额外返回同一主库快照的 `DeviceConnectivity{state,epoch,change_time}`，供后台在离线动作派发前核对最新已防抖状态。缺失为 UNKNOWN，禁止推断离线。普通设备投影只含 `device_id, product_id, product_key, device_name, display_name, department_id, tags, disabled, revision`。分组投影只含 `group_id, type, filter, revision`。不返回凭据、位置或当前会话。动态组沿用 `protocol/dsl` 的优先级、缺值和比较语义，P3 只接受 `name, product_key, device_name, display_name, department, tags.*`，不接受嵌套组。`state` 依赖连接热变化，`firmware_version` 依赖 P4。引用这些字段时拒绝发布，已绑定分组改成不支持的表达式时暂停关联版本。在线、离线由 STATUS 触发器处理。
+在独立的规则目录查询中，仅 `BatchGetRuleScope` 可设 `include_connectivity=true`，额外返回同一主库快照的 `DeviceConnectivity{state,epoch,change_time}`，供后台在离线动作派发前核对最新已防抖状态。缺失为 UNKNOWN，禁止推断离线。普通设备投影只含 `device_id, product_id, product_key, device_name, display_name, department_id, tags, disabled, revision`。分组投影只含 `group_id, type, filter, revision`。不返回凭据、位置或当前会话。动态组沿用 `protocol/dsl` 的优先级、缺值和比较语义，P3 只接受 `name, product_key, device_name, display_name, department, tags.*`，不接受嵌套组。P4 增加设备上报标签 `reported_tags.*`（[设备数据与文件](p4-device-ops.md)第 5.7 节）。`state` 依赖连接热变化，`firmware_version` 的数据在 P4 提供，但版本变化不写范围日志（[OTA](ota.md)第 6.10 节），两者都不能用于规则范围。引用这些字段时拒绝发布，已绑定分组改成不支持的表达式时暂停关联版本。在线、离线由 STATUS 触发器处理。
 
 **快照与增量的交叉**由一个租户序号和 rule 自己的生效时间处理。
 
@@ -255,6 +255,8 @@ sequenceDiagram
 |---|---|---|
 | `property/post` | 事件时间取顶层 ts，缺省为 R。点取自身 time，缺省继承顶层。报文只按事件时间判 backfill | 新报文中夹带旧点，旧点为 false，同报文其他合格点继续。报文本身是补传时，即使某点为 R 也必须是 false |
 | `batch/post` | 按有效采样时间分组并为每组生成一条 PROPERTY。各组独立计算 backfill。批中的 EVENT 另走自身时间规则 | 使用本组的 backfill 和各点的 T。不能沿用第一组或批顶层结果。相同时间的多点保留各自 ID 和原序号。无新增跨组依赖 |
+| `pack/post`（P4，见[数据面](p4-dataplane.md)第 5.4 节） | 每个身份按有效采样时间分组，每组一条 PROPERTY。按该身份所属产品的 L 计算 backfill | 同 `batch/post`，各身份互不影响 |
+| `history/post`（P4，见[数据面](p4-dataplane.md)第 5.4 节） | 每个身份一条 PROPERTY，含全部采样时间，`backfill=true` | 每个点显式为 false |
 | `thing.property.get` 的 `get_reply` 及 `down_raw_reply` 解码结果 | 只有成功应答、data 为对象且通过物模型校验的字段才另产 PROPERTY。按直接取值解析，忽略应答 ts 和包装 time，事件及点均取 R。无合格字段时只保留 REPLY | 真实有效属性按 T=R、backfill=false 判。REPLY 不具有属性资格，也不作为命令成功证明。模拟应答按原入口拒绝 |
 | 透传解码、缺省与越界时间 | 透传经既有解析进入相同分支。超前接收时间超过 5 分钟时按 P2 改用 R。早于 2000 年或无法解析的点依原严格与宽松规则拒绝或丢弃 | 更正后按实际 T 判断。仍在未来但未被更正的点为 false。报文级 corrected 可能来自同组其他点，不可将整组强判为真或假。拒绝及丢弃的点不产资格位 |
 

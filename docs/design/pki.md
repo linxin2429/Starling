@@ -31,7 +31,7 @@
 ## 3. 非目标
 
 - P2 由 connector 终止 TLS、校验链与会话，负责实际连接拒绝、失效传播、会话复核与踢线。P1 验收使用签发的真实证书和受限服务身份。
-- P4 接入设备在线轮换、租户 CA 注册与私钥持有证明、JITP 和租户注销。设备发起的轮换以连接认证得到的 ID 为准，禁止重新按名称绑定。
+- P4 接入设备在线轮换、租户 CA 注册与私钥持有证明、JITP，见[设备凭据](p4-credentials.md)。租户注销见[清理与注销](p4-purge.md)。设备发起的轮换以连接认证得到的 ID 为准，禁止重新按名称绑定。
 - 0088 已交付 [Helm 服务模板](../../deploy/helm/starling/README.md)，包含只读的迁移凭据和运行时独立的签名、验证与 Transit 配置。本地全栈沿用 Compose。生产依赖、容量压测和生产 KMS 运维随 P5 交付。
 
 ## 4. 架构
@@ -139,8 +139,8 @@ sequenceDiagram
 
 - 权威状态是主库中的证书记录。仅未吊销且在有效期内的绑定可返回，pki 每次读主库，不缓存正向指纹结果。connector 从已核实的设备上下文取得租户，以实际证书计算指纹，核对签发链、时间、设备 ID、设备状态和吊销状态，任一项不符或无法核实则拒绝新连接。
 - 新连接以主库绑定查询放行。connector 可以缓存绑定，但只有在持有该签发者验签通过、未过期且不含该序列号的 CRL 时才可以用缓存放行。取不到新 CRL 时，新连接逐次查询主库，已建会话保留并以绑定查询复核，绑定查询也不可用时拒绝新连接。重新拉取到的 CRL 编号低于拉取前已接受的最高编号，或编号相同而内容不同时，拒绝该签发者的新连接并告警，直到按[第 11 节](#11-可靠性)恢复。每次出具都会递增编号，恢复后的编号可能很快超过旧值，因此这项检查不能代替恢复流程中先补齐吊销记录、再提升编号的步骤。完整规则见 ADR-0039，缓存时长、复核周期与吊销生效时限由 connector 设计给出。
-- CRL 是由中间 CA 签名的全量列表，按签发者分区。内部请求触发有审计的平台操作。按 CA 串行分配编号，仅读取所需的序列号和吊销时间，无租户或设备列表接口。KMS 解封在行锁之前，取得锁后再核对指纹、时间和编号。下一次更新不晚于一小时后，且不超过 CA 到期时间。签名或提交失败不返回结果。取列表的并发快照可能落后于刚提交的吊销，因此 CRL 不能单独作为放行依据，连接端的绑定缓存由吊销事件失效，并由周期复核兜底。
-- 新证书与吊销记录分开保留。相同名称下的旧设备证书永不重绑。不在 P1 对 `device.deleted` 事件执行不可逆的自动吊销。ALL 范围管理员可按证书 ID 查询并吊销孤立记录，其他用户必须经实时数据范围核对原设备 ID。
+- CRL 是由中间 CA 签名的全量列表，按签发者分区。P4 的 connector 改为只请求未过期的人工吊销，范围见[设备凭据](p4-credentials.md)第 9.1 节。内部请求触发有审计的平台操作。按 CA 串行分配编号，仅读取所需的序列号和吊销时间，无租户或设备列表接口。KMS 解封在行锁之前，取得锁后再核对指纹、时间和编号。下一次更新不晚于一小时后，且不超过 CA 到期时间。签名或提交失败不返回结果。取列表的并发快照可能落后于刚提交的吊销，因此 CRL 不能单独作为放行依据，连接端的绑定缓存由吊销事件失效，漏收的事件由周期复核发现。
+- 新证书与吊销记录分开保留。相同名称下的旧设备证书永不重绑。不对 `device.deleted` 事件执行不可逆的自动吊销。P4 收到设备清理请求并经 device 核实后，吊销该设备的证书（[清理与注销](p4-purge.md)第 7.1 节）。ALL 范围管理员可按证书 ID 查询并吊销孤立记录，其他用户必须经实时数据范围核对原设备 ID。
 
 ## 6. 状态机
 
@@ -375,8 +375,35 @@ flowchart TD
 
    编号每次出具加 1，长期平均远低于每秒 1 次，因此当前的 Unix 秒数一定大于曾经出具的任何编号，不需要查找原来的最高编号，重复恢复时同样成立。
 4. **核对**：启动 pki；抽取步骤 2 中的证书，绑定查询返回 `PKI_CERTIFICATE_NOT_FOUND`；新出具的 CRL 编号不小于写入值，条目数等于库中的吊销数。
-5. **恢复 connector**：`iot_connector_crl_regressed_issuers` 应在一个拉取周期内回到 0。恢复点之后签发、随后又吊销的证书在库中已没有记录，新 CRL 不含其序列号，connector 会一直停留在编号倒退状态；步骤 4 核对通过后，逐节点滚动重启 connector 即可。这些证书的绑定查询返回不存在，不会被放行。
-6. **善后**：恢复点之后签发的证书已失效，按审计中的 `issued`、`generated` 记录通知租户重新签发。直接写库不产生审计，在变更工单中记录执行人、审批人、行数与时间。
+5. **恢复 connector**：`iot_connector_crl_regressed_issuers` 应在一个拉取周期内回到 0。恢复点之后签发、随后又吊销的平台证书在库中已没有记录，新 CRL 不含其序列号，connector 会一直停留在编号倒退状态；步骤 4 核对通过后，逐节点滚动重启 connector 即可。平台证书没有绑定记录时不会被放行，因此不需要为它们补写。租户 CA 签发的证书不同，见下文。
+6. **善后**：恢复点之后签发的平台证书已失效，按审计中的 `issued`、`generated` 记录通知租户重新签发。直接写库不产生审计，在变更工单中记录执行人、审批人、行数与时间。
+
+**租户 CA 证书（P4）**。启用 JITP 后，租户 CA 签发的证书没有绑定记录时会被当作新证书自动绑定。恢复点之后绑定、随后已吊销的证书，它的证书行与吊销记录一起丢失，不处理就会重新获得接入能力。因此上述步骤增加以下内容。除需要等租户重新登记 CA 或导入吊销列表的部分外，全部完成之前不放开设备流量：
+
+- **第 2 步**的查询另取 `new_value ->> 'issuer_id'`、`new_value ->> 'serial_number'` 与 `new_value ->> 'revoke_reason'`。再从 `audit.pki.certificate.bound` 取恢复点之后绑定、而设备在恢复点之后已被删除的证书，加入同一份结果，吊销时间取设备删除时间，原因记 `device_deleted`。协议规定设备删除后它用过的证书不能再次自动注册。
+- **第 3 步**的第一条语句同时写入 `revoke_reason = r.revoke_reason`，并在同一事务中执行：
+
+  ```sql
+  INSERT INTO tenant_ca_revoked_serial
+         (id, tenant_id, tenant_ca_id, serial_number, revoke_time, created_at, updated_at, created_by, updated_by)
+  SELECT r.certificate_id, r.tenant_id, a.id, r.serial_number, r.revoked_at, now(), now(), 'system:pki', 'system:pki'
+  FROM revoked r
+  JOIN tenant_ca a ON a.tenant_id = r.tenant_id AND a.id = r.issuer_id
+  WHERE NOT EXISTS (
+      SELECT 1 FROM device_certificate c WHERE c.tenant_id = r.tenant_id AND c.id = r.certificate_id)
+  ON CONFLICT DO NOTHING;
+
+  UPDATE tenant_ca a
+  SET crl_applied = false, updated_at = now(), updated_by = 'system:pki'
+  WHERE EXISTS (SELECT 1 FROM revoked r WHERE r.tenant_id = a.tenant_id AND r.issuer_id = a.id);
+  ```
+
+  第一条使这些序列号不能再绑定。第二条让清扫任务重新比对，pki 已在回退后的数据上运行过、证书已被重新绑定时，1 分钟内吊销并断开会话。两条语句重复执行结果不变。
+- **CA 也在恢复点之后登记时**，库中没有该 CA，第一条语句不会写入它的序列号。租户重新登记得到新的 CA ID 后，按审计中的 CA 指纹找到对应关系，把结果中的 `issuer_id` 换成新 ID，再执行这两条语句。执行前已经绑定的同样由清扫任务吊销。
+- **iam 的审计同时回退时**，领域事件只有签发者与指纹，没有序列号。启动 pki 之前把事件涉及的租户 CA 置为 `DISABLED`、`revision` 加 1，阻止新的绑定，仍有绑定记录的证书不受影响。租户导入包含这些证书的吊销列表后再启用，恢复点之后才绑定的设备在此之前不能连接。
+- **第 4 步**另抽取写入 `tenant_ca_revoked_serial` 的证书，以 connector 的身份调用 `AuthorizeCertificateProvisioning`，应返回 `PKI_CERTIFICATE_REVOKED`。CRL 的条目数只与未过期的人工吊销比较。
+
+表结构与清扫任务见[设备凭据](p4-credentials.md)第 8.2、11.3 节，CA 状态与吊销列表的恢复见该文第 15 节。
 
 ## 12. 安全
 
@@ -441,9 +468,10 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | P1 发布 | [0081](../0081-pki-deploy-observability-e2e.md) 已接入[本地全栈](../ops/local-environment.md#611-pki-的初始化与凭据)与 [PKI 值班手册](../ops/runbooks/pki/README.md)。`TestPKIOverGateway` 验收签发与吊销、权限、同名重建、CRL、吊销事件和一次性交付 |
 | P1 越权矩阵 | [0090](../0090-pki-authorization-matrix.md) 已按 TEST-48 验证五个对外方法，覆盖缺权、跨租户、SELF 范围与拒绝后的持久化状态 |
 | P2 配套任务 | 第 10.2、11.1、11.2 节与第 13 节的 `signer-check` 由附录 A 的任务实施，在 connector 接入前完成 |
-| ADR-0039 | 已接受（[0109](../0109-p2-dependent-adr-acceptance.md)）。未替代现有 ADR |
+| ADR-0039 | 已接受（[0109](../0109-p2-dependent-adr-acceptance.md)）。未替代现有 ADR。P4 的 [ADR-0059](../adr/0059-certificate-renewal-and-crl-scope.md)（提议）接受后部分取代它的会话复核方式与 CRL 范围 |
 | P2 接入 | D-N-23，实际连接与失效时限、分布式会话复核、CRL 拉取和缓存，规则按 ADR-0039，数值见 [connector 设计](connector.md) 第 6.5 节（0101）。connector 接入前把签发材料从就绪检查中分离，使 KMS 故障期间仍能核验绑定（ADR-0039 约定 4 的前提） |
-| P4 与 P5 | 租户 CA、JITP、在线轮换、按套餐限额、生产 Chart、压测及灾备演练 |
+| P4 | 租户 CA、JITP、在线轮换见[设备凭据](p4-credentials.md)，租户 CA 数限额见[配额与计量](p4-quota.md) |
+| P5 | 生产 Chart、压测及灾备演练 |
 
 ## 16. 评审记录
 

@@ -55,9 +55,9 @@
 | 调试运行返回脚本抛出的消息与 `console` 输出 | 不做（D24、第 20 节 Q11） | 错误类型、行列号与完整返回值已能定位问题；任意文字会让设备数据多一条进入响应与浏览器的路径 |
 | 直接切换到旧脚本版本、停用或删除已发布脚本 | 不做：回溯后重新发布（D25）；停止使用时关闭 Topic 类的 `script_enabled` | `script_version` 是最新已发布版本，下游的缓存与熔断都以版本号为键 |
 | 数据格式「透传 / 自定义」的编解码 | 归 processor、command，经 script-runner 执行 | product 只保存 `DATA_FORMAT_RAW` 与脚本，并保证已发布的透传产品有可用脚本 |
-| 动态注册与 JITP 的运行链路 | **P4**（总体设计 §10）；P1 保存开关，并交付 `VerifyProductSignature` 契约与实现 | device / connector / pki 的运行链路在 P4 |
-| 产品设备数配额（免预注册模式）、按套餐区分的产品数与物模型存储配额 | **P4**，随 iam 配额体系（附录 A P-N-12、P-N-16）；P1 使用部署级配额（D14） | 协议 §2.6 没有给出数值；配额体系在 P4 |
-| 删除产品的 saga（清理 TDengine `prop_{pid}`） | **P4**（TD-60）；P1 删除要求「无设备」，`DROP STABLE` 由 P4 saga 执行 | 删除 saga 在 P4 |
+| 动态注册与 JITP 的运行链路 | **P4**（总体设计 §10）；P1 保存开关，并交付 `VerifyProductSignature` 契约与实现 | device / connector / pki 的运行链路见[设备凭据](p4-credentials.md) |
+| 产品设备数配额（免预注册模式）、按套餐区分的产品数与物模型存储配额 | **P4**，见[配额与计量](p4-quota.md)（附录 A P-N-12、P-N-16）；P1 使用部署级配额（D14） | 协议 §2.6 没有给出数值；配额体系在 P4 |
+| 删除产品后的清理（TDengine `prop_{pid}`、`rprop_{pid}` 等） | **P4**（TD-60），见[清理与注销](p4-purge.md)第 7.2 节；P1 删除要求「无设备」 | 跨服务清理在 P4 |
 | LwM2M 映射、网络组件（TCP 拆包 / 协议插件）、云云对接适配（CTWing / OneNET） | **P6** | 依赖 connector-coap / tcp 与云云对接（总体设计 §10） |
 | 边缘节点类型的点位映射 / 视频节点类型的联动 | **P8 / P9**（附录 A P-N-15）；P1 可以创建这两种节点类型的产品 | 依赖 edge、video |
 | 产品级存储档位 | **不做**：存储档位为租户级（iam `storage_tier`、TD-10）；如需产品级覆盖，由 data 设计提出 | 档位库路由由 data 按租户维护，产品级档位会使同一租户的数据分散在多个档位库 |
@@ -135,8 +135,8 @@ product 不使用 Valkey（物模型与解析脚本操作的限流按副本在�
 | D10 | text 的存储位置在属性**首次发布时确定并固定**：`max_length` 不超过扩展阈值（服务配置 `tsl.text_ext_threshold`，默认 1024 字节，范围 64～4096）存 `VARCHAR(max_length)` 列，否则写入 `prop_ext`；array 一律写入 `prop_ext`；含超阈值 text 字段的 struct 整体写入 `prop_ext`，其余 struct 展开为列。台账为每个按列存储的 text（含 struct 字段）记录首次发布时的阈值作为它的列宽上限，之后加长只与这个记录值比较，因此修改阈值只影响之后首次发布的属性。text 的最大长度上限取协议的 10 KiB（10240 字节），不取 `tdx.MaxVarcharLen`（列宽受阈值约束，不会接近 16 KiB）。**取值上限在定义期保证**：`prop_ext` 单值不超过 16 KiB、`event.params` 不超过 16000 字节、服务输入与输出参数各不超过 16000 字节（`cmd_log` 归档，附录 A P-N-17），按类型约束计算的最坏编码长度超过上限的定义被拒（第 5.3 节 `value_size_exceeded`），因此满足类型约束的取值一定放得下，运行时超限的取值必然先违反类型约束（6102 / 6103 / 6106 / 6108）；`prop_ext` 中的 text 取值存原始 UTF-8 而不是 JSON 字符串（TD-17），使 10 KiB 的 text 属性不受转义膨胀影响 | TD-17、TD-51；协议 §4.7；L-51 |
 | D11 | 下游以 `InternalService` 为权威来源并在进程内缓存（按 `productKey` / 产品 ID，记录 `revision`；物模型按版本缓存）；任何改变下游可见配置的写操作递增 `revision` 并在同一事务内发布 `dom.product.product.changed`。各副本 core 订阅后按 `productKey` 与产品 ID 两种键记录已观测到的最大 `revision`：缓存条目小于它即失效；回源结果小于它时不写入缓存并重新回源（在途回源不回填旧值）；只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值（权威库回退或伪造广播，计数告警，不出现无法自愈的不可用）；回源期间到达更大的广播属于正常竞态，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存；processor 遇到不存在的标识符、connector 自定义 Topic ACL 未命中时按键限速复核（第 6.3 节）；内部接口只读主库；订阅确认、NATS 重连与 slow consumer 时把全部条目标记为待复核，在 TTL 内继续使用并限速回源（不整体清空，避免全局回源风暴；已观测 revision 保留）；TTL 5 分钟（± 10% 抖动）兜底（MQ-19 第三项受控例外） | ADR-0033；LAY-43 |
 | D12 | `dom.product.tsl.published` 携带**累积存储 schema**（列名、类型、宽度、首次版本、是否废弃，`prop_ext` 属性清单及每个属性取值的编码，累积行长），不携带物模型全文；processor / command 经 `ResolveThingModel` 取规范化文档；data-writer 各副本在进程内缓存存储 schema，版本落后、出现未知属性或写入补偿时经 `ResolveStorageSchema` 回源（ADR-0033 约定 7）。累积列为空时 data 不建 `prop_{pid}`，累积列首次非空时再建（TDengine 超级表至少需要一个数据列）；累积量由发布预算限定（第 5.4 节），单个事件大小有界；事件总量由发布频率上限与「事件存储 schema 字节计入租户物模型存储配额」限定（D14） | ADR-0033；TD-27、TD-28；`pkg/tdx` schema 校验 |
-| D13 | 删除产品要求「开发中」且「无设备」：删除前经 device 的内部接口取该产品的设备数（device P1 交付契约，附录 A P-N-1）。计数客户端以 product 的服务身份调用：用同一组 `service_token.keys` 另建受众为 `iot-internal` 的服务令牌源（`authn.NewServiceTokenSource`），出站前清除上游主体令牌（与 `pkg/iamclient` 的 `asService` 相同），使请求以 SERVICE(product) 到达 device，用户令牌不被转发；删除为软删除（`deleted_at`）+ 路由墓碑 + 同事务发布 `product.deleted` 与 `product.changed`；device 消费 `product.deleted`，在本库写入产品墓碑并清理删除前竞态窗口内创建的设备，建设备的事务按墓碑串行化判定，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节、P-N-2）；`DROP STABLE prop_{pid}` 由 P4 删除 saga 执行。过渡：仓库中尚无 device 服务时，`DeviceCounter` 的实现为「平台中不存在设备」；device T2（0064）交付计数接口，T8（0075）在部署 device 的同一提交中把它替换为 device 内部接口客户端（device 不可达时 `UNAVAILABLE`，不放行），部署时先升级 product 再开放建设备（第 18 节，[device 设计](device.md) 第 18、19 节）；device 的清理只删除竞态窗口内创建的设备，更早的设备只告警，计数被绕过时也不会误删存量设备 | TD-60；第 6.5 节 |
-| D14 | 配额与限流。**配额**：每租户产品数（`quota.products_per_tenant`，默认 1000，只计未删除的产品）与每租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）记在租户用量表 `product_tenant_usage`，按 PG-46 用条件 UPDATE 原子增减（没有返回行即超额）。`tsl_bytes` 的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节（发布事件的总量因此受配额约束）；每个产品（含软删除未清理的）固定 4 KiB（覆盖产品行、路由行、台账等，使「反复建产品再删除」受配额约束）；解析脚本草稿与每个脚本版本的源码字节也计入 `tsl_bytes`（D23）；软删除产品的字节在 P4 saga 清理时才退还。每产品已发布版本 500 个（发布事务内 `SELECT product … FOR UPDATE` 后以 `thing_model_version` 判定；脚本版本另计 500 个，以 `script_version` 判定）、Topic 类 50 个（协议常量，创建事务内锁产品行后计数）；物模型要素数量为结构上限（第 5.3 节）。超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。**限流**：解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算，发布）按租户在每个副本内用 `pkg/ratelimit.Local` 令牌桶限流（`ratelimit.tsl_compute`，默认每副本每租户 2 次/秒、突发 10），发布另有频率上限（`ratelimit.tsl_publish`，默认每副本每租户 10 次/分钟）；解析脚本的草稿更新、回溯、调试运行与发布以同样方式限流（`ratelimit.script_draft`、`ratelimit.script_publish`，默认值与物模型相同）；限流在事务之前判定，超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，无副作用，API-82）。按副本计数，平台总量为「副本数 × 每副本限额」。按套餐区分的配额随 P4 配额体系（P-N-16） | 协议 §3.3；PG-46；设计 §10 P4；第 12 节「单租户滥用」 |
+| D13 | 删除产品要求「开发中」且「无设备」：删除前经 device 的内部接口取该产品的设备数（device P1 交付契约，附录 A P-N-1）。计数客户端以 product 的服务身份调用：用同一组 `service_token.keys` 另建受众为 `iot-internal` 的服务令牌源（`authn.NewServiceTokenSource`），出站前清除上游主体令牌（与 `pkg/iamclient` 的 `asService` 相同），使请求以 SERVICE(product) 到达 device，用户令牌不被转发；删除为软删除（`deleted_at`）+ 路由墓碑 + 同事务发布 `product.deleted` 与 `product.changed`；device 消费 `product.deleted`，在本库写入产品墓碑并清理删除前竞态窗口内创建的设备，建设备的事务按墓碑串行化判定，不依赖带缓存的 `ResolveProductConfig`（第 6.5 节、P-N-2）；`DROP STABLE prop_{pid}` 由 P4 的产品清理执行（P-N-11）。过渡：仓库中尚无 device 服务时，`DeviceCounter` 的实现为「平台中不存在设备」；device T2（0064）交付计数接口，T8（0075）在部署 device 的同一提交中把它替换为 device 内部接口客户端（device 不可达时 `UNAVAILABLE`，不放行），部署时先升级 product 再开放建设备（第 18 节，[device 设计](device.md) 第 18、19 节）；device 的清理只删除竞态窗口内创建的设备，更早的设备只告警，计数被绕过时也不会误删存量设备 | TD-60；第 6.5 节 |
+| D14 | 配额与限流。**配额**：每租户产品数（`quota.products_per_tenant`，默认 1000，只计未删除的产品）与每租户物模型存储（`quota.tsl_bytes_per_tenant`，默认 1 GiB）记在租户用量表 `product_tenant_usage`，按 PG-46 用条件 UPDATE 原子增减（没有返回行即超额）。`tsl_bytes` 的计费口径：草稿的规范文档字节；每个版本的规范文档字节加该版本 `tsl.published` 存储 schema 的编码字节（发布事件的总量因此受配额约束）；每个产品（含软删除未清理的）固定 4 KiB（覆盖产品行、路由行、台账等，使「反复建产品再删除」受配额约束）；解析脚本草稿与每个脚本版本的源码字节也计入 `tsl_bytes`（D23）；软删除产品的字节在 P4 清理产品时才退还。每产品已发布版本 500 个（发布事务内 `SELECT product … FOR UPDATE` 后以 `thing_model_version` 判定；脚本版本另计 500 个，以 `script_version` 判定）、Topic 类 50 个（协议常量，创建事务内锁产品行后计数）；物模型要素数量为结构上限（第 5.3 节）。超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。**限流**：解析、校验与规划物模型的操作（草稿的更新、导入、回溯，试算，发布）按租户在每个副本内用 `pkg/ratelimit.Local` 令牌桶限流（`ratelimit.tsl_compute`，默认每副本每租户 2 次/秒、突发 10），发布另有频率上限（`ratelimit.tsl_publish`，默认每副本每租户 10 次/分钟）；解析脚本的草稿更新、回溯、调试运行与发布以同样方式限流（`ratelimit.script_draft`、`ratelimit.script_publish`，默认值与物模型相同）；限流在事务之前判定，超出返回 `RATE_LIMITED`（`RESOURCE_EXHAUSTED`，metadata `retry_after_ms`，无副作用，API-82）。按副本计数，平台总量为「副本数 × 每副本限额」。P4 起两项配额的限额改由套餐与租户覆盖值给出，不再使用 `quota.*` 配置，见[配额与计量](p4-quota.md)（P-N-16） | 协议 §3.3；PG-46；设计 §10 P4；第 12 节「单租户滥用」 |
 | D15 | 产品**不受部门数据范围约束**：产品是租户内共享的模型定义（设备按部门归属，在 device 中受数据范围约束），按租户隔离（RLS + 显式 `tenant_id` 条件），访问由权限码控制；他租户资源统一 `*_NOT_FOUND` | iam §8.4（数据范围契约只约束「受数据范围约束的资源」）；SEC-52 |
 | D16 | 审计：全部变更方法 `audit: true`，在业务事务内经 `pkg/audit.Recorder` 写 outbox（`audit.product.{entity}.{action}`）；实体 `product`、`category`（审计租户为平台租户）、`thing_model_draft`、`thing_model_version`、`script_draft`、`script_version`、`topic_class`；物模型两类实体的 Old / New 使用 `ThingModelAuditSummary`（`content_sha256`、版本号、要素计数），解析脚本两类实体使用 `ScriptAuditSummary`（`source_sha256`、字节数、版本号、已实现的入口），都不记全文（审计单值上限 32 KiB）；调试运行没有写操作，但会执行租户代码，每次执行记 `script_draft.executed`（`ScriptRunAuditSummary`，不含源码、输入与输出）；`RevealProductSecret` 记 `product.secret_revealed`（不含密钥），审计提交后才返回明文（第 6.6 节） | ADR-0028；SEC-25、SEC-120 |
 | D17 | 导入导出使用规范 TSL JSON（`starling.tsl/v1`，第 5.5 节）：同步执行（文档 ≤ 512 KiB、解析校验在毫秒级），不建任务资源；导出只针对已发布版本，导入只覆盖草稿。解析分两个入口：导入等不受信的输入用严格解析 `tsl.Parse`（未知字段、重复键、超深嵌套一律拒绝）；读取 product 产出的规范文档（库内回读、`ResolveThingModel` 的调用方、SDK 与模拟器读取导出文档）用宽容解析 `tsl.ParseCanonical`（忽略未知的可选字段，遇到未知的 schema 版本、数据类型或枚举取值显式报错）；格式只按第 5.5 节的演进规则变化 | API-70 的「超过 30 秒」前提不成立；SEC-60；协议 §4.10「宽进严出」 |
@@ -729,6 +729,8 @@ sequenceDiagram
 
 ### 6.4 动态注册签名校验（契约，运行链路 P4）
 
+P4 的注册流程与调用方见[设备凭据](p4-credentials.md)第 5 节。
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -756,7 +758,7 @@ sequenceDiagram
 - device 把 `valid=false` 映射为 6603、`PRODUCT_DYNAMIC_REGISTRATION_DISABLED` 映射为 6600（协议 §2.6、§4.5 专用映射）。
 - 调用前 device 按协议 §2.1、§2.6 校验字段格式：`dn` 不合法返回 460，`et`、`n`、`sign` 不合法（含大写十六进制的签名）返回 6603，均不调用本接口；本接口的 protovalidate 规则仍会拒绝格式不合法的请求（`INVALID_ARGUMENT`），device 同样映射为 6603，不按内部错误返回 500。
 - 待签名串由 product 按协议拼接，调用方只传结构化字段：签名天然绑定 `register` 领域前缀与请求中的 `product_key`，调用方的拼接缺陷不能让产品 A 的密钥校验声明为产品 B 的串，接口也不能被用来计算任意串的 HMAC。
-- 协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，超限 6602）、`et` 窗口与 nonce 去重由 connector 与 device 在调用之前完成（附录 A P-N-12 验收）。product 不另设限流：内部白名单只允许 device 调用，调用量按调用方计数并告警（第 15 节）。
+- 协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，超限 6602）、`et` 窗口与 nonce 去重由 device 在调用之前完成（附录 A P-N-12 验收，次序见[设备凭据](p4-credentials.md)第 5.4 节）。product 不另设限流：内部白名单只允许 device 调用，调用量按调用方计数并告警（第 15 节）。
 - `productKey` 是否存在不作为机密（随机键空间约 5.2 × 10^19，设备侧本来就携带），响应统一 `valid=false` 即可，不做耗时对齐。
 
 ### 6.5 删除产品与 device 的协作
@@ -795,9 +797,9 @@ sequenceDiagram
 - 设备数检查与删除之间存在竞态窗口（device 校验产品存在后、product 删除前创建的设备），而 device 读取产品配置经过进程内缓存（TTL 5 分钟，广播可能丢失），不能靠 `ResolveProductConfig` 拒绝新设备。兜底由 device 在自己的库内完成（契约见附录 A P-N-2，具体表结构属于 device 设计）：
   - device 按产品维护一行产品状态。建设备的事务先确保该行存在，再以 `FOR SHARE` 读取并检查墓碑，持锁到提交；`device-dom-product` 在同一事务内以 `FOR UPDATE` 写墓碑（等待在途的建设备事务提交），随后删除该产品下的设备。READ COMMITTED 下删除语句在取得行锁之后执行，能看到已提交的新设备；之后的建设备事务看到墓碑后被拒绝。整个判定不依赖产品配置缓存。
   - 清理只删除创建时间晚于「事件 `ce-time` 减 5 分钟」的设备；更早的设备说明删除前的计数被绕过（例如版本错配），只记录并告警、不删除，避免不可逆地误删存量设备。
-  - **保留设备的处置**：保留下来的设备挂在已删除、路由已加墓碑的产品下，无法认证。告警（device 设计定义，runbook 归 device）的处置是：运维核对这些设备后经 device 的删除接口删除（device 必须允许删除墓碑产品下的设备）；产品不能恢复（`productKey` 不复用，路由墓碑不可撤销），需要继续使用的设备只能在新产品下重新创建。P4 删除 saga 等待「设备全部删除」时设超时：超时仍有设备时挂起并告警，不无限等待，运维删除保留设备后恢复执行（P-N-11 的输入）。
+  - **保留设备的处置**：保留下来的设备挂在已删除、路由已加墓碑的产品下，无法认证。告警（device 设计定义，runbook 归 device）的处置是：运维核对这些设备后经 device 的删除接口删除（device 必须允许删除墓碑产品下的设备）；产品不能恢复（`productKey` 不复用，路由墓碑不可撤销），需要继续使用的设备只能在新产品下重新创建。P4 的产品清理每 10 分钟查询一次未删除设备数，超过 24 小时仍不为零时挂起并告警，运维删除保留设备后自动继续（[清理与注销](p4-purge.md)第 7.2 节）。
   - **核实删除**：`dom.product.>` 只由 product 发布，但 data-api 为 DLQ 重放持有 `dom.>` 的发布权（MQ-65 补充）。墓碑与清理不可逆，device 在写墓碑之前先绕过缓存调用 `ResolveProductConfig`（按租户与产品 ID），只有返回 `PRODUCT_NOT_FOUND` 才执行；产品仍存在时不处理、转入 DLQ 并告警。删除很少发生，这次额外调用的成本可以忽略。
-- `DROP STABLE prop_{pid}` 不在 P1：P4 删除 saga 在设备全部删除后由 data 执行（TD-60）；P1 删除产品不影响 TDengine 中已写入的数据。
+- `DROP STABLE prop_{pid}` 不在 P1：P4 在未删除设备数归零后由 data 执行（TD-60）；P1 删除产品不影响 TDengine 中已写入的数据。
 - [0075](../0075-device-deploy-observability-e2e.md) 已将 `DeviceCounter` 切换到 device 的真实计数接口（0064），与 `device-dom-product` 消费者（0065）共同保护删除流程。计数不可用时拒绝删除。部署时先升级 product，再开放 device 的建设备接口（D13、第 18 节、P-N-1 与 P-N-2）。
 
 ### 6.6 查看密钥
@@ -1130,7 +1132,7 @@ erDiagram
 | `product_key_route` | **平台级路由表**（ADR-0034；无 `tenant_id` 列，启用只约束写入的 RLS，第 8.3 节） | `product_key text`（`^[A-Za-z0-9]{8,32}$`）、`owner_tenant_id uuid`、`product_id uuid`、`deleted_at`（可空=有效；非空为墓碑） | `uk_product_key_route_product_key`；`uk_product_key_route_product_id`；`idx_product_key_route_owner_tenant_id` | = 产品总数（含已删除） |
 | `product` | 租户 | `product_key text`、`display_name`（≤ 64）、`description`（≤ 256）、`category_id uuid`（可空）、`node_type`（`direct`/`gateway`/`sub_device`/`edge`/`video`）、`data_format`（`alink_json`/`raw`）、`state`（`developing`/`published`）、`access_config jsonb`（`AccessConfig` 的 protojson，已填默认值）、`runtime_config jsonb`（同上）、`secret_cipher bytea`、`key_version integer`、`thing_model_version bigint NOT NULL DEFAULT 0`、`script_version bigint NOT NULL DEFAULT 0`（`CHECK (script_version >= 0)`）、`publish_time timestamptz`（可空）、`revision`、`deleted_at`（可空） | `uk_product_product_key`（全局，含已删除行）；`idx_product_tenant_id_created_at`（`WHERE deleted_at IS NULL`；`display_name` 前缀过滤在每租户 ≤ 1000 行内完成，不单独建索引，PG-35）；`idx_product_tenant_id_category_id`（同上） | 未删除的产品：每租户 ≤ 1000；含软删除未清理的行：每租户 ≤ 物模型存储配额 ÷ 4 KiB（默认 262144，D14） |
 | `product_tsl_draft` | 租户 | `product_id`、`content text`（规范 TSL JSON 字节，≤ 512 KiB，第 5.5 节）、`content_sha256 text`、`base_version bigint`、`revision` | `uk_product_tsl_draft_tenant_id_product_id` | = 产品行数 |
-| `product_tsl_version` | 租户（只插入） | `product_id`、`version bigint`、`content text`、`content_sha256`、`description`（≤ 256）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`charged_bytes bigint`（计入 `tsl_bytes` 的字节：文档 + 事件存储 schema，P4 saga 据此退还） | `uk_product_tsl_version_tenant_id_product_id_version`（列表按版本降序也用它） | 每产品 ≤ 500 |
+| `product_tsl_version` | 租户（只插入） | `product_id`、`version bigint`、`content text`、`content_sha256`、`description`（≤ 256）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`charged_bytes bigint`（计入 `tsl_bytes` 的字节：文档 + 事件存储 schema，P4 清理产品时据此退还） | `uk_product_tsl_version_tenant_id_product_id_version`（列表按版本降序也用它） | 每产品 ≤ 500 |
 | `product_tsl_ledger` | 租户 | `product_id`、`version bigint`、`ledger jsonb`（`tsl.Ledger`，≤ 2 MiB，由发布规则 `ledger_size_exceeded` 保证）、`row_bytes integer`、`column_count integer`、`row_bytes_v2 bigint` 与 `column_count_v2 bigint`（可空）、`revision` | `uk_product_tsl_ledger_tenant_id_product_id` | = 产品数 |
 | `product_topic_class` | 租户 | `product_id`、`path text`（≤ 150）、`access`（`pub`/`sub`/`all`）、`description`、`is_script_enabled boolean NOT NULL DEFAULT false`、`revision`；`CHECK (NOT is_script_enabled OR access IN ('pub', 'all'))` | `uk_product_topic_class_tenant_id_product_id_path` | 每产品 ≤ 50 |
 | `product_script_draft` | 租户 | `product_id`、`source text`（`CHECK (octet_length(source) <= 131072)`）、`source_sha256 text`（`CHECK` 64 位小写十六进制）、`base_version bigint`（≥ 0）、`revision` | `uk_product_script_draft_tenant_id_product_id` | ≤ 产品行数，只有保存过草稿的产品有行 |
@@ -1139,7 +1141,7 @@ erDiagram
 | `tenant_data_key` | 租户（+ 平台策略） | `version`、`wrapped bytea`、`kek_version`（`pkg/crypto.DEKStore` 的 PG 实现，P-C2 抽取） | 与 iam 相同：`uk_tenant_data_key_tenant_id_version`、`idx_tenant_data_key_kek_version`、平台策略 `rls_tenant_data_key_platform` | 每租户数行 |
 | `mq_outbox` / `mq_inbox` | 基础设施（PG-21） | `pkg/mq/outbox.SchemaUp` | — | — |
 
-- 软删除的产品保留产品行、路由行、物模型与脚本的草稿和版本、台账与 Topic 类；P4 的删除 saga 清理除产品行与路由行之外的这些行（P-N-11），路由墓碑行永久保留（ADR-0034 约定 2）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在 saga 清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
+- 软删除的产品保留产品行、路由行、物模型与脚本的草稿和版本、台账与 Topic 类；P4 清理除产品行与路由行之外的这些行，并清空产品行中的密钥密文（P-N-11，[清理与注销](p4-purge.md)第 7.2 节），路由墓碑行永久保留（ADR-0034 约定 2）；软删除行不再出现在任何 API 中，按 ID 访问返回 `PRODUCT_NOT_FOUND`。删除时 `product_count` 减 1，`tsl_bytes`（含每产品固定的 4 KiB）在清理时才减，因此「反复建产品、发布、删除」不能绕过租户存储上限，软删除行的数量也有上界。
 - 用量表按 PG-46 原子计数：首次使用时 `INSERT … ON CONFLICT (tenant_id) DO NOTHING` 建行；增加时产品数与字节数**各用一条**条件 UPDATE（先 `UPDATE … SET product_count = product_count + 1 WHERE tenant_id = $1 AND product_count < $limit RETURNING …`，再 `tsl_bytes`，条件为 `tsl_bytes + $delta <= $limit`），哪一条没有返回行就以哪一项返回 `QUOTA_EXCEEDED`（metadata `quota`），使错误、`iot_product_quota_rejections_total{quota}` 与告警能区分超的是哪一项；与业务写入同一事务，按 D6 放在事务的最后。配额调低后已有用量不受影响，只拒绝新增。
 - 产品的 `product_key` 使用全局唯一索引而不是部分唯一索引：键永不复用（D1）。
 - `thing_model_version`、`script_version`、`revision` 与 `state` 是 `ProductConfig` 的组成部分，读取 `ProductConfig` 只需产品行与 Topic 类（一次主键查询 + 一次范围查询，在同一个 REPEATABLE READ 只读事务中，第 6.3 节）。
@@ -1181,7 +1183,7 @@ erDiagram
 |---|---|---|
 | 平台级表（无 RLS） | `product_category` | `product_app` 读写；写入只来自 `CategoryService` 的写方法（biz 校验操作者租户为平台租户）与迁移种子 |
 | 平台级路由表（ADR-0034） | `product_key_route` | 只在创建 / 复制 / 删除产品的租户事务内写入；只被 `InternalService` 读取（`pkg/db.TenantOptional()` 事务）。写入约束下沉到数据库：`ENABLE` + `FORCE ROW LEVEL SECURITY`，策略 `rls_product_key_route_read`（`FOR SELECT USING (true)`，读取不受租户限制）、`rls_product_key_route_insert`（`FOR INSERT WITH CHECK (owner_tenant_id = current_setting('app.tenant_id')::uuid)`）、`rls_product_key_route_update`（`FOR UPDATE`，`USING (owner_tenant_id = 事务租户 AND deleted_at IS NULL)`、`WITH CHECK (owner_tenant_id = 事务租户 AND deleted_at IS NOT NULL)`：插入后唯一允许的更新是写墓碑，已有墓碑的行对更新不可见，墓碑不能清除或改写）；`product_app` 只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。集成测试断言：他租户事务不能插入或更新该行，所属租户只能写一次墓碑，`product_app` 不能删除行、不能修改 `owner_tenant_id`、`product_key` 与 `product_id` |
-| 平台任务（`product_platform` + `db.AsPlatform`） | P1 无。DEK 的 `ListStale` / 重新包装（KEK 轮换）随 P-C2 的 DEKStore 提供能力，运维子命令 `product dek rewrap` 在 KEK 轮换工具落地时（L-25）一并提供 | — |
+| 平台任务（`product_platform` + `db.AsPlatform`） | P1 无。DEK 的 `ListStale` / 重新包装（KEK 轮换）随 P-C2 的 DEKStore 提供能力，运维子命令 `product dek rewrap` 在 P4 提供（P-N-14） | — |
 
 ### 8.4 Valkey key
 
@@ -1339,7 +1341,7 @@ iam 没有数据库形式的权限目录，菜单与角色模板是 iam 内嵌�
 | Stream | Subject | `ce-type` | 消息体 | `ce-tenant` | 消费者 |
 |---|---|---|---|---|---|
 | `DOMAIN` | `dom.product.product.changed` | `iot.product.product.changed.v1` | `DomainEvent` + `ProductChangedPayload` | 产品所属租户 | **使用产品缓存的服务副本 core 订阅**（MQ-19 第三项受控例外，ADR-0033）：device（P1）、connector、processor、command、data（P2） |
-| `DOMAIN` | `dom.product.product.deleted` | `iot.product.product.deleted.v1` | `DomainEvent` + `ProductDeletedPayload` | 同上 | device（P1，durable `device-dom-product`：写产品墓碑、清理竞态窗口内的设备）；data（P4 删除 saga） |
+| `DOMAIN` | `dom.product.product.deleted` | `iot.product.product.deleted.v1` | `DomainEvent` + `ProductDeletedPayload` | 同上 | device（P1，durable `device-dom-product`：写产品墓碑、清理竞态窗口内的设备）。P4 的跨服务清理不消费它，使用 `dom.product.product.purge_requested`（[清理与注销](p4-purge.md)第 11 节） |
 | `DOMAIN` | `dom.product.tsl.published` | `iot.product.tsl.published.v1` | `DomainEvent` + `TslPublishedPayload` | 同上 | data（P2，durable `data-dom-tsl`） |
 | `AUDIT` | `audit.product.{entity}.{action}`（entity：`category`、`product`、`thing_model_draft`、`thing_model_version`、`script_draft`、`script_version`、`topic_class`；action 为过去式，如 `created`、`updated`、`deleted`、`published`、`unpublished`、`copied`、`secret_reset`、`secret_revealed`、`reverted`、`imported`、`executed`） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 产品所属租户；品类为平台租户 | iam（`iam-audit`） |
 
@@ -1498,7 +1500,7 @@ DOMAIN、AUDIT 的 MaxBytes、流量假设和维护窗口见[共享的 JetStream
 
 **已知缺口**
 
-- `productSecret` 泄露后可抢注未激活设备（协议 §2.6 已说明处置）：P1 提供重置与查看审计，注册量突增与重复注册的告警随 P4 动态注册运行链路实现。
+- `productSecret` 泄露后可抢注未激活设备（协议 §2.6 已说明处置）：P1 提供重置与查看审计，注册量突增、重复注册与新来源的告警随 P4 动态注册运行链路实现，见[设备凭据](p4-credentials.md)第 14 节。
 - 用户令牌在业务服务之间的透传重放（iam Q4 / N-13 的剩余风险①）：apigw 签发的用户令牌受众同为 `iot-internal`，被攻破的业务服务（如 device、connector）拿到租户管理员的令牌后，可以在 60 秒内以该用户身份调用 product 的任何方法，包括 `RevealProductSecret`（查看）与 `ResetProductSecret`（重置）`productSecret`。「只允许用户主体」防不住这一点。补偿措施：查看与重置逐次审计（含操作者与调用来源），`IotProductSecretRevealBurst` 告警送安全值班。按服务区分受众会使令牌透传到第二个服务即被拒，apigw D16 已评估为不采用，因此这是接受的剩余风险。服务主体自身只能调用内部只读方法并按白名单判定。product 自身调用 device 时清除上游令牌、改用服务身份（D13），不扩大这个缺口。
 - data-api 为 DLQ 重放持有 `dom.>` 的发布权（MQ-65 补充），被攻破时可以伪造 `product.deleted`。device 在写墓碑前向 product 核实（第 6.5 节），伪造事件只会进入 DLQ 并告警；剩余影响是告警噪声，登记在 messaging-nats.md 第 13 节与 iam 设计第 14 节的 data-api 剩余风险中。
 
@@ -1778,11 +1780,11 @@ flowchart LR
 | P-N-8 | product 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | P-N-9 | 评估 Alink 原格式物模型的导入（字段映射与不支持项清单） | P6（云云对接适配前） |
 | P-N-10 | 解析脚本（存储、版本、调试运行）与 Topic 类绑定脚本；`DATA_FORMAT_RAW` 发布产品时要求已有脚本 | P2（与 script-runner 同批）。设计与契约已完成（[0117](../0117-product-p2-revision-design.md)）：数据模型与规则见第 5.7、8.2 节，流程见第 6.7～6.9 节，北向接口为 `ScriptService`（第 9.1 节），决策见 D23～D27；实现任务 PS-2～PS-4 见第 19.2 节，内部契约与 [P2 数据面共享契约](data-plane.md) §8.4 一致。控制台的要求：脚本编辑页说明运行环境与限制（[script 设计](script.md) §5.2～§5.4）；调试运行的 `duration` 平均超过 10 ms 时提示，突发流量或积压恢复时该产品的报文可能延后处理，持续过载时部分得到 6801；`DATA_FORMAT_RAW` 产品的版本没有实现 `protocolToRawData` 时，发布后提示下行无法编码 |
-| P-N-11 | 删除产品 saga：设备全部删除后 data 执行 `DROP STABLE prop_{pid}`（TD-60），product 清理软删除产品的物模型与脚本的草稿和版本、台账与 Topic 类并退还 `tsl_bytes`（物模型版本的 `charged_bytes`、物模型草稿与脚本源码的字节、每产品 4 KiB）；清理脚本版本须另授予删除权限（`product_app` 没有）；等待「设备全部删除」设超时，超时仍有 device 保留的设备（第 6.5 节）时挂起并告警，运维删除后恢复，不无限等待 | P4 |
-| P-N-12 | 动态注册与 JITP 运行链路；协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，6602）在调用 `VerifyProductSignature` 之前执行（验收项）；注册量突增与重复注册告警；产品设备数配额 | P4；device 侧：动态注册见 [device 设计](device.md) 附录 A D-N-10，JITP 建设备见 D-N-20，产品设备数配额见 D-N-11 |
+| P-N-11 | 删除产品后的清理，设计见[清理与注销](p4-purge.md)第 7.2 节：未删除设备数归零后，data 删除四个档位库中的 `prop_{pid}`、`rprop_{pid}` 与登记（TD-60），product 清理物模型与脚本的草稿和版本、台账与 Topic 类，并只退还一次 `tsl_bytes`（物模型版本的 `charged_bytes`、物模型草稿与脚本源码的字节、每产品 4 KiB）；删除权限只授予 `product_purge`，`product_app` 的权限不变；24 小时后仍有 device 保留的设备（第 6.5 节）时挂起并告警，归零后自动继续 | P4，设计待评审 |
+| P-N-12 | 动态注册与 JITP 运行链路；协议 §2.6 的注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟，6602）在调用 `VerifyProductSignature` 之前执行（验收项）；注册量突增与重复注册告警；产品设备数配额 | P4，见[设备凭据](p4-credentials.md)，配额数值见[配额与计量](p4-quota.md)第 5.4 节；device 侧：动态注册见 [device 设计](device.md) 附录 A D-N-10，JITP 建设备见 D-N-20，产品设备数配额见 D-N-11 |
 | P-N-13 | LwM2M 映射、网络组件（TCP 拆包 / 插件）、云云对接适配 | P6 |
-| P-N-14 | KEK 轮换后的 `product dek rewrap` 运维子命令（L-25） | 与 KEK 轮换工具同批 |
+| P-N-14 | KEK 轮换后的 `product dek rewrap` 运维子命令（L-25），另有 `dek status` 与更换数据密钥后的 `dek reencrypt` | P4，见 [P4 IAM 设计](p4-iam.md)第 5.12 节 |
 | P-N-15 | 边缘节点类型的点位映射（edge）、视频节点类型的联动（video）所需的产品配置 | P8 / P9 |
-| P-N-16 | 按套餐区分的产品数、物模型与解析脚本存储配额（替换部署级的 `quota.*` 默认值） | P4（配额体系） |
+| P-N-16 | 按套餐区分的产品数、物模型与解析脚本存储配额（替换部署级的 `quota.*` 默认值） | P4，见[配额与计量](p4-quota.md)，任务 QT-4 |
 | P-N-17 | command / data：`cmd_log` 的服务输入参数与输出参数各存一列 `VARCHAR(16000)`（定义期保证各自的最坏编码长度 ≤ 16000 字节，第 5.3 节），整行在 48KB 以内，状态推进重写整行（TD-25） | command、data（P2） |
 | P-N-18 | P2 前置项：connector、processor、command、data 接入 `pkg/productclient`（产品配置缓存、`dom.product.product.changed` 广播订阅与按失败触发的复核），按 ADR-0033「确认方式」的 P2 接入项验收：发布物模型、新增 Topic 类、修改运行配置后各副本在秒级按新配置处理；某个副本漏收广播时，新属性与新 Topic 类在一次按失败触发的复核后生效 | 各服务（P2）；客户端增强见 [P2 数据面共享契约](data-plane.md) §16.6（T2-6） |

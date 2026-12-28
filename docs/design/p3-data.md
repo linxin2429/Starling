@@ -21,7 +21,7 @@
 | 小时和日汇总 | 按租户启用、按产品分批。最近窗口重算，旧代迟到写入不会替换新代，可区分空窗、未覆盖、计算中和缺口 |
 | 服务质量 | 交互分析仍受 4 s 总时限和 2 MiB 响应上限保护。第 9～10 节定义负载、时延、容量与隔离验收 |
 
-[P3 规则运行时](rule-runtime.md) 负责实时判断、持续条件和缺报探头。用户历史统计按查询时已入库的采样计算，没有实时动作副作用。周期规则按已处理完的固定上行前缀计算，不能把尚未处理的样本当作空窗。P4 继续负责计量与仪表盘、Job / OTA、报文重算和删除 saga，P5 复测百万设备，P7 做轨迹及资产指标。P3 不接受用户 SQL、任意文件路径或脚本，不启动 TDengine 流计算（TD-57）。
+[P3 规则运行时](rule-runtime.md) 负责实时判断、持续条件和缺报探头。用户历史统计按查询时已入库的采样计算，没有实时动作副作用。周期规则按已处理完的固定上行前缀计算，不能把尚未处理的样本当作空窗。P4 继续负责[计量与仪表盘](p4-quota.md)、[Job / OTA 流水与报文重算](p4-dataplane.md)和[删除后的数据清理](p4-purge.md)，P5 复测百万设备，P7 做轨迹及资产指标。P3 不接受用户 SQL、任意文件路径或脚本，不启动 TDengine 流计算（TD-57）。
 
 ### 1.1 基线与改动点
 
@@ -134,7 +134,7 @@ flowchart LR
 
 `query.Earliest` 回答的是任一档位库还可能有行的最早时间。要判断整窗可算，另需证明更短的档位没有在该窗口中丢掉数据。下述检查用于 P3 新分析、原始数据导出与生成汇总。已发布汇总按其自身保留期与名册读取。P2 的列表仍可逐行回查存量证据，不能用它证明某时段没有观测。第 4.1 节的连接状态在请求区间本身可证完整而更早的前缀与持久基线都缺失时返回明确的 UNKNOWN。
 
-1. 对每个已经生效的路由段 i，结束时刻记为 `e_i`，未结束取正无穷。以 UTC 毫秒计算 `cut_i(t)=t−KEEP_i+1d`，含 TD-36 写入余量。该段最晚采样上界为 `e_i+5min`（TD-39），镜像为 `e_i`。即使接收在新段，历史补报也可能落在更早的采样时段，故不依赖段起点排除样本。
+1. 对每个已经生效的路由段 i，结束时刻记为 `e_i`，未结束取正无穷。以 UTC 毫秒计算 `cut_i(t)=t−KEEP_i+1d`，含 TD-36 写入余量。P4 起属性与事件的原始来源取 `t−KEEP_i+2d`，镜像与连接状态仍为 1 天，见 [P4 数据面](p4-dataplane.md)第 8.3 节。该段最晚采样上界为 `e_i+5min`（TD-39），镜像为 `e_i`。即使接收在新段，历史补报也可能落在更早的采样时段，故不依赖段起点排除样本。
 2. 在主库事务内取 `route_floor(t)=max(pruned_through, max_i min(cut_i(t), e_i+容许超前量))`。跳过未生效段及已证实的零长段。按原始与镜像分别计算。每次 `Storage.Next` 先把将剪去的段的最晚采样上界并入各自的 `pruned_through`，再裁路由，二者与 `tenant_storage` 同事务。在 `active` 和写入重试中原库至少保留路由到 `e_i+5min` 也已越过 KEEP，避免重投选中另一库。剪枝即使未改变 IAM 版本也必须推动本地 `route_revision` 和缓存失效。
 3. 严格计算取 `complete_from=max(route_floor,source_from,model_from,loss_through)`。按租户、来源、产品、路径多级取最大值。定期核对和变更事务用 GREATEST 推进已证明的下界，查询时再按当前时间重算并取大，时间回拨或恢复旧备份后先冻结，不能从更旧下界继续。`source_from` 是有连续证据的启用点，原始历史可从已核实的路由、接收台账及无中断记录确定。升级时 P2 已剪段无法复原的前缀至少以切换时刻减最短有效保留期（30 天减 1 天余量）为保守界，仍缺连续证据则以切换时刻为界。镜像最早从第 5.4 节可信切换时刻起算。未证明 P2 休眠记录完整性时，STATUS 也从新解码器覆盖的时刻起算。`model_from`、`loss_through` 分别是不兼容语义生效界和不可恢复缺口的右界。下界只前移。尚未恢复的临时缺口另存区间，其相交窗口先暂停，补齐前不能推进成成功。
 4. 查询开始与结果交付前均从主库核对第 7.2 节分区健康标记、租户、路由和覆盖版本、下界、模型修订及未修复区间。跨页导出再在结束前核对，汇总另在封页和发布事务核对。必须 `a≥complete_from` 且区间与开放缺口无交，覆盖版本在读取期间改变则丢弃本轮，预算内至多重试一次。临时故障或无法读取证明为 UNAVAILABLE，证明显示不完整返回 DATA_COVERAGE_INCOMPLETE，降采样保留 GAP 或上次成功代并标 STALE。状态前值和插值锚点只在已证范围内读取，前缀裁切须明示。完整性针对保留、资格和已知缺口，不能保证未到达平台的设备样本存在。
@@ -336,7 +336,7 @@ sequenceDiagram
 |---|---|---|
 | `UPLINK_{p}` 的 `processor-uplink`，含模拟 | 首次规范化结果已固化，本项全部目的事件获 PubAck，或已确认转存 SCRIPT_RETRY。确定无业务输出也要有已完成的判定。发布本条处理凭证获 PubAck 后才能确认上行 | 部分发布、脚本继续执行中、转存或结果不明、仅靠一次临时去重命中均不算成功 |
 | `SCRIPT_RETRY` 各 `processor-script-{pool}`，分别匹配本池普通与模拟 subject | 按登记的真实池集合校验。全部输出已确认或已确定无输出，发布凭证获确认后才能确认重试项。每池只报自己收到的 SCRIPT_RETRY 真实序号，按**同一流上各池序号的并集**证明 1～R，不能令各池都追到 R | 未配置的池、池映射有空洞或交叠、缺少实序号、未经确认的降级和 DLQ 都不能当成成功。规则专用脚本池不在这组中 |
-| `EVENTS_{p}` 的 `data-writer-tdengine` | 停发并排清旧投递后，原 durable 扩为 `iot.evt.*.>`，使同一分区每个新序号都有明确处置。PROPERTY、EVENT、STATUS 写入完成，STATUS 还要更新连接前缀，再合并序号。已核实模拟或已知非该写者处理的类型只登记序号即可确认 | 不借此写 cmdlog、最新值、RAW 或追踪。未识别类型即使按 MQ-51 跳过，也留下未证缺口等人工核实。类型非法、落一半、丢失、过龄或无证据跳过都不得置位 |
+| `EVENTS_{p}` 的 `data-writer-tdengine` | 停发并排清旧投递后，原 durable 扩为 `iot.evt.*.>`，使同一分区每个新序号都有明确处置。PROPERTY、EVENT、STATUS 写入完成，STATUS 还要更新连接前缀，再合并序号。已核实模拟或已知非该写者处理的类型只登记序号即可确认。P4 新增的 `req.*`、`log`、`job`、`ota` 按[数据面](p4-dataplane.md)第 8.2 节登记 | 不借此写 cmdlog、最新值、RAW 或追踪。未识别类型即使按 MQ-51 跳过，也留下未证缺口等人工核实。类型非法、落一半、丢失、过龄或无证据跳过都不得置位 |
 
 **批次凭证与合并。** processor 到 data-writer 使用 `iot.event.v1.IngestReceiptBatch`，同一来源、分区或脚本池一批，按平台级消息省略 `ce-tenant`。内部审计使用登记的平台租户。不携带设备、租户清单、数值、脚本或原始消息。每批 UUIDv7 为 mid、ce-id、传输键。来源为当前流代、流类别和 UPLINK 分区或 SCRIPT_RETRY 池，列出 1～64 个已处理的正序唯一真实序号。只取本批已成功项，禁止把最小至最大之间未成功的项也算入。重组批次可换批 ID，但相同实际源序号只能证明一次。附本批已发布下游的最高转存序号和按分区的最高 EVENTS PubAck 序号，未产生时为 0。已确认转存不表示脚本已完成。处理凭证发布不明时复用原消息，源重投复用首次规范化的已知结论，不能按最新产品配置重算。
 
@@ -789,7 +789,7 @@ erDiagram
 | `ingest_checkpoint` | PG-27 平台级。唯一 `(source_epoch,cut_at)`，索引 `(state,cut_at)`。保存身份摘要、U/R/E 及产出上界、阶段、租约版本、首次观察与完成时刻。阶段 `uplink / retry / events / ready / gap`。至少保留 48 h。未完成、仍有读取或退役引用及未决缺口的点禁止清理。已提交前缀另存于 progress，不按 48 h 重置 |
 | `data_dlq_replay_fence` | 仅限平台租户。按尝试 ID 保存原代、分区、原上行序号、重放流名及条件发布的目标序号，不含载荷。data-api 只登记和撤回本次尝试，writer 依据 U/R 连续证明分批清理。按源代、原分区和上行序号检查未决重放，每日与退役位置一起巡检 |
 | `ingest_plan_gc` | PG-27 平台级。唯一 `(source_epoch,source_partition)`，存 `guard_seq,retired_through,intent`、计划流创建时间、块长、目标源序号上界、清理游标、依据的检查点与上行和重试水位、租约版本和最近核实时间。不存上行内容。每代每分区一行，整代退役并完成审计前不清理。`data_app` 仅可读取 `source_epoch,source_partition,guard_seq,block_size,retired_through,intent,plan_created_at`，用以排除已关闭和正在退役的位置 |
-| `status_prefix` | 唯一 `(device_id)`，索引 `(cut_at,device_id)`。保存截点、最大连接代次和秩、最后生效时间、空前缀标记、来源、覆盖与路由版本、状态并发修订 status_revision、静止证明修订 status_gap_revision 和候选折叠游标。每台只留当前状态基线与正在计算的下一基线，不存状态流水。静止批次的候选带 `bootstrap_batch_id`，仅同来源代、相同切点的完整批次可读。与设备寿命一致，删除走 P4 清单 |
+| `status_prefix` | 唯一 `(device_id)`，索引 `(cut_at,device_id)`。保存截点、最大连接代次和秩、最后生效时间、空前缀标记、来源、覆盖与路由版本、状态并发修订 status_revision、静止证明修订 status_gap_revision 和候选折叠游标。每台只留当前状态基线与正在计算的下一基线，不存状态流水。静止批次的候选带 `bootstrap_batch_id`，仅同来源代、相同切点的完整批次可读。与设备寿命一致，删除走[清理与注销](p4-purge.md)附录 B.1 |
 | `data_prefix_checkpoint` | 每租户一行。存 `source_epoch`、`cut_at`、`batch_id`、静止设备数、`finished_at`、租约版本和截止、下次折叠与位置、巡检历史抽查位置。未完成的租约被接管时更换批号，从第一页重做。批次和完成标志核对前，读取方不得使用其连接证据 |
 | `rule_aggregate_read` | 唯一 `(read_id)`，索引 `(binding_id,version_id,occurrence_id)`。保存原窗口、correction、首次受理、checkpoint_id、锁定的 U、来源代与截止。受理范围内保留至少 24 h，过期后只保留不可复用的墓碑至 35 天。首次受理验证 UUIDv7 创建时刻不早于 24 h 前、不得超出时钟容差，防止墓碑清理后旧轮复活 |
 | `rule_aggregate_batch` | 唯一 `(read_id,params_digest)`，非空 `request_id` 另做租户内唯一索引。含参数、覆盖、设备集摘要、分组界、各库候选数与游标、租约、片号、短期私有对象键和摘要。计划 ≤ 32 KiB。无进度超过一小时且无活跃租约时先撤销租约和暂存引用，把失效尝试号转入 `retired_stage_id`。提交后按原私有键删除，成功再核销，失败可重试。完成后移除临时引用和游标，摘要随受理记录至少保留 24 h。PG 不存数值、逐点记录或完整 RPC 结果 |
@@ -886,7 +886,7 @@ erDiagram
 
 - `rule_exec` 列及 `rx_` 子表见第 5.3 节。`iot_rollup.rollup_1h` 和 `rollup_1d` 分别用 `rh_{device32}`、`rd_{device32}`。汇总的完整列顺序为 ts、mid、generation_id VARCHAR(32)、property_path VARCHAR(129)、value_type INT、sample_count BIGINT、value_sum DOUBLE、first_ts 和 last_ts TIMESTAMP、`min_i,max_i,first_i,last_i` BIGINT、`min_f,max_f,first_f,last_f` DOUBLE。整数、浮点二选一，空窗保留类型及零计数，其余全部 NULL。标签各 VARCHAR(32)，主键第二列 `mid VARCHAR(32) PRIMARY KEY`。固定宽度预算低于 1 KiB。
 - 修改 `internal/biz/schema/definition.go` 的 Fixed、Target.Validate 和 Tags，按超级表类别区分标签，同时更新 manager.sameTags、drift、data 层 Ensure、STMT2 写入标签、启动和补偿白名单。现有实现全用设备三标签，将导致 `rule_exec` 被错误建模或持续误报，必须一并修改，原表列、标签及次序保持完全一致。
-- 过旧写入按 TD-36 在每库 KEEP 减 1 天前过滤并计数。归档消息已过期则告警并计过期，不能显示为成功补齐。产品、设备和租户删除后立即靠访问控制停止可见性。P4 按 TD-60 处理原表、汇总子表、任务结果及未发布批次。规则子表按规则归属处理，混合多设备摘要须按删除清单核验，禁止按一个设备删除其他设备的整条规则历史。
+- 过旧写入按 TD-36 在每库 KEEP 减 1 天前过滤并计数。归档消息已过期则告警并计过期，不能显示为成功补齐。产品、设备和租户删除后立即靠访问控制停止可见性。P4 按 TD-60 处理原表、汇总子表、任务结果及未发布批次，写汇总时剔除已删除的设备，见[清理与注销](p4-purge.md)第 6 节。规则子表混有多台设备，设备级与产品级清理不删，按 KEEP 到期，租户注销时按租户标签删除。
 
 ### 8.3 消息、确认与 DLQ
 
@@ -906,12 +906,12 @@ erDiagram
 
 新增 INGEST_RECEIPTS 仅绑定 `ingest.receipt.*`，WorkQueue、DiscardNew、MaxAge 24 h、去重 10 min，生产 8 GiB、开发 1 GiB。消费初始 DeliverAll、显式逐条确认。仅 processor 可按 [上行设计](p3-ingest.md) 发布。流满或 PubAck 不确定时，已产生的业务事件按原字节重试，保留源投递、退避或暂停，不能先 ack 源项。业务完成后至发布凭证之间退出也按原受理事实恢复，不再执行脚本或重复动作。凭证自己过期时，若底层源已确认，不一定还有重投机会，必须靠原始凭据核补，否则按第 5.6 节登记缺口。
 
-**巡检**由 scheduler 每日 UTC 02:10 发 `timer.data.orphan_check`。仅平台租户、owner=data、kind 和 key 为 orphan_check、version 为 UTC 计划日 YYYYMMDD、计划时刻精确匹配且已到、空 payload 才可登记。启动及每小时以当前最近应运行日核对完成水位，漏多天合并一次全量巡检并记缺口。平台部分由 writer 核对流位图、前缀、检查点和退役意图，在平台租户的 `data_orphan_check` 行单独记完成日和结果，api 等两部分均完成后结清。仅当尚未激活接入证据且 `ingest_health` 整表为空，平台侧无核对对象，API 可独立结清并保留空的 `platform_day`。激活后该记录不能代替完整双侧完成证据。由 api 按租户分页核对状态前缀、聚合读取与暂存引用、导出任务与 spec、策略与计划、窗口与批次及名册引用、配额及失效租约。PG 核对保留断点，每批至多 1000 个元数据引用，同租户串行。TDengine 行数另验前一日新发布窗口和每租户按时间轮转的 100 个历史窗口，复核前后代次一致才比较。只记录异常、计数和告警，不自动删除孤儿。对象到期规则与任务正常清理独立运行。
+**巡检**由 scheduler 每日 UTC 02:10 发 `timer.data.orphan_check`。仅平台租户、owner=data、kind 和 key 为 orphan_check、version 为 UTC 计划日 YYYYMMDD、计划时刻精确匹配且已到、空 payload 才可登记。启动及每小时以当前最近应运行日核对完成水位，漏多天合并一次全量巡检并记缺口。平台部分由 writer 核对流位图、前缀、检查点和退役意图，在平台租户的 `data_orphan_check` 行单独记完成日和结果，api 等两部分均完成后结清。仅当尚未激活接入证据且 `ingest_health` 整表为空，平台侧无核对对象，API 可独立结清并保留空的 `platform_day`。激活后该记录不能代替完整双侧完成证据。由 api 按租户分页核对状态前缀、聚合读取与暂存引用、导出任务与 spec、策略与计划、窗口与批次及名册引用、配额及失效租约。PG 核对保留断点，每批至多 1000 个元数据引用，同租户串行。TDengine 行数另验前一日新发布窗口和每租户按时间轮转的 100 个历史窗口，复核前后代次一致才比较。P4 起行数不足时按名册逐设备比较，缺少的设备经 `device.ResolveDeviceTargets` 核实已删除的不计入应有行数（[清理与注销](p4-purge.md)第 6.3 节）。只记录异常、计数和告警，不自动删除孤儿。对象到期规则与任务正常清理独立运行。
 
 **DLQ 登记和权限**按 [P3 共享契约](p3-contracts.md)、[消息规范](../standards/messaging-nats.md) MQ-59～60 和 [data 设计](data.md) 第 6.9 节执行。
 
 - `registry`、`Recipients`、`MetricConsumers` 与 payload 解码白名单同步所有新 durable，即使禁止重放也须可定位。取真实 `dlq.{service}.{durable}`，校验原 subject 与过滤器、来源和头字段唯一性、ce-source、类型、租户、分区、原 mid 与载荷一致。P3 只暴露脱敏标识、失败原因及计数，激活后截断的旧设备消息仅能审计查看和丢弃，密文、模板、收件人与原始正文不回显。仅平台租户有权限的 USER 可以处理死信。单条和批量校验相同，重放、丢弃先提交审计，失败或结果不明补记失败。
-- 新增允许重放的来源限 `rule-eval` 匹配的 P2 已知设备事件及 `rule-timer/alarm-timer/data-timer` 已登记的业务种类。不能因过滤为 `iot.evt.*.>` 就接受任意新类型。扩宽后的 `data-writer-tdengine` 仍只能按原有 PROPERTY、EVENT、STATUS 白名单重放，其他仅用来登记序号的种类不能由该入口发布。设备事件必须确认类型、分区、产品、设备及发布者，核对原始来源代与首次规范化凭据，保持原始字节及 simulated、backfill、逐点 rule_eligible 的存在位和值、原 receive_time 及原上行坐标，rule 按已决定版本和动作键处理。到期消息由 owner 复核 PG 意图、版本、时间和已定案记录才可推进，data-api 无权跨服务读取定时器。巡检由本地漏日核对恢复，含 `notify-timer` 在内拒绝巡检裸重放。
+- 新增允许重放的来源限 `rule-eval` 匹配的 P2 已知设备事件及 `rule-timer/alarm-timer/data-timer` 已登记的业务种类。不能因过滤为 `iot.evt.*.>` 就接受任意新类型。扩宽后的 `data-writer-tdengine` 仍只能按原有 PROPERTY、EVENT、STATUS 白名单重放，P4 增加会落库的 `log`、`job`、`ota` 三类（[数据面](p4-dataplane.md)第 8.4 节），其他仅用来登记序号的种类不能由该入口发布。设备事件必须确认类型、分区、产品、设备及发布者，核对原始来源代与首次规范化凭据，保持原始字节及 simulated、backfill、逐点 rule_eligible 的存在位和值、原 receive_time 及原上行坐标，rule 按已决定版本和动作键处理。到期消息由 owner 复核 PG 意图、版本、时间和已定案记录才可推进，data-api 无权跨服务读取定时器。巡检由本地漏日核对恢复，含 `notify-timer` 在内拒绝巡检裸重放。
 - `data-ingest-receipt`、`data-rule-exec`、`data-task-export`、其他 LRO、`rule-sink-<group>`、`rule-sub-index`、NOTIFY 和新增业务 DOMAIN 禁止直接重投。由原服务按本地事实和当前权限补偿，rule 重新发布原始归档记录须沿用 record_id 且核对去重窗口已过。任务已失败时重新授权创建新任务。范围失效的 core 广播没有 durable，按主库版本追赶，禁止把死信改写成广播。获准的 DLQ 重放保持 ce-id，`Nats-Msg-Id=<mid>-r<n>`，设置 `Iot-Replay: <n>`。原消息仅获 PubAck 后方可按流程删除。
 - NATS ACL 为 writer 增加 RULE_EXEC 与 INGEST_RECEIPTS 的消费权，为 api 增加上述两个 durable 的消费权。连同流校验、拉取、确认、MAX_DELIVERIES 通告和按序号转 DLQ 的最小权限一起生成。只有 rule 可发 `rule.exec.*`。api 不持有 INGEST_RECEIPTS、RULE_EXEC、SINK、SUB、NOTIFY、TASKS 的发布权。按 [部署隔离设计](p3-operations.md) 对宽泛的 `dom.>`、`timer.>` 追加明确 deny。保留 P2 已登记的可信来源集合及对 data-api 被攻破后可伪造部分事件的风险告警。
 

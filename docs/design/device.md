@@ -53,31 +53,31 @@
 
 ### 3.1 总体设计 §6 device 职责的阶段归属
 
-阶段以总体设计 §10 为准：P1「device 核心」= 注册 / 凭证 / 标签 / 分组 / 检索 DSL / 导入导出（`docs/0004-project-handoff.md` 的定义），P1 验收含「导入任务」与「数据权限、BOLA」；P4 是「网关子设备、影子、远程配置、NTP、文件、证书轮换 / JITP / CA 注册、动态注册、Jobs、OTA、配额、租户注销 saga」。
+阶段以总体设计 §10 为准：P1「device 核心」= 注册 / 凭证 / 标签 / 分组 / 检索 DSL / 导入导出（`docs/0004-project-handoff.md` 的定义），P1 验收含「导入任务」与「数据权限、BOLA」；P4 是网关子设备、影子、远程配置、NTP、文件、证书轮换 / JITP / CA 注册、动态注册、Jobs、OTA、配额与租户注销，设计见 [P4 总览](p4.md)。
 
 | §6 职责 | 归属 | 说明（推迟项的落地与验收见附录 A） |
 |---|---|---|
 | 增删改查与批量创建 | **P1 实现** | 第 6.1、6.2 节 |
 | 导入导出（异步） | **P1 实现** | 第 6.8、6.9 节；任务状态推送到 push（API-73）为 **P2**，见第 6.14 节（D-N-3） |
 | 启用 / 禁用 | **P1 实现**（状态、审计与事件）；踢线由 connector 执行（P2，ADR-0035） | 第 6.4 节；P1 没有在线连接，事件契约在 P1 冻结 |
-| 删除 saga | **P1 实现**软删除 + 墓碑 + `dom.device.device.deleted`；各服务清理回执与物理清理为 **P4** | 第 6.4 节；D-N-5 |
+| 删除后的跨服务清理 | **P1 实现**软删除 + 墓碑 + `dom.device.device.deleted`；各服务清理回执与物理清理为 **P4**，见[清理与注销](p4-purge.md) | 第 6.4 节；D-N-5 |
 | 密钥查看 / 重置（记审计） | **P1 实现** | 第 6.3 节 |
-| 详情、昵称、位置、标签 | **P1 实现**（用户标签）；设备上报标签 `deviceinfo/*` 为 **P2 冻结格式、P4 实现** | 第 5.4 节；D-N-4 |
-| 检索 DSL（同时用于动态分组和 Job 目标） | **P1 实现**；字段 `firmware_version` 的数据随 **P4** ota 提供 | 第 5.5 节；D-N-6 |
+| 详情、昵称、位置、标签 | **P1 实现**（用户标签）；设备上报标签 `deviceinfo/*` 为 **P2 冻结格式、P4 实现** | 第 5.4 节；D-N-4，[设备数据与文件](p4-device-ops.md)第 5.7 节 |
+| 检索 DSL（同时用于动态分组和 Job 目标） | **P1 实现**；字段 `firmware_version` 在 **P4** 由 device 消费 ota 的模块变化记录写入，见 [OTA 设计](ota.md)第 6.10 节 | 第 5.5 节；D-N-6 |
 | 静态 / 动态分组 | **P1 实现** | 第 5.6 节；资源授权 `device.iot/DeviceGroup` 随 iam P4（D-N-12） |
-| 拓扑（网关子设备） | **P4** | 协议第 9 章；P1 不建表（D-N-7） |
-| 影子（version 乐观锁、delta、上线补发） | **P4**，规则写影子动作随完整能力交付，见 Q4 | D-N-8 |
-| 远程配置、设备文件 | **P4** | D-N-9 |
+| 拓扑（网关子设备） | **P4** | 协议第 9 章；归属存于设备行的 `gateway_id`，不另建表，见[网关与子设备](p4-gateway.md)（D-N-7） |
+| 影子（version 乐观锁、delta、上线补发） | **P4**，规则写影子动作随完整能力交付，见 Q4 | D-N-8，[设备数据与文件](p4-device-ops.md)第 5.1～5.3 节 |
+| 远程配置、设备文件 | **P4** | D-N-9，[设备数据与文件](p4-device-ops.md)第 5.4～5.6 节 |
 | 在线调试注入 | **P2 实现**（没有 processor 时注入没有效果） | 第 6.13 节；D-N-2 |
-| 动态注册（HTTPS 与 MQTT） | **P4**；P1 保存激活时间（6601 判定依据），product 已交付 `VerifyProductSignature` | D-N-10 |
-| JITP 设备侧（connector 经内部接口建设备并绑定证书指纹，协议 §2.7.2） | **P4**（证书轮换 / JITP / CA 注册） | D-N-20；兑现 product 附录 A P-N-12 中「JITP 运行链路」的 device 部分 |
-| 设备证书签发前的身份核对（pki） | **P1 冻结契约并实现**（T6，`ResolveDeviceIdentity`）；pki 在 P1 接入，证书指纹由 pki 绑定到 `deviceId`；connector 连接时按指纹核对绑定的 `deviceId` 为 **P2**；设备发起的证书轮换为 **P4** | 第 6.12 节；D-N-19、D-N-23、D-N-24 |
+| 动态注册（HTTPS 与 MQTT） | **P4**；P1 保存激活时间（6601 判定依据），product 已交付 `VerifyProductSignature`。设计见[设备凭据](p4-credentials.md)第 5 节 | D-N-10 |
+| JITP 设备侧（connector 经内部接口建设备，指纹由 pki 绑定，协议 §2.7.2） | **P4**，见[设备凭据](p4-credentials.md)第 7 节 | D-N-20；兑现 product 附录 A P-N-12 中「JITP 运行链路」的 device 部分 |
+| 设备证书签发前的身份核对（pki） | **P1 冻结契约并实现**（T6，`ResolveDeviceIdentity`）；pki 在 P1 接入，证书指纹由 pki 绑定到 `deviceId`；connector 连接时按指纹核对绑定的 `deviceId` 为 **P2**；设备发起的证书轮换为 **P4**，见[设备凭据](p4-credentials.md)第 8 节 | 第 6.12 节；D-N-19、D-N-23、D-N-24 |
 | 认证上下文内部 API | **P1 冻结契约并实现**（T6）；调用方 connector 在 P2 接入，缓存客户端 `pkg/deviceclient` 随 connector 前置任务交付 | 第 6.7 节；ADR-0035；D-N-1 |
 | 状态落库（总体设计 §5.6 第 4 步，按附录 B 修订为「按 epoch 合并后落库」） | **P1 实现**消费者与表结构（合成事件测试）；真实事件随 **P2** processor 产出，消费参数按真实流量调整，并改为批量写入（D-N-16） | 第 6.6、12 节 |
 | 设备集合解析（data-api TD-23、Jobs、OTA 的目标） | **P1 冻结契约并实现**（T6）；P2 接入 command、connector、data、push，ota 在 P4 接入 | 第 6.11 节 |
-| 分组成员与设备属性变化的下游通知（持续型 Job、以分组为目标的告警、按范围的数据转发） | **P3 / P4**，与 command、alarm、rule 的设计对接 | D-N-25 |
+| 分组成员与设备属性变化的下游通知（持续型 Job、以分组为目标的告警、按范围的数据转发） | **P3 / P4**，与 command、alarm、rule 的设计对接。持续型 Job 的消费为 P4，见 [Jobs 设计](p4-jobs.md)第 5.10 节 | D-N-25 |
 | 产品设备计数（P-N-1）、产品墓碑（P-N-2） | **P1 实现**（T2、T3） | 第 6.5 节 |
-| 配额 | P1 部署级配额（D16）；按套餐区分与免预注册的产品设备数配额为 **P4** | D-N-11 |
+| 配额 | P1 部署级配额（D16）；**P4** 起设备数、免预注册的产品设备数、网关子设备数与文件存储按套餐和租户覆盖值限制，见[配额与计量](p4-quota.md) | D-N-11 |
 | 休眠态 | 表结构与合成规则 **P1** 支持 `sleeping`；LwM2M 队列模式的产出为 **P6** | D-N-13 |
 
 ### 3.2 非目标
@@ -85,13 +85,13 @@
 | 能力 | 处理 | 理由 |
 |---|---|---|
 | 离线防抖 | 不做：device 只按 epoch 合并已防抖的状态事件 | 协议 §11.4、§14.5：防抖由 processor 托管给 scheduler；PG-62 与 MQ 消费者表的措辞随本设计改正（附录 B） |
-| 设备日志（`thing/log/post`）的存储 | 不做：归 data（TDengine），由 P2 data 设计确定 | PG-07 禁止时序数据进 PG；协议 §7.4 |
+| 设备日志（`thing/log/post`）的存储 | 不做：归 data（TDengine），P4 实现，见 [P4 数据面](p4-dataplane.md)第 9 节 | PG-07 禁止时序数据进 PG；协议 §7.4 |
 | 设备轨迹与电子围栏 | 不做：device 只保存静态位置；轨迹（`loc` 事件）与围栏归 asset（P7） | SEC-122 的轨迹类敏感个人信息不在 device 存储 |
-| 资源授权（数据范围之外的白名单补充） | **P4**，随 iam 资源授权（iam §8.6） | iam P1 只冻结模型 |
+| 资源授权（数据范围之外的白名单补充） | **P4**，见 [P4 IAM 设计](p4-iam.md)第 5.7 节 | iam P1 只冻结模型 |
 | 视频、边缘设备的登记与资产绑定 | **P9 / P8 / P7**；P1 的设备接口拒绝在边缘、视频类型的产品下建设备（`DEVICE_NODE_TYPE_UNSUPPORTED`） | 登记规则随 video、edge 设计确定（D-N-22） |
 | 设备证书签发与指纹 | 归 pki（P1 基础）；device 不存证书，只提供身份核对接口；连接时的指纹核对归 connector（P2） | 第 6.12 节；D-N-19、D-N-23 |
-| 租户停用的级联拒绝 | 不做：connector 与 apigw 处理；device 在 P4 随租户注销 saga 清理 | 总体设计 §5.10 |
-| XLSX 导入导出 | **P4** 评估（D-N-14）；P1 只支持 CSV | 不引入新依赖（excelize）与压缩包解析面（SEC-62）；CSV 满足导入任务验收 |
+| 租户停用的级联拒绝 | 不做：connector 与 apigw 处理；device 在 P4 随租户注销清理（[清理与注销](p4-purge.md)第 7.3 节） | 总体设计 §5.10 |
+| XLSX 导入导出 | **不做**，只支持 CSV（D-N-14） | 不引入新依赖（excelize）与压缩包解析面（SEC-62）；CSV 满足导入任务验收 |
 | 批量删除、批量修改标签 | 不做（P1）；需要时以兼容新增的自定义方法提供 | 没有验收需求 |
 | 在线调试中模拟下线、应答、固件进度等上行，或以网关身份打包上报 | 不做：只允许第 6.13 节列出的 Topic | 共享契约 §5.13：连接状态与指令状态只由真实上行改变；下行调试使用 command 的单设备指令（真实下发） |
 | 注入接口同步返回处理结果 | 不做：返回 mid，结果由 data 与 push 提供（第 6.13 节） | processor 异步处理；`msg_log` 与实时推送已包含结论与取值，不为一个调试接口增加应答通道 |
@@ -150,7 +150,7 @@ flowchart LR
 | 后台组件 | outbox relay（leader `outbox.device`）；iam 权限广播（装配部门展开器）；`pkg/productclient` 的缓存与广播；durable 消费者 `device-status`（EVENTS_0..P-1）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS）；任务清理（leader `task-cleanup.device`） | 每副本运行；relay 与清理只在 leader 上运行；durable 按拉取分摊；数据库连接按第 12 节的预算分池 | 均为 `app.Component` |
 | `device migrate` | goose 迁移（含 `mq_outbox` / `mq_inbox`、DEK 表、任务表与角色参数化 GRANT） | K8s Job / compose 一次性服务 | 账号 `device_migrator` |
 
-device 在 P1、P2 都不使用 Valkey（D22）。
+device 在 P1～P3 都不使用 Valkey（D22）。P4 起只读设备会话，并保存注册、拓扑请求、标签、影子与上传会话的限速状态和注册 nonce，见 [P4 跨服务契约](p4-contracts.md)第 8.1 节。
 
 **关键设计决策**
 
@@ -161,23 +161,23 @@ device 在 P1、P2 都不使用 Valkey（D22）。
 | D3 | **`deviceSecret`**：32 位 base62（`pkg/crypto.RandomBase62`，拒绝采样），`pkg/crypto.Envelope` 信封加密存 `secret_cipher` + `key_version`（AAD `{tenant_id, device, secret, 设备 ID}`），事务外加密（PG-43）。`Device` 资源**不含**密钥字段；明文只出现在 `CreateDevice`、`BatchCreateDevices`、`ResetDeviceSecret`（创建与重置时返回一次，协议 §2.1、SEC-25）与 `RevealDeviceSecret`、`BatchRevealDeviceSecrets`（查看，SEC-25「单独权限码 + 审计」）的专用响应中。另经内部接口 `ResolveDeviceAuthContext` 分发到 connector 的进程内存，用于校验签名与派生 PSK。这是验签所需的服务间解析，不属于「查看密钥」，控制方式见 ADR-0035 约定 6 与 SEC-25 的说明。查看只允许 USER 主体且不接受平台管理员代租户操作的主体（D18），审计提交后才返回明文（同 product §6.6）；创建与重置允许 USER 与 APP（产线自动化用 AK/SK 登记设备并烧录密钥）。导入任务**不交付明文**：结果文件只列出设备，密钥经批量查看获取，避免明文落在对象存储中。重置使旧值立即失效并递增 `credential_revision` | SEC-04、SEC-23、SEC-25、PG-63；协议 §2.1、§2.8（重置后令牌立即失效）；apigw D10；ADR-0035 |
 | D4 | **状态建模**：管理状态 `enabled`、激活时间 `activate_time`（已处理的状态事件中最早的事件时间，只会因乱序到达的更早事件而提前，不会推后或清空；P4 动态注册 6601 的依据）存设备表；连接状态（`online` / `offline` / `sleeping`、`epoch`、原因、协议、变化时间）存窄表 `device_connectivity`（每设备一行）。对外 `Device.state` 按第 5.3 节合成 5 态（未激活 / 在线 / 离线 / 休眠 / 禁用）。连接状态的更新不递增设备 `revision`、不改变 etag，不更新设备行的数据列；为与删除串行化，状态事务对设备行加 `FOR KEY SHARE`（每条事件在设备行上写一次锁标记，代价见第 12 节）。连接状态行的 `state` 有索引，状态切换不是 HOT 更新（每次写堆表与三个索引：主键、唯一键、状态索引），autovacuum 参数见第 8.2 节 | 总体设计 §5.1；PG-62；API-41（etag 只保护用户可写字段）；规范示例把两类状态放在同一列（附录 B 改正） |
 | D5 | **状态落库**：durable `device-status`（每个 `EVENTS_{p}` 一个，过滤 `iot.evt.*.status.>`）按批处理已防抖的 `STATUS` 事件（每租户一个事务）：同一设备按 `epoch` 取大者，同一 epoch 内按 ONLINE < SLEEPING < OFFLINE 取后者，以条件 UPSERT 实现，天然幂等，不用 inbox；激活时间与合并结果无关（被判为过期的事件同样可以提前激活时间）；设备不存在或已删除时计为 `ignored` 并 ack。device **不做防抖**。消费参数见 D26 | 协议 §11.4、§14.5；ADR-0008 约定 7；MQ 幂等手段表「比较 version / epoch」 |
-| D6 | **产品协作**：device 经 `pkg/productclient`（Client + Cache + Broadcast，ADR-0033）按 `ByID(租户, 产品)` 读取产品配置，校验产品存在且属于调用方租户；允许在「开发中」的产品下创建设备（与阿里云一致；物模型未发布时设备上报由 processor 返回 6100）。节点类型：直连、网关、子设备允许（子设备在 P4 拓扑落地前只能登记，上线时 connector 按协议 §2.10 拒绝直连）；边缘与视频返回 `DEVICE_NODE_TYPE_UNSUPPORTED`，由 edge（P8）、video（P9）登记（D-N-22）。墓碑由 device 自己维护：本库每个产品一行 `device_product_state`，建设备事务先 `INSERT … ON CONFLICT DO NOTHING` 再 `FOR SHARE` 读取，见墓碑返回 `DEVICE_PRODUCT_NOT_FOUND`；`device-dom-product` 先绕过缓存向 product 核实产品已不存在，再以 `FOR UPDATE` 写墓碑并只软删除 `created_at` 晚于「产品删除时间减 5 分钟」的设备（产品删除时间取 `ce-time`，并限定在「处理时间减 24 小时」到处理时间之间），更早的只计数告警（第 6.5 节） | product §6.5、附录 A P-N-1、P-N-2；MQ-65 补充（data-api 重放权） |
-| D7 | **删除**：软删除（`deleted_at`，revision + 1），同一事务内清空 `secret_cipher` 与 `key_version`（已删除设备的密钥没有用途），物理删除该设备的静态分组成员行（所在分组的 `member_count` 相应减少）与连接状态行，租户用量减 1，发布 `device.deleted`、`device.changed`（`CHANGE_DELETED`）、`device.access_revoked`（`REASON_DELETED`）与审计；加锁顺序见第 6.1 节。设备行由 P4 删除 saga 在各服务回执后清理，P4 上线时按软删除行补清 P1～P3 删除的设备（D-N-5），因此此前不物理删除。删除不检查产品状态，墓碑产品下的设备可以删除（P-N-2 要求） | 总体设计 §5.1；TD-60；product §6.5 |
+| D6 | **产品协作**：device 经 `pkg/productclient`（Client + Cache + Broadcast，ADR-0033）按 `ByID(租户, 产品)` 读取产品配置，校验产品存在且属于调用方租户；允许在「开发中」的产品下创建设备（与阿里云一致；物模型未发布时设备上报由 processor 返回 6100）。节点类型：直连、网关、子设备允许（P4 之前子设备只能登记，P4 起经网关登录，见[网关与子设备](p4-gateway.md)；直连时 connector 始终按协议 §2.10 拒绝）；边缘与视频返回 `DEVICE_NODE_TYPE_UNSUPPORTED`，由 edge（P8）、video（P9）登记（D-N-22）。墓碑由 device 自己维护：本库每个产品一行 `device_product_state`，建设备事务先 `INSERT … ON CONFLICT DO NOTHING` 再 `FOR SHARE` 读取，见墓碑返回 `DEVICE_PRODUCT_NOT_FOUND`；`device-dom-product` 先绕过缓存向 product 核实产品已不存在，再以 `FOR UPDATE` 写墓碑并只软删除 `created_at` 晚于「产品删除时间减 5 分钟」的设备（产品删除时间取 `ce-time`，并限定在「处理时间减 24 小时」到处理时间之间），更早的只计数告警（第 6.5 节） | product §6.5、附录 A P-N-1、P-N-2；MQ-65 补充（data-api 重放权） |
+| D7 | **删除**：软删除（`deleted_at`，revision + 1），同一事务内清空 `secret_cipher` 与 `key_version`（已删除设备的密钥没有用途），物理删除该设备的静态分组成员行（所在分组的 `member_count` 相应减少）与连接状态行，租户用量减 1，发布 `device.deleted`、`device.changed`（`CHANGE_DELETED`）、`device.access_revoked`（`REASON_DELETED`）与审计；加锁顺序见第 6.1 节。设备行由 P4 在跨服务清理完成 30 天后物理删除，P1～P3 删除的设备由同一流程补清（D-N-5，[清理与注销](p4-purge.md)第 7.1 节），因此此前不物理删除。删除不检查产品状态，墓碑产品下的设备可以删除（P-N-2 要求） | 总体设计 §5.1；TD-60；product §6.5 |
 | D8 | **认证上下文与失效**（ADR-0035）：`InternalService.ResolveDeviceAuthContext(product_key, device_name)` 只给 connector，返回明文 `deviceSecret`、租户 / 产品 / 设备 ID、禁用标志、`revision` 与 `credential_revision`；设备不存在、已删除、产品不存在或有墓碑统一返回 `DEVICE_NOT_FOUND`。connector 进程内缓存并由 `pkg/deviceclient`（P2）实现失效：device 对认证可见的变化（创建、禁用、启用、重置密钥、删除）同事务发布 `dom.device.device.changed`，各 connector 副本 core 订阅（MQ-19 第四项受控例外），按 `(deviceId, revision)` 失效（`deviceId` 不同即视为另一台设备）；需要断开连接的变化（禁用、重置密钥、删除）另发布 `dom.device.device.access_revoked`，由 connector 的 durable 消费者先写入并持久化该设备的吊销水位，再按自己的会话注册表踢线，只踢 `device_id` 相同且 `revision` 更小的会话（原因 `disabled` / `credential_reset` / `deleted`，不防抖，按会话类型断开）。任何路径（MQTT、HTTP / CoAP 换取令牌、DTLS-PSK、LwM2M、子设备登录）建立会话时，所用上下文的 `revision` 低于水位即被拒绝，令牌校验同样比较水位；在线会话按缓存 TTL 主动回源复核。广播丢失不影响吊销。签名校验在 connector（协议 §2.4 与 §2.9 的 PSK 派生都需要密钥） | 协议 §2.4、§2.8、§2.10、§11.7；SEC-44；MQ-19；LAY-43（热路径不同步跨服务调用） |
 | D9 | **数据范围**：设备保存 `org_id`（可空：空表示只有 `ALL` 与 `SELF` 范围的创建者可见，`SELF` 的过滤条件是 `created_by` 等于调用方，iam §8.4）与带类型前缀的 `created_by`（iam §8.4 契约）。列表、导出、设备集合按 `ScopeFilter` 生成 SQL 条件（`ORG_AND_BELOW` 经 `pkg/iamclient.OrgExpander` 展开）；按 ID 访问用 `ScopeFilter.Allows`，不可见统一 `DEVICE_NOT_FOUND`。创建与改部门：调用方为 `ALL` 或 `SELF` 时部门可空（包括经 `*` 掩码清空），调用方为部门类范围（本部门、本部门及下级、自定义）时必填并且必须在调用方的范围内；部门存在性经展开接口确认；不存在或越出范围统一返回 `DEVICE_DEPARTMENT_INVALID`。部门删除后设备的 `org_id` 悬空，只有 `ALL` 可见，由管理员改部门（不消费 `dom.iam.department.deleted`，iam §10「P1 无必需消费者」）。分组不受数据范围约束（租户内共享的定义），但分组成员、导出结果与设备集合只含调用方（或任务创建者）可见的设备。导入导出任务按创建者隔离：范围为 `ALL` 的调用方可以读取、取消、下载租户内全部任务，其他调用方只能访问自己创建的任务（任务行的创建者等于调用方），其余一律 `*_TASK_NOT_FOUND`（任务结果含创建者范围内的设备，第 6.10 节）。导入创建的设备 `created_by` 取任务创建者，`SELF` 范围的创建者能看到自己导入的设备 | iam §8.4；SEC-52、SEC-53；PG-30 |
-| D10 | **标签**：用户标签存设备表 `tags jsonb`（键值都是字符串），每设备 ≤ 100 个，键 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`、值 ≤ 256 字节，全部键值合计 ≤ 4096 字节（使 500 台设备的列表与批量创建响应远小于 gRPC 4 MiB 的接收上限，第 9.7 节）；`sys_` 前缀为平台保留，P1 对外接口一律拒绝写入（没有平台写入方）；DSL 的 `tags.<key>` 在租户内过滤，不建索引（设备表启用 RLS，jsonb 运算符用不上索引，ADR-0038）。设备上报的标签（协议 §7.3 `deviceinfo/*`）与用户标签**分开存储**（以后新增 `reported_tags` 列与 DSL 字段 `reported_tags.<key>`，D-N-4）：设备不能改写用户为分组与 Job 目标设置的标签，避免被攻破的设备把自己加入别的 Job | 协议 §4.7、§7.3；TD-22（标签不进 TDengine 标签） |
+| D10 | **标签**：用户标签存设备表 `tags jsonb`（键值都是字符串），每设备 ≤ 100 个，键 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`、值 ≤ 256 字节，全部键值合计 ≤ 4096 字节（使 500 台设备的列表与批量创建响应远小于 gRPC 4 MiB 的接收上限，第 9.7 节）；`sys_` 前缀为平台保留，P1 对外接口一律拒绝写入（没有平台写入方）；DSL 的 `tags.<key>` 在租户内过滤，不建索引（设备表启用 RLS，jsonb 运算符用不上索引，ADR-0038）。设备上报的标签（协议 §7.3 `deviceinfo/*`）与用户标签**分开存储**（P4 新增 `reported_tags` 列与 DSL 字段 `reported_tags.<key>`，D-N-4）：设备不能改写用户为分组与 Job 目标设置的标签，避免被攻破的设备把自己加入别的 Job | 协议 §4.7、§7.3；TD-22（标签不进 TDengine 标签） |
 | D11 | **昵称、位置**：昵称即 `display_name`（≤ 64 字符，AIP-148）；位置复用 `iot.common.v1.GeoLocation`，按调用方给出的坐标系原样存储（不做转换），只表示设备的安装位置；设备运动轨迹不在 device | `common/v1/types.proto`；SEC-122 |
 | D12 | **检索 DSL**：`protocol/dsl` 解析 AIP-160 子集（第 5.5 节文法：`AND` / `OR` / `NOT` / 括号、`= != < <= > >= :`、带引号字符串与裸标识符；优先级按 AIP-160，`OR` 高于 `AND`），只依赖标准库，有 fuzz 测试；字段白名单与取值类型由调用方（device biz）以 `Schema` 给出。字段名与取值跟资源字段一致（AIP-160）：`product_key`、`device_name`、`display_name`、`state`（取 `Device.State` 的枚举名）、`tags.<key>`、引用类字段取资源名（`group="deviceGroups/<ID>"`、`department="departments/<ID>"`、`name="devices/<ID>"`），每个取值按字段格式校验，不合法返回 `value_invalid` 而不是空结果。data 层把 AST 编译为只由固定 SQL 片段与绑定参数组成的条件，数据范围条件在 DSL 之外以 `AND` 连接。上限：1024 字节、20 个比较、深度 10、单值 256 字节、`group` 引用 5 个且展开后合计 50 个比较。`firmware_version` 字段的文法与「版本序」在 P1 冻结，数据由 P4 ota 提供，P1 引用它返回 `INVALID_ARGUMENT`（`rule=field_unavailable`），不静默返回空结果 | API-60～63；SEC-60、SEC-66；PG-39；DEP-02 |
 | D13 | **分组**：静态分组（成员表）与动态分组（保存规范化 DSL，查询时求值，不物化）；类型创建后不可改；不嵌套；动态分组的条件不能引用 `group`（无递归）；DSL 的 `group="deviceGroups/<ID>"` 对静态分组展开为成员子查询、对动态分组内联其条件。每租户 ≤ 1000 个分组，静态分组 ≤ 100000 个成员；成员增删每次 ≤ 500 个、幂等；分组显示名在租户内唯一。修改动态分组的条件与删除分组只允许数据范围为 `ALL` 的调用方（Job、OTA 按发起者的范围引用分组，范围较小的用户不能改写其目标，第 5.6 节） | 总体设计 §6；API-21；第 5.6 节 |
 | D14 | **导入导出**（ADR-0036）：`pkg/oss`（S3 客户端，落实 ADR-0013）+ `pkg/lro`（任务表 + TASKS 流分步续跑 + 取消 + 终态钩子 + 清理，iam 与 data 复用）。导入：客户端经预签名 PUT 上传 CSV（≤ 5 MiB、≤ 10000 行，大小与签发者签入 URL，只能由签发者本人用于创建任务）到 `iot-exports/{tenantId}/device/uploads/{uploadId}.csv`；第一步下载解析校验（含文件内重名）并写入暂存表 `device_import_row`，随后删除源文件；之后每步在一个事务内创建 ≤ 500 行并推进检查点（与任务表同库同事务，步骤号防重复），最后一步写失败明细与成功明细 CSV；按行部分成功；取消与可预期的失败（配额不足、产品已删除）先经收尾步骤写出两个明细文件再进入终态（第 6.8 节）。导出：首步计数并开始分片上传，之后每步按 `(created_at, id)` 键集读取到约 8 MiB 写成一个分片，分片号、ETag 与游标记入检查点，最后一步完成分片上传（≤ 100000 行，转义公式注入），不含密钥。任务资源不含下载地址：结果文件经 `Generate*TaskDownloadUrl` 签发短期预签名 GET（写审计、不落库） | API-70～73；ADR-0013；SEC-62、SEC-65；MQ-24；iam §3（device 先建立、iam 复用） |
 | D15 | **列表与分页**：`ListDevices` 默认按 `create_time desc, id` 键集分页（`pagination.Codec.NextKeyset`），`page_size` 默认 20、上限 500（API 规范第 7 节的管理列表默认值；上限高于 100 是为控制台批量勾选设备），给出 `skip` 时按偏移（≤ 10000，PG-40）；`total_size` 以「最多数到 100000」的计数给出，超过时 `total_size_truncated=true`（大租户的精确计数代价不可控）；`order_by` 只允许 `create_time`。分组、任务列表沿用 iam / product 的 AIP-160 AND 子集（P-N-6 抽取后的 `pkg/listing`），都支持 `skip`；全部 `filter` 统一以 `max_bytes = 1024` 计字节（API-63） | API-50～53、API-62；PG-37、PG-40 |
-| D16 | **配额与限流**：部署级配额记在租户用量表 `device_tenant_usage`，按 PG-46 条件 UPDATE 原子增减：每租户设备数（`quota.devices_per_tenant`，默认 100000，只计未删除）、分组数（1000）、活动任务数（排队 + 运行，5）、每日签发的导入上传地址数（`quota.import_uploads_per_tenant_per_day`，默认 50，按 UTC 日重置）、每日创建的导出任务数（`quota.export_tasks_per_tenant_per_day`，默认 20，同上）；静态分组成员数（100000）记在分组行上；超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。按租户在每个副本内用 `pkg/ratelimit.Local` 限流，事务之前判定，超出返回 `RATE_LIMITED`：批量类操作（批量创建、批量查看密钥、分组成员增删、生成上传地址、创建导入与导出任务；`ratelimit.batch`，默认每副本每租户 5 次/秒、突发 10）；密钥操作按设备数扣减（单台与批量的查看、重置；`ratelimit.secret_devices`，默认每副本每租户 20 台/秒、突发 2000，满足「导入 1 万台后批量查看」）；在线调试注入按次数（`ratelimit.debug`，默认每副本每租户 2 次/秒、突发 10，P2）。**范围查询**（DSL 列表与计数、设备集合解析）不经 `pkg/ratelimit`：它们只使用独立的查询连接池（`query_db.max_conns`，默认 8），不占业务池；device 在 `internal/data` 中按租户计数并发（`query.concurrency_per_tenant`，默认每副本每租户 2 个，北向列表与设备集合解析分别计数），名额占满时按到达顺序等待至多 200 ms，仍没有名额则返回 `RATE_LIMITED`。租户之间不设先到先得的总名额：查询池占满时请求按到达顺序等待连接（pgxpool 的获取信号量为 FIFO），等待受请求截止时间约束；单个租户至多占 2 个连接，其他租户的请求至多等到某条查询结束（语句超时 3s），不会因别的租户的慢查询被拒。导出的计数与分页读取在 `device-task-export` 的步骤内执行，并发由该 durable 限定（每副本 1），计入消费者的连接预算，不占查询池与按租户的名额（第 12 节）。按套餐区分的配额与免预注册的产品设备数配额随 P4（D-N-11） | PG-46；product D14；SEC-25 |
+| D16 | **配额与限流**：部署级配额记在租户用量表 `device_tenant_usage`，按 PG-46 条件 UPDATE 原子增减：每租户设备数（`quota.devices_per_tenant`，默认 100000，只计未删除；P4 起限额改由套餐与租户覆盖值给出，见[配额与计量](p4-quota.md)）、分组数（1000）、活动任务数（排队 + 运行，5）、每日签发的导入上传地址数（`quota.import_uploads_per_tenant_per_day`，默认 50，按 UTC 日重置）、每日创建的导出任务数（`quota.export_tasks_per_tenant_per_day`，默认 20，同上）；静态分组成员数（100000）记在分组行上；超出返回 `QUOTA_EXCEEDED`（metadata `quota`）。按租户在每个副本内用 `pkg/ratelimit.Local` 限流，事务之前判定，超出返回 `RATE_LIMITED`：批量类操作（批量创建、批量查看密钥、分组成员增删、生成上传地址、创建导入与导出任务；`ratelimit.batch`，默认每副本每租户 5 次/秒、突发 10）；密钥操作按设备数扣减（单台与批量的查看、重置；`ratelimit.secret_devices`，默认每副本每租户 20 台/秒、突发 2000，满足「导入 1 万台后批量查看」）；在线调试注入按次数（`ratelimit.debug`，默认每副本每租户 2 次/秒、突发 10，P2）。**范围查询**（DSL 列表与计数、设备集合解析）不经 `pkg/ratelimit`：它们只使用独立的查询连接池（`query_db.max_conns`，默认 8），不占业务池；device 在 `internal/data` 中按租户计数并发（`query.concurrency_per_tenant`，默认每副本每租户 2 个，北向列表与设备集合解析分别计数），名额占满时按到达顺序等待至多 200 ms，仍没有名额则返回 `RATE_LIMITED`。租户之间不设先到先得的总名额：查询池占满时请求按到达顺序等待连接（pgxpool 的获取信号量为 FIFO），等待受请求截止时间约束；单个租户至多占 2 个连接，其他租户的请求至多等到某条查询结束（语句超时 3s），不会因别的租户的慢查询被拒。导出的计数与分页读取在 `device-task-export` 的步骤内执行，并发由该 durable 限定（每副本 1），计入消费者的连接预算，不占查询池与按租户的名额（第 12 节）。按套餐区分的配额与免预注册的产品设备数配额随 P4（D-N-11） | PG-46；product D14；SEC-25 |
 | D17 | **审计**：全部变更方法 `audit: true`，在业务事务内经 `pkg/audit.Recorder` 写 outbox；实体 `device`（`created`、`updated`、`deleted`、`enabled`、`disabled`、`secret_reset`、`secret_revealed`，P2 增加 `debug_requested`、`debug_failed`，D25）、`device_group`（`created`、`updated`、`deleted`、`devices_added`、`devices_removed`）、`device_import_task` / `device_export_task`（`created`、`canceled`、`download_url_generated`）、`device_import_upload`（`upload_url_generated`）。批量创建、批量查看与导入按设备逐条记录（每个被改动或暴露的资源一条）；导入建设备的审计操作者是任务创建者（任务行保存创建者快照），`device-dom-product` 清理用 `audit.SystemActor`。密钥类审计的前后值只含 `credential_revision`，不含密钥；签发 URL 的审计不含 URL（`audit.proto` 的两个摘要）；在线调试的审计不含报文内容（`DeviceDebugAuditSummary`）。`device.updated` 的前后值只含 `update_mask` 涉及的字段，`tags` 只含新增、删除或取值变化的键（标签合计 ≤ 4 KiB，前后值远小于 pkg/audit 单值 32 KiB 的上限） | ADR-0028；SEC-25、SEC-120 |
 | D18 | **鉴权**：grpcx 的 `Authorizer` 为 `pkg/authz.NewCallerAuthorizer`：USER / APP 委托 `authz.New(iamclient, authz.WithStrictServiceScopes())`；SERVICE 按 `internal.callers` 逐方法放行，放行与拒绝都计数。对外方法只接受 USER 与 APP（查看密钥只接受 USER）；内部方法只接受登记的 SERVICE。保留 `pkg/authz` 的平台管理员旁路（代租户运维），但 `RevealDeviceSecret`、`BatchRevealDeviceSecrets` 在 biz 中拒绝代租户主体（`HomeTenantID` 非空返回 `PERMISSION_DENIED`）：平台人员不能借旁路逐租户读出设备密钥，需要时由租户管理员操作。`DebugDevice`（P2）接受代租户主体：运维排查需要它，模拟数据不写入、不改变指令与设备状态，审计另有平台租户的副本。任务方法的权限码不覆盖设备本身：`GenerateDeviceImportUploadUrl`、`CreateDeviceImportTask` 另经 `Authorizer.Authorize` 校验 `device:device:create`，`CreateDeviceExportTask`、`GenerateDeviceExportTaskDownloadUrl` 另校验 `device:device:read`（service 层在调用 biz 前完成，缺少返回 `PERMISSION_DENIED`）。部门展开器装配到权限广播处理器（`NewPermissionHandler(az, expander, maxJump)`，与 product 传 nil 不同） | iam N-13、§8.4；API-121 |
 | D19 | **apigw 回放**：明文密钥与预签名 URL 字段标注 `SENSITIVITY_SECRET`；apigw 按响应消息的描述符静态判定能否回放（`Replayable`：响应中任何位置可能输出 SECRET 字段即不可回放），因此返回明文密钥或预签名 URL 的方法共 8 个不可回放：`CreateDevice`、`BatchCreateDevices`、`ResetDeviceSecret`、`RevealDeviceSecret`、`BatchRevealDeviceSecrets`、`GenerateDeviceImportUploadUrl`、`GenerateDeviceImportTaskDownloadUrl`、`GenerateDeviceExportTaskDownloadUrl`。任务资源不含 URL（只有 `TaskResultFile` 元数据），任务的创建与取消可以回放。apigw 对不可回放的方法只记「已完成」、同键重试返回 409（`completed_not_replayable`）；客户端此时按名称查询设备是否已建（需要密钥时查看（USER）或重置（APP）），或重新签发 URL（每次签发写审计）。8 个方法都是 `audit: true`，满足 apigw「已认证的非 GET 路由都由后端审计」的不变量。`DebugDevice`（P2）的响应只有 mid，可以回放：带同一 `Idempotency-Key` 重试得到首次的 mid，不会再注入一条，不可回放集合不变。apigw 设计 D10、§8.2 第 7 条中写死的不可回放集合（只有 iam 的 2 个）由 T7 改为当前全集（iam 2 个、product 2 个、device 8 个，以路由表一致性测试的期望集合为准），§17 的「新增后端时」一条补上该集合与人工确认要求 | apigw D10、§8.2 第 4、7 条；API-82 |
 | D20 | **P-N-6 结论：抽取**。iam 与 product 的列表、过滤、字段掩码、etag、分页、资源名解析与编码注册表逐字相同或已分叉（iam 的过滤仍有多字节截断缺陷），device 会是第三份拷贝（LAY-45）。作为前置任务 0059 在 device T1 之前实施：纯包 `pkg/listing`（biz 可引用）、`pkg/db` 的 `ApplyFilter` / `ApplyOrder` / `ApplyPage`、`pkg/pagination.Pager`、service 层的 `pkg/aip`（etag、掩码、资源名、`Codec`）；iam、product 改用后删除各自实现。device 的设备检索另用 `protocol/dsl` | product 附录 A P-N-6；PG-39；LAY-45 |
 | D21 | **P-N-7**：作为第一个前置任务 0058 实施（iam 改用 `pkg/authz.NewCallerAuthorizer` 与 `pkg/dekstore`，删除 iam 内的两份实现）；它与 P-N-6 都修改 iam，串行执行 | product 附录 A P-N-7 |
-| D22 | **P1、P2 不使用 Valkey**：限流按副本在进程内（D16，含 P2 的调试注入）；消费者幂等靠状态比较（D5、第 10 节）；没有验证码与 nonce。P4 动态注册需要的注册限速（`iot:rl:device:*`）与 nonce 去重（`iot:nonce:device:*`）随 P4 新增 Valkey ACL 用户（D-N-10） | 总体设计 §5.5；L-20 |
+| D22 | **P1～P3 不使用 Valkey**：限流按副本在进程内（D16，含 P2 的调试注入）；消费者幂等靠状态比较（D5、第 10 节）；没有验证码与 nonce。P4 的限速（`iot:rl:device:*`）、注册 nonce 去重（`iot:nonce:device:*`）与会话读取随 P4 新增 Valkey ACL 用户（第 8.4 节，D-N-10） | 总体设计 §5.5；L-20 |
 | D23 | **设备集合解析**：`InternalService.ResolveDeviceTargets(租户, 目标, 范围快照)` 把 DSL、分组、设备 ID 列表或某产品下的设备名列表（Jobs 的列表 / CSV 目标）解析为 `(device_id, product_id, device_name)` 的键集分页（每页 ≤ 1000；`device_name` 为 P2 新增），范围快照是发起者的数据范围（Job、OTA 由用户创建，执行时不能扩大到租户全部设备；device 信任白名单调用方给出的快照，只保证结果不超出快照）；data-api 的按设备元数据过滤（TD-23）、command 的单设备授权与 Jobs、connector 管理 API 的单设备授权、push 的订阅可见性（P2）、ota 用它（alarm 等需要时在接入时登记调用方白名单），结果不缓存在 device；需要在热路径上判断「设备是否属于某分组或条件」的下游（持续型 Job、以分组为目标的告警）不用它逐次查询，由 D-N-25 的变化通知增量维护 | TD-23、TD-42；API-71；SEC-52 |
 | D24 | **任务拆分**：前置任务 0058（P-N-7）、0059（P-N-6）、0060（`protocol/dsl`、`protocol/identity`、`protocol/tag`）、0061（`pkg/oss`、`pkg/crypto` 补强）、0062（`pkg/lro`）→ T1～T8（0063～0069、0075，第 19.1 节）；P2 为 DR-1～DR-6（第 19.2 节） | product D22 的拆分方式 |
 | D25 | **在线调试注入**（P2，第 6.13 节）：`DebugDevice` 校验设备可见、已启用、Topic 允许后，先提交审计，再把 `simulated = true` 的 `UplinkEnvelope` 同步发布到 `iot.up.{p}.sim` 并返回 mid。审计提交之前的步骤须在请求截止前 3.5 秒完成，否则返回 `UNAVAILABLE`、不注入。不校验报文内容；报文不超过 64 KiB；不经 outbox | 内容校验在 processor，device 再做一份会产生两套结论，且格式错误的报文正是调试对象；64 KiB 覆盖常见报文（MQ-24），`msg_log` 本身只保留 16 KiB 原文；经 outbox 会让报文在 PostgreSQL 中保留到清理期、结果受 relay 积压影响，发布失败也不能告诉调用方；预留的 3.5 秒容纳发布与失败审计，只要报文可能已经注入，调用方就能在请求时限内得到 mid；审计先于动作的做法同 [data 设计](data.md) §6.9 |
@@ -302,7 +302,7 @@ ws          = { " " | "\t" } ;
 | `name` | 资源名 | `=`、`!=` | `devices/<ID>` | `d.id = $v` | 主键 |
 | `create_time` | 时间 | `<`、`<=`、`>`、`>=` | RFC 3339 带时区（带引号，格式见第 5.5.3 节） | `d.created_at <op> $v` | `idx_device_tenant_id_created_at_id` |
 | `activate_time` | 时间 | 同上 | 同上 | `(d.activate_time IS NOT NULL AND d.activate_time <op> $v)`（未激活的设备不满足任何比较，`NOT` 之后满足） | 无 |
-| `firmware_version` | 版本 | 全部比较运算符 | 版本串（带引号，第 5.5.7 节） | **P1 不可用**（`rule=field_unavailable`）；P4 编译为可排序的版本键列比较（D-N-6） | P4 建索引 |
+| `firmware_version` | 版本 | 全部比较运算符 | 版本串（带引号，第 5.5.7 节） | P4 启用前返回 `rule=field_unavailable`。P4 启用后：`!=` → `d.fw_version_key IS DISTINCT FROM $k`，其他 → `(d.fw_version_key IS NOT NULL AND d.fw_version_key <op> $k)`，`$k` 为 `dsl.VersionKey` 的结果（D-N-6）。引用它的动态分组不能用于规则范围，持续型 Job 的目标条件也不能使用它（[P4 跨服务契约](p4-contracts.md)第 7.2 节） | P4 新增 `idx_device_tenant_id_fw_version_key` |
 
 - 字段名小写；枚举取值区分大小写；未登记的字段、运算符一律 `INVALID_ARGUMENT`（metadata `field.filter` 写明字节位置与 `rule`）；取值不符合字段格式（如 `name="abc"`、`group="<裸 ID>"`、productKey 含非法字符）为 `rule=value_invalid`，不静默返回空结果。
 - 取值形式：枚举（`state`）只接受裸值；文本、资源名、时间、版本只接受带引号字符串；形式不符为 `value_invalid`，规范形式因此唯一。资源名为 `{集合}/{uuid}`，uuid 只接受 36 字符小写带连字符形式（与 API 输出一致，不做大小写归一）。
@@ -355,7 +355,7 @@ ws          = { " " | "\t" } ;
 
 #### 5.5.7 版本序（`firmware_version`，P1 冻结语义，P4 启用）
 
-`firmware_version` 是设备默认模块（OTA 模块 `default`）上报的固件版本（协议 §8.1 `/ota/device/inform`，由 ota 写入 device，P4）。版本串的格式为 `main [ "+" build ]`：`main` 与 `build` 都是以 `.` 或 `-` 分隔的非空段，段只含 `[A-Za-z0-9_]`；不另设长度上限（DSL 中受单值 256 字节约束）；不合法时 `rule=value_invalid`（`dsl.ErrInvalidVersion`）。比较按「版本序」：`main` 按 `.`、`-` 切分为段；两边逐段比较，数字段（`^[0-9]{1,9}$`）按数值，其他段按字节序，数字段小于非数字段；缺少的段视为 `0`；`+` 之后的构建元数据不参与比较。例：`1.2` = `1.2.0` < `1.2.1` < `1.10`；`1.2.0-rc1` 与 `1.2.0` 比较时，第 4 段 `rc1`（非数字）> 缺失的 `0`，因此 `1.2.0-rc1` > `1.2.0`（与 SemVer 的预发布规则不同，平台不区分预发布语义）。`protocol/dsl.VersionKey(v)` 把版本串编码为保持该顺序的字节串（P1 冻结）：去掉末尾取值为 0 的数字段（相等的版本编码相同）后逐段输出，数字段为 `0x01` + 4 字节大端数值，非数字段为 `0x02` + 原字节 + `0x00`，编码没有前缀歧义；P4 写入 `device.fw_version_key` 并建索引，SQL 比较该列；P1 的 fuzz 断言 `VersionKey` 的字节序与逐段比较一致，单测以 golden 用例固定编码字节。
+`firmware_version` 是设备默认模块（OTA 模块 `default`）上报的固件版本（协议 §8.1 `/ota/device/inform`。P4 由 ota 发布模块变化记录，device 的消费者 `device-ota` 写入，见 [OTA 设计](ota.md)第 6.10 节）。版本串的格式为 `main [ "+" build ]`：`main` 与 `build` 都是以 `.` 或 `-` 分隔的非空段，段只含 `[A-Za-z0-9_]`；不另设长度上限（DSL 中受单值 256 字节约束）；不合法时 `rule=value_invalid`（`dsl.ErrInvalidVersion`）。比较按「版本序」：`main` 按 `.`、`-` 切分为段；两边逐段比较，数字段（`^[0-9]{1,9}$`）按数值，其他段按字节序，数字段小于非数字段；缺少的段视为 `0`；`+` 之后的构建元数据不参与比较。例：`1.2` = `1.2.0` < `1.2.1` < `1.10`；`1.2.0-rc1` 与 `1.2.0` 比较时，第 4 段 `rc1`（非数字）> 缺失的 `0`，因此 `1.2.0-rc1` > `1.2.0`（与 SemVer 的预发布规则不同，平台不区分预发布语义）。`protocol/dsl.VersionKey(v)` 把版本串编码为保持该顺序的字节串（P1 冻结）：去掉末尾取值为 0 的数字段（相等的版本编码相同）后逐段输出，数字段为 `0x01` + 4 字节大端数值，非数字段为 `0x02` + 原字节 + `0x00`，编码没有前缀歧义；P4 写入 `device.fw_version_key` 并建索引，SQL 比较该列；P1 的 fuzz 断言 `VersionKey` 的字节序与逐段比较一致，单测以 golden 用例固定编码字节。
 
 ### 5.6 分组
 
@@ -371,7 +371,7 @@ ws          = { " " | "\t" } ;
 | 查看成员 | 不提供单独的成员列表方法：`ListDevices(filter='group="deviceGroups/<ID>"')`，结果按调用方数据范围过滤；动态分组同样适用 |
 | 设备所在的分组 | `ListDeviceGroups(filter='device="devices/<ID>"')`（只返回静态分组；动态分组需要逐个求值，不提供）。先用 `ScopeFilter.Allows` 校验该设备对调用方可见，不存在、已删除或不可见时返回空列表，与设备不存在不可区分（SEC-52） |
 | 数据范围 | 分组本身不受数据范围约束（租户内共享的定义）；成员的可见性按设备的数据范围（D9）。`member_count` 是全组的成员数（含调用方范围外的设备），只暴露数量，第 14 节登记为接受的信息暴露 |
-| Job 目标 | command 保存目标（DSL 或分组资源名），在 Job 开始与续跑时经 `ResolveDeviceTargets` 解析（第 6.11 节）；分组的后续变化是否影响运行中的一次性 Job 由 command 设计决定。持续型 Job（P4）与以分组为目标的告警需要「设备加入分组或标签变化」的信号，由 D-N-25 提供（P1 不发布分组与设备属性的变化事件） |
+| Job 目标 | command 保存目标（DSL 或分组资源名），在 Job 开始时经 `ResolveDeviceTargets` 一次解析完毕（第 6.11 节）；分组的后续变化不影响运行中的一次性 Job（[Jobs 设计](p4-jobs.md)第 3.2 节）。持续型 Job（P4）与以分组为目标的告警需要「设备加入分组或标签变化」的信号，由 D-N-25 提供（P1 不发布分组与设备属性的变化事件） |
 
 ### 5.7 导入导出的文件格式
 
@@ -560,7 +560,7 @@ sequenceDiagram
   G-->>C: 200（apigw 不保存响应体，同键重试返回 409）
 ```
 
-- **加锁顺序**（全部写事务统一）：产品排队锁与产品状态行 → 设备行（多台时按 id 升序）→ 分组行（多个时按 id 升序）→ 分组成员行与连接状态行 → 租户用量行 → 规则范围时钟行（最后）。各事务按此顺序：
+- **加锁顺序**（全部写事务统一）：产品排队锁与产品状态行 → 设备行（多台时按 id 升序）→ 分组行（多个时按 id 升序）→ 分组成员行与连接状态行 → 租户用量行 → 规则范围时钟行（最后）。P4 在租户用量行之前增加影子行、配置行、文件行与产品自动注册计数行，在它之后增加注册来源与异常窗口行、通知行，完整次序见[网关与子设备](p4-gateway.md)第 5.3 节。各事务按此顺序：
 
   | 事务 | 加锁步骤 |
   |---|---|
@@ -568,7 +568,7 @@ sequenceDiagram
   | 删除设备（用户删除；`device-dom-product` 每批按设备 id 排序） | （产品清理时先取产品排队锁（独占）与产品状态行 `FOR UPDATE`）→ 设备行 `FOR UPDATE` → 查出该设备所在的静态分组，按 id 排序后对分组行 `FOR UPDATE`（跳过已删除的分组；`device-dom-product` 对整批设备所在的全部分组一次排序加锁，再逐台删除，批次之间不因分组顺序互等）→ 删除成员行、各分组 `member_count` 减去对应行数 → 删除连接状态行 → 用量行 → 规则范围时钟行 |
   | 分组成员增删 | 设备行按 id 排序 `FOR KEY SHARE`（加锁后复核未删除）→ 分组行 `FOR UPDATE` → 成员行 → 分组的 `member_count` |
   | 删除分组 | 分组行 `FOR UPDATE` → 分批删除成员行 → 用量行（分组数 − 1） |
-  | 状态事件（第 6.6 节） | 设备行 `FOR KEY SHARE`（加锁后复核未删除）→ 连接状态行 UPSERT → 需要时更新设备行的激活时间 |
+  | 状态事件（第 6.6 节） | 设备行 `FOR KEY SHARE`（加锁后复核未删除）→ 连接状态行 UPSERT → 需要时更新设备行的激活时间。P4 改为：批内有设备需要写激活时间时，整批设备行按 id 排序 `FOR NO KEY UPDATE`，避免在事务内升级行锁（[网关与子设备](p4-gateway.md)第 5.3 节） |
 
   建设备对产品状态行只持共享锁，多个建设备事务互不阻塞。产品排队锁是按租户与产品取键的事务级 advisory lock，按到达顺序授予：建设备等待用量行时仍持有共享锁，只靠行锁时持续重叠的 `FOR SHARE` 会让写墓碑一直等待；有了排队锁，墓碑事务开始等待后，新的建设备事务排在它之后。`FOR KEY SHARE` 与更新激活时间、分组成员增删互不阻塞，只与删除设备的 `FOR UPDATE` 串行化，因此成员增删与状态事件不会给已删除的设备留下成员行或连接状态行；用量行与规则范围时钟行在事务末尾更新，持锁最短。所有事务都按同一方向取锁，不形成环（PG-44）。
 - 产品存在性在事务前经缓存判断（快速失败），产品删除与建设备的竞态由墓碑行在事务内串行化（第 6.5 节），不依赖缓存。
@@ -660,7 +660,7 @@ sequenceDiagram
 | 修改昵称、标签、位置、部门；查看密钥；分组变化 | P1 不发布（认证上下文不受影响，P1 没有消费方）；标签、部门与分组成员的变化事件随 D-N-25 以兼容新增的方式发布 | — | — |
 
 - 删除允许墓碑产品下的设备（P-N-2）；删除后同名设备可以再创建（D2）。
-- 删除 saga 的回执与设备行清理在 P4（D-N-5）；P1 的软删除行保留（不含密文），不出现在任何 API 中，P4 上线时据此补清此前删除的设备；增长上界与监控见第 12 节。
+- 清理回执与设备行的物理删除在 P4（D-N-5，[清理与注销](p4-purge.md)第 7.1 节）；P1 的软删除行保留（不含密文），不出现在任何 API 中，P4 的批次循环按 `purge_id` 为空补清此前删除的设备；增长上界与监控见第 12 节。
 
 ### 6.5 产品删除：`device-dom-product`（P-N-2）
 
@@ -930,7 +930,7 @@ sequenceDiagram
 
 - 协议 §2.7.1 要求证书 CN 为 `{pk}.{dn}`、连接时校验「证书指纹已绑定到该设备」。pki 在签发前经本接口确认设备存在、属于该租户并在发起者的数据范围内，再把指纹绑定到返回的 `device_id`；同名设备删除后重建时 `device_id` 不同，旧证书不能冒充新设备（D2）。
 - 这一前提在连接时由 connector 兑现（D-N-23，P2）：connector 按证书指纹从 pki 取得绑定的 `device_id`（接口与失效规则见 ADR-0039，缓存与时限由 connector 设计给出），与认证上下文的 `device_id` 比较，不一致即拒绝。device 不存指纹，也不参与这一比较。
-- 设备发起的证书轮换（协议 §7.6，P4）没有用户主体与范围快照：pki 以上行消息中经认证的 `device_id` 为准，不得按 `(pk, dn)` 调用本接口重新解析，否则同名重建后旧设备会拿到新设备的 `device_id`；轮换时核实设备仍存在所用的接口在 P4 以兼容新增方式提供（D-N-24）。
+- 设备发起的证书轮换（协议 §7.6，P4）没有用户主体与范围快照：pki 以上行消息中经认证的 `device_id` 为准，不得按 `(pk, dn)` 调用本接口重新解析，否则同名重建后旧设备会拿到新设备的 `device_id`；轮换时经 P4 新增的 `BatchGetDeviceStatus` 核实设备仍存在且未禁用（D-N-24）。
 - 调用方白名单只有 pki；不返回密钥；禁用的设备照常返回（`disabled=true`），是否签发由 pki 决定。证书吊销由 pki 负责。pki 在 P1 不消费 `dom.device.device.deleted` 自动吊销证书；证书仍绑定旧 `device_id`，设备已删除时 connector 取不到认证上下文，同名重建后绑定的 `device_id` 与认证上下文不一致，两种情况都拒绝连接（pki 设计第 5.3 节、ADR-0039，D-N-19）。
 
 ### 6.13 在线调试注入（P2）
@@ -1239,12 +1239,12 @@ erDiagram
 | `tenant_data_key` | `pkg/dekstore` | 与 product 相同 | 每租户数行 |
 | `mq_outbox` / `mq_inbox` | `pkg/mq/outbox.SchemaUp`（PG-21；device 的消费者以状态比较实现幂等，P1 不写 `mq_inbox`） | — | — |
 
-- 软删除的设备保留设备行（P4 saga 清理，并用于 P4 上线时补清此前删除的设备，D-N-5），但密文在删除事务内清空；它的连接状态行与分组成员行在删除事务内物理删除。名称唯一约束是部分唯一索引，删除后可复用（D2）；`ON CONFLICT` 重复其谓词（PG-33）。
+- 软删除的设备保留设备行（P4 清理完成 30 天后物理删除，并用于 P4 上线时补清此前删除的设备，D-N-5），但密文在删除事务内清空；它的连接状态行与分组成员行在删除事务内物理删除。名称唯一约束是部分唯一索引，删除后可复用（D2）；`ON CONFLICT` 重复其谓词（PG-33）。
 - 用量表按 PG-46 原子计数：首次使用时 `INSERT … ON CONFLICT (tenant_id) DO NOTHING` 建行；增加用 `UPDATE … SET device_count = device_count + $n WHERE tenant_id = $1 AND device_count + $n <= $limit RETURNING …`，没有返回行即 `QUOTA_EXCEEDED`；减少直接减（`CHECK >= 0` 兜底）；当日上传数用 `SET upload_count = CASE WHEN upload_day = $today THEN upload_count + 1 ELSE 1 END, upload_day = $today WHERE … AND (upload_day IS DISTINCT FROM $today OR upload_count < $limit)`，当日导出任务数（`export_day` / `export_count`）同理；放在事务最后（第 6.1 节加锁顺序）。
 - 设备行上频繁变化的只有连接状态，已拆到 `device_connectivity`；`activate_time` 只在为空或有更早的事件时写入，稳态下不更新（PG-62）。状态事务对设备行的 `FOR KEY SHARE` 只写锁标记，不产生新的元组版本。
 - `device_connectivity` 的状态切换会修改带索引的 `state` 列，不能走 HOT 更新：每次切换写一个新的堆元组并在三个索引（主键、唯一键、状态索引）中各插一项，因此表参数调低 autovacuum 的触发比例与代价延迟，及时回收死元组；状态尖峰下的索引膨胀列入 D-N-16 的压测观察项。
 - `tags` 的条数与键值长度由应用校验，数据库只保证类型（对象）。`tags` 不建索引：`@>` 与 `?` 不是 LEAKPROOF，应用账号在 FORCE RLS 下不能以它们走 GIN（第 5.5.2 节表后说明），平台不为内置函数加 LEAKPROOF（ADR-0038、PG-77、PG-17 的例外），DSL 的 `tags.<key>` 条件在 `tenant_id` 打头的索引范围内过滤（第 8.6 节）。T1 建立的 `idx_device_tags` 由迁移 `20261207020100_drop_device_tags_index.sql` 删除（改动记录 0073）。
-- 迁移版本段见第 19 节；角色名参数化的 GRANT、`tenant_data_key` 与 `device_task` 的平台策略（只有 SELECT，第 8.3 节）以 goose Go 迁移实现（同 product）。GRANT 撤销应用账号对 `device`、`device_product_state` 的 `DELETE` 与 `TRUNCATE`：设备行只软删除，由 P4 删除 saga 清理（D-N-5，届时以新迁移授予）；产品墓碑不可撤销（第 7.3 节）。
+- 迁移版本段见第 19 节；角色名参数化的 GRANT、`tenant_data_key` 与 `device_task` 的平台策略（只有 SELECT，第 8.3 节）以 goose Go 迁移实现（同 product）。GRANT 撤销应用账号对 `device`、`device_product_state` 的 `DELETE` 与 `TRUNCATE`：设备行只软删除，P4 由专用的 `device_purge` 角色物理删除（D-N-5），应用账号的权限不变；产品墓碑不可撤销（第 7.3 节）。
 
 #### 8.2.1 计数与行号的兼容扩展
 
@@ -1265,15 +1265,19 @@ erDiagram
 | 平台任务 | 账号与方式 | 审计 |
 |---|---|---|
 | 任务清理（leader `task-cleanup.device`，每小时，T5 构造）：找出结束超过 `task.retention`（30 天）的任务（`idx_device_task_end_time`）与超过 `task.stuck_after` 未推进的排队中、运行中任务（`idx_device_task_state_progress_time`）；之后逐个租户删除过期任务行，把卡住的任务置为 FAILED（经终态钩子删除暂存行、扣减活动任务计数） | 跨租户的只有只读列出：`device_platform` + `db.AsPlatform` 读取 `(tenant_id, id)`，`device_task` 的平台策略只授予 SELECT；删除与置失败在应用账号的 `InTx(tenant)` 中执行（与 iam 孤儿 DEK 清理「平台只读列出、租户池写入」相同），`device_tenant_usage`、`device_import_row` 不需要平台策略 | 每次运行在平台租户写一条 `audit.device.device_task.cleaned`（删除数、置失败数） |
-| DEK 重新包装（KEK 轮换） | 随 KEK 轮换工具（L-25）提供运维子命令，P1 不提供（D-N-17） | — |
+| DEK 重新包装（KEK 轮换） | P4 提供运维子命令（L-25、D-N-17） | — |
+
+P4 增加三项平台任务，随实施任务登记到上表：过期文件清理 `file-cleanup.device`（[设备数据与文件](p4-device-ops.md)第 7.3 节），删除清理 `purge.device`（[清理与注销](p4-purge.md)第 9.4 节），通知派发器枚举到期租户（[网关与子设备](p4-gateway.md)第 5.10 节）。
 
 device 没有平台级表，也没有路由表（D2）。
 
 ### 8.4 Valkey key
 
-P1 不涉及（D22）。P4 动态注册引入时登记：`iot:rl:device:*`（注册限速，`pkg/ratelimit`）、`iot:nonce:device:*`（注册 nonce 15 分钟去重，`authn.NewValkeyNonceStore`），新增 Valkey ACL 用户 `device`（D-N-10）。
+P1～P3 不涉及（D22）。P4 登记：`iot:rl:device:*`（注册、拓扑请求、标签、影子与上传会话限速，`pkg/ratelimit`）、`iot:nonce:device:*`（注册 nonce 15 分钟去重，`authn.NewValkeyNonceStore`），只读 `iot:sess:*`（经 `pkg/session` 查询设备会话）。新增 Valkey ACL 用户 `device`，见 [P4 跨服务契约](p4-contracts.md)第 8.1 节（D-N-10）。
 
 ### 8.5 S3 对象
+
+P4 起另用 bucket `iot-files` 保存远程配置与设备文件，由数据库记录驱动的选主任务清理，不依赖生命周期规则，见[设备数据与文件](p4-device-ops.md)第 7.3、7.4 节。本节其余内容只针对导入导出。
 
 bucket `iot-exports`（ADR-0013；生命周期 7 天与「未完成分片上传 1 天后中止」）。两条规则是生产部署的前置条件：生产对象存储是同一部署环境内自托管的 SeaweedFS 集群（ADR-0037，禁止外部云存储服务），部署（P5 的基础设施代码或安装流程，D-N-26）须包含执行生命周期的 `weed admin` 与 `weed worker`、配置两条规则，并实测规则确实执行；本地开发的单进程 SeaweedFS 由 0061 在 `deploy/seaweedfs/init-buckets.sh` 写入同样的两条规则并以实际行为实测（0061 第 2.3 节）：SeaweedFS 4.52 支持这两条规则，执行者是 `weed admin` 调度的 `weed worker -jobType=s3_lifecycle`；本地 compose 的 `weed server` 不包含这两个进程，只保存规则、不执行，开发环境的残留对象与未完成分片上传保留到删除数据卷（`make clean-data CONFIRM=1`，即 `docker compose down -v`）为止（`docs/ops/local-environment.md` 第 6.5 节）。生产存储上两条规则的配置与实测是附录 A D-N-26 的交付物（P5）。device 不另建对象清理任务，正常运行时就依赖生命周期删除的对象有：全部导入、导出结果文件（7 天后过期）；签发后未被任务引用的上传对象、排队中就被取消的导入任务的源文件，以及首步判定文件整体不合法（任务直接失败、没有后续步骤）或首步之后源文件删除失败的源文件；step 0 在 `Prepare` 中已 `CreateMultipartUpload`、但事务内发现任务已取消或消息重投而没有记入检查点的分片上传，以及进程崩溃留下的未完成分片（1 天后中止）。`AfterTerminal` 只中止已记入检查点的分片上传。因此第 12 节的存储上界以这两条规则生效为前提：
 
@@ -1518,7 +1522,7 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 | 24 | `DEVICE_EXPORT_LIMIT_EXCEEDED` | FAILED_PRECONDITION | 导出行数超过上限（任务的 `error`）。metadata `limit` |
 | 25 | `DEVICE_TASK_FILE_UNAVAILABLE` | FAILED_PRECONDITION | 签发下载地址时结果文件不可下载。metadata `file`（`failures`、`result`、`devices`）、`rule`：`not_ready`（任务尚未结束，稍后再试）、`absent`（已结束但没有该文件：导入无对应行或走不生成文件的终态路径，导出已失败或已取消；不会再有文件）、`expired`（已按生命周期过期） |
 
-公共原因复用：etag 冲突 `CONFLICT`；配额 `QUOTA_EXCEEDED`（metadata `quota`：`devices_per_tenant`、`device_groups_per_tenant`、`devices_per_static_group`、`active_tasks_per_tenant`、`import_uploads_per_tenant_per_day`、`export_tasks_per_tenant_per_day`）；批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 `RATE_LIMITED`（metadata `retry_after_ms`）；字段格式与 DSL `INVALID_ARGUMENT`（`field.*`，DSL 为 `field.filter`）；查询超时 `TIMEOUT`；在线调试注入没有得到 PubAck 时为 `TIMEOUT`（metadata `mid`），发布之前没有在时限内完成时为 `UNAVAILABLE`（第 6.13 节）。biz 在 `internal/biz/errors.go` 声明同名哨兵，`internal/service/errors_test.go` 遍历 `DeviceErrorReason_name` 校验一致，并向 `errorx.Catalog` 注册中英文模板。设备侧错误码：6601（已激活）、6200～6206（子设备）、6300～6302（影子）等随 P4 能力以兼容新增的 reason 登记到协议 §4.5（附录 A）。
+公共原因复用：etag 冲突 `CONFLICT`；配额 `QUOTA_EXCEEDED`（metadata `quota`：`devices_per_tenant`、`device_groups_per_tenant`、`devices_per_static_group`、`active_tasks_per_tenant`、`import_uploads_per_tenant_per_day`、`export_tasks_per_tenant_per_day`）；批量操作、密钥操作设备数、在线调试注入与按租户的范围查询并发的限流 `RATE_LIMITED`（metadata `retry_after_ms`）；字段格式与 DSL `INVALID_ARGUMENT`（`field.*`，DSL 为 `field.filter`）；查询超时 `TIMEOUT`；在线调试注入没有得到 PubAck 时为 `TIMEOUT`（metadata `mid`），发布之前没有在时限内完成时为 `UNAVAILABLE`（第 6.13 节）。biz 在 `internal/biz/errors.go` 声明同名哨兵，`internal/service/errors_test.go` 遍历 `DeviceErrorReason_name` 校验一致，并向 `errorx.Catalog` 注册中英文模板。设备侧错误码：6601（已激活）、6200～6206（子设备）、6300～6302（影子）等随 P4 能力以兼容新增的 reason 登记到协议 §4.5（附录 A）：网关与子设备见[网关与子设备](p4-gateway.md)第 8.3 节，动态注册见[设备凭据](p4-credentials.md)第 12.3 节，影子、远程配置与设备文件见[设备数据与文件](p4-device-ops.md)第 8.3 节。
 
 ### 9.7 校验、幂等与兼容性
 
@@ -1527,7 +1531,7 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 - **`request_id`**：按 API-80，Create、有副作用的自定义方法（含只写审计与扣减限额的查看密钥、签发上传与下载地址）与批量方法都带 OPTIONAL 的 `request_id`；没有 `request_id` 的写方法只有 Update 与 Delete（AIP-155 不要求）。
 - **限流**：批量创建、批量查看密钥、分组成员增删、生成上传地址、创建导入与导出任务、密钥操作设备数、在线调试注入与范围查询（DSL 列表与计数、设备集合解析）的并发按租户限流（D16；范围查询只在本租户超出时被拒，查询池满时排队而不拒绝），超出返回 `RATE_LIMITED`，在事务之前判定、没有副作用，apigw 按「确定未执行」释放幂等占位（API-82）。
 - **响应大小**（apigw 的 gRPC 客户端接收上限 4 MiB，超过时 apigw 在本地返回 `RESOURCE_EXHAUSTED` 并按结果未知处理，对已提交的批量创建意味着明文密钥丢失，因此按最坏情况给出上界）：单台 `Device` 的 protobuf 编码最坏约 5.3 KiB（标签键值合计 ≤ 4096 字节加 100 个 map 条目约 400 字节的开销；其余字段：资源名、产品、productKey、设备名、≤ 64 字符的昵称（≤ 256 字节）、位置、部门、连接状态、三个时间与 etag，合计约 0.8 KiB）。`ListDevicesResponse` 500 台约 2.6 MiB；`BatchCreateDevicesResponse` 500 项（每项加 34 字节的密钥）约 2.7 MiB；`BatchRevealDeviceSecretsResponse` 500 项约 80 KB。三者都小于 4 MiB，且与请求体大小（apigw `max_body_bytes` 4 MiB）无关；标签合计上限（D10）是这一上界的前提，放宽它时须同时缩小这几个方法的批量上限。这些响应超过 apigw 幂等记录的 `max_response_bytes`，本来也不可回放。
-- **兼容性**：P2 的变化都是兼容新增：`DeviceService.DebugDevice`、`DeviceConnectivity.epoch`、错误原因 `DEVICE_DEBUG_TOPIC_NOT_ALLOWED` 与审计摘要 `DeviceDebugAuditSummary`，不需要迁移（`device_connectivity` 已有 `epoch` 列）。P4 的拓扑、影子、远程配置、文件、动态注册以新服务或新方法兼容新增；`Device` 新增字段只做兼容新增（如 P4 的固件版本、设备上报标签）；P4 的 JITP 建设备（D-N-20）与删除核实（D-N-5）以 `InternalService` 的新方法兼容新增。
+- **兼容性**：P2 的变化都是兼容新增：`DeviceService.DebugDevice`、`DeviceConnectivity.epoch`、错误原因 `DEVICE_DEBUG_TOPIC_NOT_ALLOWED` 与审计摘要 `DeviceDebugAuditSummary`，不需要迁移（`device_connectivity` 已有 `epoch` 列）。P4 的拓扑、影子、远程配置、文件、动态注册以新服务或新方法兼容新增；`Device` 新增字段只做兼容新增（如 P4 的固件版本、设备上报标签）；P4 的 JITP 建设备（D-N-20）与删除核实（D-N-5）以 `InternalService` 的新方法兼容新增，全部内部方法与字段编号见 [P4 跨服务契约](p4-contracts.md)第 4、7 节。
 
 ## 10. 事件
 
@@ -1537,7 +1541,7 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 |---|---|---|---|---|---|
 | `DOMAIN` | `dom.device.device.changed` | `iot.device.device.changed.v1` | `DomainEvent` + `DeviceChangedPayload` | 设备所属租户 | **connector 各副本 core 订阅**（P2，MQ-19 第四项受控例外，ADR-0035）：失效认证上下文缓存；P1 无订阅方 |
 | `DOMAIN` | `dom.device.device.access_revoked` | `iot.device.device.access_revoked.v1` | `DomainEvent` + `DeviceAccessRevokedPayload` | 同上 | connector（P2，durable `connector-dom-device`）：按会话注册表踢线；P1 无消费者 |
-| `DOMAIN` | `dom.device.device.deleted` | `iot.device.device.deleted.v1`（已在 MQ ce-type 表登记，本设计补充载荷） | `DomainEvent` + `DeviceDeletedPayload` | 同上 | P4 删除 saga 的参与方（data 删子表、command 清离线队列、ota 等，执行不可逆清理前向 device 核实，D-N-5）；pki 在 P1 不据此自动吊销证书（pki 设计第 5.3 节，D-N-19）；P1 无消费者 |
+| `DOMAIN` | `dom.device.device.deleted` | `iot.device.device.deleted.v1`（已在 MQ ce-type 表登记，本设计补充载荷） | `DomainEvent` + `DeviceDeletedPayload` | 同上 | 只作通知，没有消费者。pki 不据此自动吊销证书（pki 设计第 5.3 节，D-N-19）。P4 的跨服务清理使用 `dom.device.device.purge_requested`，pki 随清理请求吊销证书（[清理与注销](p4-purge.md)第 11 节，D-N-5） |
 | `TASKS` | `task.device.import`、`task.device.export` | `iot.device.import.step_scheduled.v1`、`iot.device.export.step_scheduled.v1`（与 subject 的 token 对应，MQ-29） | `iot.event.v1.TaskStep`（平台通用的任务步骤消息，ADR-0036；`task_id`、`kind`、`step`） | 任务所属租户 | device 自身（`device-task-import`、`device-task-export`） |
 | `AUDIT` | `audit.device.{entity}.{action}`（entity：`device`、`device_group`、`device_import_task`、`device_export_task`、`device_import_upload`、`device_task`；action 见 D17 与第 8.3 节） | `iot.audit.record.created.v1` | `iot.event.v1.AuditRecord` | 资源所属租户；任务清理为平台租户 | iam（`iam-audit`） |
 | `UPLINK_{p}` | `iot.up.{p}.sim`（P2，`mq.UplinkSimSubject`） | `iot.connector.uplink.received.v1` | `UplinkEnvelope`（`simulated = true`，第 6.13 节）；`Nats-Msg-Id` 为信封 mid | 设备所属租户 | processor（`processor-uplink`） |
@@ -1561,7 +1565,7 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 |---|---|---|---|
 | `device.changed` | `device` | 设备 `revision` | 只用于失效：按 `(device_id, revision)` 记录已观测值，`device_id` 相同时只提升 revision 并丢弃小于它的缓存条目，`device_id` 不同（同名重建）时直接替换、不计回退告警；`CHANGE_CREATED` 无条件清除负缓存；重复、乱序、丢失都安全（丢失由 TTL 兜底，吊销由 `access_revoked` 与吊销水位保证，ADR-0035） |
 | `device.access_revoked` | `device` | 设备 `revision` | connector 先把 `revision` 写成该设备的吊销水位（按 `device_id` 存键，事件只提升水位；回源的权威结果低于水位时由 connector 下调并告警，ADR-0035 约定 4），再按 `(device_id, revision)` 判断：只断开 `device_id` 与事件相同、且建立时读到的 `revision` 小于事件值的会话（同名重建的新会话与已基于新状态建立的会话不踢）；重复执行无副作用 |
-| `device.deleted` | `device` | 删除时的 `revision` | 终态，天然幂等（P4 saga 各参与方幂等清理） |
+| `device.deleted` | `device` | 删除时的 `revision` | 终态，天然幂等。只作通知，不得据此执行不可逆清理 |
 
 **大小**：三个领域事件约 250 字节；`TaskStep` 约 100 字节。审计记录中可能较大的有两类：500 个资源名的成员摘要约 25 KB；`device.updated` 的前后值各至多约 5 KB（标签合计 ≤ 4 KiB，D10），整条记录远小于 MQ-24 的 64 KB 建议上限与 pkg/audit 单值 32 KiB 的上限。
 
@@ -1663,8 +1667,8 @@ DOMAIN、AUDIT、TASKS、DLQ、EVENTS 各分区 的 MaxBytes、流量假设和�
 | 导出 | 10 万行约 20 MB：3 个分片步骤 + 首尾两步，合计约 20～40 秒；单步 ≤ 约 15 秒 | 键集每页 1000，约 8 MiB 一个分片 | T5 |
 | 列表计数 | `total_size` 最多数到 100000：不带过滤最坏约 100 ms（仅索引扫描）；带 `state=STATE_ONLINE` 约 0.5～1 秒（半连接，约 10 万次主键探测）；带无索引条件时受 3s 语句超时约束（第 8.6 节） | 时间索引；连接状态索引 | T2 EXPLAIN |
 | PG 连接 | 每副本：业务池 24（消费者与北向的点查询、写操作共用，分组的读取与列表（每租户 ≤ 1000 行，租户内的小查询）与在线调试注入也在其中：`device-status` 16、`device-dom-product` 1、任务步骤各 1（导出的计数与分页读取在其中），消费者合计至多 19，其余至少 5 个留给北向的点查询与写操作；范围查询不进业务池，慢查询再多，建设备、启停、重置也不排队等连接）+ 查询池 8（DSL 列表与计数、设备集合解析）+ 内部池 8 + DEK 池 4 + 平台池 2；每副本合计 46，2 副本 92，加 migrator 2 ≈ 94，经 PgBouncer；DEK 池 `min_conns` 0（不继承业务池） | PG-68；0049 的教训 | P2 压测 |
-| 查询池 | 正常负载（Little 定律，并发 = 到达率 × 耗时）：北向 < 200/s 中列表约 50/s，每次列表加截断计数平均约 0.2 秒（不带过滤约 0.1 秒，带 `state` 条件 0.5～1 秒），合计约 10 个并发，2 副本各约 5 个；设备集合解析每页约 20 ms，P2 的 Job 与 data-api 合计 < 50 页/秒，约 1 个并发；P2 另有 command 的单设备授权（稳态 < 100 次/秒，单个 `device_ids` 的主键查找约 2 ms，command 侧 10 s 短时缓存）与 push 的订阅可见性刷新（按 5 分钟摊平约 33 次/秒，部门树变化时按范围快照合并、每副本每租户并发 ≤ 1），合计约 1 个并发（[P2 数据面共享契约](data-plane.md) §13.3）。每副本约 6 个并发，查询池 8 个连接有约 1.3 倍余量。异常负载：单个租户至多占 2 个连接（北向）加 2 个（设备集合解析），占满一个副本的查询池需要 4 个租户、或 2 个租户同时占满两类名额，并持续发出 3 秒的慢查询；即使占满，其他请求也只是按到达顺序等待，至多等到某条查询结束（≤ 3 秒），不会被拒，按租户的名额又使同一租户的后续请求排在已等待的请求之后；排队超过请求截止时间时返回 `TIMEOUT` | 第 8.6 节的耗时；FIFO 等待 | T2 EXPLAIN；P5 压测 |
-| 软删除的设备行 | 每次删除留下一行（不含密文，约 400 字节，部分索引不含它），P1～P3 的上界等于累计删除数：100 万次删除约 0.4 GB | 由 P4 删除 saga 清理（D-N-5）；监控 `iot_device_devices_deleted_total` 的速率与 PG 表大小 | — |
+| 查询池 | 正常负载（Little 定律，并发 = 到达率 × 耗时）：北向 < 200/s 中列表约 50/s，每次列表加截断计数平均约 0.2 秒（不带过滤约 0.1 秒，带 `state` 条件 0.5～1 秒），合计约 10 个并发，2 副本各约 5 个；设备集合解析每页约 20 ms，P4 的 Job 与 data-api 合计 < 50 页/秒，约 1 个并发；P2 另有 command 的单设备授权（稳态 < 100 次/秒，单个 `device_ids` 的主键查找约 2 ms，command 侧 10 s 短时缓存）与 push 的订阅可见性刷新（按 5 分钟摊平约 33 次/秒，部门树变化时按范围快照合并、每副本每租户并发 ≤ 1），合计约 1 个并发（[P2 数据面共享契约](data-plane.md) §13.3）。每副本约 6 个并发，查询池 8 个连接有约 1.3 倍余量。异常负载：单个租户至多占 2 个连接（北向）加 2 个（设备集合解析），占满一个副本的查询池需要 4 个租户、或 2 个租户同时占满两类名额，并持续发出 3 秒的慢查询；即使占满，其他请求也只是按到达顺序等待，至多等到某条查询结束（≤ 3 秒），不会被拒，按租户的名额又使同一租户的后续请求排在已等待的请求之后；排队超过请求截止时间时返回 `TIMEOUT` | 第 8.6 节的耗时；FIFO 等待 | T2 EXPLAIN；P5 压测 |
+| 软删除的设备行 | 每次删除留下一行（不含密文，约 400 字节，部分索引不含它），P1～P3 的上界等于累计删除数：100 万次删除约 0.4 GB | P4 在清理完成 30 天后物理删除（D-N-5）；监控 `iot_device_devices_deleted_total` 的速率与 PG 表大小，P4 起另看 `iot_device_purge_pending` | — |
 | 导入上传对象 | 单租户 7 天内至多 50 次/天 × 5 MiB × 7 ≈ 1.75 GiB（未引用的上传对象）；已解析的源文件立即删除 | 每日上传配额与限流（D16） | — |
 | 导出文件 | 单租户 7 天内至多 20 个/天 × 约 20 MB × 7 ≈ 2.8 GiB（默认 `export.max_rows` 10 万行）；每次导出另有一次截断计数与分页扫描，受每日配额与导出 durable 的并发（每副本 1）约束 | 每日导出配额与限流（D16、第 8.5 节） | — |
 | 密钥操作 | 每副本每租户 20 台/秒、突发 2000：导入 1 万台后批量查看约 3 分钟完成；读出或重置 10 万台设备至少约 40 分钟，远长于 10 分钟的告警窗口 | `ratelimit.secret_devices` | — |
@@ -1781,7 +1785,7 @@ DOMAIN、AUDIT、TASKS、DLQ、EVENTS 各分区 的 MaxBytes、流量假设和�
 | 类别 | 威胁场景 | 对策 |
 |---|---|---|
 | S 伪装 | 被攻破的服务冒充 connector 读取任意设备的明文密钥；删除后重建同名设备时旧设备的凭据冒充新设备；被禁用或重置的设备在漏收广播的 connector 副本上用旧上下文重新上线 | 认证上下文只给 connector（配置校验强制）、kid 与服务名绑定、按调用方计数并告警；新设备重新生成密钥，令牌、缓存与吊销水位按 `deviceId` 区分新旧设备，证书指纹由 pki 绑定 `deviceId`（D2、第 6.12 节）；吊销水位使新会话不能基于旧上下文建立（ADR-0035 约定 4） |
-| T 篡改 | 被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`（含很早的 `ce-time`）或 `device.deleted`；伪造 `dom.device.*` 让 connector 缓存反复失效或误踢；借在线调试注入伪造真实数据、指令应答或上下线；共用口令的服务伪造状态事件（`iot.evt.*.status.*`：永久写入激活时间、以超大 epoch 使真实事件被判为过期）、任务步骤或 device 的审计；设备改写用户标签把自己加入 Job | 写墓碑前向 product 核实产品 ID 与载荷的 `product_key` 都不再属于存活的产品（伪造事件不能给在用产品加墓碑，也不能抢占在用产品的 `product_key`），产品删除时间限定在处理时间前 24 小时内（第 6.5 节）；`device.deleted` 的参与方执行不可逆清理前向 device 核实（D-N-5）；`dom.device.>` 只授予 device 发布，data-api 重放拒绝 `device.changed`，`access_revoked` 由 connector 按 revision 判断、水位可由权威结果纠偏；调试注入只能发布到 `.sim`，模拟数据不写时序库与最新值，应答、连接事件一律被 processor 丢弃（第 6.13 节）；`SERVICE_PERMISSIONS` 拒绝 `audit.device.>`、`task.device.>`、device durable 的拉取与 ack、device 的 leader 租约键，`iot.evt.*.status.>` 只授予 processor 与重放的 data-api（D-N-21）；device-status 校验 subject、`ce-tenant` 与消息体的租户一致，`IotDeviceStatusStaleSpike` 告警；设备上报标签与用户标签分开（D10） |
+| T 篡改 | 被攻破的 data-api 借 DLQ 重放权伪造 `product.deleted`（含很早的 `ce-time`）或 `device.deleted`；伪造 `dom.device.*` 让 connector 缓存反复失效或误踢；借在线调试注入伪造真实数据、指令应答或上下线；共用口令的服务伪造状态事件（`iot.evt.*.status.*`：永久写入激活时间、以超大 epoch 使真实事件被判为过期）、任务步骤或 device 的审计；设备改写用户标签把自己加入 Job | 写墓碑前向 product 核实产品 ID 与载荷的 `product_key` 都不再属于存活的产品（伪造事件不能给在用产品加墓碑，也不能抢占在用产品的 `product_key`），产品删除时间限定在处理时间前 24 小时内（第 6.5 节）；`device.deleted` 只作通知，P4 的跨服务清理由 `purge_requested` 触发，参与方动手前向 device 核实（D-N-5）；`dom.device.>` 只授予 device 发布，data-api 重放拒绝 `device.changed`，`access_revoked` 由 connector 按 revision 判断、水位可由权威结果纠偏；调试注入只能发布到 `.sim`，模拟数据不写时序库与最新值，应答、连接事件一律被 processor 丢弃（第 6.13 节）；`SERVICE_PERMISSIONS` 拒绝 `audit.device.>`、`task.device.>`、device durable 的拉取与 ack、device 的 leader 租约键，`iot.evt.*.status.>` 只授予 processor 与重放的 data-api（D-N-21）；device-status 校验 subject、`ce-tenant` 与消息体的租户一致，`IotDeviceStatusStaleSpike` 告警；设备上报标签与用户标签分开（D10） |
 | R 抵赖 | 否认查看或重置过密钥、否认删除设备、否认修改标签、否认下载导出文件 | 全部变更、查看与签发下载地址逐次审计（含操作者与请求来源），标签修改只记录变化的键使审计不被截断，保留 ≥ 180 天 |
 | I 信息泄露 | `deviceSecret` 经日志、事件、API、导入结果泄露；经设备名枚举他租户设备；预签名 URL 泄露；低范围用户经任务、分组探测范围外的设备 | 明文只在专用响应与认证上下文中出现，apigw 不保存其响应体；认证失败不区分「设备不存在」与「签名错误」（协议 §2.10）；对外 API 只在本租户内查找；URL 15 分钟有效、不写日志、不在任务资源中；任务按创建者隔离，`device` 过滤对不可见设备返回空；分组的 `member_count` 是全组数量（接受，见已知缺口） |
 | D 拒绝服务 | 复杂 DSL 拖垮 PG 或占满连接池；超大导入文件；反复申请上传地址或反复导出占满共享的 `iot-exports`；高频批量操作；高频或大报文的调试注入占用 UPLINK 与脚本池，或反复注入使脚本失控的报文打开该产品脚本的熔断；状态事件洪泛；批量写入推迟吊销事件 | DSL 上限、语句超时、按租户的查询并发，范围查询与内部点查询各用独立连接池（查询池满时按到达顺序排队，不因其他租户被拒）；导入大小与行数上限、每租户活动任务 ≤ 5；上传地址与导出任务按租户限流与每日配额，源文件解析后删除（第 8.5 节）；relay 优先发布吊销事件；批量操作与调试注入按租户限流，注入的报文 ≤ 64 KiB，脚本熔断的剩余风险见已知缺口；状态写入是按设备的单行 UPSERT，事件量由 connector 准入限速约束 |
@@ -1791,7 +1795,7 @@ DOMAIN、AUDIT、TASKS、DLQ、EVENTS 各分区 的 MaxBytes、流量假设和�
 
 - 认证上下文把明文 `deviceSecret` 交给 connector，被攻破的 connector 能读出它缓存过与能查询到的全部设备的密钥。这是协议 §2.4 / §2.9（connector 校验 HMAC、派生 PSK）决定的；ADR-0035 记录了「device 校验签名」的备选方案与否决理由。补偿：调用方白名单、按调用方与结果计数并告警，代替逐次审计（ADR-0035 约定 6）；缓存只在内存中，有容量上限，不进入日志与 core dump。剩余风险：慢速的批量读取不会触发突增告警，发现它依赖 connector 主机与集群的入侵检测。
 - 用户令牌在业务服务之间的透传重放（iam Q4 / N-13 的剩余风险①）：被攻破的业务服务拿到租户管理员的令牌后，可以在 60 秒内以该用户身份调用 device 的查看密钥。补偿：密钥操作按设备数限额（60 秒内每副本至多约 3200 台）、查看逐台审计、`IotDeviceSecretRevealBurst`（warning，10 分钟窗口）送安全值班。device 调用 iam、product 时清除上游令牌、改用服务身份，不扩大这个缺口。
-- data-api 为 DLQ 重放持有 `dom.>` 与 `iot.evt.>` 的发布权：可以伪造 `device.access_revoked`（含超大 `revision`）让 connector 踢线并抬高吊销水位，被踢设备在一次绕过缓存的回源后以权威结果纠偏水位并重新上线，同时产生水位回退告警（ADR-0035 约定 4），不会永久无法上线，也不能改变设备状态与凭证；可以伪造 `device.deleted`，由 P4 删除 saga 的参与方在不可逆清理前向 device 核实（D-N-5）；可以伪造状态事件，device-status 校验 subject、`ce-tenant` 与消息体的租户一致，epoch 合并使重放安全，超大 epoch 由 `IotDeviceStatusStaleSpike` 暴露。登记在 messaging-nats.md 第 13 节的剩余风险中。
+- data-api 为 DLQ 重放持有 `dom.>` 与 `iot.evt.>` 的发布权：可以伪造 `device.access_revoked`（含超大 `revision`）让 connector 踢线并抬高吊销水位，被踢设备在一次绕过缓存的回源后以权威结果纠偏水位并重新上线，同时产生水位回退告警（ADR-0035 约定 4），不会永久无法上线，也不能改变设备状态与凭证；可以伪造 `device.deleted`，它只作通知，不触发清理；P4 起也可以伪造 `purge_requested`，参与方以 device 的 `ResolvePurge` 返回为准（[清理与注销](p4-purge.md)第 5.1 节，D-N-5）；可以伪造状态事件，device-status 校验 subject、`ce-tenant` 与消息体的租户一致，epoch 合并使重放安全，超大 epoch 由 `IotDeviceStatusStaleSpike` 暴露。登记在 messaging-nats.md 第 13 节的剩余风险中。
 - 设备名在产品内唯一而数据范围按部门划分：范围较小的用户可以经 `CreateDevice` / `BatchCreateDevices` 的 `DEVICE_NAME_DUPLICATED`（批量时 metadata 给出第一个冲突的名字）或导入的失败明细，逐个探测范围外的设备名是否存在。接受：唯一约束决定了无法消除，只暴露存在性、不暴露任何属性；探测受 `ratelimit.batch`、每日上传配额与每次创建的审计约束（审计记录操作者），异常的创建失败可在审计中追查。
 - 设备集合与设备身份接口信任白名单调用方给出的范围快照：白名单内的服务（command、connector、data、push、ota、pki）被攻破时，可以传入 `DATA_SCOPE_ALL` 枚举任意租户的设备集合与设备身份（不含密钥）。补偿：调用方白名单、`iot_device_internal_calls_total` 按方法计数与 `IotDeviceInternalCallsBurst` 告警；command、ota、pki 在各自设计中保存并审计快照的来源用户。
 - 静态分组的 `member_count` 是全组成员数，范围较小的用户能看到分组中有多少台设备（看不到是哪些）。接受：分组是租户内共享的定义，数量不足以定位设备；只对 `ALL` 返回真实值会让同一分组在不同用户处显示不同的数量，与成员上限的语义冲突。
@@ -2273,15 +2277,15 @@ flowchart LR
 | Q1 | MQ-19 新增第四项受控例外 `dom.device.device.changed`；认证上下文把明文 `deviceSecret` 交给 connector | 按 ADR-0035 采纳：connector 必须持有密钥才能校验 HMAC 与派生 PSK（协议 §2.4、§2.9），热路径不能同步调用 device；广播只用于失效，踢线走 durable | 已决定：采用 ADR-0035（2026-12-19 接受） | 仓库所有者 |
 | Q2 | 长任务框架 `pkg/lro`、平台通用的 `TaskStep` 与 `iot-exports` 的键布局 | 按 ADR-0036 采纳，iam 用户导入（P4）、data 的 DLQ 批量重放（P2）与异步导出（后续阶段）复用 | 已决定：采用 ADR-0036（2026-12-22 接受） | 仓库所有者 |
 | Q3 | `deviceSecret` 在创建响应中返回明文（`CreateDevice` 因此不可回放），与 product「创建不返回、只经查看获取」不同 | 建议采纳：协议 §2.1 与 SEC-25 要求创建时返回一次；产线自动化（APP 主体）需要在创建时拿到密钥；只有返回明文密钥或预签名 URL 的 8 个方法不可回放，资源本身不含密钥与 URL。代价是 `CreateDevice` 需要 api-linter 豁免 | 待评审 | 仓库所有者 |
-| Q4 | 规则写入影子期望值依赖 P4 的影子 | 采用完整影子随 P4 交付的方案。P3 目录标明阶段，发布拒绝该动作，不提前提供孤立的 desired 写接口。见 [P3 设计](p3.md) | P3 设计已选定，随设计评审 | device、rule |
+| Q4 | 规则写入影子期望值依赖 P4 的影子 | 采用完整影子随 P4 交付的方案。P3 目录不含该动作，发布时按未知动作拒绝，不提前提供孤立的 desired 写接口，见 [P3 设计](p3.md)。P4 的动作 `write_shadow` 见[设备数据与文件](p4-device-ops.md)第 5.8 节 | P4 设计已给出，随设计评审 | device、rule |
 | Q5 | `deviceName` 删除后可复用，与 ADR-0034「业务键删除后不复用」的原则不同 | 建议采纳：`deviceName` 不用于定位租户（路由键是 `productKey`），凭证、令牌与证书都绑定 `deviceId`，旧设备的凭据不能冒充新设备（D2）；客户的常见操作是「删除后重建同名设备」 | 待评审 | device 设计者 |
 | Q6 | 只用 X.509 认证的产品下的设备是否生成 `deviceSecret` | 建议统一生成：PSK 由它派生，产品以后增加认证方式时不必补发 | 待评审 | device 设计者 |
 | Q7 | 设备证书指纹的归属与 pki 签发时的设备校验 | 已定：指纹由 pki 存储并绑定 `deviceId`（不在 device）；pki 签发前经 0057 冻结的 `ResolveDeviceIdentity` 核对设备并取得 `deviceId`（第 6.12 节），落地与验收见 D-N-19 | 已定（契约在 0057 冻结，pki 设计据此实现） | device 设计者、pki 设计者 |
 | Q8 | 设备标签 `tags` 的检索用什么索引 | 已定：不建索引（ADR-0038）。`@>`（`jsonb_contains`）与 `?`（`jsonb_exists`）不是 LEAKPROOF，应用账号在 FORCE RLS 下任何形式的 GIN 都不能作为索引条件（改动记录 0064 第 2.3 节的 EXPLAIN），平台不为内置函数加 LEAKPROOF；`tags` 条件在租户内过滤（100 万设备的大租户上，常见标签的列表亚毫秒，稀有标签的列表约 40ms、计数约 130ms），受 3s 语句超时与按租户的查询并发约束。T1 建立的 `idx_device_tags` 由 0073 删除。P5 压测不满足时按 ADR-0038 的复审条件重新评估 | 已定 | 仓库所有者 |
 | Q9 | 应用主体可以重置密钥、不能查看密钥 | 建议采纳：产线需要「丢失响应后重置」；查看会静默暴露存量设备的密钥，只给用户主体（第 9.4 节） | 待评审 | 仓库所有者 |
-| Q10 | 设备上报的标签与用户标签是否同一命名空间 | 建议分开（D10）；设备上报标签的 DSL 字段为 `reported_tags.<key>`（与用户标签 `tags.<key>` 对应），P4 实现 `deviceinfo/*` 时启用 | 已定字段名，实现待 P4 | device 设计者 |
+| Q10 | 设备上报的标签与用户标签是否同一命名空间 | 建议分开（D10）；设备上报标签的 DSL 字段为 `reported_tags.<key>`（与用户标签 `tags.<key>` 对应），P4 实现 `deviceinfo/*` 时启用，见[设备数据与文件](p4-device-ops.md)第 5.7 节 | P4 设计已给出，实现待 P4 | device 设计者 |
 | Q11 | `ListDevices.total_size` 只数到 100000 并给出截断标志，与 iam、product 的精确 `total_size` 不同 | 建议采纳：设备表是大表，精确计数代价不可控（PG-37、PG-40）；控制台显示「100000+」 | 待评审 | device 设计者 |
-| Q12 | 导入导出只支持 CSV | 建议 P1 只做 CSV；XLSX 在 P4 评估（D-N-14） | 待评审 | 仓库所有者 |
+| Q12 | 导入导出只支持 CSV | 建议只做 CSV。P4 设计评估后不引入 XLSX（D-N-14） | 待评审 | 仓库所有者 |
 | Q13 | `iot_device` 的复制方式（PG-70 推荐核心服务开启 quorum 同步复制） | 建议 P5 的 HA 部署对 `iot_device` 开启；异步复制下主库切换可能丢失最近的设备注册与凭证重置（凭证重置丢失会使设备用旧密钥仍能认证，runbook 要求切换后核对最近的重置审计） | 待 P5 | 运维 |
 | Q14 | 演示设备种子（L-26） | `make seed` 在产品发布后以演示管理员经 apigw 幂等创建 `pump-001`、`pump-002`。仅 `DEVICE_SEED_EXPORT=1 make seed` 批量查看并写入 `tmp/` 下 0600 文件，用完即删 | 已实现（0075） | T8 实现者 |
 | Q15 | `SELF` 数据范围（`created_by = $creator`）与 `state=STATE_INACTIVE` / `STATE_DISABLED` 在大租户上没有专用索引 | 建议 P1 不建：设备表已有 6 个索引（PG-35），这些查询受 3s 语句超时与按租户的查询并发约束，超时返回 `TIMEOUT`；P5 压测若显示常见，再评估 `(tenant_id, created_by)` 部分索引或替换现有索引 | 待 P5 | device 设计者 |
@@ -2309,28 +2313,28 @@ flowchart LR
 | D-N-1 | connector 接入认证上下文：`pkg/deviceclient`（按 `(pk, dn)` 的缓存、按 `(device_id, revision)` 的已观测值、`device.changed` 广播失效、重连时标记待复核并限速回源、负缓存与 `CHANGE_CREATED`、签名或 PSK 握手失败时限速回源复核；正缓存、负缓存与已观测表为有界 LRU，负缓存只接收存在的 `productKey`，ADR-0035 约定 3）；durable `connector-dom-device`（DeliverNew，MaxDeliver 20，进入 DLQ 时发 critical 告警并按 runbook 立即重放，ADR-0035 约定 4）：先写吊销水位（按 `device_id` 存键并带租户段，与会话键同 slot，TTL 不短于令牌最长有效期加认证缓存 TTL），经 `WAITAOF` 持久化后再踢线；只踢 `device_id` 相同且 `revision` 更小的会话；写会话的 Lua 中按上下文的 `device_id` 比较水位并读取代标记（含 HTTP / CoAP 换取令牌：比较通过后才签发令牌，令牌的签发 `revision` 与代号取自这次比较）；回源的权威结果仍低于水位时以权威结果为准、下调水位并计数告警；在线会话按缓存 TTL 主动回源复核，发现禁用、凭证变化、`device_id` 变化或已删除即断开；代标记缺失或被覆盖（Valkey 数据丢失、durable 缺口、进入 DLQ）时条目先回源、令牌失效；HTTP / CoAP 令牌绑定 `deviceId`、`credential_revision`、签发时的 `revision` 与代号；会话 epoch 按 ADR-0020 落地约定 4 生成，Valkey 数据丢失后仍单调；明文只在正缓存条目中，不进入日志与 core dump（ADR-0035 约定 6）；device 的 `principal_token.keys` 登记 connector 的 kid（开发环境 `connectordev1` 已由 T1 登记）；connector 改用独立 NATS 口令，共用授权拒绝 `connector-dom-device` 与 `iot.node.*.ctl`（ADR-0035 约定 7），并在 MQ 消费者表中登记 | P2 connector 前置任务。验收：禁用、重置密钥、删除后 5 秒内设备被踢且不能重新上线，包括某个副本漏收 `device.changed` 广播、条目处于待复核状态时（不能在其他副本用旧上下文或旧令牌重新认证）；删除后同名重建：新设备立即可以上线、不计 revision 回退告警，删除广播丢失时旧密钥被拒；删除、重建同名设备、禁用新设备三步都发生在缓存 TTL 内时，旧上下文被拒；重置后旧令牌被拒；水位高于权威 revision（伪造超大 revision 的 `access_revoked`、主库回退）时设备在一次回源后可以上线并产生告警；connector 的 Valkey 不可用 5 分钟后恢复，期间的禁用仍然生效（`connector-dom-device` 的重投或在线会话的主动复核）；Valkey 清空后新会话的状态事件不被判为过期；同名设备删除后重建并上线，再重投旧设备的 `access_revoked`，新会话不被踢；durable 停止且广播被丢弃时，已建立的会话在一个 TTL 内被踢；删除代标记或删除 durable 后重启，漏收广播的副本不能用旧上下文或旧令牌上线；`appendonly no` 时消费者不 ack；禁用后再启用，禁用前签发的令牌被拒；随机 `deviceName` 下负缓存不超过上限；`make smoke` 中共用口令用户拉取或 ack `connector-dom-device`、发布 `iot.node.x.ctl` 都被拒。P2 设计见 [connector 设计](connector.md) 第 6.2.2、6.4、6.5 节（0101），随 C4、C6 实现 |
 | D-N-2 | 在线调试注入：device 向调试注入专用的 `iot.up.{p}.sim`（`mq.UplinkSimSubject`）发布 `UplinkEnvelope{simulated=true}`（分区用 `mq.Partition`，device 作为 mid 的源头，`node`、`connection_id` 为空，`epoch` 为 0），单独权限码 `device:device:debug`、审计；NATS 授权加 `iot.up.*.sim`，不授予真实上行 `iot.up.*`。processor 按 subject 决定模拟语义：`.sim` 上的信封一律按模拟处理、只接受 `PUBLISH`，非 `.sim` 上 `simulated = true` 的信封丢弃，因此 device 凭据泄露时不能伪造真实上行与连接事件。可注入的 Topic：`thing/property/post`、`thing/event/{eid}/post`、`thing/batch/post`、`thing/model/up_raw` 与设备有 `pub` 权限的自定义 Topic，其他 Topic 的模拟信封由 processor 记 `MessageTrace(code = 403)` 后丢弃。模拟信封上的 `thing/model/up_raw` 只接受请求元素（属性、事件、批量上报），解码出的应答元素按 403 丢弃，不产出 REPLY 与派生的 PROPERTY，因此注入不能改变真实指令的状态；command 遇到 `simulated = true` 的应答与送达事件也直接 ack。模拟事件照常校验与标准化、进 `msg_log` 与实时推送，但不写设备时序库与最新值，不发系统应答（`docs/design/data-plane.md` §5.13） | P2（processor 之后）。验收：注入的上报经 processor 产出 `simulated=true` 的事件，不触发实时规则，不写入 TDengine 设备库与最新值；反例：注入的 `up_raw` 解码出应答元素时结果为 403，对应指令状态不变，`iot.rpc.reply.{mid}` 没有发布。设计见第 6.13 节，随 DR-3、DR-5 实现；「不触发实时规则」由 D-N-28 在 P3 验收 |
 | D-N-3 | 任务状态变化推送到 push（API-73）：`pkg/lro` 在终态与进度变化时经 `mq.RealtimeSubject` 发布 | P2（随 push 实现）。验收：任务进度变化或进入终态后，push 的订阅方在 5 秒内收到对应的实时消息（经 `mq.RealtimeSubject`），e2e 以 WebSocket / SSE 客户端断言，不调用 `Get*Task` 轮询。协议、授权与验收任务见 [push 设计](push.md) §5.2、§5.3 与第 19 节 PU-8；device 的接入点见第 6.14 节，随 T2-9、DR-4 实现 |
-| D-N-4 | 设备上报标签（协议 §7.3 `deviceinfo/update`、`delete`）：新增 `reported_tags` 列与 DSL 字段 `reported_tags.<key>`，`sys_` 写入返回 460；processor 的 `req.tag` 路由与 device 的消费者 | P4。验收：设备上报不改变用户标签；协议 §7.3 的每条规则一个用例 |
-| D-N-5 | 删除 saga：各服务消费 `device.deleted` 清理（data 删子表 TD-60、command 清离线队列、ota、影子等）并回执；各参与方执行不可逆清理前向 device 核实设备确已删除（以兼容新增的内部方法按 `device_id` 返回删除状态，核实不通过时转入 DLQ 并告警，同 `device-dom-product` 的做法）；**历史数据**：P4 saga 上线时扫描 `deleted_at` 非空、尚无清理回执的设备行，为 P1～P3 删除的设备补发清理（这些设备的 `device.deleted` 早已超过 DOMAIN 流 7 天的保留期）；设备行与软删除数据的物理清理；租户注销 saga 中清理该租户全部设备；产品删除 saga 等待「设备全部删除」的超时与挂起（P-N-11 的输入：`CountProductDevices` 只计未删除设备）。在此之前软删除行不物理删除（增长上界与监控见第 12 节；表膨胀明显时的临时处置写入 runbook：只能在确认下游没有该设备的数据后人工清理） | P4。验收：注销级联清理（含 TDengine 子表）；P4 上线前删除的设备，其 TDengine 子表与离线队列被清理；伪造的 `device.deleted`（设备仍存在）不触发清理；回执超时告警 |
-| D-N-6 | `firmware_version` 字段：ota 写入默认模块版本与 `fw_version_key`（`dsl.VersionKey`），建索引，DSL 去掉 `field_unavailable`；需要时扩展为按模块的字段 | P4（ota）。验收：第 5.5.7 节的版本序用例在 SQL 上成立 |
-| D-N-7 | 网关子设备：拓扑表、`topo/add`、`topo/delete`、`topo/get`、6205 / 6206、`topo/change` 下发、子设备动态注册、子设备生命周期通知；认证上下文增加拓扑信息供 `combine/login`；`combine/login` 与 `batch_login` 写子设备会话时比较吊销水位；子设备被吊销时只注销子设备会话、不断开网关，并按协议 §9.8 通知网关（ADR-0035 约定 4） | P4。验收：协议第 9 章的每条规则一个用例；子设备被禁用、重置密钥、删除后，子设备会话被注销、网关保持在线，漏收广播的副本拒绝用旧上下文登录 |
-| D-N-8 | 设备影子：文档上限、version 乐观锁、delta、上线后 5 秒补发（依赖 `pkg/downlink`、`pkg/session`）。规则写入沿用同一版本检查 | P4。验收覆盖协议第 6 章和规则动作。P3 验证拒绝提前发布 |
-| D-N-9 | 远程配置（`iot-files`、`config/get` 与 `config/push`，推送经 command Jobs）、设备文件上传（init / complete / abort）、MQTT 分片下载授权文件 | P4。验收：协议 §7.1、§7.5、§8.5 的用例 |
-| D-N-10 | 动态注册（HTTPS 与 MQTT）：格式校验、注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟）、`et` 窗口与 nonce 15 分钟去重（Valkey，新增 ACL 用户 `device` 与前缀 `iot:rl:device:*`、`iot:nonce:device:*`）在调用 `VerifyProductSignature` 之前完成；`valid=false` → 6603、`DISABLED` → 6600、已激活 → 6601（新增 reason `DEVICE_ALREADY_ACTIVATED`）；每次注册重新生成密钥；激活前重复注册的审计与告警（指标不按 `dn` 区分）；免预注册受产品设备数配额约束（P-N-12） | P4。验收：协议 §2.6 的每条规则一个用例。product 附录 A P-N-12 中「动态注册」由本条兑现，「JITP 运行链路」的 device 部分由 D-N-20 兑现 |
-| D-N-11 | 按套餐区分的设备数配额、免预注册的产品设备数配额、网关子设备数（1500）；替换部署级 `quota.*` | P4（配额体系）。验收：套餐变更后配额即时生效，超出返回 `QUOTA_EXCEEDED`；免预注册（动态注册、JITP）受产品设备数配额约束；子设备数上限的并发用例 |
-| D-N-12 | 资源授权 `device.iot/DeviceGroup`：数据范围不可见时再查授权 | P4（iam §8.6）。验收：数据范围不可见但被授权的设备可访问、未授权的仍返回 `DEVICE_NOT_FOUND`；越权矩阵增加「授权」维度 |
+| D-N-4 | 设备上报标签（协议 §7.3 `deviceinfo/update`、`delete`）：新增 `reported_tags` 列与 DSL 字段 `reported_tags.<key>`，`sys_` 写入返回 460；processor 的 `req.tag` 路由与 device 的消费者 | P4，设计见[设备数据与文件](p4-device-ops.md)第 5.7 节。验收：设备上报不改变用户标签；协议 §7.3 的每条规则一个用例 |
+| D-N-5 | 删除后的跨服务清理，设计见[清理与注销](p4-purge.md)：device 按 ≤ 500 台一批发出 `purge_requested`，各服务（data、command、alarm、rule、pki、ota）经 `ResolvePurge` 核实后清理并回执，核实不通过时不清理并告警；**历史数据**：批次循环取 `deleted_at` 非空、`purge_id` 为空的设备行，P1～P3 删除的设备由同一循环补清（这些设备的 `device.deleted` 早已超过 DOMAIN 流 7 天的保留期）；清理完成 30 天后物理删除设备行；租户注销时清理该租户全部设备；产品清理等待「设备全部删除」的超时与挂起（P-N-11 的输入：`CountProductDevices` 只计未删除设备）。在此之前软删除行不物理删除（增长上界与监控见第 12 节；表膨胀明显时的临时处置写入 runbook：只能在确认下游没有该设备的数据后人工清理） | P4。验收：注销级联清理（含 TDengine 子表）；P4 上线前删除的设备，其 TDengine 子表与离线队列被清理；伪造的 `device.deleted`（设备仍存在）不触发清理；回执超时告警 |
+| D-N-6 | `firmware_version` 字段：device 消费 ota 的模块变化记录，写入默认模块版本与 `fw_version_key`（`dsl.VersionKey`），建索引，DSL 去掉 `field_unavailable`。只支持默认模块 | P4，见 [OTA 设计](ota.md)第 6.10 节，任务 OT-10。验收：第 5.5.7 节的版本序用例在 SQL 上成立 |
+| D-N-7 | 网关子设备的归属、`topo/*`、子设备动态注册与生命周期通知，见[网关与子设备](p4-gateway.md)第 5.1～5.4、5.10 节，任务 GW-2～GW-4。归属存于设备行，不建拓扑表，通知由 device 发送（[ADR-0055](../adr/0055-gateway-topology-and-sub-sessions.md)）；登录时比较吊销水位，子设备被吊销时只注销子设备会话、不断开网关（ADR-0035 约定 4） | P4。验收：协议第 9 章的每条规则一个用例；子设备被禁用、重置密钥、删除后，子设备会话被注销、网关保持在线，漏收广播的副本拒绝用旧上下文登录 |
+| D-N-8 | 设备影子：文档上限、version 乐观锁、delta、上线后 5 秒补发（依赖 `pkg/downlink`、`pkg/session`）。规则写入沿用同一版本检查 | P4，设计见[设备数据与文件](p4-device-ops.md)第 5.1～5.3、5.8 节与 [ADR-0060](../adr/0060-device-shadow-storage-and-delivery.md)。验收覆盖协议第 6 章和规则动作。P3 验证拒绝提前发布 |
+| D-N-9 | 远程配置（`iot-files`、`config/get` 与 `config/push`，推送经 command Jobs）、设备文件上传（init / complete / abort）、MQTT 分片下载授权文件 | P4，设计见[设备数据与文件](p4-device-ops.md)第 5.4～5.6 节。验收：协议 §7.1、§7.5、§8.5 的用例 |
+| D-N-10 | 动态注册（HTTPS 与 MQTT）：格式校验、注册限速（每产品 10 次/秒、每来源 IP 5 次/分钟）、`et` 窗口与 nonce 15 分钟去重（Valkey，新增 ACL 用户 `device` 与前缀 `iot:rl:device:*`、`iot:nonce:device:*`）在调用 `VerifyProductSignature` 之前完成；`valid=false` → 6603、`DISABLED` → 6600、已激活 → 6601（新增 reason `DEVICE_ALREADY_ACTIVATED`）；每次注册重新生成密钥；激活前重复注册的审计与告警（指标不按 `dn` 区分）；免预注册受产品设备数配额约束（P-N-12）。设计见[设备凭据](p4-credentials.md)第 5 节 | P4，任务 CR-2、CR-3。验收：协议 §2.6 的每条规则一个用例。product 附录 A P-N-12 中「动态注册」由本条兑现，「JITP 运行链路」的 device 部分由 D-N-20 兑现 |
+| D-N-11 | 按套餐区分的设备数配额、免预注册的产品设备数配额、网关子设备数（1500）；替换部署级 `quota.*` | P4，见[配额与计量](p4-quota.md)、[设备凭据](p4-credentials.md)第 5.5 节、[网关与子设备](p4-gateway.md)第 5.3 节。验收：套餐变更后配额 5 秒内生效（P99，广播丢失时不超过 5.5 分钟），超出返回 `QUOTA_EXCEEDED`；免预注册（动态注册、JITP）受产品设备数配额约束；子设备数上限的并发用例 |
+| D-N-12 | 资源授权 `device.iot/DeviceGroup`：数据范围不可见时再查授权 | P4，见 [P4 IAM 设计](p4-iam.md)第 5.7 节。验收：数据范围不可见但被授权的设备可访问、未授权的仍返回 `DEVICE_NOT_FOUND`；越权矩阵增加「授权」维度 |
 | D-N-13 | 休眠态：LwM2M 队列模式产出 `SLEEPING`，按 lifetime 判定离线 | P6。验收：LwM2M 队列模式设备在唤醒窗口结束后 `Device.state = STATE_SLEEPING`，超过 lifetime 未 Update 后为 `STATE_OFFLINE`（`connectivity.reason = lifetime_expired`）；DSL `state=STATE_SLEEPING` 能检索到休眠的设备 |
-| D-N-14 | XLSX 导入导出（excelize，评估依赖、许可证与解压上限） | P4 评估。验收：评估结论（依赖、许可证、解压上限与 SEC-62）写入改动记录；若采纳，解压炸弹与超限用例通过 |
+| D-N-14 | XLSX 导入导出（excelize，评估依赖、许可证与解压上限） | P4 设计的评估结论为不做，仍只支持 CSV，理由见[设备数据与文件](p4-device-ops.md)第 18 节 |
 | D-N-15 | device 的 Helm 工作负载 | 0088 已补齐[服务模板](../../deploy/helm/starling/README.md)和渲染校验。全量依赖与生产演练随 P5 交付。 |
 | D-N-16 | `device-status` 是否改为批量 UPSERT（`pkg/mq` 批量 Handler，批次级 span 以 span link 关联消息，OBS-43）以及 KEDA 扩缩 | 已决定改为批量写入（0210），参数见 D26，依据与验收条件见第 12 节，由 DR-6 执行验收：10 万连接整体重连时积压在 60 秒内清空；压测报告给出 `device_connectivity` 的索引膨胀与 autovacuum 表现、状态消费者占用的连接数。KEDA 扩缩随 P5 部署 |
-| D-N-17 | KEK 轮换后的 `device dek rewrap` 运维子命令（L-25） | P5（与 KEK 轮换工具同批）。验收：rewrap 后旧 DEK 版本不再被任何密文引用，`kek retire` 对 device 的检查通过 |
+| D-N-17 | KEK 轮换后的 `device dek rewrap` 运维子命令（L-25） | P4，见 [P4 IAM 设计](p4-iam.md)第 5.12 节，同时提供 `dek status` 与 `dek reencrypt`。验收：rewrap 后没有 DEK 由旧 KEK 包装，`device dek status` 确认后可以停用旧 KEK；reencrypt 后旧 DEK 版本不再被任何密文引用 |
 | D-N-18 | 设备表按租户哈希分区的评估（1000 万设备级别） | P5 压测项。验收：压测报告给出是否分区的结论与依据（单租户 1000 万设备时列表、计数、设备集合解析的耗时） |
 | D-N-19 | pki 设备证书签发前的身份核对与指纹绑定：pki 经 `ResolveDeviceIdentity`（0057 冻结，T6 实现）核对 CN 中的 `(pk, dn)` 存在、属于该租户、在签发者的数据范围内，取得 `deviceId` 并把证书指纹绑定到它；设备删除后，P1 不自动吊销证书，由连接时取认证上下文与核对 `deviceId` 拒绝（第 6.12 节、pki 设计第 5.3 节）；`internal.callers` 默认已登记 pki | P1 已完成（[0077](../0077-pki-service.md)、[0081](../0081-pki-deploy-observability-e2e.md)）。[PKI 设计](pki.md) 保留不可变绑定，连接时比较设备 ID。验收：签发前核对 `(pk, dn)`、租户与签发者的数据范围，不存在、属于他租户或不在范围内被拒（返回 pki 设计定义的错误原因，经 REST 签发时不使用设备侧的协议码）；指纹按 `deviceId` 绑定，pki 能按指纹查出绑定的 `deviceId`（D-N-23 的输入）。连接时的核对见 D-N-23，证书轮换见 D-N-24；D2 的名称复用以这三条为前提 |
-| D-N-20 | JITP 设备侧（协议 §2.7.2）：内部方法 `ProvisionDevice`（以兼容新增方式加入 `InternalService`，调用方白名单 connector）在 3 秒内同步创建设备并返回 `deviceId`（指纹由 pki 绑定，与 D-N-19 一致）；审计操作者 `system:connector`，记录 CA 标识；受产品设备数配额约束（D-N-11）；CA 与产品的绑定、每个租户 CA 50 次/秒的限速由 connector / pki 在调用前完成 | P4。验收：协议 §2.7.2 的每条规则一个用例（3 秒超时返回 0x87、CN 中的 `pk` 不属于 CA 允许的产品被拒、超限返回 0x9F）；重复的首次连接不重复建设备 |
+| D-N-20 | JITP 设备侧（协议 §2.7.2）：内部方法 `ProvisionDevice`（以兼容新增方式加入 `InternalService`，调用方白名单 connector）在 3 秒内同步创建设备并返回 `deviceId`（指纹由 pki 绑定，与 D-N-19 一致）；审计操作者 `system:connector`，记录 CA 标识；受产品设备数配额约束（D-N-11）；CA 与产品的绑定、每个租户 CA 50 次/秒的限速由 connector / pki 在调用前完成。设计见[设备凭据](p4-credentials.md)第 7 节 | P4，任务 CR-8。验收：协议 §2.7.2 的每条规则一个用例（3 秒超时返回 0x87、CN 中的 `pk` 不属于 CA 允许的产品被拒、超限返回 0x9F）；重复的首次连接不重复建设备 |
 | D-N-21 | 状态事件 `iot.evt.*.status.>` 的发布权只授予 processor 与重放 DLQ 的 data-api（共用的 `SERVICE_PERMISSIONS` 拒绝它），使 device-status 消费的状态事件不能被其他服务伪造；`iot.evt` 的其他 type 由各自的生产者设计决定，不在此整段拒绝；EVENTS 消费者的 DLQ 按 MQ-59 / MQ-60 由 data-api 重放（授予 `iot.evt.>` 的重放权，登记为剩余风险）。`EVENTS_0..P-1` 由 device T8 经 `iotctl nats init` 预建，processor 部署时沿用 | P2（processor 部署的前置条件）。验收：NATS 授权测试中 processor、data-api 以外的用户发布 `iot.evt.*.status.*` 被拒，发布其他 type 不受本条影响；data-api 重放 `device-status` 的 DLQ 消息成功。授权由 T2-17 写入 `nats-server.conf`（processor 使用独立用户，共用的 `SERVICE_PERMISSIONS` 拒绝整个 `iot.evt.>`），反例由 `smoke.sh` 验收，重放由 data 的死信重放任务验收；device 侧没有代码改动，租户一致性校验与 `IotDeviceStatusInvalid` 作为第二道检查保留 |
 | D-N-22 | 边缘（P8）与视频（P9）设备的登记规则：由 edge、video 服务登记（或以新的内部方法经 device 登记），P1 的设备接口拒绝这两类产品（`DEVICE_NODE_TYPE_UNSUPPORTED`） | P8 / P9。验收：在对应设计中确定登记入口后，device 的节点类型规则与之一致，存量没有这两类设备 |
 | D-N-23 | X.509 连接时的指纹核对（协议 §2.7.1「证书指纹已绑定到该设备」）：connector 按证书指纹从 pki 取得绑定的 `deviceId`（接口由 pki 提供；失效规则见 ADR-0039，缓存与时限由 connector 设计给出，缓存不新于失效信号时回源），与认证上下文的 `deviceId` 比较，不一致或没有绑定即拒绝（与签名错误相同的原因码）；ADR-0035 的确认方式同步列入 | P2（connector 前置任务，依赖 D-N-19）。验收：删除后重建同名设备，旧设备的证书连接被拒；新设备的证书正常连接；pki 吊销证书后，在失效信号送达时拒绝。P2 设计见 [connector 设计](connector.md) 第 6.2.2、6.4、6.5 节（0101），随 C4、C6 实现 |
-| D-N-24 | 设备发起的证书轮换（协议 §7.6，经 processor 转给 pki）：以上行消息中经认证的 `deviceId` 为准，pki 不得按 `(pk, dn)` 调用 `ResolveDeviceIdentity` 重新解析；轮换时核实设备仍存在所用的接口以兼容新增的方式提供（`InternalService` 新增按 `deviceId` 的核实方法，或并入 D-N-5 的删除核实方法），调用方白名单登记 pki | P4（证书轮换）。验收：删除后同名重建，旧设备用旧证书申请轮换被拒；新设备轮换成功且新证书绑定新 `deviceId` |
-| D-N-25 | 设备归属与组成员变化通过 `dom.device.device.updated` 和 `dom.device.group.members_changed` 广播失效。rule 按 `ListRuleScope`、`ListRuleScopeChanges`、`BatchGetRuleScope` 维护连续版本、成员段与强复核，动态范围在本地求值。alarm 通过托管规则使用这一结果。见[接入设计](p3-integration.md) §4 | P3 / P4（落地方 device，对接 command、alarm、rule）。验收：持续型 Job 在设备加入分组或标签变化后 10 秒内纳入该设备；以分组为目标的告警在成员变化后 10 秒内生效；事件契约登记 messaging-nats.md 并有 TEST-37 样例 |
+| D-N-24 | 设备发起的证书轮换（协议 §7.6，经 processor 转给 pki）：以上行消息中经认证的 `deviceId` 为准，pki 不得按 `(pk, dn)` 调用 `ResolveDeviceIdentity` 重新解析；轮换时经新增的 `BatchGetDeviceStatus` 核实设备仍存在且未禁用，调用方白名单登记 pki。设计见[设备凭据](p4-credentials.md)第 8 节 | P4，任务 CR-9。验收：删除后同名重建，旧设备用旧证书申请轮换被拒；新设备轮换成功且新证书绑定新 `deviceId` |
+| D-N-25 | 设备归属与组成员变化通过 `dom.device.device.updated` 和 `dom.device.group.members_changed` 广播失效。rule 按 `ListRuleScope`、`ListRuleScopeChanges`、`BatchGetRuleScope` 维护连续版本、成员段与强复核，动态范围在本地求值。alarm 通过托管规则使用这一结果，见[接入设计](p3-integration.md) §4。command 的持续型 Job 在 P4 以事件中的设备 ID 作候选并回源求值，见 [Jobs 设计](p4-jobs.md)第 5.10 节 | P3 / P4（落地方 device，对接 command、alarm、rule）。验收：持续型 Job 在设备加入分组或标签变化后 10 秒内纳入该设备；以分组为目标的告警在成员变化后 10 秒内生效；事件契约登记 messaging-nats.md 并有 TEST-37 样例 |
 | D-N-26 | 生产对象存储 `iot-exports` 的生命周期：部署（基础设施代码或安装流程）为该 bucket 配置「对象 7 天过期」与「未完成分片上传 1 天后中止」两条规则（ADR-0013 约定 5）；device 的结果文件、未被引用的上传对象、排队中被取消的任务的源文件与未记入检查点的分片上传都依赖它们删除（第 8.5 节），第 12 节的单租户存储上界以此为前提；iam、data 复用 `iot-exports` 时同样依赖 | P5（生产部署）。验收：生产的 SeaweedFS 集群部署了 `weed admin` 与 `weed worker -jobType=s3_lifecycle`（ADR-0037 约定 3），在其上实测规则确实执行（不只是设置后读回）：过期对象被删除、未完成的分片上传被中止，结果写入 P5 的部署验证记录；`iot-exports` 的对象量或容量纳入存储监控并设置告警，规则失效时可以发现 |
 | D-N-27 | 设备表 `FORCE ROW LEVEL SECURITY` 下，jsonb 的 `@>`（`jsonb_contains`）与 `?`（`jsonb_exists`）不是 LEAKPROOF，应用账号不能以它们走 GIN 索引。已决定（ADR-0038）：平台不为内置函数加 LEAKPROOF，删除 `idx_device_tags`，DSL 的 `tags.<key>` 条件保持租户内过滤（受 3s 语句超时与按租户的并发约束，第 5.5.2、8.6 节） | 已完成（改动记录 0073）：迁移 `20261207020100_drop_device_tags_index.sql` 删除索引，数据层集成测试断言索引不存在，`TestDeviceQueryExplain` 输出大租户稀有标签的列表与计数计划（符合第 8.6 节）。P5 压测不满足时按 ADR-0038 的复审条件重新评估 |
 | D-N-28 | 新增的 EVENTS 消费者（rule、alarm、asset 等）对 `simulated = true` 的事件只 ack 并计数，不触发规则、告警与任何写入。P2 的消费者（data-writer、command）已在各自设计中跳过；`simulated` 是消息体字段，不能由 NATS 授权或 subject 过滤代替 | P3 由 rule 在求值前过滤，alarm 只收托管信号。注入满足条件的模拟属性，等待不变、无规则执行与告警，见[验收设计](p3-acceptance.md)。后续消费者仍须分别验收 |

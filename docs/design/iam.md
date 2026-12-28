@@ -13,6 +13,8 @@
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§5.10、§5.11、§6 iam、§10 P1 |
 
 > **P3 增量设计。** [P3 接入设计](p3-integration.md) §3 定义持续授权的代次、批量复核、APP 密钥引用、通知收件人解析与配额观测。权限目录和角色模板按契约增量登记。
+>
+> **P4 增量设计（待评审，尚未实施）。** 多因素认证、外部身份源、三员任免、资源授权、导入导出与审计完整性见 [P4 IAM 设计](p4-iam.md)，套餐限额见[配额与计量](p4-quota.md)，租户注销见[清理与注销](p4-purge.md)。本文正文描述已实现的行为，标注 P4 的内容以这三份设计为准。
 
 ## 1. 背景
 
@@ -41,19 +43,19 @@
 
 | 能力 | 处理 | 理由 |
 |---|---|---|
-| MFA / TOTP | **P4**（所有者已定 Q1 方案 b）；P1 落实补偿控制（第 14 节「管理员 MFA 偏差与补偿控制」），正式登记为 SEC-43 偏差，截止 P4；P1 预留：`amr` 声明、`features.totp` 开关（默认关闭） | 0004 §3.5.4 的 P1 清单未列；SEC-43 要求管理员 MFA，P1 不满足，偏差已由所有者确认 |
-| OIDC / LDAP、首次登录开通 | P4 | 需要 egress 出站与第三方库评审 |
-| 配额扣减 | P4；套餐模型预留 | 设计 §10 P4「配额」 |
-| 租户注销 saga、`TenantService.DeleteTenant` | P4；租户状态机预留 | 设计 §10 P4 |
-| 三员分立的互斥绑定校验 | P4；P1 提供三员内置角色模板（权限已互斥），并以「可授予性 + 目标可管理性」保证系统管理员不能开通、重置、禁用或改动安全管理员与审计管理员（第 9.4 节）；三员账号在 P1 由平台超级管理员代租户开通 | 设计 §10 P4「IAM 全量」 |
+| MFA / TOTP | **P4**（所有者已定 Q1 方案 b）；P1 落实补偿控制（第 14 节「管理员 MFA 偏差与补偿控制」），正式登记为 SEC-43 偏差，截止 P4，设计见 [P4 IAM 设计](p4-iam.md) §5.1、§5.2；P1 预留：`amr` 声明、`features.totp` 开关（默认关闭，P4 移除，多因素认证不作为可关闭的功能） | 0004 §3.5.4 的 P1 清单未列；SEC-43 要求管理员 MFA，P1 不满足，偏差已由所有者确认 |
+| OIDC / LDAP、首次登录开通 | P4，见 [P4 IAM 设计](p4-iam.md) §5.3～5.5 | 需要 egress 出站与第三方库评审 |
+| 配额扣减 | P4，限额与分发见[配额与计量](p4-quota.md)，用户与应用的扣减见 [P4 IAM 设计](p4-iam.md) §5.14；套餐模型预留 | 设计 §10 P4「配额」 |
+| 租户注销、`TenantService.DeleteTenant` | P4，见[清理与注销](p4-purge.md)；租户状态机预留 | 设计 §10 P4 |
+| 三员分立的互斥绑定校验 | P4；P1 提供三员内置角色模板（权限已互斥），并以「可授予性 + 目标可管理性」保证系统管理员不能开通、重置、禁用或改动安全管理员与审计管理员（第 9.4 节）；三员账号在 P1 由平台超级管理员代租户开通 | 设计 §10 P4「IAM 全量」，见 [P4 IAM 设计](p4-iam.md) §5.6 |
 | 客户（B2B2C）层级 | 预留：`department.kind` 的 `customer` 取值，P1 只接受 `department` | 设计 §5.10，P7 资产维度一起落地 |
-| 资源授权（对单个资源授权给用户 / 角色） | P1 **只冻结数据模型设计**（第 8.6 节），表与 API 随 P4 一起迁移 | 没有消费方的空表不入库，避免提前固化 schema（PG-52） |
-| 用户批量导入（导入任务） | **后移到 P4**；P1 提供 `BatchCreateUsers`（≤ 100，原子） | 导入任务框架（`pkg/lro`）与 S3 客户端（`pkg/oss`）由 device 导入（P1）先建立，iam 随后复用（ADR-0036）；成本不可控 |
-| 审计 / 登录日志导出 | **后移到 P4**（导出任务 + `iot-exports`）；P1 提供游标查询 | 同上；`pkg` 尚无 S3 客户端 |
-| 系统配置、字典、平台运营总览 | P4 | 0004 P1 清单未列 |
-| 平台菜单 / 套餐的在线编辑 | P4；P1 由 iam 内嵌的平台目录发布 | 目录随版本演进，P1 无编辑需求 |
-| 失败操作的审计 | P1 只审计成功的变更（同事务）；失败审计随 `pkg/audit` 拦截器（P4） | ADR-0028 |
-| 审计防篡改（哈希链 / WORM 摘要） | P4；P1 登记为已知缺口：只追加靠 REVOKE，表 owner 与 DBA 仍可改（第 14 节） | 需要对象存储 WORM 与归档能力 |
+| 资源授权（对单个资源授权给用户 / 角色） | P1 **只冻结数据模型设计**（第 8.6 节），表与 API 随 P4 一起迁移，见 [P4 IAM 设计](p4-iam.md) §5.7 | 没有消费方的空表不入库，避免提前固化 schema（PG-52） |
+| 用户批量导入（导入任务） | **后移到 P4**，见 [P4 IAM 设计](p4-iam.md) §5.8；P1 提供 `BatchCreateUsers`（≤ 100，原子） | 导入任务框架（`pkg/lro`）与 S3 客户端（`pkg/oss`）由 device 导入（P1）先建立，iam 随后复用（ADR-0036）；成本不可控 |
+| 审计 / 登录日志导出 | **后移到 P4**（导出任务 + `iot-exports`），见 [P4 IAM 设计](p4-iam.md) §5.9；P1 提供游标查询 | 同上；`pkg` 尚无 S3 客户端 |
+| 平台运营总览 | P4，见 [P4 IAM 设计](p4-iam.md) §5.13 | 0004 P1 清单未列 |
+| 系统配置、字典、平台菜单 / 套餐的在线编辑 | 菜单与套餐由 iam 内嵌的平台目录随版本发布。P4 设计建议把这些项目移出范围，待所有者确认（[P4 契约](p4-contracts.md) §13 Q8） | 没有使用方，理由见 [P4 IAM 设计](p4-iam.md) §3 |
+| 失败操作的审计 | P1 只审计成功的变更（同事务）；失败审计在 P4 由 `pkg/grpcx` 的失败回调与 `pkg/audit` 提供，见 [P4 IAM 设计](p4-iam.md) §5.11 | ADR-0028、[ADR-0065](../adr/0065-audit-integrity-and-failure-audit.md) |
+| 审计防篡改（小时摘要与锁定清单） | P4，见 [P4 IAM 设计](p4-iam.md) §5.10；P1 登记为已知缺口：只追加靠 REVOKE，表 owner 与 DBA 仍可改（第 14 节） | 需要对象存储 WORM 与归档能力 |
 | apigw 本身 | 不在本服务内；iam 提供 apigw 所需的全部契约（第 9.3 节） | — |
 
 ## 4. 架构
@@ -157,7 +159,7 @@ flowchart LR
 | `ds` / `orgs` | 数据范围合成结果（第 8.4 节） | 只放 roots / exact / custom，不放展开结果；`orgs` 最多 50 个（标准 UUID 约 2 KB，令牌总长约 3 KB，远低于 8 KB 请求头预算），`pkg/authn` 签发时校验上限（P-A1） |
 | `pv` | 租户 perm_version（签发时读取） | 与 `Grant.Version` 同源 |
 | `uv` | 用户 authz_version（签发时读取，**新增声明**，P-A1） | apigw 与 push 据 `token.revoked` 的 `min_user_version` 判定是否需刷新 |
-| `amr` | `["pwd"]` | P4 增加 `otp` / `mfa` |
+| `amr` | `["pwd"]` | P4 起取自 `session.auth_methods`，取值 `pwd`、`ldap`、`oidc`、`otp`、`mfa`，见 [P4 IAM 设计](p4-iam.md) §5.2 |
 | `padm` | 用户在平台租户内且绑定内置角色 `platform_super_admin` | authz 平台管理员旁路 |
 | `jti` / `iat` / `exp` | 签发方生成 | 正常路径的吊销判定不使用 `iat`；只有吊销表恢复窗口内按纪元比较 `iat`（第 6.3 节，ADR-0031）；apigw 拒绝 `exp − iat` 超过其 `user_token.ttl` 的令牌 |
 
@@ -173,7 +175,7 @@ flowchart LR
 
 - 两个租户版本的变化都经 `dom.iam.permission.changed` 广播（载荷同时带两个当前值）。新建用户、新建角色（未被引用）不影响任何已签发令牌，不递增任何版本。
 - **加锁与读取一致性**（全部写事务为默认的 READ COMMITTED；规则按「锁什么、按什么顺序、读的先后」三方面写定，T1～T5 的仓储实现与并发集成测试据此核对）：
-  - **全局锁顺序**：`tenant_setting` → `tenant` 行 → 被引用的 `role` / `department` 行 → `iam_user` → `session` → `app` / `app_access_key`。任何事务只能按此顺序取锁；需要先知道 `user_id` 的路径（刷新）先做一次**不加锁**的读取，再按顺序加锁并在锁内复核。
+  - **全局锁顺序**：`tenant_setting` → `tenant` 行 → 被引用的 `role` / `department` 行 → `iam_user` → `session` → `app` / `app_access_key`（P4 新表的位置见 [P4 IAM 设计](p4-iam.md) §7）。任何事务只能按此顺序取锁；需要先知道 `user_id` 的路径（刷新）先做一次**不加锁**的读取，再按顺序加锁并在锁内复核。
   - **租户行与安全策略**：TenantService 的写路径（`UpdateTenant`、`DisableTenant`、`EnableTenant`）先对目标租户的 `tenant_setting` 行取串行锁，再对 `tenant` 行 `FOR UPDATE`。`UpdateSecurityPolicy` 只取租户级串行锁（`tenant_setting` 行 `FOR UPDATE`），锁后读取已存储策略。`CreateTenant`（含 `iam bootstrap`、`iam seed demo`）只插入新行，并发同编码时后到者在 `uk_tenant_code` 上等待并得到唯一冲突。
   - **租户级串行**（第一步 `SELECT … FROM tenant_setting WHERE tenant_id = $1 FOR UPDATE`）：凡递增租户版本的事务（角色变更与删除、部门创建 / 移动 / 删除、目录同步），以及会改变「有效系统管理员集合」的事务——`DisableUser`、`DeleteUser`、`AssignUserRoles`（不论是否涉及管理员角色，一律串行，低频操作），以及 `UpdateUser`（调部门，含移出部门；部门不变时不取）。由此消除并发移动成环、「最后一个系统管理员」与 `DeleteRole` / `AssignUserRoles` 之间的写偏斜，以及 `UpdateRole`（改数据范围，按被授予者的旧部门判定）× 调部门（按用户的旧角色判定）的写偏斜。
   - **被引用行**：`AssignUserRoles`、`CreateUser`（初始角色）、`UpdateApp` / `CreateApp`（角色）对引用的 `role` 行 `FOR KEY SHARE`，`UpdateRole` / `DeleteRole` 对 `role` 行 `FOR UPDATE`；`CreateUser`、`BatchCreateUsers`、`UpdateUser`（调部门）对目标 `department` 行 `FOR KEY SHARE`，`DeleteDepartment` 在租户级锁之后对 `department` 行 `FOR UPDATE` 再检查「无下级、无成员」。被引用行在锁内不存在即返回对应的 `*_NOT_FOUND`。
@@ -193,7 +195,7 @@ flowchart LR
 | 生效范围 | 数据库列 | 同事务递增的原因 |
 |---|---|---|
 | 整个租户 | `tenant.tenant_epoch` | 停用租户，同时更新会话分界时间和租户修订。重新启用时保留原代次 |
-| 共享授权 | `tenant_setting.grant_epoch` | 角色权限或范围收缩、删除角色、部门树变化、套餐或生效功能收缩。目录升级可能跨过撤权版本，逐租户同步时保守递增 |
+| 共享授权 | `tenant_setting.grant_epoch` | 角色权限或范围收缩、删除角色、部门树变化、套餐或生效功能收缩。目录升级可能跨过撤权版本，逐租户同步时保守递增，P4 起只在内置角色的权限减少或范围变化时递增，见 [P4 IAM 设计](p4-iam.md) §8.2 |
 | 单个主体 | `iam_user.principal_epoch`、`app.principal_epoch` | 停用、删除、移除角色、部门变化或其他不能证明原范围连续的变更。应用还包括更换负责人、收窄 scopes、撤销密钥。用户停用、删除或调部门时，同事务按 ID 加锁并推进其负责的应用 |
 
 各列初值为 1。授权变化、失效广播和 `grant_epoch.advanced` 审计在原事务内提交。审计按变化的资源逐项记录列名、原因和前后代次，值为十进制字符串。数据库错误、整数溢出或审计失败使整个变更回滚。归还权限不会恢复此前已失效的授权。
@@ -463,12 +465,17 @@ sequenceDiagram
 stateDiagram-v2
   state "正常 active" as Active
   state "已停用 disabled" as Disabled
-  state "注销中 deleting（P4 预留）" as Deleting
+  state "冷静期 deleting（P4）" as Deleting
+  state "清除中 purging（P4）" as Purging
+  state "已注销 deleted（P4）" as Deleted
   [*] --> Active: CreateTenant / bootstrap
   Active --> Disabled: DisableTenant
   Disabled --> Active: EnableTenant
-  Disabled --> Deleting: DeleteTenant（P4 注销 saga）
-  Deleting --> [*]
+  Disabled --> Deleting: DeleteTenant（P4）
+  Deleting --> Disabled: UndeleteTenant（P4）
+  Deleting --> Purging: 冷静期到期（P4）
+  Purging --> Deleted: 有一整轮删除数为零且证明已写入（P4）
+  Deleted --> [*]
 ```
 
 | 迁移 | 触发者 | 前置条件 | 副作用 |
@@ -478,6 +485,8 @@ stateDiagram-v2
 | 停用 → 正常 | 平台运营 | — | 清空 `disabled_at`，**保留** `sessions_not_before`（停用前的会话重新启用后仍不能刷新）；`dom.iam.tenant.enabled`、审计 |
 
 重复停用、重复启用（平台租户恒为 `active`，启用即落入此分支）为幂等无操作：不递增 revision、不发事件、不记审计，但仍校验 etag。
+
+冷静期、清除中与已注销三种状态随 P4 实现，迁移条件与各状态下的错误见[清理与注销](p4-purge.md)第 8.1、10.1 节。
 
 ### 7.2 用户
 
@@ -702,7 +711,7 @@ erDiagram
 - 新版创建部门、修改排序和批量创建用户时，在同一条语句中写入两列。登录失败从原计数与窗口起点计算，锁定、成功登录和解锁同时清零两列。滚动期间旧实例可能留下空值或两列差异，查询、排序与锁定判定仍以原列为准。回滚应用时保留扩展列。
 - 旧写入方全部退出后，按 PG-56 单独安排经授权的分批回填任务，逐租户核对空值和差异，复核并发写入并验证非负约束。`iam_platform` 当前没有这两张表的回填权限。确认数据一致后在下一发布评审切读，再分期停写和删除旧列。若旧实例重新上线，切读前需重新核对。
 
-**分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池，只在 leader `partman.iam` 当选期间运行（当选即维护一次，之后每小时一次）；`iam migrate` 末尾也执行一次。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 与导出能力一起实现。
+**分区与保留**（L-17）：`audit_log`、`login_log` 按月 RANGE 分区，分区名 `<表>_pYYYYMM`，由 `pkg/db.Partman` 预建未来 3 个月、不建 DEFAULT 分区，新分区同步启用 RLS（`PartitionSpec.RLS`）。保留期配置：`audit_log` 默认 365 天、`login_log` 默认 180 天，校验下限 180 天（PG-60）。`Maintainer` 用迁移账号连接池，只在 leader `partman.iam` 当选期间运行（当选即维护一次，之后每小时一次）；`iam migrate` 末尾也执行一次，P4 起它只预建分区，过期分区须经归档后由 `partman.iam` 删除。过期分区先 DETACH CONCURRENTLY 再 DROP；归档到 `iot-archive`（`BeforeDrop`）在 P4 实现，见 [P4 IAM 设计](p4-iam.md) §5.10。
 
 **只追加**（SEC-120、T7）：迁移中对 `audit_log`、`login_log` 执行 `REVOKE UPDATE, DELETE, TRUNCATE … FROM <app_role>`，集成测试验证 `iam_app` 更新 / 删除被拒。[分区维护器](../../services/iam/internal/data/partman.go)为两张流水表传入 `db.PartitionGrant`，对新分区也撤销上述三项权限。相关授权钩子见 [0027](../0027-pkg-audit-and-partition-grants.md) 和 N-3。
 
@@ -712,7 +721,7 @@ erDiagram
 
 | 类别 | 清单 | 访问方式 |
 |---|---|---|
-| 平台级表（无 RLS） | 仅 `tenant` | `iam_app` 直接读写；写入只来自 `TenantService`（平台级接口，biz 校验调用方为平台租户的用户主体；代租户主体须为 padm）、`iam bootstrap` 与 `iam seed demo`（二者与 `CreateTenant` 经同一个建租户单事务写入） |
+| 平台级表（无 RLS） | 仅 `tenant`；P4 增加 `seal_manifest`、`platform_stat`（[P4 IAM 设计](p4-iam.md) §7）与 `tenant_deletion`（[清理与注销](p4-purge.md)第 9.3 节） | `iam_app` 直接读写；写入只来自 `TenantService`（平台级接口，biz 校验调用方为平台租户的用户主体；代租户主体须为 padm）、`iam bootstrap` 与 `iam seed demo`（二者与 `CreateTenant` 经同一个建租户单事务写入） |
 | 平台级数据（不入库） | 菜单目录、角色模板、套餐 | 内嵌 YAML，只读 |
 | 平台任务（需 `iam_platform` + `db.AsPlatform`） | 仅 DEK 的 `ListStale` 与重新包装（KEK 轮换后，`iam dek rewrap` 子命令，L-25），以及重新包装前列出孤儿 DEK 所属的租户（删除走 `db_dek` 池，第 6.6 节） | 独立连接池（`db_platform.allow_platform=true`），每次执行写一条平台级审计（`audit.iam.tenant_data_key.rewrapped`，第 10 节） |
 | 需要「指定租户」但不是跨租户扫描的操作 | 登录 / 刷新 / AK 解析（租户来自编码或令牌）；创建租户（新租户 ID 由 iam 生成）；平台管理员代租户操作（租户来自 apigw 改写后的主体 `tid`，iam 不读 `x-tenant-id`）；审计消费（租户来自消息体 `tenant_id`，与 `ce-tenant` 一致）与平台租户副本（`actor_tenant_id` 为平台租户时）；会话清理、目录同步和登录安全样本的聚合与到期清理（遍历 `tenant` 表后逐租户 `WithTenant`） | `iam_app` + `db.WithTenant`，不需要平台账号 |
@@ -789,11 +798,11 @@ erDiagram
   }
 ```
 
-语义：资源授权是数据范围之外的「白名单补充」，只放宽不收紧；资源所属服务在对象级校验时，数据范围不可见的资源再查一次授权（经 iam 内部 RPC，按主体缓存）。P4 再确定 API 与缓存协议。
+语义：资源授权是数据范围之外的「白名单补充」，只放宽不收紧；资源所属服务在对象级校验时，数据范围不可见的资源再查一次授权（经 iam 内部 RPC，按主体缓存）。API、支持的资源类型与缓存协议见 [P4 IAM 设计](p4-iam.md) §5.7，P4 只支持设备静态分组 `device.iot/DeviceGroup`，动作为 `read`、`update`、`control`。
 
 ### 8.7 S3 对象
 
-P1 不使用。P4 的导入导出使用 `iot-exports/{tenantId}/iam/…`，分区归档使用 `iot-archive/iam/{表}/{分区}.parquet`。
+P1 不使用。P4 的导入导出使用 `iot-exports/{tenantId}/iam/…`，分区归档使用 `iot-archive/{tenantId}/iam/{表}/{YYYYMM}.ndjson.gz`，审计封口清单使用启用对象锁的 `iot-audit-seal`，租户清除证明存 `iot-archive/{平台租户 ID}/iam/purge/`。见 [P4 IAM 设计](p4-iam.md) §7 与[清理与注销](p4-purge.md)第 12.2 节。
 
 ## 9. API
 
@@ -940,7 +949,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 4. UpdateUser 的目标部门、MoveDepartment 的源部门与新上级、角色的自定义部门都必须在调用方数据范围内，不能借移动或调部门扩大自己可见的子树。
 5. **平台超级管理员豁免**：`padm` 主体（含代租户）豁免第 1、2、4 条的覆盖与数据范围判定（代租户主体的 `roles` 为空、有效权限为空，不豁免就无法处置被攻破的租户管理员，也无法代租户开通三员）；第 3 条的 `USER_PROTECTED` 规则仍然适用。越权矩阵包含 padm 代租户的用例。
 
-由此，持有 `iam:user:*` 的系统管理员不能重置、禁用、改动安全管理员与审计管理员（其权限不被覆盖），三员分立在 P1 不会被绕过；三员账号在 P1 由平台超级管理员代租户开通（P4 提供租户内的三员开通流程与互斥绑定校验）。
+由此，持有 `iam:user:*` 的系统管理员不能重置、禁用、改动安全管理员与审计管理员（其权限不被覆盖），三员分立在 P1 不会被绕过；三员账号在 P1 由平台超级管理员代租户开通（租户内的任免与互斥绑定校验随 P4 实现，见 [P4 IAM 设计](p4-iam.md) §5.6）。
 
 ### 9.5 内置角色模板与菜单目录
 
@@ -962,7 +971,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 `processor:scriptCircuit:*` 与 `command:scriptCircuit:*` 只供平台超级管理员代入目标租户后使用，不加入任何角色模板；`platform_operator` 不能代租户操作，加入后也无法使用。
 
-三员的权限在模板中已互斥（系统管理员不含审计读取与安全策略修改，审计管理员只读日志），P1 由可授予性与目标可管理性保证系统管理员不能开通或接管另外两员，P4 再增加「同一用户不得同时绑定互斥角色」的校验。模板变化经平台目录同步写入各租户（第 5.3 节）。模板追加业务模块权限后，原本覆盖该模板的租户自定义管理角色可能不再覆盖它：按可授予性与目标可管理性（第 9.4 节），这类角色不能再分配该模板（`PERMISSION_NOT_GRANTABLE`，`check=permission`，`permission` 为第一个未覆盖的权限码），也不能对持有该模板的用户执行编辑、删除、禁用 / 启用、重置口令、分配角色（`check=target`）；解锁、强制下线等只校验数据范围的操作不受影响。这是防越权的预期行为，不放宽；租户管理员需要给自定义管理角色补上对应模块的逐资源权限，平台超级管理员（`padm`）不受影响。每个业务模块接入目录时都要在改动记录的影响面中写明，并在发布说明中提示租户管理员；connector、command、data 的权限加入 `tenant_admin` 与 `tenant_viewer` 时同样如此。
+三员的权限在模板中已互斥（系统管理员不含审计读取与安全策略修改，审计管理员只读日志），P1 由可授予性与目标可管理性保证系统管理员不能开通或接管另外两员，「同一主体的权限不得同时命中两类职责」的校验在 P4 增加，见 [P4 IAM 设计](p4-iam.md) §5.6。模板变化经平台目录同步写入各租户（第 5.3 节）。模板追加业务模块权限后，原本覆盖该模板的租户自定义管理角色可能不再覆盖它：按可授予性与目标可管理性（第 9.4 节），这类角色不能再分配该模板（`PERMISSION_NOT_GRANTABLE`，`check=permission`，`permission` 为第一个未覆盖的权限码），也不能对持有该模板的用户执行编辑、删除、禁用 / 启用、重置口令、分配角色（`check=target`）；解锁、强制下线等只校验数据范围的操作不受影响。这是防越权的预期行为，不放宽；租户管理员需要给自定义管理角色补上对应模块的逐资源权限，平台超级管理员（`padm`）不受影响。每个业务模块接入目录时都要在改动记录的影响面中写明，并在发布说明中提示租户管理员；connector、command、data 的权限加入 `tenant_admin` 与 `tenant_viewer` 时同样如此。
 
 菜单目录（`internal/data/catalog/menus.yaml`）的顶层结构，connector、command、data、processor 的节点随各服务在 P2 接入：
 
@@ -983,7 +992,7 @@ iam 自身的 gRPC 鉴权使用**本地** `authz.RoleProviderFunc`（直接调 b
 
 P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并递增 `catalog_version`：`scheduler:timer:schedule`、`scheduler:timer:cancel`、`script:rawData:decode`、`script:rawData:encode`、`script:payload:transform`、`script:draftScript:run`、`product:productScript:resolve`（`docs/design/data-plane.md` §8、§11.4）。它们是内部权限码，不上菜单、不进角色模板；对账测试扫描的 proto 包随之追加 `iot.scheduler.v1`、`iot.script.v1`。
 
-套餐目录（`plans.yaml`）：`basic`（默认档位 `d30`，功能 无）、`standard`（`d90`，`open_api`）、`enterprise`（`d365`，`open_api`）；平台租户使用内部套餐 `platform`（不含 `open_api`：平台租户内不能创建应用，MFA 补偿控制）。P1 定义的功能编码：`open_api`（应用与 AK/SK）；`totp`、`oidc`、`ldap`、`user_import`、`log_export` 为 P4 预留，默认关闭。
+套餐目录（`plans.yaml`）：`basic`（默认档位 `d30`，功能 无）、`standard`（`d90`，`open_api`）、`enterprise`（`d365`，`open_api`）；平台租户使用内部套餐 `platform`（不含 `open_api`：平台租户内不能创建应用，MFA 补偿控制）。P1 定义的功能编码：`open_api`（应用与 AK/SK）；`totp`、`oidc`、`ldap`、`user_import`、`log_export` 为 P4 预留，默认关闭。P4 只保留 `oidc`、`ldap` 作为套餐功能并加入 `enterprise`，移除其余三项，见 [P4 IAM 设计](p4-iam.md) §8.2。P4 的套餐另给出全部配额键的默认值，见[配额与计量](p4-quota.md)第 5.4 节。
 
 ### 9.6 错误原因
 
@@ -1131,7 +1140,7 @@ P2 新增的内部权限码按 Q9 以单独的小提交登记到权限目录并�
 | `audit.consumer` | `mq.ConsumerSpec` 子集 | 见第 10 节 | — |
 | `audit.max_future_skew` / `audit.max_age` | duration | 5m / 30d（下限 15d，覆盖 DLQ 14 天重放窗口） | `occur_time` 相对接收时间的允许范围，超出进 DLQ |
 | `session.cleanup_interval` / `session.retention_after_end` | duration | 10m / 30d | 会话清理 |
-| `features` | `map[string]bool` | 全部 false | 平台级功能开关（`totp`、`oidc`、`ldap` 等 P4 能力） |
+| `features` | `map[string]bool` | 全部 false | 平台级功能开关（`totp`、`oidc`、`ldap` 等 P4 能力）。P4 实施后本段只保留 `features.tenant_purge`，见 [P4 IAM 设计](p4-iam.md) §8.2 |
 
 验证码限额（每 IP 20 / 分钟）、刷新限额（每会话 10 / 分钟）、`sessions_not_before` 比较的 5 秒余量与认证路径 Valkey 调用的 250ms 上限为协议常量，不设配置键；IP 维度的验证码阈值沿用租户策略的 `failure_threshold`。
 
@@ -1148,7 +1157,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | 刷新 QPS | 约 60/s | 5 万并发会话 ÷ 15 分钟 | — |
 | 内部 RPC | `ResolveRolePermissions` < 100/s；`ResolveAccessKey` < 200/s | authz 5 分钟缓存、apigw 60 秒缓存 | — |
 | argon2id CPU | 每次约 30～50ms·核 | m=19MiB、t=2 | 登录峰值约 2.5 核；每副本并发上限 8（内存约 152 MiB） |
-| 审计写入 | 平均 5/s、峰值 200/s；P2 起另加 command 日均约 10/s | 全平台变更操作；command 每次下发写一条（command 设计第 12 节） | 1000/s 持续 5 分钟，待处理最多 559 条，结束时清空，没有死信；`AUDIT` 流占用低于上限的 0.1% |
+| 审计写入 | 平均 5/s、峰值 200/s；P2 起另加 command 日均约 10/s；P3 起规则与通知另加 120/s，M1 稳态合计 135/s | 全平台变更操作；command 每次下发写一条（command 设计第 12 节）；P3 的估算与 365 天存储见 [P3 运维](p3-operations.md) §5.4 | 1000/s 持续 5 分钟，待处理最多 559 条，结束时清空，没有死信；`AUDIT` 流占用低于上限的 0.1% |
 | 审计存储 | 约 0.65 GB/天，365 天约 240 GB；计入 command 后约 1.9 GB/天，365 天约 710 GB（含索引约 2 倍） | 平均 1.5 KB/条；command 审计的长期策略见 command 设计第 20 节 Q1 | 每条 1.33 KB（含索引），平均 15/s 时 1.72 GB/天、365 天 629 GB |
 | 登录日志存储 | 约 0.2 GB/天，180 天约 36 GB | 每天 50 万条 × 0.4 KB | — |
 | PG 连接 | 3 副本 × (app 20 + DEK 专用 4 + migrator 2) ≈ 78，经 PgBouncer | PG-68 | — |
@@ -1193,7 +1202,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | 多租户 | 租户只来自主体（或登录编码、令牌、AK 中的路由信息）；代租户由 apigw 改写主体 `tid` 并记录 `htid`，iam 不读 `x-tenant-id`；全部租户表 RLS；本地缓存键含租户 |
 | BOLA | 用户、部门、会话、角色、应用、访问密钥按 ID 访问时校验租户与数据范围，不可见统一 `*_NOT_FOUND` |
 | 敏感字段 | `password_hash`（argon2id）；`secret_cipher`（AK secret）、`email_cipher` / `phone_cipher`（PII）经 `pkg/crypto` 信封加密，AAD 绑定 `{tenant_id, 表名, 列名, 行 ID}`；refresh token 不落库（只存盐与代数）；验证码答案只存 HMAC；proto 中敏感字段标 `(iot.common.v1.sensitivity)`，审计与日志据此脱敏 |
-| 出站请求 | P1 无（KMS Transit 经 `pkg/crypto` 的受控客户端，地址来自配置）；P4 的 OIDC / LDAP 必须经 `pkg/egress` |
+| 出站请求 | P1 无（KMS Transit 经 `pkg/crypto` 的受控客户端，地址来自配置）；P4 的 OIDC / LDAP 由独立的 `iam-egress` 单元经 `pkg/egress` 访问，iam 主单元不连接租户给出的地址（SEC-71，[ADR-0063](../adr/0063-mfa-and-external-identity.md)） |
 | 审计 | 全部变更类方法同事务写审计；跨租户操作记 `actor_tenant_id`（取 `htid`），平台人员的跨租户操作在平台租户另存一份副本（`origin_tenant_id` 标明被操作租户）；iam-audit 校验 ID、来源、租户、操作者租户与时间；审计表只追加，审计管理员只读 |
 
 **口令与哈希**
@@ -1217,10 +1226,10 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 | 密钥 | 持有 | 轮换方式 |
 |---|---|---|
 | 用户访问令牌签名密钥（Ed25519） | 仅 iam | `iotctl jwt keypair` 按新的小写 kid 生成待用密钥 → 配置为验签公钥并发布到 JWKS → 切换 `jwt.active` → 15 分钟后移除旧密钥 |
-| 内部主体令牌密钥 | 每个签发方各一把（apigw；product、device、pki 等需要服务身份的服务）；iam 与 iotctl 不持有 | 同上，宽限 60 秒；新 kid 先连同「主体类型 / 服务名」策略发布到全部服务，再切换签发方（ADR-0027） |
+| 内部主体令牌密钥 | 每个签发方各一把（apigw；product、device、pki 等需要服务身份的服务）；iam 与 iotctl 不持有。P4 起 iam 持有一把仅供调用 `iam-egress` 的密钥（[ADR-0063](../adr/0063-mfa-and-external-identity.md)） | 同上，宽限 60 秒；新 kid 先连同「主体类型 / 服务名」策略发布到全部服务，再切换签发方（ADR-0027） |
 | refresh MAC 密钥 | 仅 iam | `refresh.keys` 多版本，令牌带 kid；新令牌用 active，旧 kid 保留到会话绝对超时（最长 30 天） |
-| captcha / pii / key_hash / pagination 密钥 | 仅 iam，各自独立 | pagination 支持 `previous_key`；pii 密钥轮换需重建盲索引（P4 工具）；key_hash 轮换只使 Valkey 中的短期计数失效 |
-| KEK / DEK | KMS / iam 库 | `iotctl kek rotate` → `iam dek rewrap`（平台任务）→ 字段重加密（P4，L-25） |
+| captcha / pii / key_hash / pagination 密钥 | 仅 iam，各自独立 | pagination 支持 `previous_key`；pii 密钥轮换后执行 `iam pii reindex` 重建盲索引（P4）；key_hash 轮换只使 Valkey 中的短期计数失效 |
+| KEK / DEK | KMS / iam 库 | `iotctl kek rotate` → `iam dek rewrap`（平台任务）。P4 为其余持有长期密文的服务补齐 `dek rewrap`，全部完成后停用旧 KEK；更换 DEK 时另执行各服务的 `dek reencrypt`（L-25），见 [P4 IAM 设计](p4-iam.md) §5.12 |
 
 **STRIDE 威胁分析**
 
@@ -1228,7 +1237,7 @@ DOMAIN、AUDIT、DLQ 的 MaxBytes、流量假设和维护窗口见[共享的 Jet
 |---|---|---|
 | S 伪装 | 撞库 / 暴力破解（含 Valkey 故障、锁标记丢失期间的口令预言机）；伪造访问令牌；伪造内部主体令牌（业务服务被攻破后冒充用户 / 平台管理员）；被攻破的服务重放 grpcx 透传给它的用户 / `padm` 令牌调用 iam；伪造 refresh token；伪造 `X-Forwarded-For` 或集群内直连 iam 伪造 `x-iot-client-ip` 绕过登录白名单 | 双维度限流 + 锁定 + 验证码 + 库内兜底计数，库内锁定期内响应与口令错误一致；EdDSA 签名与 kid、JWKS；内部令牌每签发方独立 kid 且绑定主体类型 / 服务名，60 秒寿命，iam 专用受众 `iot-internal-iam`（ADR-0027）；refresh MAC（定长输入）+ 服务端代数；apigw 按可信代理自右向左还原 IP，iam 只信任 apigw 令牌伴随的客户端信息，不可信来源不参与白名单判定 |
 | T 篡改 | 篡改令牌声明；伪造或篡改审计（冒充其他服务、写入他租户、借 `actor_tenant_id` 写入第三个租户、回填历史分区）；伪造 `dom.iam.*` 广播；篡改 AK 所在租户段 | 签名校验；NATS 发布授权（`audit.{svc}.>`、`dom.iam.>` 归属唯一，data-api 重放为登记的例外且不能发布 core 广播）+ iam-audit 校验 ID / source / 租户 / 操作者租户 / 时间；广播跳变上限；审计只追加（REVOKE）+ 主键幂等（表 owner 与 DBA 仍可改，见「已知缺口」）；AK 解析出的租户只用于定位，记录不匹配即 `ACCESS_KEY_NOT_FOUND` |
-| R 抵赖 | 否认执行过授权变更或代租户操作 | 全部变更审计（前后值、请求 ID、追踪 ID、会话 ID、代操作租户），平台人员的跨租户操作在被操作租户与平台租户各存一份，保留 ≥ 180 天；P4 加哈希链 |
+| R 抵赖 | 否认执行过授权变更或代租户操作 | 全部变更审计（前后值、请求 ID、追踪 ID、会话 ID、代操作租户），平台人员的跨租户操作在被操作租户与平台租户各存一份，保留 ≥ 180 天；P4 增加小时摘要与锁定清单（ADR-0065） |
 | I 信息泄露 | 用户 / 租户编码枚举；SK / 口令进入日志或事件；任意服务主体经 `ResolveAccessKey` 批量换取 SK；跨租户读取；PII 暴露 | 统一错误与恒定耗时、对称的锁定与计数；`sensitivity` 注解驱动脱敏，`log.Secret`；`ResolveAccessKey` 只放行 apigw（白名单 + biz 复核 + 按调用方计数告警，拒绝告警为 `IotIamAccessKeyResolveDenied`，读取突增告警见 N-17；中长期评估 iam 侧验签或用 apigw 公钥加密下发，见 Q11）；RLS + BOLA；PII 加密存储、默认掩码返回 |
 | D 拒绝服务 | argon2id 耗尽内存；验证码 / 登录洪泛；匿名恶意锁定管理员；超大列表；审计洪泛；伪造超大 perm_version 使租户令牌持续失效 | 并发信号量 + 限流（未知来源最严）；锁定自动到期（≤ 4 小时）且过验证码阈值后只计验证码正确的尝试，break-glass 解锁子命令；分页上限 500、skip ≤ 10000、日志查询强制时间范围；审计消费背压（MaxAckPending）；广播发布授权 + 跳变上限 |
 | E 权限提升 | 租户管理员给自己授予平台权限、超出自身的权限或更宽的数据范围；系统管理员重置 / 禁用安全管理员或审计管理员；低权限的应用管理员为高权限应用签发或轮换密钥、放宽其白名单；AK 泄露后经应用主体管理凭据与角色；经 `ChangeExpiredPassword` 绕过登录闸门；refresh 重放劫持会话；普通租户调用平台接口 | 可授予性（权限 + 数据范围）与目标可管理性（用户与应用）；`ChangeExpiredPassword` 复用登录完整流水线；写方法只接受用户主体；平台专用权限不可授予普通租户；`TenantService` 校验平台租户；重放即吊销会话族；`platform_super_admin` 不能经任何 API 分配，只由 bootstrap 产生 |
@@ -1255,11 +1264,11 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 
 **已知缺口**
 
-- 审计防篡改：只追加依赖撤销应用账号的 UPDATE / DELETE / TRUNCATE，表 owner（`iam_migrator`）与 DBA 仍可静默修改，也没有篡改检测（等保三级审计保护、ASVS 7.3）。P4 按「租户 × 分区」做哈希链（每行存 `prev_hash`，或按批生成摘要写入 WORM 对象存储），P1 不实现。
+- 审计防篡改：只追加依赖撤销应用账号的 UPDATE / DELETE / TRUNCATE，表 owner（`iam_migrator`）与 DBA 仍可静默修改，也没有篡改检测（等保三级审计保护、ASVS 7.3）。P4 按租户与小时生成摘要，清单写入启用对象锁的存储桶，见 [ADR-0065](../adr/0065-audit-integrity-and-failure-audit.md)，P1 不实现。
 - `ResolveAccessKey` 仍以明文把 SK 交给 apigw（经 mTLS）；中长期方案见 Q11（已登记为已知风险）。
 - 内部主体令牌：apigw 被攻破可签任意用户主体；业务服务之间可重放透传的用户令牌、服务主体在默认非严格模式下跨租户放行（iam 不受影响，见第 9.2 节「剩余风险」，N-13；已登记为已知风险，Q4）。
 - 租户自定义锁定 / 验证码策略后，可经登录行为区分租户编码是否存在（第 6.1 节）；租户编码不视为机密，P1 接受。
-- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4；connector 只踢 `device_id` 相同且 `revision` 更小的会话，不踢同名重建后的新设备）；`dom.device.device.deleted`（P4 删除 saga 的参与方执行不可逆清理前向 device 核实，device 设计附录 A D-N-5）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）；P2 起还可发布 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`（`processor-uplink`、`processor-script-{pool}` 与定时器消费者的 DLQ），被攻破时可伪造设备上行（包括脚本池转存的上行）与定时器到期（processor 信任信封中的设备身份）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制、重放审计与 `Iot-Replay` 告警。
+- data-api 作为 DLQ 重放方可发布 `dom.>`、`audit.>` 与 `iot.evt.>`（EVENTS 消费者的 DLQ；拒绝 MQ-19 的四个 core 广播），被攻破时可伪造审计与吊销 / 租户状态事件，以及：`dom.product.product.deleted`（device 处理前向 product 核实，伪造事件进入 DLQ 并告警，product 设计第 6.5 节）；`dom.device.device.access_revoked`（让 connector 踢线并抬高吊销水位，不能改变设备状态与凭证；被踢设备一次绕过缓存的回源后，connector 以权威结果纠偏水位、放行并告警，ADR-0035 约定 4；connector 只踢 `device_id` 相同且 `revision` 更小的会话，不踢同名重建后的新设备）；`dom.device.device.deleted`（只作通知，不触发清理；P4 的清理请求 `purge_requested` 同样可被伪造，参与方以编排方 `ResolvePurge` 的返回为准，见[清理与注销](p4-purge.md)第 5.1 节）；设备状态事件 `iot.evt.*.status.*`（device-status 校验 subject、`ce-tenant` 与消息体的租户一致，按 epoch 合并，伪造的超大 epoch 由 `IotDeviceStatusStaleSpike` 告警暴露，device 设计第 14 节）；P2 起还可发布 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`（`processor-uplink`、`processor-script-{pool}` 与定时器消费者的 DLQ），被攻破时可伪造设备上行（包括脚本池转存的上行）与定时器到期（processor 信任信封中的设备身份）。与 messaging-nats.md 第 13 节一致；data-api 的设计须给出相应的访问控制、重放审计与 `Iot-Replay` 告警。
 
 ## 15. 监控告警
 
@@ -1469,14 +1478,14 @@ flowchart LR
 | Q2 | 待决事项 2a（平台账号 BYPASSRLS / NOBYPASSRLS） | 沿用现行 PG-03；iam 迁移在两种取值下都正确（第 8.3 节），不阻塞 | **已定** | 仓库所有者 |
 | Q3 | 平台级表 `tenant` 不含 `tenant_id` 列，是否接受为 PG-12 / PG-27 的解释 | 接受；PG-12 与 PG-27 已写明平台级表不含 `tenant_id` 列、其余必备列照常（0025） | **已定** | 仓库所有者 |
 | Q4 | 内部主体令牌私钥由多个组件持有；令牌透传可被重放 | 按当前方案（每签发方一把密钥、kid 绑定、iam 专用受众）；剩余风险登记为已知风险：apigw 被攻破可签任意用户主体；业务服务之间的透传重放与服务主体默认放行（不影响 iam，由 N-13 收敛） | **已定（已知风险）** | 仓库所有者 |
-| Q5 | e2e 要求经注销 saga 清理（TEST-40），saga 在 P4 | P1 e2e 用「停用租户 + 测试专用租户编码前缀」过渡，登记 TEST-40 偏差；P4 改为 saga | **已定** | 仓库所有者 |
+| Q5 | e2e 要求经租户注销清理（TEST-40），注销在 P4 | P1 e2e 用「停用租户 + 测试专用租户编码前缀」过渡，登记 TEST-40 偏差；P4 改为注销并核对残留（[清理与注销](p4-purge.md)第 19.3 节） | **已定** | 仓库所有者 |
 | Q6 | `request_id` 去重位置（L-07） | 北向由 apigw 统一处理 `Idempotency-Key`（API-82，apigw 设计第 5.5、8.6 节；`CreateAccessKey`、`RotateAccessKey` 的首次请求已得到确定结果时，同一键的重复请求返回 `CONFLICT`（`completed_not_replayable`），不再签发；首次请求超时或中途断连、结果未知时，apigw 记为结果未知，重复请求返回 `CONFLICT`（`outcome_unknown`），同样不再签发；只有 apigw 崩溃或记录写入失败时，占位在租期后消失，同一键重试可能再签发一把，仍受每应用 2 个有效密钥上限约束，多出的密钥可经 `ListAccessKeys` / `DeleteAccessKey` 清理）；请求体 `request_id` 字段 iam 仍只接受、不去重，唯一约束与行锁兜住大部分重复（`CreateAccessKey` 先锁应用行，受上限 2 约束），服务间调用的去重见 apigw 设计 Q2 | **已定（apigw 设计）** | apigw 设计者 |
 | Q7 | refresh token 采用「代数 + HMAC」而非「存哈希」，是否满足 SEC-41 | 接受「代数 + HMAC」；本次同步把 SEC-41 修订为「服务端不保存可直接使用的 refresh token（只存哈希或服务端 MAC 状态）」 | **已定（SEC-41 已修订）** | 仓库所有者 |
 | Q8 | `principal_types` 为空时代码允许 SERVICE，与 proto 注释、API-121 不一致 | iam 已对全部非匿名方法显式声明，不受默认值影响。API-121 已修订（0025）：为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP——单纯收紧为 USER + APP 会让未声明主体类型的 internal 方法（`iot.testing.v1.EchoService.InternalEcho`）无人可调；已扫描现有 proto，只有该测试服务依赖默认值。代码收紧与 proto 注释同步在 P-A1 | **已定** | 仓库所有者 |
-| Q9 | 菜单目录集中在 iam，其他服务增加权限码时需要同时修改 iam 目录 | P1 接受（其他服务新增权限码时以单独小提交修改 iam 目录并递增 `catalog_version`）；P4 评估服务启动时注册目录 | **已定** | 仓库所有者 |
+| Q9 | 菜单目录集中在 iam，其他服务增加权限码时需要同时修改 iam 目录 | P1 接受（其他服务新增权限码时以单独小提交修改 iam 目录并递增 `catalog_version`）；P4 评估后不做服务启动时注册目录，理由见 [P4 IAM 设计](p4-iam.md) §3 | **已定** | 仓库所有者 |
 | Q10 | 改动记录与 ADR 编号 | 本设计为 0024，设计收尾为 0025；实现任务 0026～0028、0030～0035（第 19 节，由原定 0025～0033 顺延；0029 为数据访问改用 GORM）；ADR 0025～0028（ADR-0029 为 GORM 选型） | **已定** | 协调方 |
 | Q11 | `ResolveAccessKey` 以明文把 SK 交给 apigw | P1 按当前方案（只放行 apigw、mTLS、60 秒缓存、按调用方告警；拒绝告警已有，读取突增告警见 N-17），登记为已知风险；中长期二选一：iam 提供 `VerifySignature`（SK 不出 iam），或用 apigw 公钥加密 SK 下发 | **已定（已知风险）** | 仓库所有者 |
-| Q12 | P1 租户内无法自助开通安全 / 审计管理员 | P1 三员账号由平台超级管理员代租户开通（`padm` 豁免目标可管理性，第 9.4 节）；租户内自助开通与互斥绑定校验放 P4 | **已定** | 仓库所有者 |
+| Q12 | P1 租户内无法自助开通安全 / 审计管理员 | P1 三员账号由平台超级管理员代租户开通（`padm` 豁免目标可管理性，第 9.4 节）；租户内任免与互斥绑定校验放 P4，由安全管理员任免，见 [P4 IAM 设计](p4-iam.md) §5.6 | **已定** | 仓库所有者 |
 
 ## 21. 评审记录
 
@@ -1492,7 +1501,7 @@ flowchart LR
 
 | 编号 | 事项 | 落地 |
 |---|---|---|
-| N-1 | `pkg/audit`（脱敏、AuditRecord 构造、outbox 辅助）；失败操作审计的拦截器 | P-A2；拦截器 P4 |
+| N-1 | `pkg/audit`（脱敏、AuditRecord 构造、outbox 辅助）；失败操作审计 | P-A2；失败审计 P4，见 [P4 IAM 设计](p4-iam.md) §5.11 |
 | N-2 | `pkg/iamclient`：RoleProvider、OrgExpander（+ 缓存）、权限 / AK 缓存失效广播订阅器、清除上游令牌、iam 专用受众的服务令牌 | P-A1 |
 | N-3 | `pkg/db.Partman` 分区创建后的权限钩子（撤销应用账号的 UPDATE、DELETE 和 TRUNCATE） | [0027](../0027-pkg-audit-and-partition-grants.md) 已提供钩子，iam 已接入 |
 | N-4 | `pkg/authn.PrincipalTokenVerifier` 按 kid 限定主体类型与服务名（原定 P4 前，现前移） | P-A1 |
@@ -1501,7 +1510,7 @@ flowchart LR
 | N-7 | apigw 设计需落实第 9.3 节全部契约：吊销表按 sid / uv；租户封禁按 `aggregate_version` 合并并经 `ListTenantStates` 重建；代租户改写与 `htid`；按目标服务签发受众（发往 iam 为 `iot-internal-iam`）；客户端 IP 按可信代理自右向左还原、转发前删除 `x-forwarded-*`；匿名方法附带服务令牌；AK 进程内缓存经 `app.changed` core 广播失效、重连清空；AK 主体 `pv=0`、ID 取应用 UUID | **设计已覆盖（0037）**：apigw 设计第 5～9 节逐项落实（吊销表恢复改为 ADR-0031；AK 来源 IP 白名单移到签名校验之后，见 apigw 设计 D7）。**已完成（0039～0044）**：apigw T1～T4 实现，T6 经 `test/integration/apigw` 与 `test/e2e/iam_test.go` 验收 |
 | N-8 | 规范修订：`api-design.md` §2 摘录的 buf.yaml 过时、`principal_types` 默认值（Q8）；PG-15 示例 `app:<AK>` 改为 `app:<应用 ID>`、服务主体统一为 `system:<svc>`、`pkg/principal` 的 `ID` 字段注释同步 | **规范部分已完成（0025）**：`api-design.md` §2 摘录与仓库文件一致、API-121 写明默认主体类型、PG-15 改为 `app:<应用 ID>` 与 `system:<svc>`；代码部分（grpcx 默认值收紧、`annotations.proto` 注释、`pkg/principal` 的 `ID` 注释）随 [0026](../0026-pkg-identity-authz-hardening.md) 完成 |
 | N-9 | （已完成，T3）`InternalService.ListTenantStates` | T3（P1，0031） |
-| N-10 | 审计哈希链 / WORM 摘要（防篡改） | P4 |
+| N-10 | 审计小时摘要与锁定清单（防篡改） | P4，见 ADR-0065 |
 | N-11 | （已完成）SEC-41 条文已随 0024 修订 | — |
 | N-12 | （已完成，0025）规范修订：API-121 / AGENTS.md §6 允许「`permission` 为空 + 显式 `principal_types` + 评审说明」的本人自助方法形态（`Logout`、`AccountService`，0024 已登记偏差）；`api-design.md` 的 Device 模板为「Create 必填」字段补 `IGNORE_IF_ZERO_VALUE` | API-121 三种形态与 AGENTS.md §6 例外、API-113 与 Device 模板（0025）；0024 登记的自助方法偏差随之关闭 |
 | N-13 | 各业务服务启用 `authz.WithStrictServiceScopes` 并配置按调用方的服务白名单；评估 apigw 对全部服务按目标签发受众，收敛透传令牌的横向重放 | apigw 部分**已评估（0037）**：只区分 iam（`iot-internal-iam`）与其他服务（`iot-internal`），逐服务受众会使 grpcx 透传的用户令牌在第二跳被拒（apigw 设计 D16）；product、device、pki 的 `server/wire.go` 与 `server/authorizer.go` 均已启用严格作用域与 `internal.callers` 校验。后续业务服务需沿用 |
