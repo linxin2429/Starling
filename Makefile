@@ -636,7 +636,7 @@ load-clean: $(COMPOSE_ENV) ## 清理压测卷、tmp/load/ 和演示租户的 smo
 ##@ 改动记录
 
 .PHONY: next-change-id
-next-change-id: ## 输出下一个改动记录编号
+next-change-id: ## 输出下一个改动记录编号（统计全部 worktree 与本地分支）
 	@./scripts/next-change-id.sh
 
 .PHONY: changes

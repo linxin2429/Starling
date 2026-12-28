@@ -23,7 +23,7 @@
 
 ## 2. 模块依赖矩阵
 
-依赖矩阵与 AGENTS.md §3.1、`tools/cmd/archcheck/main.go` 中的 `rules` 完全一致，三处必须同步修改。
+依赖矩阵与 `tools/cmd/archcheck/main.go` 中的 `rules` 完全一致，两处必须同步修改。
 
 | 模块 | 允许依赖的本地模块 |
 |---|---|
@@ -306,7 +306,7 @@ flowchart LR
 
 1. 创建目录与 go.mod，模块路径为 `github.com/linxin2429/Starling/<目录>`，`go`、`toolchain` 与 `go.work` 一致。
 2. 加入工作区：`go work use ./services/<svc>`。
-3. 在依赖矩阵登记：属于已有类别（如 `services/*`、`apps/*`）时无需改动；新类别必须同时修改 `tools/cmd/archcheck/main.go` 的 `rules`、AGENTS.md §3.1 和本文第 2 节。
+3. 在依赖矩阵登记：属于已有类别（如 `services/*`、`apps/*`）时无需改动；新类别必须同时修改 `tools/cmd/archcheck/main.go` 的 `rules` 和本文第 2 节。
 4. 声明本地依赖，并为每个本地依赖（含间接依赖）写 `replace` 相对路径。
 5. 执行 `make tidy`，再执行 `make lint-arch`，确认通过。
 6. 在本次改动记录中写明新增模块及其依赖。

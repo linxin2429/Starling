@@ -1059,7 +1059,7 @@ Starling/
 
 **模块规则**
 
-- 本地模块依赖用 `replace` 指向相对路径；依赖矩阵由 `make lint-arch`（archcheck）校验，矩阵见 AGENTS.md §3.1。
+- 本地模块依赖用 `replace` 指向相对路径；依赖矩阵由 `make lint-arch`（archcheck）校验，矩阵见[分层与模块规范](../standards/layering.md)第 2 节。
 - `go` 版本全仓统一为 `go 1.27.5`，不写 `toolchain` 行（ADR-0024）。
 - 开发工具统一编译到 `.cache/tools/bin`（`make tools`），不污染业务模块依赖图。
 - 所有服务共用一个 Dockerfile（多阶段、`CGO_ENABLED=0`、distroless nonroot、只读根文件系统）。构建时按服务只拷贝其依赖的模块，在 `GOWORK=off` 下构建。

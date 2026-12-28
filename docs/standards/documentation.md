@@ -58,7 +58,7 @@
 
 - 文件名：`docs/NNNN-<kebab-case 英文短名>.md`，例如 `docs/0012-add-ota-jobs.md`。
 - 校验正则：`^docs/[0-9]{4}-[a-z0-9]+(-[a-z0-9]+)*\.md$`（`scripts/check-change-record.sh --names`）。
-- `NNNN` 取 `docs/` 下现有最大编号加 1，执行 `make next-change-id` 获取。编号全局唯一，只增不减，不复用、不重排。
+- `NNNN` 取现有最大编号加 1，执行 `make next-change-id` 获取，它统计全部 worktree（含未提交的记录）与本地分支。编号全局唯一，只增不减，不复用、不重排。
 - 一次修改只对应一份记录，不要把多次修改塞进同一份记录。
 - 放弃的修改保留记录，状态改为「已放弃」并写明原因，编号同样不再复用。
 

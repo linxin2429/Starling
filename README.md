@@ -139,7 +139,7 @@ Starling/
 └── Makefile             本地开发与 CI 的统一入口（make help）
 ```
 
-模块之间的依赖受依赖矩阵约束（例如服务模块之间禁止互相依赖、`protocol` 不依赖任何本地模块），由 `make lint-arch`（archcheck）校验。矩阵与新增模块步骤见 [AGENTS.md](AGENTS.md) §3.1 和[分层与模块规范](docs/standards/layering.md)。
+模块之间的依赖受依赖矩阵约束（例如服务模块之间禁止互相依赖、`protocol` 不依赖任何本地模块），由 `make lint-arch`（archcheck）校验。矩阵与新增模块步骤见[分层与模块规范](docs/standards/layering.md)第 2、9 节。
 
 ## 快速开始
 

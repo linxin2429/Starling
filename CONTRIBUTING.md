@@ -18,7 +18,7 @@ flowchart LR
 ```
 
 1. **开工前写计划**：执行 `make next-change-id` 取得编号，复制 [改动记录模板](docs/templates/change-record.md) 为 `docs/NNNN-<kebab-case 英文短名>.md`，填写「一、计划」：背景与目标、范围、方案要点、影响面（服务、API、数据库、事件契约、配置、部署）、风险与回滚、验证方式。涉及架构、技术选型或跨服务契约的决策，同时写 ADR（见本文第 6 节）。
-2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按 [AGENTS.md](AGENTS.md) §3.1 的步骤登记。
+2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按[分层与模块规范](docs/standards/layering.md)第 9 节的步骤登记。
 3. **自检**：执行 `make fmt` 和 `make ci`，全部通过后再进入下一步。改动了数据访问代码的，还要执行 `make test-integration`。
 4. **补写记录**：在改动记录的「二、实际改动」中写明变更文件清单（新增 / 修改 / 删除）、与计划的偏差及原因、实际执行的验证命令与结果摘要、遗留问题与后续事项，并把状态改为「已完成」。
 5. **提交**：按本文第 7 节编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
@@ -141,7 +141,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 - **新增模块**：按顺序完成以下四步，`make lint-arch` 会校验结果：
   1. 建立 go.mod（模块路径 `github.com/linxin2429/Starling/<目录>`，`go` / `toolchain` 版本与 `go.work` 一致）；
   2. 加入 `go.work`；
-  3. 在 archcheck 依赖矩阵和 AGENTS.md §3.1 的表中登记；
+  3. 属于新类别时，在 archcheck 的 `rules` 和[分层与模块规范](docs/standards/layering.md)第 2 节的依赖矩阵中登记；
   4. 执行 `make tidy`。
 
 ## 10. 禁止提交的内容
