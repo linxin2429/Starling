@@ -19,8 +19,9 @@ x-nats-replica: &nats-replica
 # 路由节点关闭客户端地址通告，初次连接和切换节点都使用显式地址列表。
 x-nats-servers: &nats-servers nats://nats:4222,nats://nats-2:4222,nats://nats-3:4222
 
+# 多副本不能映射固定的宿主端口。Compose 2.38 不保证锚点中的 !reset 对每个引用它的服务都生效，
+# 因此 !reset 直接写在各服务中，不放进锚点。
 x-scaled: &scaled
-  ports: !reset []
   deploy:
     replicas: 2
 
@@ -55,8 +56,6 @@ x-connector: &connector
   cpu_shares: 2048
   extends: {file: docker-compose.yaml, service: connector-1}
   network_mode: host
-  networks: !reset {}
-  ports: !reset []
   profiles: [demo]
   mem_limit: 4g
   ulimits:
@@ -252,6 +251,7 @@ services:
       valkey_processor_password, principal_processordev1_key, principal_apigwdev1_pub]
   scheduler:
     <<: *scaled
+    ports: !reset []
     cpus: 1
     mem_limit: 512m
     environment:
@@ -260,6 +260,7 @@ services:
       GOGC: "300"
   command:
     <<: *scaled
+    ports: !reset []
     mem_limit: 512m
     environment:
       IOT_COMMAND_NATS__SERVERS: *nats-servers
@@ -268,6 +269,7 @@ services:
       GOGC: "300"
   data-writer:
     <<: *data
+    ports: !reset []
     environment:
       GOMEMLIMIT: 1600MiB
       GOGC: "300"
@@ -277,9 +279,11 @@ services:
       IOT_DATA_WRITER__INGEST__BLOCK_SIZE: "262144"
   data-api:
     <<: *data
+    ports: !reset []
     cpus: 4
   rule-eval:
     <<: *scaled
+    ports: !reset []
     cpus: 4
     environment:
       IOT_RULE_NATS__SERVERS: *nats-servers
@@ -294,11 +298,13 @@ services:
       IOT_RULE_NATS__SERVERS: *nats-servers
   alarm:
     <<: *scaled
+    ports: !reset []
     cpus: 4
     environment:
       IOT_ALARM_NATS__SERVERS: *nats-servers
   notify-api:
     <<: *scaled
+    ports: !reset []
     cpus: 4
     environment:
       IOT_NOTIFY_NATS__SERVERS: *nats-servers
@@ -309,8 +315,10 @@ services:
     <<: *script
   script-p0:
     <<: *script
+    ports: !reset []
   script-p1:
     <<: *script
+    ports: !reset []
   push:
     cpus: 4
     mem_limit: 1536m
@@ -344,6 +352,8 @@ services:
 
   connector-load-1:
     <<: *connector
+    networks: !reset {}
+    ports: !reset []
     environment:
       <<: *connector-env
       IOT_CONNECTOR_NODE__NAME: connector-load-1
@@ -355,6 +365,8 @@ services:
 
   connector-load-2:
     <<: *connector
+    networks: !reset {}
+    ports: !reset []
     environment:
       <<: *connector-env
       IOT_CONNECTOR_NODE__NAME: connector-load-2
@@ -367,6 +379,8 @@ services:
 
   connector-load-3:
     <<: *connector
+    networks: !reset {}
+    ports: !reset []
     environment:
       <<: *connector-env
       IOT_CONNECTOR_NODE__NAME: connector-load-3
@@ -378,6 +392,8 @@ services:
 
   connector-load-4:
     <<: *connector
+    networks: !reset {}
+    ports: !reset []
     environment:
       <<: *connector-env
       IOT_CONNECTOR_NODE__NAME: connector-load-4

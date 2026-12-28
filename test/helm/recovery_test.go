@@ -25,11 +25,7 @@ func checkRecoveryIsolation(t *testing.T, cfg composeConfig) {
 	for name := range cfg.Services {
 		svc := cfg.Services[name]
 		server := name == "nats" || name == "nats-2" || name == "nats-3"
-		found := false
-		for _, file := range svc.EnvFiles {
-			found = found || strings.HasSuffix(file.Path, "/p3/nats-recovery.env")
-		}
-		require.Equal(t, server, found, name)
+		require.Equal(t, server, svc.usesEnvFile("./data/secrets/p3/nats-recovery.env"), name)
 		require.NotContains(t, svc.Environment, "IOT_NATS_INGEST_RECOVERY_PASSWORD", name)
 		for _, s := range svc.Secrets {
 			require.NotContains(t, s.Source, "ingest_recovery", name)

@@ -5,6 +5,7 @@ package workflow
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strconv"
@@ -192,7 +193,12 @@ func (b *branchRun) retryNotice(t *testing.T) {
 	require.Equal(t, wf.Ready, retried.Status)
 	again, err := retry(r)
 	require.NoError(t, err)
-	require.Equal(t, retried, again)
+	// 重放的结果由保存的 JSON 恢复，时间可能使用另一种时区表示，按序列化内容比较。
+	first, err := json.Marshal(retried)
+	require.NoError(t, err)
+	replayed, err := json.Marshal(again)
+	require.NoError(t, err)
+	require.JSONEq(t, string(first), string(replayed))
 	a := b.claim(t, "RECEIPT")
 	require.Equal(t, r.ActionID, a.View.ID)
 	require.Equal(t, r.RequestID, a.RetryID)

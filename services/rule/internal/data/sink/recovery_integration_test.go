@@ -5,6 +5,7 @@ package sink
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"testing"
 	"time"
@@ -122,7 +123,12 @@ func (f *fixture) manualQuery(t *testing.T, a wf.Dispatch, delivery string) {
 	}
 	r := f.change(t, c)
 	require.True(t, r.Delivery.ManualQuery)
-	require.Equal(t, r, f.change(t, c))
+	// 重放的结果由保存的 JSON 恢复，时间可能使用另一种时区表示，按序列化内容比较。
+	first, err := json.Marshal(r)
+	require.NoError(t, err)
+	replayed, err := json.Marshal(f.change(t, c))
+	require.NoError(t, err)
+	require.JSONEq(t, string(first), string(replayed))
 	q, m := f.start(t, biz.Query)
 	require.Empty(t, m.Payload)
 	require.LessOrEqual(t, m.Deadline.Sub(f.now()), 30*time.Second)

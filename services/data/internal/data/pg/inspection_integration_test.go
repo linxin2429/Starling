@@ -223,7 +223,9 @@ func testInspectionFold(t *testing.T, d *testutil.DB, ctl *pg.Control, writer pg
 	rows, err = ctl.FoldPage(ctx, b)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
-	require.Equal(t, item.State.After, rows[0].State.After)
+	// 读回的时间可能使用另一种时区表示，只比较时刻。
+	require.WithinDuration(t, item.State.After.TS, rows[0].State.After.TS, 0)
+	require.Equal(t, item.State.After.MID, rows[0].State.After.MID)
 	require.NoError(t, writer.Observe(ctx, b.SourceEpoch, []coverage.Observation{{
 		TenantID: q.TenantID, DeviceID: q.DeviceID, ProductID: q.ProductID, At: b.CutAt, Epoch: 5, State: "offline",
 	}}))

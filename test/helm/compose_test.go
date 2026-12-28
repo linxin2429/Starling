@@ -20,9 +20,6 @@ import (
 )
 
 type (
-	envFile struct {
-		Path string `json:"path"`
-	}
 	composeService struct {
 		GracePeriod string `json:"stop_grace_period"`
 		Deploy      struct {
@@ -32,7 +29,6 @@ type (
 			IP string `json:"host_ip"`
 		} `json:"ports"`
 		Networks  map[string]struct{} `json:"networks"`
-		EnvFiles  []envFile           `json:"env_file"`
 		DependsOn map[string]struct {
 			Condition string `json:"condition"`
 		} `json:"depends_on"`
@@ -59,6 +55,17 @@ type composeConfig struct {
 // composeEnvFile 匹配两份编排中 env_file 引用的生成文件。
 var composeEnvFile = regexp.MustCompile(`(?:\./data/secrets|\.\./\.\./tmp/load)/[\w./-]+\.env\b`)
 
+// envFileMarker 返回写入替身口令文件的变量名。Compose 把 env_file 并入服务环境，由此判断服务是否引用了该文件。
+// 各版本的 config 输出不一定包含 env_file 字段，2.38 会省略它。
+func envFileMarker(ref string) string {
+	return "TEST_ENV_FILE" + strings.NewReplacer("/", "_", ".", "_", "-", "_").Replace(ref)
+}
+
+func (s *composeService) usesEnvFile(ref string) bool {
+	_, ok := s.Environment[envFileMarker(ref)]
+	return ok
+}
+
 func renderCompose(t *testing.T, overrides ...string) composeConfig {
 	t.Helper()
 	return renderComposeFiles(t, []string{"--profile", "*"}, overrides...)
@@ -66,8 +73,7 @@ func renderCompose(t *testing.T, overrides ...string) composeConfig {
 
 func renderComposeFiles(t *testing.T, profiles []string, overrides ...string) composeConfig {
 	t.Helper()
-	// Compose 2.38 带 --no-env-resolution 时仍要求 env_file 存在。把编排复制到同层级的临时目录并放置空文件，
-	// 检查不依赖 make env 和压测环境的产物。
+	// 把编排复制到同层级的临时目录，env_file 换成只含标记的替身。检查不依赖 make env 和压测环境的产物，也不读取本地口令。
 	root := t.TempDir()
 	project := filepath.Join(root, "deploy", "compose")
 	configs, err := filepath.Abs("../../configs")
@@ -81,12 +87,12 @@ func renderComposeFiles(t *testing.T, profiles []string, overrides ...string) co
 		for _, ref := range composeEnvFile.FindAllString(string(source), -1) {
 			path := filepath.Join(project, ref)
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(envFileMarker(ref)+"=1\n"), 0o600))
 		}
 	}
-	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
+	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。
 	args := append([]string{"compose", "--env-file", ".env.example", "-f", "docker-compose.yaml"}, profiles...)
-	args = append(args, "config", "--no-env-resolution", "--format", "json")
+	args = append(args, "config", "--format", "json")
 	cmd := exec.CommandContext(t.Context(), "docker", args...)
 	cmd.Dir = project
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "TMPDIR=" + os.Getenv("TMPDIR")}, overrides...)
@@ -115,10 +121,9 @@ func TestComposeClusterConfig(t *testing.T) {
 	require.Equal(t, "262144", init.Environment["IOT_IOTCTL_P3__BLOCK_SIZE"])
 	for _, node := range []string{"nats", "nats-2", "nats-3"} {
 		require.Equal(t, "service_healthy", init.DependsOn[node].Condition, node)
-		mounts := cfg.Services[node].Volumes
-		require.True(t, slices.ContainsFunc(cfg.Services[node].EnvFiles, func(item envFile) bool {
-			return strings.HasSuffix(item.Path, "/p3/nats.env")
-		}))
+		svc := cfg.Services[node]
+		mounts := svc.Volumes
+		require.True(t, svc.usesEnvFile("./data/secrets/p3/nats.env"), node)
 		found := false
 		for _, mount := range mounts {
 			if mount.Target == "/etc/nats/nats-server.conf" {
@@ -131,7 +136,12 @@ func TestComposeClusterConfig(t *testing.T) {
 	}
 	for _, name := range append(rolloutWorkloads(), "script-r0") {
 		require.Equal(t, 2, cfg.Services[name].Deploy.Replicas, name)
-		require.Empty(t, cfg.Services[name].Ports, name)
+	}
+	// 多个副本不能映射同一个宿主端口。
+	for name := range cfg.Services {
+		if cfg.Services[name].Deploy.Replicas > 1 {
+			require.Empty(t, cfg.Services[name].Ports, name)
+		}
 	}
 	for name, slot := range map[string]string{"processor": "0", "processor-2": "1", "data-writer": ""} {
 		env := cfg.Services[name].Environment
