@@ -62,7 +62,7 @@ func testConfig() Config {
 	return cfg
 }
 
-// startServer 启动示例服务，用例结束时取消 ctx 并等待退出。
+// startServer 启动示例服务并等待就绪，用例结束时取消 ctx 并等待退出。管理端口先于就绪标记打开，不能只等端口。
 func startServer(t *testing.T) (*Server, *syncBuffer) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -75,7 +75,9 @@ func startServer(t *testing.T) (*Server, *syncBuffer) {
 		cancel()
 		require.NoError(t, <-done)
 	})
-	require.Eventually(t, func() bool { return s.AdminAddr() != "" }, 5*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return s.AdminAddr() != "" && s.app.Health().Readiness(t.Context()).Up()
+	}, 5*time.Second, 5*time.Millisecond)
 	return s, logs
 }
 
